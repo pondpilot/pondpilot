@@ -1,10 +1,11 @@
-import { DataAdapterApi } from '@models/data-adapter';
+import { DataAdapterApi, SourceSessionRunner } from '@models/data-adapter';
 import { DataTable, DBTableOrViewSchema } from '@models/db';
 import { getFormatDefinition, getFormatExtension } from '@models/export-format-registry';
 import {
   BaseExportOptions,
   DelimitedTextExportOptions,
   ExportFormat,
+  JsonExportOptions,
   MarkdownExportOptions,
   PARQUET_COMPRESSIONS,
   ParquetExportOptions,
@@ -15,6 +16,7 @@ import {
 } from '@models/export-options';
 import { quote } from '@utils/helpers';
 import { formatTableData, getStringifyTypedRows } from '@utils/table';
+import type * as arrow from 'apache-arrow';
 
 /**
  * Sanitizes a string to be safe for use in a filename
@@ -497,6 +499,179 @@ export async function exportAsParquet(
       console.warn(`Failed to clean up temporary Parquet file: ${tempFileName}`, cleanupError);
     }
   }
+}
+
+/**
+ * JSON export layouts: one array of row objects, or one object per line (NDJSON).
+ */
+export type JsonExportLayout = 'array' | 'ndjson';
+
+/**
+ * A result column as reported by DuckDB's DESCRIBE.
+ */
+export interface DescribedColumn {
+  name: string;
+  type: string;
+}
+
+const JSON_EXPORT_SOURCE_ALIAS = '__pondpilot_json_source';
+
+// DOUBLE and FLOAT (REAL) can hold NaN and +/-Infinity, which DuckDB writes as
+// bare NaN / Infinity tokens that are not valid JSON.
+const FLOAT_TYPE_RE = /^(DOUBLE|FLOAT)$/;
+const FLOAT_LIST_TYPE_RE = /^(DOUBLE|FLOAT)\[\d*\]$/;
+// DuckDB writes BLOBs as escaped text (e.g. "\\x00\\xFF"); Base64 is the standard
+// lossless way to carry binary data in JSON.
+const BLOB_TYPE_RE = /^BLOB$/;
+const BLOB_LIST_TYPE_RE = /^BLOB\[\d*\]$/;
+
+const finiteOrNull = (expr: string) => `CASE WHEN isfinite(${expr}) THEN ${expr} END`;
+
+/**
+ * Returns the projection expression that makes a column JSON-safe, or null when
+ * DuckDB's native JSON output for the type is already valid and lossless.
+ *
+ * - BLOB → Base64 string; NaN / ±Infinity → null (top level and one-level lists).
+ * - Everything else (dates, decimals, nested LIST/STRUCT/MAP/JSON, ...) is
+ *   written by DuckDB as-is.
+ */
+export function getJsonSafeColumnExpression(column: DescribedColumn): string | null {
+  const type = column.type.trim().toUpperCase();
+  const id = quoteIdentifier(column.name);
+
+  if (BLOB_TYPE_RE.test(type)) {
+    return `to_base64(${id})`;
+  }
+  if (FLOAT_TYPE_RE.test(type)) {
+    return finiteOrNull(id);
+  }
+  if (BLOB_LIST_TYPE_RE.test(type)) {
+    return `list_transform(${id}, lambda __v: to_base64(__v))`;
+  }
+  if (FLOAT_LIST_TYPE_RE.test(type)) {
+    return `list_transform(${id}, lambda __v: ${finiteOrNull('__v')})`;
+  }
+  return null;
+}
+
+/**
+ * Wraps the source query so DuckDB de-duplicates repeated column names
+ * (`a`, `a` becomes `a`, `a_1`) instead of failing the COPY.
+ */
+export function wrapJsonExportSource(sourceQuery: string): string {
+  return `SELECT * FROM (${sourceQuery}) AS ${JSON_EXPORT_SOURCE_ALIAS}`;
+}
+
+/**
+ * Builds the SELECT that feeds the JSON COPY: the wrapped source query with
+ * JSON-safe replacements for BLOB and floating point columns.
+ */
+export function buildJsonExportSelect(sourceQuery: string, columns: DescribedColumn[]): string {
+  const replacements = columns.flatMap((column) => {
+    const expr = getJsonSafeColumnExpression(column);
+    return expr ? [`${expr} AS ${quoteIdentifier(column.name)}`] : [];
+  });
+
+  if (replacements.length === 0) {
+    return wrapJsonExportSource(sourceQuery);
+  }
+  return `SELECT * REPLACE (${replacements.join(', ')}) FROM (${sourceQuery}) AS ${JSON_EXPORT_SOURCE_ALIAS}`;
+}
+
+/**
+ * Builds the DuckDB COPY statement for a JSON export.
+ */
+export function buildJsonCopyStatement(
+  selectQuery: string,
+  tempFileName: string,
+  layout: JsonExportLayout,
+): string {
+  const formatOptions = layout === 'array' ? 'FORMAT JSON, ARRAY true' : 'FORMAT JSON';
+  return `COPY (${selectQuery}) TO '${tempFileName}' (${formatOptions})`;
+}
+
+function readDescribedColumns(table: arrow.Table): DescribedColumn[] {
+  const names = table.getChild('column_name')?.toArray() ?? [];
+  const types = table.getChild('column_type')?.toArray() ?? [];
+  return Array.from(names, (name, index) => ({
+    name: String(name),
+    type: String(types[index] ?? ''),
+  }));
+}
+
+async function exportAsJsonLayout(
+  dataAdapter: DataAdapterApi,
+  fileName: string,
+  layout: JsonExportLayout,
+): Promise<void> {
+  const formatName = layout === 'array' ? 'JSON' : 'NDJSON';
+  const { sourceQuery, pool } = dataAdapter;
+  if (!sourceQuery) {
+    throw new Error(
+      `${formatName} export requires a source query. This data source does not support it.`,
+    );
+  }
+  if (!pool) {
+    throw new Error(`DuckDB connection pool is not available for ${formatName} export.`);
+  }
+
+  const extension = layout === 'array' ? 'json' : 'ndjson';
+  const tempFileName = `__json_export_${Date.now()}_${Math.random().toString(36).slice(2)}.${extension}`;
+
+  // Script tabs run in pinned sessions (temp tables, USE, ...), so DESCRIBE and
+  // COPY must run there; other sources can use any pooled connection.
+  const runInSession: SourceSessionRunner =
+    dataAdapter.runInSourceSession ?? ((operation) => operation((sql) => pool.query(sql)));
+
+  try {
+    // Safety: sourceQuery is safe to embed in a subquery context, see exportAsParquet.
+    await runInSession(async (query) => {
+      const described = await query(`DESCRIBE ${wrapJsonExportSource(sourceQuery)}`);
+      const selectQuery = buildJsonExportSelect(sourceQuery, readDescribedColumns(described));
+      await query(buildJsonCopyStatement(selectQuery, tempFileName, layout));
+    });
+
+    const buffer = await pool.copyFileToBuffer(tempFileName);
+
+    downloadFile(
+      new Blob([Uint8Array.from(buffer)], {
+        type: layout === 'array' ? 'application/json' : 'application/x-ndjson',
+      }),
+      fileName,
+    );
+  } finally {
+    try {
+      await pool.dropFile(tempFileName);
+    } catch (cleanupError) {
+      console.warn(
+        `Failed to clean up temporary ${formatName} file: ${tempFileName}`,
+        cleanupError,
+      );
+    }
+  }
+}
+
+/**
+ * Exports data as a JSON array of row objects using DuckDB's native COPY TO.
+ */
+export async function exportAsJson(
+  dataAdapter: DataAdapterApi,
+  _options: JsonExportOptions,
+  fileName: string,
+): Promise<void> {
+  await exportAsJsonLayout(dataAdapter, fileName, 'array');
+}
+
+/**
+ * Exports data as newline-delimited JSON (one row object per line) using
+ * DuckDB's native COPY TO.
+ */
+export async function exportAsNdjson(
+  dataAdapter: DataAdapterApi,
+  _options: JsonExportOptions,
+  fileName: string,
+): Promise<void> {
+  await exportAsJsonLayout(dataAdapter, fileName, 'ndjson');
 }
 
 /**
