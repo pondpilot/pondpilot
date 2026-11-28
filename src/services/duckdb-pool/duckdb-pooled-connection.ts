@@ -149,21 +149,19 @@ export class AsyncDuckDBPooledConnection {
     this._checkActionPreconditions();
 
     // Send the query. Always in streaming mode
-    const reader = await this._conn!.send<T>(text, allowStreamResult);
+    const conn = this._conn!;
+    const reader = await conn.send<T>(text, allowStreamResult);
 
     // Return a pooled reader
-    return new AsyncDuckDBPooledStreamReader<T>({
+    const pooledReader = new AsyncDuckDBPooledStreamReader<T>({
       reader,
+      conn,
       onClose: async () => {
-        // cancelPending in the connection in case reader haven't reached the end.
-        // Note that DuckDB will return `false` if the query is already done, but
-        // we do not check the result.
-        await this._conn?.cancelSent();
-
-        // Nullify the reader
         this._reader = null;
       },
     });
+    this._reader = pooledReader;
+    return pooledReader;
   }
 
   /**
@@ -188,7 +186,7 @@ export class AsyncDuckDBPooledConnection {
 
     // Return a pooled reader
     return new AsyncDuckDBPooledPreparedStatement<T>({
-      conn: this,
+      conn: this._conn!,
       stmt,
       onClose: async () => {
         // Nullify the prepared statement

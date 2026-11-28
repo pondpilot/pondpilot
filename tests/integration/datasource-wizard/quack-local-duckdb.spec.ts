@@ -18,7 +18,7 @@ import {
 test.describe('local DuckDB Quack protocol', () => {
   test.skip(
     process.env.RUN_QUACK_E2E !== 'true',
-    'Scheduled-only Quack protocol coverage; set RUN_QUACK_E2E=true (review-by: 2026-11-10)',
+    'Scheduled-only Quack protocol coverage; set RUN_QUACK_E2E=true (review-by: 2027-02-28)',
   );
 
   let server: QuackServerProcess | undefined;
@@ -37,14 +37,14 @@ test.describe('local DuckDB Quack protocol', () => {
     server = undefined;
   });
 
-  test('serves and queries data through Quack with DuckDB CLI v1.5.2', () => {
+  test('serves and queries data through Quack with DuckDB CLI v2.0.1', () => {
     const sql = `
 ${QUACK_LOAD_SQL}
 ATTACH 'quack:localhost:${port}' AS quack_remote (TOKEN '${QUACK_E2E_TOKEN}', DISABLE_SSL true);
 SELECT name FROM quack_remote.main.quack_items WHERE id = 2;
 `;
 
-    const output = execFileSync(DUCKDB_BINARY, ['-c', sql], { encoding: 'utf8' });
+    const output = execFileSync(DUCKDB_BINARY, ['-no-agent', '-c', sql], { encoding: 'utf8' });
     expect(output).toContain('beta');
   });
 });

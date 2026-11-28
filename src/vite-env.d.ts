@@ -17,17 +17,10 @@ interface ImportMetaEnv {
   /** Optional DuckDB-WASM main worker URL used to test newer compatible builds. */
   readonly VITE_DUCKDB_WASM_MAIN_WORKER?: string;
 
-  /** Optional DuckDB-WASM pthread worker URL used to test newer compatible builds. */
-  readonly VITE_DUCKDB_WASM_PTHREAD_WORKER?: string;
-
-  /** Forces the MVP DuckDB-WASM bundle when set to "true". */
-  readonly VITE_DUCKDB_WASM_FORCE_MVP?: string;
-
   /**
-   * Enables the multithreaded COI DuckDB-WASM bundle when set to "true".
-   * Experimental: dynamic extensions (httpfs, iceberg, motherduck) cannot
-   * load under it until upstream ships linkable wasm_threads artifacts; a
-   * failed COI initialization falls back to the single-threaded EH bundle.
+   * Enables the multithreaded DuckDB-WASM `threads` bundle when set to "true"
+   * (the page must be cross-origin isolated). Experimental upstream; a failed
+   * threads initialization falls back to the single-threaded base bundle.
    */
   readonly VITE_DUCKDB_WASM_ENABLE_COI?: string;
 

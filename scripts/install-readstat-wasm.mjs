@@ -8,6 +8,7 @@ const source = process.env.READ_STAT_WASM_SOURCE;
 const destDir = path.join(projectRoot, 'public', 'duckdb-extensions', 'read_stat');
 const destPath = path.join(destDir, 'read_stat.duckdb_extension.wasm');
 
+// The checked-in artifact can be rebuilt with scripts/build-readstat-wasm.sh.
 async function main() {
   if (!source) {
     console.error('READ_STAT_WASM_SOURCE is not set.');

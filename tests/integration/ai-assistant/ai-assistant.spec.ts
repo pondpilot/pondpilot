@@ -52,7 +52,7 @@ test.describe('AI Assistant Integration', () => {
       page,
       scriptEditorContent,
     }) => {
-      test.skip(true, 'Repeated shortcut toggling is not implemented; review-by: 2026-11-10');
+      test.skip(true, 'Repeated shortcut toggling is not implemented; review-by: 2027-02-28');
       // Focus the editor and open AI assistant
       await scriptEditorContent.click();
       await pressPrimaryShortcut(page, 'I');

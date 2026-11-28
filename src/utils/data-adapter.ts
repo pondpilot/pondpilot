@@ -25,7 +25,7 @@ import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connecti
 import { getDatabaseIdentifier } from '@utils/data-source';
 import { toDuckDBIdentifier } from '@utils/duckdb/identifier';
 
-import { convertArrowTable } from './arrow';
+import { convertArrowTable, getArrowValue } from './arrow';
 import { isFlatFileDataSource } from './data-source';
 import { classifySQLStatement, trimQuery } from './editor/sql';
 import { quote } from './helpers';
@@ -175,7 +175,7 @@ function getGetColumnAggregateFromFQN(
     if (aborted) {
       return { value: undefined, aborted };
     }
-    return { value: value.getChildAt(0)?.get(0), aborted };
+    return { value: getArrowValue(value.getChildAt(0), 0), aborted };
   };
 }
 
@@ -682,7 +682,7 @@ export function getScriptAdapterQueries({
             if (aborted) {
               return { value: undefined, aborted };
             }
-            return { value: value.getChildAt(0)?.get(0), aborted };
+            return { value: getArrowValue(value.getChildAt(0), 0), aborted };
           }
         : undefined,
       getColumnsData: classifiedStmt.isAllowedInSubquery

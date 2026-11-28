@@ -2,7 +2,7 @@
 set -euo pipefail
 
 IMAGE="mcr.microsoft.com/playwright:v1.62.1-noble"
-DUCKDB_VERSION="v1.5.2"
+DUCKDB_VERSION="v2.0.1"
 MODE="${1:-test}"
 PLAYWRIGHT_WORKERS=1
 TTY_FLAGS="-i"
@@ -19,6 +19,7 @@ run_in_container() {
     -e PLAYWRIGHT_QUERY_EDITOR_TIMEOUT \
     -e PONDPILOT_TEST_COMMAND="${command}" \
     -e DUCKDB_VERSION="${DUCKDB_VERSION}" \
+    -e DUCKDB_AGENT_MODE=0 \
     -e VITE_BUG_REPORT_PROXY_URL=http://localhost:6173 \
     -v "${PWD}":/work \
     -w /work \
@@ -31,18 +32,18 @@ run_in_container() {
         aarch64|arm64) duckdb_platform=linux-arm64 ;;
         *) echo "Unsupported Docker architecture: $(uname -m)" >&2; exit 1 ;;
       esac
-      mkdir -p /tmp/pondpilot-bin /tmp/pondpilot-corepack /tmp/pondpilot-yarn
-      curl -fsSL \
-        "https://install.duckdb.org/${DUCKDB_VERSION}/duckdb_cli-${duckdb_platform}.gz" \
-        -o /tmp/pondpilot-duckdb.gz
-      gzip -dc /tmp/pondpilot-duckdb.gz > /tmp/pondpilot-bin/duckdb
-      chmod +x /tmp/pondpilot-bin/duckdb
-      /tmp/pondpilot-bin/duckdb --version
-      COREPACK_HOME=/tmp/pondpilot-corepack YARN_GLOBAL_FOLDER=/tmp/pondpilot-yarn \
-        corepack yarn install --immutable
-      PATH="/tmp/pondpilot-bin:${PATH}" COREPACK_HOME=/tmp/pondpilot-corepack \
-        YARN_GLOBAL_FOLDER=/tmp/pondpilot-yarn \
-        corepack yarn ${PONDPILOT_TEST_COMMAND}
+      mkdir -p /work/.local-bin
+      test_dir="$(mktemp -d /work/.local-bin/playwright.XXXXXX)"
+      trap "rm -rf -- \"$test_dir\"" EXIT
+      export TMPDIR="$test_dir"
+      export COREPACK_HOME="$test_dir/corepack" YARN_GLOBAL_FOLDER="$test_dir/yarn"
+      export PATH="$test_dir/bin:$PATH"
+      mkdir -p "$test_dir/bin"
+      curl -fsSL "https://install.duckdb.org/${DUCKDB_VERSION}/duckdb-cli-${duckdb_platform}.tar.gz" |
+        tar -xz -C "$test_dir/bin" duckdb
+      duckdb --version
+      corepack yarn install --immutable
+      corepack yarn "${PONDPILOT_TEST_COMMAND}"
     '
 }
 
