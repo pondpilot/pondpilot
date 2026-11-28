@@ -562,10 +562,8 @@ export const DuckDBConnectionPoolProvider = ({
                 checkpointOnClose: true,
                 // Only log checkpoints in development mode
                 logCheckpoints: import.meta.env.DEV,
-                // Always checkpoint the persistent database by name: pooled
-                // connections may sit on another catalog (MotherDuck flows
-                // reset theirs to `USE memory`), and a bare FORCE CHECKPOINT
-                // would silently no-op for the persistent database.
+                // A pooled connection can be using another catalog, so name
+                // the persistent database explicitly when checkpointing.
                 checkpointDatabase: PERSISTENT_DB_NAME,
               },
               async (conn) => {

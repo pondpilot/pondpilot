@@ -35,10 +35,8 @@ export interface CheckpointConfig {
   // Whether to log checkpoint operations (in development mode)
   logCheckpoints: boolean;
   // Database to checkpoint. A bare `FORCE CHECKPOINT;` only checkpoints the
-  // claimed connection's CURRENT database — pooled connections can sit on a
-  // different catalog (e.g. the MotherDuck flows reset their connections to
-  // `USE memory`), silently turning the checkpoint into a no-op for the
-  // persistent database. Always name the target explicitly when persisting.
+  // claimed connection's current database. Pooled connections can sit on a
+  // different catalog, so name the target explicitly when persisting.
   checkpointDatabase?: string;
 }
 

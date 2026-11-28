@@ -9,7 +9,7 @@ import {
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { CSV_MAX_LINE_SIZE } from '@models/db';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
-import { buildAttachQuery, buildDetachQuery, buildDropViewQuery } from '@utils/sql-builder';
+import { buildAttachQuery, buildDetachQuery } from '@utils/sql-builder';
 
 class FakeConnection {
   public readonly calls: string[] = [];
@@ -81,11 +81,15 @@ const makeHandle = (name: string): FileSystemFileHandle =>
   }) as unknown as FileSystemFileHandle;
 
 const successfulViewCases: ['parquet' | 'zsav', string, string][] = [
-  ['parquet', 'people.parquet', "CREATE OR REPLACE VIEW people AS SELECT * FROM 'people.parquet';"],
+  [
+    'parquet',
+    'people.parquet',
+    "CREATE OR REPLACE VIEW pondpilot.main.people AS SELECT * FROM 'people.parquet';",
+  ],
   [
     'zsav',
     'people.zsav',
-    "CREATE OR REPLACE VIEW people AS SELECT * FROM read_stat('people.zsav', format='sav');",
+    "CREATE OR REPLACE VIEW pondpilot.main.people AS SELECT * FROM read_stat('people.zsav', format='sav');",
   ],
 ];
 
@@ -104,7 +108,7 @@ describe('data-source DDL error handling', () => {
 
   it('unregisters a file and adds view context when view creation fails', async () => {
     const { bindings, connection, pool } = trackedPool();
-    const createQuery = `CREATE OR REPLACE VIEW people AS SELECT * FROM read_csv('people.csv', strict_mode=false, max_line_size=${CSV_MAX_LINE_SIZE});`;
+    const createQuery = `CREATE OR REPLACE VIEW pondpilot.main.people AS SELECT * FROM read_csv('people.csv', strict_mode=false, max_line_size=${CSV_MAX_LINE_SIZE});`;
     connection.failQueries.add(createQuery);
 
     await expect(
@@ -123,7 +127,7 @@ describe('data-source DDL error handling', () => {
 
   it('reports both a non-Error view failure and a failed unregister rollback', async () => {
     const { bindings, connection, pool } = trackedPool();
-    const createQuery = `CREATE OR REPLACE VIEW people AS SELECT * FROM read_csv('people.csv', strict_mode=false, max_line_size=${CSV_MAX_LINE_SIZE});`;
+    const createQuery = `CREATE OR REPLACE VIEW pondpilot.main.people AS SELECT * FROM read_csv('people.csv', strict_mode=false, max_line_size=${CSV_MAX_LINE_SIZE});`;
     connection.queryFailures.set(createQuery, 'invalid csv');
     bindings.dropFile
       .mockImplementationOnce(async () => undefined)
@@ -195,7 +199,7 @@ describe('data-source DDL error handling', () => {
 
   it('does not unregister the file when dropping its view fails', async () => {
     const { bindings, connection, pool } = trackedPool();
-    const dropQuery = buildDropViewQuery('people', true);
+    const dropQuery = 'DROP VIEW IF EXISTS pondpilot.main.people';
     connection.failQueries.add(dropQuery);
 
     await expect(dropViewAndUnregisterFile(pool, 'people', 'people.csv')).rejects.toThrow(
@@ -209,7 +213,7 @@ describe('data-source DDL error handling', () => {
 
     await dropViewAndUnregisterFile(pool, 'temporary_view', undefined);
 
-    expect(connection.calls).toContain(buildDropViewQuery('temporary_view', true));
+    expect(connection.calls).toContain('DROP VIEW IF EXISTS pondpilot.main.temporary_view');
     expect(bindings.dropFile).not.toHaveBeenCalled();
   });
 
@@ -226,19 +230,20 @@ describe('data-source DDL error handling', () => {
 
   it('keeps the old view when creating its replacement fails', async () => {
     const { connection, pool } = trackedPool();
-    const createQuery = "CREATE OR REPLACE VIEW customers AS SELECT * FROM 'people.parquet';";
+    const createQuery =
+      "CREATE OR REPLACE VIEW pondpilot.main.customers AS SELECT * FROM 'people.parquet';";
     connection.failQueries.add(createQuery);
 
     await expect(
       reCreateView(pool, 'parquet', 'people.parquet', 'people', 'customers'),
     ).rejects.toThrow('Failed to create replacement view "customers"');
-    expect(connection.calls).not.toContain(buildDropViewQuery('people', true));
+    expect(connection.calls).not.toContain('DROP VIEW IF EXISTS pondpilot.main.people');
   });
 
   it('reports when dropping both the old and rollback views fails', async () => {
     const { connection, pool } = trackedPool();
-    const dropOldQuery = buildDropViewQuery('people', true);
-    const dropNewQuery = buildDropViewQuery('customers', true);
+    const dropOldQuery = 'DROP VIEW IF EXISTS pondpilot.main.people';
+    const dropNewQuery = 'DROP VIEW IF EXISTS pondpilot.main.customers';
     connection.failQueries.add(dropOldQuery);
     connection.failQueries.add(dropNewQuery);
 
@@ -251,8 +256,8 @@ describe('data-source DDL error handling', () => {
 
   it('removes the replacement view when dropping the old view fails', async () => {
     const { connection, pool } = trackedPool();
-    const dropOldQuery = buildDropViewQuery('people', true);
-    const dropNewQuery = buildDropViewQuery('customers', true);
+    const dropOldQuery = 'DROP VIEW IF EXISTS pondpilot.main.people';
+    const dropNewQuery = 'DROP VIEW IF EXISTS pondpilot.main.customers';
     connection.failQueries.add(dropOldQuery);
 
     await expect(reCreateView(pool, 'csv', 'people.csv', 'people', 'customers')).rejects.toThrow(
@@ -267,9 +272,9 @@ describe('data-source DDL error handling', () => {
     await reCreateView(pool, 'sav', 'people.sav', 'people', 'customers');
 
     expect(connection.calls).toContain(
-      "CREATE OR REPLACE VIEW customers AS SELECT * FROM read_stat('people.sav', format='sav');",
+      "CREATE OR REPLACE VIEW pondpilot.main.customers AS SELECT * FROM read_stat('people.sav', format='sav');",
     );
-    expect(connection.calls).toContain(buildDropViewQuery('people', true));
+    expect(connection.calls).toContain('DROP VIEW IF EXISTS pondpilot.main.people');
   });
 
   it('does not drop a view when recreating it with the same name', async () => {
@@ -278,7 +283,7 @@ describe('data-source DDL error handling', () => {
     await reCreateView(pool, 'parquet', 'people.parquet', 'people', 'people');
 
     expect(connection.calls).toEqual([
-      "CREATE OR REPLACE VIEW people AS SELECT * FROM 'people.parquet';",
+      "CREATE OR REPLACE VIEW pondpilot.main.people AS SELECT * FROM 'people.parquet';",
     ]);
   });
 
