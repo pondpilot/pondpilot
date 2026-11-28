@@ -3,6 +3,7 @@ import {
   BaseExportOptions,
   DelimitedTextExportOptions,
   ExportFormat,
+  JsonExportOptions,
   MarkdownExportOptions,
   ParquetExportOptions,
   SqlExportOptions,
@@ -121,6 +122,26 @@ export const exportFormatRegistry: ExportFormatDefinition[] = [
     exportFn: async (dataAdapter, options, fileName) => {
       const { exportAsParquet } = await import('@utils/export-data');
       await exportAsParquet(dataAdapter, options as ParquetExportOptions, fileName);
+    },
+  },
+  {
+    key: 'json',
+    label: 'JSON',
+    extension: 'json',
+    buildDefaultOptions: () => ({ includeHeader: true }),
+    exportFn: async (dataAdapter, options, fileName) => {
+      const { exportAsJson } = await import('@utils/export-data');
+      await exportAsJson(dataAdapter, options as JsonExportOptions, fileName);
+    },
+  },
+  {
+    key: 'ndjson',
+    label: 'NDJSON',
+    extension: 'ndjson',
+    buildDefaultOptions: () => ({ includeHeader: true }),
+    exportFn: async (dataAdapter, options, fileName) => {
+      const { exportAsNdjson } = await import('@utils/export-data');
+      await exportAsNdjson(dataAdapter, options as JsonExportOptions, fileName);
     },
   },
 ];

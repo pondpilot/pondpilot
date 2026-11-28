@@ -648,6 +648,16 @@ export function getScriptAdapterQueries({
             }
           }
         : undefined,
+      runInSourceSession: classifiedStmt.isAllowedInSubquery
+        ? async (operation) => {
+            const conn = await pool.pinForTabDataOperation(tab.id);
+            try {
+              return await operation((sql) => conn.query(sql));
+            } finally {
+              await conn.close();
+            }
+          }
+        : undefined,
       // As of today we do not allow runnig even an estimated row count on
       // arbitrary queries, so we do no create these functions
       getSortableReader: classifiedStmt.isAllowedInSubquery

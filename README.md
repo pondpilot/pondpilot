@@ -61,7 +61,7 @@ PondPilot is a blazing-fast, lightweight, 100% client-side AI-enabled data explo
 - **Charts**: Visualize query results with bar, line, area, scatter, pie, stacked bar, and horizontal bar charts — with aggregation, grouping, color presets, and fullscreen support
 - **Data Comparison**: Compare two data sources side-by-side with automatic join key detection, schema diffing, and multiple join strategies (auto, full outer, left, right, inner)
 - **Schema Browser**: Explore database schemas with an interactive relationship diagram, directional layout, and mini-map navigation
-- **Data Export**: Export results to CSV, TSV, XLSX, Parquet, SQL, XML, or Markdown
+- **Data Export**: Export results to CSV, TSV, XLSX, Parquet, JSON, NDJSON, SQL, XML, or Markdown
 - **Convert To**: Right-click any file or table to convert it to a different format
 
 ### 🎨 User Experience

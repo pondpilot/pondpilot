@@ -3,7 +3,8 @@ import { NormalizedSQLType } from './db';
 /**
  * Available data export formats
  */
-export type ExportFormat = 'csv' | 'tsv' | 'xlsx' | 'xml' | 'sql' | 'md' | 'parquet';
+export type ExportFormat =
+  'csv' | 'tsv' | 'xlsx' | 'xml' | 'sql' | 'md' | 'parquet' | 'json' | 'ndjson';
 
 /**
  * Common export options for all formats
@@ -69,6 +70,13 @@ export interface ParquetExportOptions extends BaseExportOptions {
 }
 
 /**
+ * Options for JSON (array of row objects) and NDJSON (one object per line) export.
+ * Both use DuckDB's native COPY TO, so there are no format-specific options yet;
+ * `includeHeader` is ignored because every row object carries its column names.
+ */
+export interface JsonExportOptions extends BaseExportOptions {}
+
+/**
  * Union type for all export options
  */
 export type ExportOptions =
@@ -77,7 +85,8 @@ export type ExportOptions =
   | SqlExportOptions
   | MarkdownExportOptions
   | XmlExportOptions
-  | ParquetExportOptions;
+  | ParquetExportOptions
+  | JsonExportOptions;
 
 export const sqlTypeMap: Record<NormalizedSQLType, string> = {
   float: 'DOUBLE',

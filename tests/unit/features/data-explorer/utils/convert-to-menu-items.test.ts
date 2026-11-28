@@ -55,6 +55,14 @@ describe('buildConvertToMenuItems', () => {
     expect(labels).toContain('CSV');
   });
 
+  it('should filter out JSON but keep NDJSON when sourceFormat is json', () => {
+    const items = buildConvertToMenuItems(getOrCreateTab, 'json');
+    const labels = items[0].submenu!.map((item) => item.label);
+    expect(labels).not.toContain('JSON');
+    expect(labels).toContain('NDJSON');
+    expect(labels).toContain('Parquet');
+  });
+
   it('should call getOrCreateTab and setPendingConvert on click', () => {
     const items = buildConvertToMenuItems(getOrCreateTab, null);
     const submenu = items[0].submenu!;

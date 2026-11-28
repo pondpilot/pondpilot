@@ -18,6 +18,14 @@ describe('export-format-registry', () => {
       expect(keys).toContain('xml');
       expect(keys).toContain('md');
       expect(keys).toContain('parquet');
+      expect(keys).toContain('json');
+      expect(keys).toContain('ndjson');
+    });
+
+    it('should list JSON and NDJSON right after Parquet', () => {
+      const keys = exportFormatRegistry.map((def) => def.key);
+      const parquetIndex = keys.indexOf('parquet');
+      expect(keys.slice(parquetIndex, parquetIndex + 3)).toEqual(['parquet', 'json', 'ndjson']);
     });
 
     it('should have unique keys', () => {
@@ -82,6 +90,18 @@ describe('export-format-registry', () => {
       expect(parquetDef!.extension).toBe('parquet');
     });
 
+    it('should return the JSON and NDJSON definitions', () => {
+      const jsonDef = getFormatDefinition('json');
+      expect(jsonDef).toBeDefined();
+      expect(jsonDef!.label).toBe('JSON');
+      expect(jsonDef!.extension).toBe('json');
+
+      const ndjsonDef = getFormatDefinition('ndjson');
+      expect(ndjsonDef).toBeDefined();
+      expect(ndjsonDef!.label).toBe('NDJSON');
+      expect(ndjsonDef!.extension).toBe('ndjson');
+    });
+
     it('should return undefined for an unknown key', () => {
       const unknown = getFormatDefinition('nonexistent' as ExportFormat);
       expect(unknown).toBeUndefined();
@@ -97,6 +117,8 @@ describe('export-format-registry', () => {
       expect(getFormatExtension('xml')).toBe('xml');
       expect(getFormatExtension('md')).toBe('md');
       expect(getFormatExtension('parquet')).toBe('parquet');
+      expect(getFormatExtension('json')).toBe('json');
+      expect(getFormatExtension('ndjson')).toBe('ndjson');
     });
 
     it('should fall back to the key itself for unknown formats', () => {
@@ -122,6 +144,13 @@ describe('export-format-registry', () => {
       const parquetDef = getFormatDefinition('parquet')!;
       const options = parquetDef.buildDefaultOptions() as any;
       expect(options.compression).toBe('snappy');
+    });
+
+    it('json and ndjson default options should only carry includeHeader', () => {
+      expect(getFormatDefinition('json')!.buildDefaultOptions()).toEqual({ includeHeader: true });
+      expect(getFormatDefinition('ndjson')!.buildDefaultOptions()).toEqual({
+        includeHeader: true,
+      });
     });
 
     it('xlsx default options should include sheet name', () => {
