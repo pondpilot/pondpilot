@@ -1,4 +1,5 @@
 import { DatabaseManagementSettings } from '@components/database-management/database-management-settings';
+import { AgentAccessSettings } from '@features/webmcp/agent-access-settings';
 
 import { AISettings } from './components/ai-settings';
 import { CorsProxySettings } from './components/cors-proxy-settings';
@@ -45,6 +46,13 @@ export const settingsConfig: SettingsConfig = {
           description: 'Configure your AI assistant provider and model.',
           component: AISettings,
         },
+      ],
+    },
+    {
+      id: 'agent-access',
+      title: 'Agent access',
+      sections: [
+        { id: 'webmcp', title: 'Browser agents (WebMCP)', component: AgentAccessSettings },
       ],
     },
     {

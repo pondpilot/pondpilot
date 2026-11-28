@@ -1379,16 +1379,29 @@ export class AsyncDuckDBConnectionPool {
     signal: AbortSignal,
     allowStreamResult?: boolean,
   ): Promise<AsyncDuckDBPooledStreamReader<T> | null> {
+    if (signal.aborted) return null;
     await this._ensurePinnedTabHydrated(tabId);
 
     await this._closePinnedReader(tabId);
 
     const { conn, index } = await this._claimPinnedTab(tabId, { replaySession: false });
 
+    if (signal.aborted) {
+      await this._releaseConnection(index);
+      return null;
+    }
     try {
+      const sendPromise = conn.send<T>(text, allowStreamResult);
       const result = await toAbortablePromise({
-        promise: conn.send<T>(text, allowStreamResult),
+        promise: sendPromise,
         signal,
+        onAbort: async () => {
+          // Stop DuckDB, then drain the pending send before releasing its slot.
+          // Otherwise a new query can reuse a connection still doing old work.
+          await conn.cancelSent();
+          const reader = await sendPromise.catch(() => null);
+          await reader?.cancel();
+        },
       });
 
       if (result.aborted) {

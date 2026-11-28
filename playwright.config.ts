@@ -1,5 +1,7 @@
 import { defineConfig } from '@playwright/test';
 
+const port = Number(process.env.PLAYWRIGHT_PORT ?? 6173);
+
 /**
  * See https://playwright.dev/docs/test-configuration.
  */
@@ -26,14 +28,14 @@ export default defineConfig({
   ],
   /* Configure the web server for tests */
   webServer: {
-    command: 'npx http-server dist -p 6173 --silent --cors --proxy http://localhost:6173?',
-    url: 'http://localhost:6173',
+    command: `npx http-server dist -p ${port} --silent --cors --proxy http://localhost:${port}?`,
+    url: `http://localhost:${port}`,
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000, // 2 minutes
   },
   use: {
     /* Base URL to use in actions like `await page.goto('/')`. */
-    baseURL: 'http://localhost:6173',
+    baseURL: `http://localhost:${port}`,
     serviceWorkers: 'block',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',

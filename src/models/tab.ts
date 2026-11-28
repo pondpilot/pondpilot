@@ -57,6 +57,8 @@ export interface ScriptTab extends TabBase {
   dataViewPaneHeight: number;
   editorPaneHeight: number;
   lastExecutedQuery: string | null;
+  /** Identifies a run across component remounts; changes before each execution. */
+  executionId?: string;
 }
 
 export interface FlatFileDataSourceTab extends TabBase {
@@ -134,7 +136,7 @@ export interface ComparisonTab extends TabBase {
 export type AnyFileSourceTab = FlatFileDataSourceTab | LocalDBDataTab;
 export type AnyTab = ScriptTab | AnyFileSourceTab | SchemaBrowserTab | ComparisonTab;
 export type TabReactiveState<T extends AnyTab> = T extends ScriptTab
-  ? Omit<ScriptTab, 'dataViewStateCache'>
+  ? Omit<ScriptTab, 'dataViewStateCache' | 'executionId'>
   : T extends FlatFileDataSourceTab
     ? Omit<FlatFileDataSourceTab, 'dataViewStateCache'>
     : T extends SchemaBrowserTab

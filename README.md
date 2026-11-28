@@ -46,6 +46,7 @@ PondPilot is a blazing-fast, lightweight, 100% client-side AI-enabled data explo
 - **Multiple AI Providers**: Support for OpenAI, Anthropic Claude, and custom OpenAI-compatible endpoints
 - **Privacy-First**: Uses your own API keys — your queries and data never leave your control
 - **Context-Aware**: Understands your database schema and provides relevant suggestions
+- **Browser Agents (Experimental)**: Native WebMCP tools let agents explore schemas, draft SQL, request execution, and configure charts. Access and result sharing are controlled per session. See the [WebMCP guide](docs/WEBMCP.md).
 
 ### 📊 Data Sources & Formats
 

@@ -1234,3 +1234,37 @@ describe('AsyncDuckDBConnectionPool pinned tab sessions', () => {
     expect(Array.from((pool as any)._registeredAttaches.keys()).sort()).toEqual(['db_a', 'db_b']);
   });
 });
+
+describe('pinned streaming query cancellation', () => {
+  it('cancels a pending send and drains it before releasing the connection', async () => {
+    const { pool, connections } = makePool();
+    const id = tabId('cancel-send');
+    const pinned = await pool.pinForTab(id);
+    await pinned.close();
+    const index = (pool as any)._pinnedTabs.get(id);
+    const conn = connections[index];
+    let finishSend!: (reader: ReturnType<typeof createFakeStreamReader>) => void;
+    let started!: () => void;
+    const sending = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    conn.send = async () => {
+      started();
+      return new Promise((resolve) => {
+        finishSend = resolve;
+      });
+    };
+    const controller = new AbortController();
+    const result = pool.sendAbortableForTab(id, 'SELECT expensive()', controller.signal);
+    await sending;
+    controller.abort();
+    await Promise.resolve();
+    expect((pool as any)._inUse.has(index)).toBe(true);
+    const reader = createFakeStreamReader();
+    finishSend(reader);
+    await expect(result).resolves.toBeNull();
+    expect(reader.cancelled).toBe(true);
+    expect(conn.calls).toContain('cancelSent');
+    expect((pool as any)._inUse.has(index)).toBe(false);
+  });
+});

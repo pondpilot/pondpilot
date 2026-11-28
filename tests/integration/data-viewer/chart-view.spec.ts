@@ -105,3 +105,23 @@ test.describe('Chart view', () => {
     ).toBeVisible();
   });
 });
+
+test('allows clearing and reselecting chart axes when configuration is shared with agents', async ({
+  page,
+  createScriptAndSwitchToItsTab,
+  fillScript,
+  runScript,
+}) => {
+  await createScriptAndSwitchToItsTab();
+  await fillScript(LARGE_SOURCE_QUERY);
+  await runScript();
+  await switchViewMode(page, 'Chart');
+  await selectChartColumn(page, 'X-Axis', 'category');
+  await selectChartColumn(page, 'Y-Axis', 'amount');
+  await expect(page.locator('.recharts-surface').first()).toBeVisible();
+  await selectChartColumn(page, 'X-Axis', 'category');
+  await expect(page.getByPlaceholder('X-Axis')).toHaveValue('');
+  await expect(page.locator('.recharts-surface')).toHaveCount(0);
+  await selectChartColumn(page, 'X-Axis', 'category');
+  await expect(page.locator('.recharts-surface').first()).toBeVisible();
+});
