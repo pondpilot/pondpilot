@@ -13,6 +13,7 @@ import {
 import { useChartData, useSmallMultiplesData } from '@features/chart-view';
 import { useInitializedDuckDBConnectionPool } from '@features/duckdb-context/duckdb-context';
 import { ScriptEditor } from '@features/script-editor';
+import { scriptTabActions } from '@features/webmcp/script-tab-actions';
 import { useEditorPreferences } from '@hooks/use-editor-preferences';
 import { ChartConfig, DEFAULT_CHART_CONFIG, DEFAULT_VIEW_MODE, ViewMode } from '@models/chart';
 import { ScriptExecutionState } from '@models/sql-script';
@@ -50,7 +51,7 @@ import { isNotReadableError, getErrorMessage } from '@utils/error-classification
 import { pooledConnectionQueryWithCorsRetry } from '@utils/query-with-cors-retry';
 import { formatSQLSafe } from '@utils/sql-formatter';
 import { Allotment } from 'allotment';
-import { memo, useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 import { DataView, DataViewInfoPane } from '../components';
 import { useDataAdapter } from '../hooks/use-data-adapter';
@@ -93,16 +94,13 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
   // Get the data adapter
   const dataAdapter = useDataAdapter({ tab, sourceVersion: scriptVersion });
 
-  // View mode state (table/chart)
-  const [viewMode, setViewMode] = useState<ViewMode>(
-    () => useAppStore.getState().tabs.get(tabId)?.dataViewStateCache?.viewMode ?? DEFAULT_VIEW_MODE,
+  // The store is the source of truth for human and agent chart changes.
+  const viewMode = useAppStore(
+    (state) => state.tabs.get(tabId)?.dataViewStateCache?.viewMode ?? DEFAULT_VIEW_MODE,
   );
-
-  // Chart configuration state
-  const [chartConfig, setChartConfig] = useState<ChartConfig>(() => {
-    const cached = useAppStore.getState().tabs.get(tabId)?.dataViewStateCache?.chartConfig;
-    return cached ?? DEFAULT_CHART_CONFIG;
-  });
+  const chartConfig = useAppStore(
+    (state) => state.tabs.get(tabId)?.dataViewStateCache?.chartConfig ?? DEFAULT_CHART_CONFIG,
+  );
 
   const isSmallMultiplesMode = chartConfig.additionalYColumns.length > 0;
   const shouldFetchChartData = viewMode === 'chart' && !isSmallMultiplesMode;
@@ -117,7 +115,6 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
   // Handle view mode change
   const handleViewModeChange = useCallback(
     (newMode: ViewMode) => {
-      setViewMode(newMode);
       updateTabViewMode(tabId, newMode);
     },
     [tabId],
@@ -126,12 +123,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
   // Handle chart config change
   const handleChartConfigChange = useCallback(
     (newConfig: Partial<ChartConfig>) => {
-      setChartConfig((prev) => {
-        const updated = { ...prev, ...newConfig };
-        // Schedule store update after state is set to avoid side effects in updater
-        queueMicrotask(() => updateTabChartConfig(tabId, updated));
-        return updated;
-      });
+      updateTabChartConfig(tabId, newConfig);
     },
     [tabId],
   );
@@ -159,13 +151,14 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
     [],
   );
 
-  const runScriptQuery = useCallback(
-    async (query: string) => {
+  const runScriptQueryImpl = useCallback(
+    async (query: string, signal?: AbortSignal, formatOnRun = true) => {
+      signal?.throwIfAborted();
       setScriptExecutionState('running');
 
       // Format query if preference is enabled
       let queryToExecute = query;
-      if (preferences.formatOnRun) {
+      if (formatOnRun && preferences.formatOnRun) {
         const formatResult = formatSQLSafe(query);
         if (formatResult.success) {
           queryToExecute = formatResult.result;
@@ -187,6 +180,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       const statements = await splitSQLByStats(queryToExecute);
 
       // Classify statements
+      signal?.throwIfAborted();
       const classifiedStatements = classifySQLStatements(statements);
 
       // Check if the statements are valid
@@ -593,6 +587,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         await conn.close();
       }
 
+      signal?.throwIfAborted();
       setScriptExecutionState('success');
       clearTabExecutionError(tabId);
       incrementScriptVersion();
@@ -600,6 +595,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       // As of today, even if the same statement is executed, we will
       // update the state and trigger re-render.
       updateScriptTabLastExecutedQuery({ tabId, lastExecutedQuery, force: true });
+      return true;
     },
     [
       pool,
@@ -613,6 +609,45 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       formatStatementError,
     ],
   );
+
+  const executing = useRef(false);
+  const runScriptQuery = useCallback(
+    async (query: string, signal?: AbortSignal, formatOnRun = true) => {
+      if (executing.current) throw new Error('A query is already running in this tab.');
+      executing.current = true;
+      try {
+        useAppStore.setState((state) => {
+          const current = state.tabs.get(tabId);
+          if (!current || current.type !== 'script') throw new Error('Query tab was closed.');
+          return {
+            tabs: new Map(state.tabs).set(tabId, { ...current, executionId: crypto.randomUUID() }),
+          };
+        });
+        return await runScriptQueryImpl(query, signal, formatOnRun);
+      } catch (error) {
+        setScriptExecutionState(signal?.aborted ? 'idle' : 'error');
+        throw error;
+      } finally {
+        executing.current = false;
+      }
+    },
+    [runScriptQueryImpl, tabId],
+  );
+
+  useLayoutEffect(() => {
+    const currentTab = useAppStore.getState().tabs.get(tabId);
+    const actions = {
+      // Execute exactly the approved text. Formatting remains a UI preference.
+      runQuery: (sql: string, signal?: AbortSignal) => runScriptQuery(sql, signal, false),
+      adapter: dataAdapter,
+      executionToken: currentTab?.type === 'script' ? (currentTab.executionId ?? '') : '',
+      cancel: () => dataAdapter.cancelDataRead({ releaseReader: true }),
+    };
+    scriptTabActions.set(tabId, actions);
+    return () => {
+      if (scriptTabActions.get(tabId) === actions) scriptTabActions.delete(tabId);
+    };
+  });
 
   const setPanelSize = ([editor, table]: number[]) => {
     updateScriptTabLayout(tab.id, [editor, table]);
@@ -630,7 +665,13 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             id={tab.sqlScriptId}
             tabId={tab.id}
             active={active}
-            runScriptQuery={runScriptQuery}
+            runScriptQuery={async (query) => {
+              try {
+                await runScriptQuery(query);
+              } catch (error) {
+                showError({ title: 'Error running query', message: getErrorMessage(error) });
+              }
+            }}
             scriptState={scriptExecutionState}
           />
         </Allotment.Pane>

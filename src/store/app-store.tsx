@@ -626,7 +626,12 @@ export function useTabReactiveState<T extends AnyTab>(
       }
 
       const { dataViewStateCache: _, ...rest } = tab;
-
+      if (rest.type === 'script') {
+        // A new execution identity invalidates agent handles immediately, but
+        // must not recreate the old query's data reader before the run commits.
+        const { executionId: _executionId, ...scriptState } = rest;
+        return scriptState as TabReactiveState<T>;
+      }
       return rest as TabReactiveState<T>;
     }),
   );

@@ -843,9 +843,18 @@ export const updateTabChartConfig = (tabId: TabId, chartConfig: Partial<ChartCon
 
   const newChartConfig: ChartConfig = {
     chartType: chartConfig.chartType ?? currentChartConfig?.chartType ?? 'bar',
-    xAxisColumn: chartConfig.xAxisColumn ?? currentChartConfig?.xAxisColumn ?? null,
-    yAxisColumn: chartConfig.yAxisColumn ?? currentChartConfig?.yAxisColumn ?? null,
-    groupByColumn: chartConfig.groupByColumn ?? currentChartConfig?.groupByColumn ?? null,
+    xAxisColumn:
+      chartConfig.xAxisColumn !== undefined
+        ? chartConfig.xAxisColumn
+        : (currentChartConfig?.xAxisColumn ?? null),
+    yAxisColumn:
+      chartConfig.yAxisColumn !== undefined
+        ? chartConfig.yAxisColumn
+        : (currentChartConfig?.yAxisColumn ?? null),
+    groupByColumn:
+      chartConfig.groupByColumn !== undefined
+        ? chartConfig.groupByColumn
+        : (currentChartConfig?.groupByColumn ?? null),
     aggregation: chartConfig.aggregation ?? currentChartConfig?.aggregation ?? 'sum',
     sortBy: chartConfig.sortBy ?? currentChartConfig?.sortBy ?? 'x',
     sortOrder: chartConfig.sortOrder ?? currentChartConfig?.sortOrder ?? 'none',

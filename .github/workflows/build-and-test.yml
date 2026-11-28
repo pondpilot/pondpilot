@@ -122,7 +122,7 @@ jobs:
           CI: true
 
       - name: Install Playwright browsers
-        run: yarn playwright install --with-deps chromium
+        run: yarn playwright install --with-deps chromium chrome
 
       - name: Install DuckDB
         run: |
@@ -212,7 +212,7 @@ jobs:
         run: yarn install --immutable
 
       - name: Install Playwright Chromium
-        run: yarn playwright install --with-deps chromium
+        run: yarn playwright install --with-deps chromium chrome
 
       - name: Install DuckDB
         run: |

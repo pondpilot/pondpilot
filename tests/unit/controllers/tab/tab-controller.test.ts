@@ -1,6 +1,6 @@
 /* eslint-disable import/order -- Module-under-test import must come after jest.mock calls for proper mock hoisting */
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
-import { ChartConfig } from '@models/chart';
+import { ChartConfig, DEFAULT_CHART_CONFIG } from '@models/chart';
 import { TabId, ScriptTab, AnyTab } from '@models/tab';
 
 // Mock setup - must be declared before jest.mock calls
@@ -291,6 +291,40 @@ describe('tab-controller', () => {
         additionalYColumns: [],
       });
     });
+
+    it.each(['xAxisColumn', 'yAxisColumn', 'groupByColumn'] as const)(
+      'clears %s when the user removes a chart column',
+      (field) => {
+        const existingTab: ScriptTab = {
+          type: 'script',
+          id: testTabId,
+          sqlScriptId: 'script-1' as any,
+          dataViewPaneHeight: 300,
+          editorPaneHeight: 500,
+          lastExecutedQuery: null,
+          dataViewStateCache: {
+            dataViewPage: null,
+            tableColumnSizes: null,
+            sort: null,
+            staleData: null,
+            viewMode: 'chart',
+            chartConfig: {
+              ...DEFAULT_CHART_CONFIG,
+              xAxisColumn: 'date',
+              yAxisColumn: 'value',
+              groupByColumn: 'category',
+            },
+          },
+        };
+        mockTabs.set(testTabId, existingTab);
+        updateTabChartConfig(testTabId, { [field]: null });
+        const update = mockSetState.mock.calls[0][0] as { tabs: Map<TabId, AnyTab> };
+        expect(update.tabs.get(testTabId)?.dataViewStateCache?.chartConfig).toEqual({
+          ...existingTab.dataViewStateCache?.chartConfig,
+          [field]: null,
+        });
+      },
+    );
 
     it('should create dataViewStateCache with chartConfig if cache does not exist', () => {
       const existingTab: ScriptTab = {

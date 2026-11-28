@@ -14,6 +14,7 @@ import { PersistenceConnector } from '@features/duckdb-persistence-context';
 import { FeatureProvider } from '@features/feature-context';
 import { InitModals } from '@features/init-modals';
 import { TabCoordinationProvider } from '@features/tab-coordination-context';
+import { WebMCPConnector } from '@features/webmcp/webmcp-connector';
 import { MantineProvider } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { ModalsProvider } from '@mantine/modals';
@@ -45,6 +46,7 @@ export default function App() {
                 <AppContextProvider>
                   <Notifications />
                   <AppState />
+                  <WebMCPConnector />
                   <Router />
                   <InitModals />
                 </AppContextProvider>

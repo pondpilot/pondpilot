@@ -53,7 +53,8 @@
     "lint:stylelint:fix": "stylelint '**/*.css' --cache --fix",
     "prettier": "prettier --check \"**/*.{ts,tsx}\"",
     "prettier:write": "prettier --write \"**/*.{ts,tsx}\"",
-    "readstat:install": "node scripts/install-readstat-wasm.mjs"
+    "readstat:install": "node scripts/install-readstat-wasm.mjs",
+    "webmcp:client": "yarn check:runtime && node scripts/webmcp-client.mjs"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.0.0",
@@ -99,6 +100,7 @@
   "devDependencies": {
     "@eslint/js": "9.39.5",
     "@jest/globals": "30.4.1",
+    "@modelcontextprotocol/sdk": "1.29.0",
     "@playwright/test": "1.62.1",
     "@tailwindcss/postcss": "4.3.2",
     "@tanstack/eslint-plugin-query": "5.101.2",
