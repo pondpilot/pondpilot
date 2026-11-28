@@ -199,7 +199,7 @@ export const stringifyTypedValue = ({
       }
       case 'float':
       case 'decimal': {
-        if (typeof value === 'number') {
+        if (typeof value === 'number' || typeof value === 'bigint') {
           return returnRegularFormattedValue(value.toLocaleString());
         }
         if (typeof value === 'string' && !Number.isNaN(parseFloat(value))) {

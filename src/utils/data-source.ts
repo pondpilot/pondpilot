@@ -10,13 +10,18 @@ import {
   ReadStatView,
   RemoteDB,
 } from '@models/data-source';
+import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import { DataSourceLocalFile, READSTAT_VIEW_TYPES, ReadStatViewType } from '@models/file-system';
 import { findUniqueName } from '@utils/helpers';
 
-import { DUCKDB_FORBIDDEN_ATTACHED_DB_NAMES } from './duckdb/identifier';
+import { DUCKDB_FORBIDDEN_ATTACHED_DB_NAMES, toDuckDBIdentifier } from './duckdb/identifier';
 import { makeIdFactory } from './new-id';
 
 export const makePersistentDataSourceId = makeIdFactory<PersistentDataSourceId>();
+
+export function getFileViewIdentifier(viewName: string): string {
+  return `${toDuckDBIdentifier(PERSISTENT_DB_NAME)}.main.${toDuckDBIdentifier(viewName)}`;
+}
 
 export function ensureFlatFileDataSource(
   dataSourceOrId: AnyFlatFileDataSource | PersistentDataSourceId,

@@ -122,10 +122,6 @@ test('should import SAS data files (.sas7bdat)', async ({
   });
 });
 
-// zsav (compressed SPSS) is not tested here because the read_stat WASM
-// extension does not support zlib decompression. The format mapping is in
-// place so it can be enabled when the extension adds support.
-
 test('should import SPSS Portable files (.por)', async ({
   page,
   storage,

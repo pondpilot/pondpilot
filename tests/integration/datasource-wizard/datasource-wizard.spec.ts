@@ -89,7 +89,7 @@ test.describe('Datasource Wizard', () => {
   test('should disable buttons during connection test', async ({ page, openDatasourceWizard }) => {
     test.skip(
       true,
-      'Requires deterministic remote-request interception before it can be enabled; review-by: 2026-11-10',
+      'Requires deterministic remote-request interception before it can be enabled; review-by: 2027-02-28',
     );
     // Navigate to remote database config
     await openDatasourceWizard();

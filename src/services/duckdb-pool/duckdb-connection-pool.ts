@@ -1,7 +1,10 @@
 import type { AsyncDuckDB, AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
 import type { TabId } from '@models/tab';
 import { AsyncDuckDBPooledConnection } from '@services/duckdb-pool/duckdb-pooled-connection';
-import { AsyncDuckDBPooledStreamReader } from '@services/duckdb-pool/duckdb-pooled-streaming-reader';
+import {
+  AsyncDuckDBPooledStreamReader,
+  discardDuckDBResult,
+} from '@services/duckdb-pool/duckdb-pooled-streaming-reader';
 import { PoolTimeoutError } from '@services/duckdb-pool/timeout-error';
 import { toAbortablePromise } from '@utils/abort';
 import {
@@ -32,10 +35,8 @@ export interface CheckpointConfig {
   // Whether to log checkpoint operations (in development mode)
   logCheckpoints: boolean;
   // Database to checkpoint. A bare `FORCE CHECKPOINT;` only checkpoints the
-  // claimed connection's CURRENT database — pooled connections can sit on a
-  // different catalog (e.g. the MotherDuck flows reset their connections to
-  // `USE memory`), silently turning the checkpoint into a no-op for the
-  // persistent database. Always name the target explicitly when persisting.
+  // claimed connection's current database. Pooled connections can sit on a
+  // different catalog, so name the target explicitly when persisting.
   checkpointDatabase?: string;
 }
 
@@ -1336,37 +1337,8 @@ export class AsyncDuckDBConnectionPool {
 
     await this._closePinnedReader(tabId);
 
-    const batches = [] as arrow.RecordBatch[];
     const { conn, index } = await this._claimPinnedTab(tabId, { replaySession: false });
-
-    const read = async () => {
-      for await (const batch of await conn.send<T>(text, true)) {
-        batches.push(batch);
-        if (signal.aborted) return new arrow.Table<T>([]);
-      }
-
-      return new arrow.Table<T>(batches);
-    };
-
-    // Keep a handle on the streaming read so the connection is not released
-    // back to the pool while the coroutine is still draining it. On abort,
-    // `toAbortablePromise` rejects (and runs `onAbort`/`onFinalize`) without
-    // waiting for `read()` to finish, so `onFinalize` must await it; otherwise
-    // a subsequent query that claims this same pinned connection would
-    // interleave with this one's stream and read a corrupted result.
-    const readPromise = read();
-
-    return toAbortablePromise({
-      promise: readPromise,
-      signal,
-      onAbort: async () => {
-        await conn.cancelSent();
-      },
-      onFinalize: async () => {
-        await readPromise.catch(() => {});
-        await this._releaseConnection(index);
-      },
-    });
+    return this._queryConnectionAbortable<T>(conn, index, text, signal);
   }
 
   public async sendAbortableForTab<
@@ -1386,23 +1358,19 @@ export class AsyncDuckDBConnectionPool {
     const { conn, index } = await this._claimPinnedTab(tabId, { replaySession: false });
 
     try {
-      const result = await toAbortablePromise({
-        promise: conn.send<T>(text, allowStreamResult),
-        signal,
-      });
-
-      if (result.aborted) {
+      const reader = await this._startStream<T>(conn, text, signal, allowStreamResult);
+      if (!reader) {
         await this._releaseConnection(index);
         return null;
       }
 
       const pooledReader: AsyncDuckDBPooledStreamReader<T> = new AsyncDuckDBPooledStreamReader<T>({
-        reader: result.value,
+        reader,
+        conn,
         onClose: async () => {
           if (this._pinnedReaders.get(tabId) === pooledReader) {
             this._pinnedReaders.delete(tabId);
           }
-          await conn.cancelSent();
           await this._releaseConnection(index);
         },
       });
@@ -1525,37 +1493,68 @@ export class AsyncDuckDBConnectionPool {
     // so we are playing tricks here. We create a streaming reader internally
     // which can be aborted, and just create an arrow table from batches at the end
 
-    const batches = [] as arrow.RecordBatch[];
-
-    // Try to get a connection from the pool
     const { conn, index } = await this._getConnection('background');
+    return this._queryConnectionAbortable<T>(conn, index, text, signal);
+  }
 
-    const read = async () => {
-      for await (const batch of await conn.send<T>(text, true)) {
+  private async _queryConnectionAbortable<T extends arrow.TypeMap>(
+    conn: AsyncDuckDBConnection,
+    index: number,
+    text: string,
+    signal: AbortSignal,
+  ) {
+    const readPromise = (async () => {
+      const batches: arrow.RecordBatch<T>[] = [];
+      if (signal.aborted) return new arrow.Table<T>(batches);
+
+      const reader = await conn.send<T>(text, true);
+      for await (const batch of reader) {
+        if (signal.aborted) break;
         batches.push(batch);
-
-        // If aborted, immediatelly return an empty table, no point
-        // in holding on to batches as they'll be discarded.
-        if (signal.aborted) return new arrow.Table<T>([]);
       }
-
+      if (signal.aborted) {
+        await discardDuckDBResult(conn);
+        return new arrow.Table<T>([]);
+      }
       return new arrow.Table<T>(batches);
-    };
+    })();
 
-    // run the query with abort signal
-    const res = await toAbortablePromise({
-      promise: read(),
+    return toAbortablePromise({
+      promise: readPromise,
       signal,
       onAbort: async () => {
         await conn.cancelSent();
       },
       onFinalize: async () => {
-        // Release the connection back to the pool
+        // Wait for the read to stop before another query can use the connection.
+        await readPromise.catch(() => {});
         await this._releaseConnection(index);
       },
     });
+  }
 
-    return res;
+  private async _startStream<T extends arrow.TypeMap>(
+    conn: AsyncDuckDBConnection,
+    text: string,
+    signal: AbortSignal,
+    allowStreamResult?: boolean,
+  ): Promise<arrow.AsyncRecordBatchStreamReader<T> | null> {
+    if (signal.aborted) return null;
+
+    const pending = conn.send<T>(text, allowStreamResult);
+    const result = await toAbortablePromise({
+      promise: pending,
+      signal,
+      onAbort: async () => {
+        await conn.cancelSent();
+        const reader = await pending.catch(() => null);
+        if (reader) {
+          await reader.cancel();
+          await discardDuckDBResult(conn);
+        }
+      },
+    });
+    return result.aborted ? null : result.value;
   }
 
   /**
@@ -1581,15 +1580,8 @@ export class AsyncDuckDBConnectionPool {
       // Return a pooled reader
       return new AsyncDuckDBPooledStreamReader<T>({
         reader,
-        onClose: async () => {
-          // cancelPending in the connection in case reader haven't reached the end.
-          // Note that DuckDB will return `false` if the query is already done, but
-          // we do not check the result.
-          await conn.cancelSent();
-
-          // Release the connection back to the pool
-          this._releaseConnection(index);
-        },
+        conn,
+        onClose: () => this._releaseConnection(index),
       });
     } catch (error) {
       // Release the connection back to the pool in case of error
@@ -1623,13 +1615,8 @@ export class AsyncDuckDBConnectionPool {
     const { conn, index } = await this._getConnection('background');
 
     try {
-      // Send the query with abort signal
-      const result = await toAbortablePromise({
-        promise: conn.send<T>(text, allowStreamResult),
-        signal,
-      });
-
-      if (result.aborted) {
+      const reader = await this._startStream<T>(conn, text, signal, allowStreamResult);
+      if (!reader) {
         // Release the connection back to the pool if aborted
         this._releaseConnection(index);
         return null;
@@ -1637,16 +1624,9 @@ export class AsyncDuckDBConnectionPool {
 
       // Return a pooled reader
       return new AsyncDuckDBPooledStreamReader<T>({
-        reader: result.value,
-        onClose: async () => {
-          // cancelPending in the connection in case reader haven't reached the end.
-          // Note that DuckDB will return `false` if the query is already done, but
-          // we do not check the result.
-          await conn.cancelSent();
-
-          // Release the connection back to the pool
-          this._releaseConnection(index);
-        },
+        reader,
+        conn,
+        onClose: () => this._releaseConnection(index),
       });
     } catch (error) {
       // Release the connection back to the pool in case of error

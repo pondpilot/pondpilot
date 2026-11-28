@@ -52,7 +52,7 @@ test('Select items in the script explorer list using Hotkeys', async ({
   switchToTab,
   assertScriptNodesSelection,
 }) => {
-  test.skip(true, 'Multi-selection behavior is not stable yet; review-by: 2026-11-10');
+  test.skip(true, 'Multi-selection behavior is not stable yet; review-by: 2027-02-28');
   const count = 3;
 
   // Create query tabs

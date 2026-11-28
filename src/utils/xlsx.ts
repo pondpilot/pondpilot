@@ -1,7 +1,7 @@
 import * as fflate from 'fflate';
 import * as XLSX from 'xlsx';
 
-import { toDuckDBIdentifier } from './duckdb/identifier';
+import { getFileViewIdentifier } from './data-source';
 import { quote } from './helpers';
 
 // File size thresholds
@@ -188,5 +188,5 @@ export function createXlsxSheetViewQuery(
   sheetName: string,
   viewName: string,
 ): string {
-  return `CREATE OR REPLACE VIEW ${toDuckDBIdentifier(viewName)} AS SELECT * FROM read_xlsx(${quote(fileName, { single: true })}, sheet=${quote(sheetName, { single: true })}, ignore_errors=true);`;
+  return `CREATE OR REPLACE VIEW ${getFileViewIdentifier(viewName)} AS SELECT * FROM read_xlsx(${quote(fileName, { single: true })}, sheet=${quote(sheetName, { single: true })}, ignore_errors=true);`;
 }

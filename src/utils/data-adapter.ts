@@ -25,8 +25,8 @@ import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connecti
 import { getDatabaseIdentifier } from '@utils/data-source';
 import { toDuckDBIdentifier } from '@utils/duckdb/identifier';
 
-import { convertArrowTable } from './arrow';
-import { isFlatFileDataSource } from './data-source';
+import { convertArrowTable, getArrowValue } from './arrow';
+import { getFileViewIdentifier, isFlatFileDataSource } from './data-source';
 import { classifySQLStatement, trimQuery } from './editor/sql';
 import { quote } from './helpers';
 
@@ -175,7 +175,7 @@ function getGetColumnAggregateFromFQN(
     if (aborted) {
       return { value: undefined, aborted };
     }
-    return { value: value.getChildAt(0)?.get(0), aborted };
+    return { value: getArrowValue(value.getChildAt(0), 0), aborted };
   };
 }
 
@@ -322,7 +322,7 @@ function getFlatFileDataAdapterQueries(
   dataSource: AnyFlatFileDataSource,
   sourceFile: LocalFile,
 ): DataAdapterQueries {
-  const fqn = `main.${toDuckDBIdentifier(dataSource.viewName)}`;
+  const fqn = getFileViewIdentifier(dataSource.viewName);
 
   const sourceQuery = `SELECT * FROM ${fqn}`;
   const baseAttrs: Partial<DataAdapterQueries> = {
@@ -356,7 +356,7 @@ function getFlatFileDataAdapterQueries(
     ...baseAttrs,
     getRowCount: async (abortSignal: AbortSignal) => {
       const { value, aborted } = await pool.queryAbortable(
-        `SELECT count(*) FROM ${toDuckDBIdentifier(dataSource.viewName)}`,
+        `SELECT count(*) FROM ${fqn}`,
         abortSignal,
       );
 
@@ -682,7 +682,7 @@ export function getScriptAdapterQueries({
             if (aborted) {
               return { value: undefined, aborted };
             }
-            return { value: value.getChildAt(0)?.get(0), aborted };
+            return { value: getArrowValue(value.getChildAt(0), 0), aborted };
           }
         : undefined,
       getColumnsData: classifiedStmt.isAllowedInSubquery

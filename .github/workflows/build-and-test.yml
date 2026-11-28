@@ -10,6 +10,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
+env:
+  DUCKDB_VERSION: v2.0.1
+  DUCKDB_AGENT_MODE: '0'
+
 jobs:
   lint:
     name: Lint
@@ -126,9 +130,11 @@ jobs:
 
       - name: Install DuckDB
         run: |
-          curl https://install.duckdb.org | sh
-          sudo ln -s /home/runner/.duckdb/cli/latest/duckdb /usr/local/bin/duckdb
-          duckdb --version
+          mkdir -p "${RUNNER_TEMP}/pondpilot-bin"
+          curl -fsSL "https://install.duckdb.org/${DUCKDB_VERSION}/duckdb-cli-linux-amd64.tar.gz" |
+            tar -xz -C "${RUNNER_TEMP}/pondpilot-bin" duckdb
+          "${RUNNER_TEMP}/pondpilot-bin/duckdb" --version
+          echo "${RUNNER_TEMP}/pondpilot-bin" >> "$GITHUB_PATH"
 
       - name: Cache deterministic test modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -216,9 +222,11 @@ jobs:
 
       - name: Install DuckDB
         run: |
-          curl https://install.duckdb.org | sh
-          sudo ln -s /home/runner/.duckdb/cli/latest/duckdb /usr/local/bin/duckdb
-          duckdb --version
+          mkdir -p "${RUNNER_TEMP}/pondpilot-bin"
+          curl -fsSL "https://install.duckdb.org/${DUCKDB_VERSION}/duckdb-cli-linux-amd64.tar.gz" |
+            tar -xz -C "${RUNNER_TEMP}/pondpilot-bin" duckdb
+          "${RUNNER_TEMP}/pondpilot-bin/duckdb" --version
+          echo "${RUNNER_TEMP}/pondpilot-bin" >> "$GITHUB_PATH"
 
       - name: Cache deterministic test modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

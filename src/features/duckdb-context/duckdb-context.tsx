@@ -13,16 +13,21 @@ import {
   CatalogSchemaSelection,
 } from '@utils/duckdb/identifier';
 import { isSafeOpfsPath, normalizeOpfsPath } from '@utils/opfs';
+import { escapeSqlStringValue } from '@utils/sql-security';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { v4 } from 'uuid';
 
 import {
-  isCoiBundleSelection,
+  isThreadsBundleSelection,
   recommendedThreadCount,
   resolveDuckDBBundles,
-  withoutCoiBundle,
+  withoutThreadsBundle,
 } from './duckdb-bundles';
-import { isWalReplayFailure, planOpfsDatabaseRegistration } from './opfs-database-files';
+import {
+  isWalReplayFailure,
+  planOpfsDatabaseRegistration,
+  seedEmptyOpfsDatabaseFile,
+} from './opfs-database-files';
 import { buildDuckDBWorkerBootstrap } from './worker-log-filter';
 
 class DuckDBInitializationCancelledError extends Error {
@@ -107,15 +112,13 @@ export const DuckDBConnectionPoolProvider = ({
   const { persistenceState, updatePersistenceState } = useDuckDBPersistence();
 
   // Use static cdn hosted bundles by default, optionally extended with the
-  // multithreaded COI bundle (opt-in; see duckdb-bundles.ts for why). Allow
+  // multithreaded bundle (opt-in; see duckdb-bundles.ts for why). Allow
   // tests/preview builds to point at newer DuckDB-WASM artifacts before an
   // npm package is published.
   const JSDELIVR_BUNDLES = resolveDuckDBBundles(duckdb.getJsDelivrBundles(), {
     mainModule: import.meta.env.VITE_DUCKDB_WASM_MAIN_MODULE,
     mainWorker: import.meta.env.VITE_DUCKDB_WASM_MAIN_WORKER,
-    pthreadWorker: import.meta.env.VITE_DUCKDB_WASM_PTHREAD_WORKER,
-    forceMvp: import.meta.env.VITE_DUCKDB_WASM_FORCE_MVP === 'true',
-    enableCoi: import.meta.env.VITE_DUCKDB_WASM_ENABLE_COI === 'true',
+    enableThreads: import.meta.env.VITE_DUCKDB_WASM_ENABLE_COI === 'true',
   });
 
   // create a logger
@@ -129,7 +132,7 @@ export const DuckDBConnectionPoolProvider = ({
     logQueries ? duckdb.LogLevel.INFO : duckdb.LogLevel.WARNING,
   );
 
-  // duckdb worker and blob URL references. The pthread worker blob (COI
+  // duckdb worker and blob URL references. The pthread worker blob (threads
   // bundle only) must stay alive for the lifetime of the database: Emscripten
   // spawns pthread workers lazily, long after instantiation.
   const worker = useRef<Worker | null>(null);
@@ -139,16 +142,6 @@ export const DuckDBConnectionPoolProvider = ({
   const isCleaningUpRef = useRef(false);
   const ALLOW_UNSIGNED_EXTENSIONS =
     import.meta.env.VITE_DUCKDB_ALLOW_UNSIGNED_EXTENSIONS === 'true';
-  const READ_STAT_EXTENSION_URL = (() => {
-    const raw = import.meta.env.VITE_READ_STAT_EXTENSION_URL ?? '';
-    if (!raw) return '';
-    try {
-      return new URL(raw, window.location.href).toString();
-    } catch (error) {
-      console.warn('Invalid read_stat extension URL:', raw, error);
-      return '';
-    }
-  })();
 
   const cleanupWorkerResources = useCallback(() => {
     if (worker.current != null) {
@@ -275,8 +268,8 @@ export const DuckDBConnectionPoolProvider = ({
         ensureNotCancelled();
 
         // The boot sequence for one selected bundle: worker creation, WASM
-        // instantiation and database open. Extracted so a failed COI
-        // (multithreaded) boot can retry with the single-threaded EH bundle.
+        // instantiation and database open. Extracted so a failed
+        // multithreaded boot can retry with the single-threaded base bundle.
         // `reportErrors` suppresses terminal error status updates while a
         // fallback attempt remains; console diagnostics are always emitted.
         const bootDatabase = async (
@@ -296,7 +289,7 @@ export const DuckDBConnectionPoolProvider = ({
           // Store the URL in the ref for cleanup on unmount
           workerBlobUrl.current = worker_url;
 
-          // The COI bundle's pthread workers are spawned from inside the main
+          // The threads bundle's pthread workers are spawned from inside the main
           // DuckDB worker via `new Worker(pthreadWorkerUrl)`. Workers cannot be
           // constructed from a cross-origin CDN URL, so wrap the pthread worker
           // in the same same-origin blob bootstrap as the main worker (this also
@@ -405,15 +398,13 @@ export const DuckDBConnectionPoolProvider = ({
               );
             }
 
-            // Direct `opfs://` opens are not durable on the current
-            // duckdb-wasm version (upstream #2192) — register the OPFS file
-            // handles ourselves and open by registered name instead. See
-            // opfs-database-files.ts for the full background.
+            // Register the root OPFS file handles using the same paths as
+            // existing PondPilot installations.
             const registrationPlan = planOpfsDatabaseRegistration(dbPath);
             if (!registrationPlan) {
               console.warn(
                 `OPFS database path ${dbPath} is not eligible for direct file registration; ` +
-                  'falling back to opfs:// path handling, which is NOT durable on the current DuckDB-WASM version.',
+                  'using DuckDB-WASM opfs:// path handling.',
               );
             }
 
@@ -431,10 +422,7 @@ export const DuckDBConnectionPoolProvider = ({
               path: registrationPlan ? registrationPlan.registeredDbPath : dbPath,
               accessMode: duckdb.DuckDBAccessMode.READ_WRITE,
               allowUnsignedExtensions: ALLOW_UNSIGNED_EXTENSIONS,
-              // Required with registered OPFS handles so a fresh, empty file
-              // is treated as a new database instead of failing validation.
-              ...(registrationPlan ? { useDirectIO: true } : {}),
-              // Multithreaded (COI) engine only: DuckDB-WASM defaults to 4
+              // Multithreaded engine only: DuckDB-WASM defaults to 4
               // threads regardless of available cores.
               ...(bundle.pthreadWorker
                 ? { maximumThreads: recommendedThreadCount(navigator.hardwareConcurrency) }
@@ -472,6 +460,7 @@ export const DuckDBConnectionPoolProvider = ({
                   for (const companion of companionFiles) {
                     await opfsRoot.removeEntry(companion.opfsFileName).catch(() => {});
                   }
+                  await seedEmptyOpfsDatabaseFile(bootedDb, dbFileHandle);
                   await bootedDb.registerFileHandle(
                     dbFile.registeredName,
                     dbFileHandle,
@@ -533,9 +522,9 @@ export const DuckDBConnectionPoolProvider = ({
           return bootedDb;
         };
 
-        // Resolve bundle — selectBundle prefers the multithreaded COI build
-        // when the page is cross-origin isolated and the browser supports WASM
-        // threads, exceptions and SIMD; otherwise it picks EH, then MVP.
+        // Resolve bundle — selectBundle prefers the multithreaded build when
+        // the page is cross-origin isolated and the browser supports WASM
+        // threads and SIMD; otherwise it picks the single-threaded base build.
         const bundle = await duckdb.selectBundle(JSDELIVR_BUNDLES);
 
         ensureNotCancelled();
@@ -543,7 +532,7 @@ export const DuckDBConnectionPoolProvider = ({
         // Establishes a usable pool for one bundle: full database boot plus
         // pool construction and the first (write-mode) queries. Grouped into
         // one retryable unit because per-connection extension loading (httpfs)
-        // runs on first pool use — under COI a broken threaded extension build
+        // runs on first pool use — under threads a broken threaded extension build
         // only surfaces there, after a successful boot.
         const establishPool = async (
           bootBundle: duckdb.DuckDBBundle,
@@ -573,10 +562,8 @@ export const DuckDBConnectionPoolProvider = ({
                 checkpointOnClose: true,
                 // Only log checkpoints in development mode
                 logCheckpoints: import.meta.env.DEV,
-                // Always checkpoint the persistent database by name: pooled
-                // connections may sit on another catalog (MotherDuck flows
-                // reset theirs to `USE memory`), and a bare FORCE CHECKPOINT
-                // would silently no-op for the persistent database.
+                // A pooled connection can be using another catalog, so name
+                // the persistent database explicitly when checkpointing.
                 checkpointDatabase: PERSISTENT_DB_NAME,
               },
               async (conn) => {
@@ -704,33 +691,34 @@ export const DuckDBConnectionPoolProvider = ({
           }
         };
 
-        const usingCoi = isCoiBundleSelection(bundle, JSDELIVR_BUNDLES);
+        let usingThreads = isThreadsBundleSelection(bundle, JSDELIVR_BUNDLES);
         let pool: AsyncDuckDBConnectionPool;
         try {
-          pool = await establishPool(bundle, !usingCoi);
-          if (usingCoi) {
+          pool = await establishPool(bundle, !usingThreads);
+          if (usingThreads) {
             // eslint-disable-next-line no-console
             console.info(
-              `DuckDB-WASM running multithreaded (COI bundle, up to ${recommendedThreadCount(
+              `DuckDB-WASM running multithreaded (threads bundle, up to ${recommendedThreadCount(
                 navigator.hardwareConcurrency,
               )} threads)`,
             );
           }
         } catch (e) {
-          // A COI initialization can fail for reasons the EH bundle does not
+          // A threads initialization can fail for reasons the base bundle does not
           // share (pthread spawning, OPFS with threads, threaded extension
           // builds), so retry once single-threaded rather than failing the app.
-          if (e instanceof DuckDBInitializationCancelledError || !usingCoi) {
+          if (e instanceof DuckDBInitializationCancelledError || !usingThreads) {
             throw e;
           }
           console.warn(
-            'Multithreaded DuckDB (COI) initialization failed; retrying with the single-threaded EH bundle:',
+            'Multithreaded DuckDB initialization failed; retrying with the single-threaded base bundle:',
             e,
           );
           cleanupWorkerResources();
-          const fallbackBundle = await duckdb.selectBundle(withoutCoiBundle(JSDELIVR_BUNDLES));
+          const fallbackBundle = await duckdb.selectBundle(withoutThreadsBundle(JSDELIVR_BUNDLES));
           ensureNotCancelled();
           pool = await establishPool(fallbackBundle, true);
+          usingThreads = false;
         }
 
         ensureNotCancelled();
@@ -776,20 +764,30 @@ export const DuckDBConnectionPoolProvider = ({
             console.warn('Failed to cleanup temporary UUID tables:', cleanupError);
           }
 
-          if (READ_STAT_EXTENSION_URL) {
+          const configuredReadStatPath = import.meta.env.VITE_READ_STAT_EXTENSION_URL;
+          if (configuredReadStatPath) {
             if (!ALLOW_UNSIGNED_EXTENSIONS) {
               console.error(
                 'read_stat extension requires unsigned extensions to be allowed. ' +
                   'Set VITE_DUCKDB_ALLOW_UNSIGNED_EXTENSIONS=true to enable.',
               );
-            } else if (/['";]/.test(READ_STAT_EXTENSION_URL)) {
+            } else if (/['";]/.test(configuredReadStatPath)) {
               console.error(
                 'read_stat extension URL contains invalid characters. ' +
                   'URL must not contain single quotes, double quotes, or semicolons.',
               );
             } else {
               try {
-                await pool.query(`LOAD '${READ_STAT_EXTENSION_URL}';`);
+                const readStatUrl = new URL(configuredReadStatPath, window.location.href);
+                if (
+                  configuredReadStatPath ===
+                    '/duckdb-extensions/read_stat/read_stat.duckdb_extension.wasm' &&
+                  usingThreads
+                ) {
+                  readStatUrl.pathname =
+                    '/duckdb-extensions/read_stat/wasm_threads/read_stat.duckdb_extension.wasm';
+                }
+                await pool.query(`LOAD '${escapeSqlStringValue(readStatUrl.href)}';`);
               } catch (error) {
                 console.error(
                   'Failed to load read_stat extension. ' +

@@ -43,14 +43,7 @@ type MotherDuckQueryable = Pick<AsyncDuckDBConnectionPool, 'query'>;
 
 async function resetMotherDuckConnectionCatalog(conn: MotherDuckQueryable): Promise<void> {
   try {
-    await conn.query('USE memory;');
-    return;
-  } catch {
-    // Fall back to the persistent catalog below.
-  }
-
-  try {
-    await conn.query(`USE ${toDuckDBIdentifier(PERSISTENT_DB_NAME)};`);
+    await conn.query(`USE ${toDuckDBIdentifier(PERSISTENT_DB_NAME)}.main;`);
   } catch (error) {
     console.warn('Failed to reset MotherDuck pooled connection catalog:', error);
   }
@@ -64,13 +57,8 @@ async function resetMotherDuckConnectionCatalog(conn: MotherDuckQueryable): Prom
  * `listMotherDuckDatabases` would not see the databases the handshake attached.
  *
  * This MUST NOT detach the shared `memory` catalog. All pooled connections share
- * one DuckDB-WASM instance, so ATTACH/DETACH is catalog-global: detaching
- * `memory` removes it for every connection, not just this one. `memory` is the
- * default database of the other pooled connections, so detaching it for the
- * duration of the MotherDuck handshake (seconds, including network retries)
- * makes their in-flight queries fail with "There must be at least one attached
- * databases!" — which surfaces as every tab failing to open a reader while a
- * MotherDuck connection reconnects on startup.
+ * one DuckDB-WASM instance, so detaching `memory` would also affect other
+ * connections and scripts that are using it.
  *
  * The handshake does not need `memory` gone: `ATTACH 'md:'` still attaches
  * `md_information_schema`, and discovery is explicit — `attachAllMotherDuckDatabases`
@@ -185,8 +173,11 @@ export async function loadMotherDuckExtension(pool: MotherDuckQueryable): Promis
 
   const { extensionVersion } = await versionResponse.json();
 
-  // Validate the version format to prevent malformed URLs
-  if (typeof extensionVersion !== 'string' || !/^v?\d+\.\d+\.\d+/.test(extensionVersion)) {
+  // MotherDuck publishes both dotted and hyphenated core versions in the repository path.
+  const isValidVersion =
+    typeof extensionVersion === 'string' &&
+    /^v?\d+(?:\.\d+\.\d+|-\d+-\d+)(?:-[\w.-]+)?$/.test(extensionVersion);
+  if (!isValidVersion) {
     throw new Error(`Unexpected MotherDuck extension version format: ${String(extensionVersion)}`);
   }
 

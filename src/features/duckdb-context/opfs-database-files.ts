@@ -1,27 +1,15 @@
 /**
  * OPFS database file registration plan.
  *
- * DuckDB-WASM's direct `opfs://` database support is broken in the version
- * line this app uses (duckdb-wasm 1.33.1-dev34.0+, upstream issue
- * duckdb/duckdb-wasm#2192): DuckDB core collapses duplicate slashes in paths
- * whose scheme it does not treat as remote (`opfs://x` → `opfs:/x`), so the
- * engine-side file registry — populated under the original `opfs://x` name —
- * misses, and the runtime silently falls back to an in-memory buffer
- * ("Buffering missing file"). Queries succeed but nothing is ever written to
- * OPFS: the database is lost on reload.
+ * PondPilot stores its database in the OPFS root. Registering the file handle
+ * explicitly preserves that location across upgrades. DuckDB-WASM now resolves
+ * direct `opfs://` paths under its own `duckdb/fs` directory.
  *
- * The workaround: skip the `opfs://` path machinery entirely. We register the
- * OPFS file handles ourselves under scheme-less names (nothing to collapse)
- * and open the database by that registered name with `useDirectIO` (required
- * so a fresh, empty OPFS file is treated as a new database instead of failing
- * validation). Durability verified at checkpoint granularity — the same
- * guarantee the last-good upstream version (1.33.1-dev20.0) provided.
- *
- * The registered name is prefixed with a pseudo-directory so it can never
- * collide with user-added files, which are registered under their plain
- * basenames (a basename cannot contain `/`). The catalog name DuckDB derives
- * from the path basename is unaffected by the prefix.
+ * The registration prefix prevents collisions with user files, which are
+ * registered by basename. DuckDB still derives the catalog name from the
+ * basename of the database path.
  */
+import type { AsyncDuckDB } from '@duckdb/duckdb-wasm';
 
 /** Pseudo-directory prefix for the main database's registered file names. */
 export const OPFS_DB_REGISTRATION_PREFIX = '__pondpilot__/';
@@ -85,4 +73,89 @@ export function planOpfsDatabaseRegistration(
  */
 export function isWalReplayFailure(message: string): boolean {
   return /replaying WAL|Invalid WAL entry/i.test(message);
+}
+
+const SEED_DB_PATH = 'js_buffer://pondpilot-seed/seed.db';
+const SEED_DB_CATALOG = '__pondpilot_seed';
+
+// Runs in a throwaway dedicated worker: OPFS sync access handles (the only
+// write API every supported browser offers) are unavailable on the main thread.
+const OPFS_WRITE_WORKER_SOURCE = `
+onmessage = async ({ data }) => {
+  try {
+    const handle = await data.fileHandle.createSyncAccessHandle();
+    try {
+      if (handle.getSize() === 0) {
+        try {
+          if (handle.write(data.bytes, { at: 0 }) !== data.bytes.byteLength) {
+            throw new Error('Incomplete DuckDB database write');
+          }
+          handle.flush();
+        } catch (error) {
+          handle.truncate(0);
+          throw error;
+        }
+      }
+    } finally {
+      handle.close();
+    }
+    postMessage({ ok: true });
+  } catch (error) {
+    postMessage({ ok: false, error: String(error) });
+  }
+};
+`;
+
+async function writeOpfsFile(fileHandle: FileSystemFileHandle, bytes: Uint8Array): Promise<void> {
+  const url = URL.createObjectURL(
+    new Blob([OPFS_WRITE_WORKER_SOURCE], { type: 'text/javascript' }),
+  );
+  let worker: Worker | undefined;
+  try {
+    worker = new Worker(url);
+    const writer = worker;
+    const result = await new Promise<{ ok: boolean; error?: string }>((resolve, reject) => {
+      writer.onmessage = (event) => resolve(event.data);
+      writer.onerror = (event) => reject(new Error(event.message || 'OPFS write worker failed'));
+      writer.onmessageerror = () => reject(new Error('Invalid response from OPFS write worker'));
+      writer.postMessage({ fileHandle, bytes }, [bytes.buffer]);
+    });
+    if (!result.ok) {
+      throw new Error(`Failed to write ${fileHandle.name}: ${result.error}`);
+    }
+  } finally {
+    worker?.terminate();
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Writes a valid, empty DuckDB database into an empty OPFS database file.
+ *
+ * DuckDB decides between "create" and "load" by whether the file exists, and a
+ * registered file always exists — so a fresh, empty OPFS file fails with
+ * "exists, but it is not a valid DuckDB database file". DuckDB 1.x accepted
+ * the empty file with `useDirectIO`; 2.0 ignores that option. Instead, the
+ * engine creates a database in a JS-side buffer (its in-memory default
+ * database is open from instantiation), and those bytes are written into the
+ * OPFS file before it is registered. Must run before the file's sync access
+ * handle is taken by DuckDB.
+ */
+export async function seedEmptyOpfsDatabaseFile(
+  db: AsyncDuckDB,
+  fileHandle: FileSystemFileHandle,
+): Promise<void> {
+  if ((await fileHandle.getFile()).size > 0) return;
+
+  const conn = await db.connect();
+  let bytes: Uint8Array;
+  try {
+    await conn.query(`ATTACH '${SEED_DB_PATH}' AS ${SEED_DB_CATALOG}`);
+    await conn.query(`DETACH ${SEED_DB_CATALOG}`);
+    bytes = await db.copyFileToBuffer(SEED_DB_PATH);
+  } finally {
+    await conn.close();
+    await db.dropFile(SEED_DB_PATH).catch(() => {});
+  }
+  await writeOpfsFile(fileHandle, bytes);
 }

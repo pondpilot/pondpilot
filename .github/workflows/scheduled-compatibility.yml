@@ -97,7 +97,6 @@ jobs:
 
       - name: Run Quack browser compatibility scenario
         id: quack-browser
-        continue-on-error: true
         run: yarn test:e2e:quack:browser:no-build
         env:
           CI: true
@@ -108,8 +107,8 @@ jobs:
         run: |
           if [ '${{ steps.quack-browser.outcome }}' = 'success' ]; then
             echo 'Quack browser compatibility scenario passed.' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'The known DuckDB-WASM Quack compatibility gap reproduced; the native protocol gate passed.' >> "$GITHUB_STEP_SUMMARY"
+          elif [ '${{ steps.quack-browser.outcome }}' = 'failure' ]; then
+            echo 'Quack browser compatibility scenario failed.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload Quack report

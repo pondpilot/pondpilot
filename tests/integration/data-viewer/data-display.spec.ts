@@ -7,7 +7,7 @@ import { test as scriptExplorerTest } from '../fixtures/script-explorer';
 
 const test = mergeTests(baseTest, scriptExplorerTest, scriptEditorTest, dataViewTest);
 
-test('Decimals are displayed corretly', async ({
+test('displays decimals and full-precision HUGEINT values', async ({
   createScriptAndSwitchToItsTab,
   fillScript,
   runScript,
@@ -19,7 +19,7 @@ test('Decimals are displayed corretly', async ({
       sum(col1) as col1,
       0.5 as col2,
       (-123.123)::DECIMAL(10,2) as col3,
-      1::INT128 as col4
+      '-9223372036854775809'::INT128 as col4
     from (
       select 1 as col1
       union select 2 as col1
@@ -27,7 +27,7 @@ test('Decimals are displayed corretly', async ({
   `);
   await runScript();
   await assertDataTableMatches({
-    data: [[3, 0.5, -123.12, 1]],
+    data: [[3, 0.5, -123.12, '-9,223,372,036,854,775,809']],
     columnNames: ['col1', 'col2', 'col3', 'col4'],
   });
 });

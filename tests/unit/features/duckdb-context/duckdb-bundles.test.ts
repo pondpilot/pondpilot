@@ -1,159 +1,107 @@
 import type { DuckDBBundles } from '@duckdb/duckdb-wasm';
 import {
-  deriveCoiBundle,
-  isCoiBundleSelection,
+  deriveThreadsBundle,
+  isThreadsBundleSelection,
   recommendedThreadCount,
   resolveDuckDBBundles,
-  withoutCoiBundle,
+  withoutThreadsBundle,
 } from '@features/duckdb-context/duckdb-bundles';
-import { describe, it, expect, jest, afterEach } from '@jest/globals';
+import { describe, it, expect } from '@jest/globals';
 
-const CDN_BASE = 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.33.1-dev53.0/dist/';
+const CDN_BASE = 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.33.1-dev110.0/dist/';
 
 const defaultBundles = (): DuckDBBundles => ({
-  mvp: {
-    mainModule: `${CDN_BASE}duckdb-mvp.wasm`,
-    mainWorker: `${CDN_BASE}duckdb-browser-mvp.worker.js`,
-  },
-  eh: {
-    mainModule: `${CDN_BASE}duckdb-eh.wasm`,
-    mainWorker: `${CDN_BASE}duckdb-browser-eh.worker.js`,
+  base: {
+    mainModule: `${CDN_BASE}duckdb-base.wasm`,
+    mainWorker: `${CDN_BASE}duckdb-browser-base.worker.js`,
   },
 });
 
-describe('duckdb-bundles', () => {
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
+const threadsBundle = {
+  mainModule: `${CDN_BASE}duckdb-threads.wasm`,
+  mainWorker: `${CDN_BASE}duckdb-browser-threads.worker.js`,
+  pthreadWorker: `${CDN_BASE}duckdb-browser-threads.pthread.worker.js`,
+};
 
-  describe('deriveCoiBundle', () => {
-    it('derives the COI artifact URLs from the MVP main module URL', () => {
-      expect(deriveCoiBundle(`${CDN_BASE}duckdb-mvp.wasm`)).toEqual({
-        mainModule: `${CDN_BASE}duckdb-coi.wasm`,
-        mainWorker: `${CDN_BASE}duckdb-browser-coi.worker.js`,
-        pthreadWorker: `${CDN_BASE}duckdb-browser-coi.pthread.worker.js`,
-      });
+describe('duckdb-bundles', () => {
+  describe('deriveThreadsBundle', () => {
+    it('derives the threads artifact URLs from the base main module URL', () => {
+      expect(deriveThreadsBundle(`${CDN_BASE}duckdb-base.wasm`)).toEqual(threadsBundle);
     });
 
-    it('returns undefined for a URL that does not end in the MVP filename', () => {
-      expect(deriveCoiBundle(`${CDN_BASE}custom-build.wasm`)).toBeUndefined();
+    it('returns undefined for a URL that does not end in the base filename', () => {
+      expect(deriveThreadsBundle(`${CDN_BASE}custom-build.wasm`)).toBeUndefined();
     });
 
     it('returns undefined for a URL without a path separator', () => {
-      expect(deriveCoiBundle('duckdb-mvp.wasm')).toBeUndefined();
+      expect(deriveThreadsBundle('duckdb-base.wasm')).toBeUndefined();
     });
   });
 
   describe('resolveDuckDBBundles', () => {
-    it('returns the default bundles unchanged when COI is not enabled', () => {
+    it('returns the default bundles unchanged when threads is not enabled', () => {
       const bundles = defaultBundles();
       expect(resolveDuckDBBundles(bundles, {})).toBe(bundles);
     });
 
-    it('adds a derived COI entry when enableCoi is set', () => {
-      const resolved = resolveDuckDBBundles(defaultBundles(), { enableCoi: true });
-      expect(resolved.mvp).toEqual(defaultBundles().mvp);
-      expect(resolved.eh).toEqual(defaultBundles().eh);
-      expect(resolved.coi).toEqual({
-        mainModule: `${CDN_BASE}duckdb-coi.wasm`,
-        mainWorker: `${CDN_BASE}duckdb-browser-coi.worker.js`,
-        pthreadWorker: `${CDN_BASE}duckdb-browser-coi.pthread.worker.js`,
-      });
+    it('adds a derived threads entry when enableThreads is set', () => {
+      const resolved = resolveDuckDBBundles(defaultBundles(), { enableThreads: true });
+      expect(resolved.base).toEqual(defaultBundles().base);
+      expect(resolved.threads).toEqual(threadsBundle);
     });
 
-    it('omits the COI entry when the MVP URL is not a standard dist layout', () => {
+    it('omits the threads entry when the base URL is not a standard dist layout', () => {
       const bundles = defaultBundles();
-      bundles.mvp.mainModule = `${CDN_BASE}renamed.wasm`;
-      const resolved = resolveDuckDBBundles(bundles, { enableCoi: true });
-      expect(resolved.coi).toBeUndefined();
+      bundles.base.mainModule = `${CDN_BASE}renamed.wasm`;
+      const resolved = resolveDuckDBBundles(bundles, { enableThreads: true });
+      expect(resolved.threads).toBeUndefined();
     });
 
-    it('forceMvp keeps only the MVP bundle, even with enableCoi', () => {
+    it('artifact URL overrides replace the base entry and never offer threads', () => {
       const resolved = resolveDuckDBBundles(defaultBundles(), {
-        forceMvp: true,
-        enableCoi: true,
+        mainModule: 'https://example.com/duckdb-base.wasm',
+        mainWorker: 'https://example.com/duckdb-browser-base.worker.js',
+        enableThreads: true,
       });
-      expect(resolved.mvp).toEqual(defaultBundles().mvp);
-      expect(resolved.eh).toBeUndefined();
-      expect(resolved.coi).toBeUndefined();
+      expect(resolved).toEqual({
+        base: {
+          mainModule: 'https://example.com/duckdb-base.wasm',
+          mainWorker: 'https://example.com/duckdb-browser-base.worker.js',
+        },
+      });
     });
 
-    it('artifact URL overrides replace the EH/MVP entries and never offer COI', () => {
+    it('keeps the default worker when only the main module is overridden', () => {
       const resolved = resolveDuckDBBundles(defaultBundles(), {
-        mainModule: 'https://example.com/duckdb-eh.wasm',
-        mainWorker: 'https://example.com/duckdb-browser-eh.worker.js',
-        pthreadWorker: 'https://example.com/duckdb-browser-eh.pthread.worker.js',
-        enableCoi: true,
+        mainModule: 'https://example.com/duckdb-base.wasm',
       });
-      expect(resolved.mvp.mainModule).toBe('https://example.com/duckdb-eh.wasm');
-      expect(resolved.eh).toEqual({
-        mainModule: 'https://example.com/duckdb-eh.wasm',
-        mainWorker: 'https://example.com/duckdb-browser-eh.worker.js',
-        pthreadWorker: 'https://example.com/duckdb-browser-eh.pthread.worker.js',
-      });
-      expect(resolved.coi).toBeUndefined();
-    });
-
-    it('falls back to MVP artifacts and warns when EH defaults are unavailable', () => {
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      const bundles = defaultBundles();
-      delete bundles.eh;
-      const resolved = resolveDuckDBBundles(bundles, {
-        pthreadWorker: 'https://example.com/pthread.worker.js',
-      });
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(resolved.eh?.mainModule).toBe(bundles.mvp.mainModule);
-      expect((resolved.eh as { pthreadWorker?: string }).pthreadWorker).toBe(
-        'https://example.com/pthread.worker.js',
-      );
+      expect(resolved.base.mainWorker).toBe(defaultBundles().base.mainWorker);
     });
   });
 
-  describe('isCoiBundleSelection', () => {
-    it('identifies a selected COI bundle by its main module URL', () => {
-      const bundles = resolveDuckDBBundles(defaultBundles(), { enableCoi: true });
-      const selected = {
-        mainModule: bundles.coi!.mainModule,
-        mainWorker: bundles.coi!.mainWorker,
-        pthreadWorker: bundles.coi!.pthreadWorker,
-      };
-      expect(isCoiBundleSelection(selected, bundles)).toBe(true);
+  describe('isThreadsBundleSelection', () => {
+    it('identifies a selected threads bundle by its main module URL', () => {
+      const bundles = resolveDuckDBBundles(defaultBundles(), { enableThreads: true });
+      expect(isThreadsBundleSelection({ ...bundles.threads! }, bundles)).toBe(true);
     });
 
-    it('returns false for an EH selection', () => {
-      const bundles = resolveDuckDBBundles(defaultBundles(), { enableCoi: true });
-      const selected = {
-        mainModule: bundles.eh!.mainModule,
-        mainWorker: bundles.eh!.mainWorker,
-        pthreadWorker: null,
-      };
-      expect(isCoiBundleSelection(selected, bundles)).toBe(false);
+    it('returns false for a base selection', () => {
+      const bundles = resolveDuckDBBundles(defaultBundles(), { enableThreads: true });
+      const selected = { ...bundles.base, pthreadWorker: null };
+      expect(isThreadsBundleSelection(selected, bundles)).toBe(false);
     });
 
-    it('returns false when no COI bundle is offered', () => {
+    it('returns false when no threads bundle is offered', () => {
       const bundles = defaultBundles();
-      const selected = {
-        mainModule: bundles.eh!.mainModule,
-        mainWorker: bundles.eh!.mainWorker,
-        pthreadWorker: null,
-      };
-      expect(isCoiBundleSelection(selected, bundles)).toBe(false);
+      const selected = { ...bundles.base, pthreadWorker: null };
+      expect(isThreadsBundleSelection(selected, bundles)).toBe(false);
     });
   });
 
-  describe('withoutCoiBundle', () => {
-    it('strips the COI entry and keeps MVP/EH', () => {
-      const bundles = resolveDuckDBBundles(defaultBundles(), { enableCoi: true });
-      const stripped = withoutCoiBundle(bundles);
-      expect(stripped.coi).toBeUndefined();
-      expect(stripped.mvp).toEqual(bundles.mvp);
-      expect(stripped.eh).toEqual(bundles.eh);
-    });
-
-    it('handles a bundle map without an EH entry', () => {
-      const stripped = withoutCoiBundle({ mvp: defaultBundles().mvp });
-      expect(stripped.eh).toBeUndefined();
-      expect(stripped.mvp).toEqual(defaultBundles().mvp);
+  describe('withoutThreadsBundle', () => {
+    it('strips the threads entry and keeps base', () => {
+      const bundles = resolveDuckDBBundles(defaultBundles(), { enableThreads: true });
+      expect(withoutThreadsBundle(bundles)).toEqual({ base: bundles.base });
     });
   });
 
@@ -167,12 +115,12 @@ describe('duckdb-bundles', () => {
 
     it('leaves one core for the main thread', () => {
       expect(recommendedThreadCount(4)).toBe(3);
-      expect(recommendedThreadCount(8)).toBe(7);
+      expect(recommendedThreadCount(5)).toBe(4);
     });
 
-    it('caps at 8 threads on large machines', () => {
-      expect(recommendedThreadCount(16)).toBe(8);
-      expect(recommendedThreadCount(32)).toBe(8);
+    it('caps at 4 threads on large machines', () => {
+      expect(recommendedThreadCount(16)).toBe(4);
+      expect(recommendedThreadCount(32)).toBe(4);
     });
   });
 });

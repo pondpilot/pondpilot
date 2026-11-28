@@ -1,6 +1,7 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import {
   attachAllMotherDuckDatabases,
+  loadMotherDuckExtension,
   registerMotherDuckDatabaseAttaches,
   withMotherDuckConnection,
 } from '@utils/motherduck';
@@ -38,14 +39,12 @@ describe('withMotherDuckConnection', () => {
     expect(result).toBe('done');
     // The whole sequence runs on a single pooled connection, released after.
     expect(getBackgroundConnection).toHaveBeenCalledTimes(1);
-    expect(calls).toEqual(['LIST_MD', 'USE memory;']);
+    expect(calls).toEqual(['LIST_MD', 'USE pondpilot.main;']);
     expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('never detaches the shared memory catalog', async () => {
-    // Detaching `memory` is catalog-global on the shared DuckDB-WASM instance and
-    // breaks every other pooled connection mid-query (it is their default
-    // database). The sequence must leave it attached.
+    // Detaching `memory` affects any connection using the shared catalog.
     const { pool, calls } = makePool();
 
     await withMotherDuckConnection(pool, async (conn) => {
@@ -66,9 +65,62 @@ describe('withMotherDuckConnection', () => {
     ).rejects.toThrow('boom');
 
     // The connection is released despite the failure.
-    expect(calls).toContain('USE memory;');
+    expect(calls).toContain('USE pondpilot.main;');
     expect(close).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('loadMotherDuckExtension', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function makeExtensionConnection() {
+    const { conn, calls } = makePool();
+    conn.query.mockImplementation(async (sql) => {
+      calls.push(sql);
+      return {
+        numRows: 0,
+        toArray: () => (sql === 'SELECT version() AS v' ? [{ v: 'v2.0.1' }] : []),
+      };
+    });
+    return { conn, calls };
+  }
+
+  it.each(['v2-0-1-2026-11-main-1418588c91', 'v1.5.6-2026-11-616'])(
+    'loads the extension from repository %s',
+    async (extensionVersion) => {
+      const fetchVersion = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(Response.json({ extensionVersion }));
+      const { conn, calls } = makeExtensionConnection();
+
+      await loadMotherDuckExtension(conn as any);
+
+      expect(fetchVersion).toHaveBeenCalledWith(
+        'https://api.motherduck.com/extension_version',
+        expect.objectContaining({ headers: { 'x-md-duckdb-version': 'v2.0.1' } }),
+      );
+      expect(calls.slice(2)).toEqual([
+        `SET custom_extension_repository='https://ext.motherduck.com/${extensionVersion}';`,
+        'LOAD motherduck;',
+        'RESET custom_extension_repository;',
+      ]);
+    },
+  );
+
+  it.each(['v2.0.1/other', 'v2-0-1?other', 'v2.0.1-foo#bar', undefined])(
+    'rejects an invalid repository version %s',
+    async (extensionVersion) => {
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ extensionVersion }));
+      const { conn, calls } = makeExtensionConnection();
+
+      await expect(loadMotherDuckExtension(conn as any)).rejects.toThrow(
+        'Unexpected MotherDuck extension version format',
+      );
+      expect(calls).toHaveLength(2);
+    },
+  );
 });
 
 describe('attachAllMotherDuckDatabases', () => {
