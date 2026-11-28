@@ -252,6 +252,102 @@ test.describe('JSON and NDJSON export', () => {
     expect(readNdjson(ndjsonPath)).toEqual([row]);
   });
 
+  test('Base64-encodes nested BLOBs and nulls nested NaN in STRUCT, LIST and MAP values', async ({
+    testTmp,
+    createScriptAndSwitchToItsTab,
+    fillScript,
+    runScript,
+    exportTableToJsonAdvanced,
+  }) => {
+    await createScriptAndSwitchToItsTab();
+    await fillScript(`SELECT * FROM (VALUES
+  (1,
+   {'outer': {'bin': '\\x00\\xFF'::BLOB, 'f': 'nan'::DOUBLE, 'bins': ['\\x01'::BLOB, NULL]}, 'g': 'inf'::DOUBLE},
+   [{'b': '\\x02'::BLOB}, NULL],
+   MAP {'k': {'b': '\\x03'::BLOB}},
+   [['nan'::DOUBLE, 1.5]]),
+  (2, NULL, NULL, NULL, NULL)
+) v(id, s, ls, m, dl)`);
+    await runScript();
+
+    const expected = [
+      {
+        id: 1,
+        s: { outer: { bin: 'AP8=', f: null, bins: ['AQ==', null] }, g: null },
+        ls: [{ b: 'Ag==' }, null],
+        m: { k: { b: 'Aw==' } },
+        dl: [[null, 1.5]],
+      },
+      { id: 2, s: null, ls: null, m: null, dl: null },
+    ];
+
+    const jsonPath = testTmp.join('nested.json');
+    await exportTableToJsonAdvanced({ path: jsonPath, format: 'json', filename: 'nested.json' });
+    expect(readJsonArray(jsonPath)).toEqual(expected);
+    expect(readFileSync(jsonPath, 'utf-8')).not.toMatch(/NaN|Infinity|\\\\x/);
+
+    const ndjsonPath = testTmp.join('nested.ndjson');
+    await exportTableToJsonAdvanced({
+      path: ndjsonPath,
+      format: 'ndjson',
+      filename: 'nested.ndjson',
+    });
+    expect(readNdjson(ndjsonPath)).toEqual(expected);
+  });
+
+  test('nulls NaN and Infinity inside JSON-typed values without touching strings', async ({
+    testTmp,
+    createScriptAndSwitchToItsTab,
+    fillScript,
+    runScript,
+    exportTableToJsonAdvanced,
+  }) => {
+    await createScriptAndSwitchToItsTab();
+    await fillScript(
+      `SELECT '{"n": NaN, "s": "NaN", "d": 0.5, "l": [1, -Infinity, inf]}'::JSON AS j, 'NaN' AS t`,
+    );
+    await runScript();
+
+    const expected = [{ j: { n: null, s: 'NaN', d: 0.5, l: [1, null, null] }, t: 'NaN' }];
+
+    const jsonPath = testTmp.join('json-col.json');
+    await exportTableToJsonAdvanced({ path: jsonPath, format: 'json', filename: 'json-col.json' });
+    expect(readJsonArray(jsonPath)).toEqual(expected);
+
+    const ndjsonPath = testTmp.join('json-col.ndjson');
+    await exportTableToJsonAdvanced({
+      path: ndjsonPath,
+      format: 'ndjson',
+      filename: 'json-col.ndjson',
+    });
+    expect(readNdjson(ndjsonPath)).toEqual(expected);
+  });
+
+  test('exports a query that ends with a line comment', async ({
+    testTmp,
+    createScriptAndSwitchToItsTab,
+    fillScript,
+    runScript,
+    exportTableToJsonAdvanced,
+  }) => {
+    await createScriptAndSwitchToItsTab();
+    // The BLOB column makes the export add its REPLACE wrapper around the query too.
+    await fillScript(`SELECT 1 AS n, '\\x00'::BLOB AS b -- trailing note`);
+    await runScript();
+
+    const jsonPath = testTmp.join('comment.json');
+    await exportTableToJsonAdvanced({ path: jsonPath, format: 'json', filename: 'comment.json' });
+    expect(readJsonArray(jsonPath)).toEqual([{ n: 1, b: 'AA==' }]);
+
+    const ndjsonPath = testTmp.join('comment.ndjson');
+    await exportTableToJsonAdvanced({
+      path: ndjsonPath,
+      format: 'ndjson',
+      filename: 'comment.ndjson',
+    });
+    expect(readNdjson(ndjsonPath)).toEqual([{ n: 1, b: 'AA==' }]);
+  });
+
   test('keeps duplicate column names as distinct keys', async ({
     testTmp,
     createScriptAndSwitchToItsTab,
