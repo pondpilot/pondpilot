@@ -64,9 +64,22 @@ priv fn picker_destination(s: State, path: str) -> str needs { Duck, std.sys.Fs 
     ""
 }
 
+priv fn picker_publish(staged: std.path.OsPath, path: str) -> bool needs { Duck, std.sys.Fs } {
+    if std.os.target() is .Linux {
+        provide { std.mem.Arena } {
+            let name = staged.to_str() catch { std.Malformed { .. } => return false }
+            let from = std.ffi.CStr.from_str(name) catch { std.Malformed {} => return false }
+            let to = std.ffi.CStr.from_str(path) catch { std.Malformed {} => return false }
+            return Duck.publish_new(from, to)
+        }
+    }
+    std.sys.Fs.link_os(staged, std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
 // Never replace a file that appeared while the new bytes were being written.
 // Recheck an existing destination against the version the user approved.
-priv fn picker_write(path: str, bytes: [u8], original: Option<std.sys.Stat>) -> bool needs { std.sys.Fs } {
+priv fn picker_write(path: str, bytes: [u8], original: Option<std.sys.Stat>) -> bool needs { Duck, std.sys.Fs } {
     let file = std.sys.AtomicFile.create(path, 384) catch { std.sys.IoError { .. } => return false }
     file.write_all(bytes) catch {
         std.sys.IoError { .. } => { std.sys.AtomicFile.abort(move file); return false }
@@ -83,9 +96,7 @@ priv fn picker_write(path: str, bytes: [u8], original: Option<std.sys.Stat>) -> 
         if current != before { return false }
         std.sys.Fs.rename_os(temp, target) catch { std.sys.IoError { .. } => return false }
         renamed = true
-    } else {
-        std.sys.Fs.link_os(temp, target) catch { std.sys.IoError { .. } => return false }
-    }
+    } else if !picker_publish(temp, path) { return false }
     let folder = std.path.parent_in(std.path.host_flavor(), path) ?? "."
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder)) catch { std.sys.IoError { .. } => return false }
     true

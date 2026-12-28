@@ -257,6 +257,35 @@ static void workbook(void) {
     pond_close(tab);
 }
 
+// Stand in for a filesystem without hard links, such as FAT or exFAT.
+static bool no_links;
+int link(const char *from, const char *to) {
+    if (no_links) {
+        errno = EPERM;
+        return -1;
+    }
+    return linkat(AT_FDCWD, from, AT_FDCWD, to, 0);
+}
+
+static void without_links(void) {
+#ifdef __linux__
+    uint64_t tab = result_for("SELECT 321 AS value", "", 0);
+    no_links = true;
+    output(tab, "csv", "portable.csv", ",", "", true, false, false, false, true);
+    compare("portable.csv", "value\n321");
+    uint64_t job = pond_export_prepare(tab, "csv", "taken.csv", ",", "", true, false, false, false, NULL, 0, NULL, 0);
+    assert(job && !pond_export_status(job));
+    FILE *f = fopen("taken.csv", "wx");
+    assert(f && fputs("late arrival", f) >= 0 && fclose(f) == 0);
+    pond_export_launch(job, false);
+    await_job(job, 2);
+    pond_export_finish(job);
+    compare("taken.csv", "late arrival");
+    no_links = false;
+    pond_close(tab);
+#endif
+}
+
 static void changed_destination(void) {
     uint64_t tab = result_for("SELECT 123 AS value", "", 0);
     FILE *f = fopen("changed.csv", "wx");
@@ -400,6 +429,7 @@ int main(int argc, char **argv) {
     typed_formats();
     workbook();
     changed_destination();
+    without_links();
     copy_and_cancel();
     compare(source, "i\n1\n");
     DIR *dir = opendir(".");

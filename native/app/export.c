@@ -174,6 +174,19 @@ static bool unchanged(const struct stat *a, const struct stat *b) {
 #endif
 }
 
+bool pond_publish_new(const char *staged, const char *path) {
+    if (link(staged, path) == 0) {
+        unlink(staged); // Committed. Cleanup also removes a leftover name.
+        return true;
+    }
+#ifdef __linux__
+    // FAT, exFAT and some network mounts have no hard links.
+    if (errno == EPERM || errno == EOPNOTSUPP || errno == ENOSYS)
+        return renameat2(AT_FDCWD, staged, AT_FDCWD, path, RENAME_NOREPLACE) == 0;
+#endif
+    return false;
+}
+
 static bool publish(Export *e) {
     int fd = open(e->output, O_RDONLY | O_NOFOLLOW);
     if (fd < 0) return io_failure(e);
@@ -186,9 +199,9 @@ static bool publish(Export *e) {
         return failure(e, "Destination changed during export. Choose a new file.");
     int expected = RUNNING;
     if (!atomic_compare_exchange_strong(&e->stage, &expected, COMMITTING)) return false;
-    // link() is a no-replace commit if another process created the file
-    // while we were exporting. The temporary name is removed on either path.
-    if ((e->existed ? rename(e->output, e->path) : link(e->output, e->path)) != 0)
+    // Another process can create the file while we are exporting. Never
+    // replace it. The staged name is gone after either kind of commit.
+    if (e->existed ? rename(e->output, e->path) != 0 : !pond_publish_new(e->output, e->path))
         return io_failure(e);
     fd = open(e->directory, O_DIRECTORY | O_RDONLY);
     if (fd >= 0) {

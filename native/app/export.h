@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Give a complete staged file its final name in the same folder, unless that
+// name is already taken. Unix only.
+bool pond_publish_new(const char *staged, const char *path);
+
 // An export borrows one idle result connection until pond_export_finish.
 // Every string and selection is copied before start returns. Indices are
 // absolute in the filtered, sorted result, zero-based. Empty means all.

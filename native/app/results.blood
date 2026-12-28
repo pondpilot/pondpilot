@@ -12,6 +12,7 @@ priv extern service Duck {
     @target(os = "linux") fn file_drag(host: u64) -> bool = "pond_desktop_file_drag"
     @target(os = "linux") fn clipboard_unreadable(host: u64) -> bool = "pond_desktop_clipboard_unreadable"
     fn theme() -> i64 = "pond_desktop_theme"
+    @target(os = "linux") fn publish_new(staged: std.ffi.CStr, path: std.ffi.CStr) -> bool = "pond_publish_new"
     @target(os = "linux") fn picker_open(host: u64, kind: std.ffi.CStr, name: std.ffi.CStr) -> u64 = "pond_picker_open"
     @target(os = "linux") fn picker_read(handle: u64, mut dst: [u8]) -> i64 = "pond_picker_read"
     @target(os = "linux") fn picker_close(handle: u64) = "pond_picker_close"
