@@ -54,7 +54,8 @@ const plans = {
   },
   'host.shaping': {
     kind: 'shaping',
-    text: "SELECT 'café e\u0301 中文',\n'日本語 한글 שלום 👨‍👩‍👧‍👦'",
+    // Comments and a final newline keep lint underlines out of the measured glyphs.
+    text: '-- café e\u0301 中文\n-- 日本語 한글 שלום 👨‍👩‍👧‍👦\n',
     clusters: ['é', 'e\u0301', '中', '日', '한', 'ל', '👨‍👩‍👧‍👦'],
     scales: [100, 150, 200],
   },
