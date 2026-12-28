@@ -916,9 +916,10 @@ test "a missing workbook revokes all sheet views together and stales both active
         assert s.grid.stale && s.tabs[first].meta.parked.stale
         assert s.chart.data.keys.is_empty() && s.tabs[first].meta.parked_chart.data.keys.is_empty()
         assert !protected_path(s.db, book) && !protected_path(s.db, moved)
-        source_dialog(mut s, "source", book)
-        assert s.dialog.error.contains("File unavailable")
+        open_menu(mut s, .Source { key: book.clone() }, MenuAnchor {})
+        assert menu_items(s)[0].key == "problem"
         close_dialog(mut s)
+        assert (s.catalog.errors.get(s.sources[0].alias) ?? "").contains("File unavailable")
         refresh_source(mut s, book, SourceChange { path: moved.clone() })
         wait_sources(mut s)
         assert s.catalog.failure == "" && s.catalog.errors.is_empty() && s.catalog.registered.len() == 2

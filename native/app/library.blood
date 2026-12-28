@@ -12,6 +12,7 @@ priv struct Dialog {
     choice: u64 = 0
     owner: u64 = 0
     flag: bool = false
+    menu: MenuState = MenuState {}
 }
 
 priv struct HistoryDate {

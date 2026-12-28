@@ -35,59 +35,6 @@ priv fn dialog_actions(mut v: ui.View<Msg>, p: Palette, label: str, destructive:
     }
 }
 
-priv fn menu_row(p: Palette, mut v: ui.View<Msg>, key: str, label: str, hint: str, selected: bool, move msg: Msg) {
-    let h = if v.height() < 660.0 { 30.0 } else { 34.0 }
-    action_row(p, mut v, key, label, hint, selected, move msg, h)
-}
-
-priv fn script_menu(s: State, p: Palette, mut v: ui.View<Msg>) {
-    let count = s.tree.scripts.len()
-    let info = s.tabs[s.active].meta.info
-    let script = info.kind == "script"
-    if s.dialog.kind == "tab" {
-        dialog_title(mut v, p, short(info.name, 50))
-        if info.preview { menu_row(p, mut v, "pin", "Keep tab open", "Double click", false, .Tab { action: .Pin }) }
-        if script || info.kind == "comparison" {
-            menu_row(p, mut v, "rename", "Rename", "", false, .Library { action: .Rename })
-            menu_row(p, mut v, "duplicate", "Duplicate", "", false, .Library { action: .Duplicate })
-        }
-        if script { menu_row(p, mut v, "more", "Query actions", "›", false, .Show { kind: "script" }) }
-        if info.kind == "file" {
-            let key = if info.object.is_empty() { info.binding.clone() } else { info.object.clone() }
-            menu_row(p, mut v, "source", "Source actions", "›", false, .Files { action: .Menu { key: move key } })
-        }
-        rule(mut v, "separator", p)
-        menu_row(p, mut v, "close", "Close tab", "Ctrl W", false, .Close)
-        menu_row(p, mut v, "others", "Close all but active tab", "", false, .Tab { action: .CloseOthers })
-        menu_row(p, mut v, "left", "Close tabs to the left", "", false, .Tab { action: .CloseLeft })
-        menu_row(p, mut v, "right", "Close tabs to the right", "", false, .Tab { action: .CloseRight })
-        menu_row(p, mut v, "all", "Close all tabs", "", false, .Tab { action: .CloseAll })
-        if !s.closed.is_empty() { menu_row(p, mut v, "recent", "Reopen last closed query", "Ctrl Shift T", false, .Tab { action: .Reopen }) }
-        return
-    }
-    dialog_title(mut v, p, if count > 1 { "$count selected" } else { short(info.name, 50) })
-    if count <= 1 {
-        menu_row(p, mut v, "copy", "Copy name", "", false, file_msg(.Copy { text: if script { "${info.name}.sql" } else { info.name.clone() } }))
-        menu_row(p, mut v, "rename", "Rename", "", false, .Library { action: .Rename })
-        menu_row(p, mut v, "duplicate", "Duplicate", "", false, .Library { action: .Duplicate })
-        if script {
-            menu_row(p, mut v, "saveVersion", "Save version", "", false, .Library { action: .SaveVersion })
-            let versions = if info.versions.len() == 1 { "1 version" } else { "${info.versions.len()} versions" }
-            menu_row(p, mut v, "history", "Version history", versions, false, .Library { action: .History })
-            menu_row(p, mut v, "share", "Share link", "", false, .Library { action: .Share })
-            menu_row(p, mut v, "format", "Format query", "Alt Shift F", false, .Edit { action: .Format })
-        }
-    }
-    if count > 1 || script {
-        menu_row(p, mut v, "export", if count > 1 { "Export selected queries" } else { "Export query" },
-            if count > 1 { ".zip" } else { ".sql" }, false, .Library { action: .Export })
-    }
-    menu_row(p, mut v, "all", "Export all queries", ".zip", false, .Library { action: .ExportAll })
-    menu_row(p, mut v, "import", "Import queries", "Ctrl I", false, .Library { action: .Import })
-    rule(mut v, "line", p)
-    menu_row(p, mut v, "delete", "Delete", "", false, .Library { action: .Delete })
-}
-
 priv fn wizard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     dialog_title(mut v, p, "Add data")
     help_line(mut v, p, "hint", "Open files read-only or connect a remote catalog.")
@@ -142,102 +89,31 @@ priv fn choices_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn source_menu(s: State, p: Palette, mut v: ui.View<Msg>) {
+// Selecting a source that failed to load explains why and offers the repairs.
+priv fn source_error(s: State, p: Palette, mut v: ui.View<Msg>) {
     let key = s.dialog.key
-    if workbook_menu(s, p, mut v, key) { return }
-    let table = source_table(s, key)
-    let name = if table_index(s, table) is .Some(n) { s.tables[n].name.clone() }
-        else if s.folders.contains(key) { filename(key) } else { key.clone() }
-    if s.dialog.kind == "multiple" {
-        let objects: Vec<str> = []
-        for selected in s.tree.selected {
-            let q = source_table(s, selected)
-            if !q.is_empty() { objects.push(move q) }
-        }
-        dialog_title(mut v, p, "${s.tree.selected.len()} selected")
-        menu_row(p, mut v, "schema", "View schema", "", false, file_msg(.SelectedSchema))
-        if objects.len() == s.tree.selected.len() && !objects.is_empty() {
-            if objects.len() == 2 { menu_row(p, mut v, "compare", "Compare selected sources", "", false, .NewComparison) }
-            menu_row(p, mut v, "copy", "Copy qualified names", "", false, file_msg(.Copy { text: std.text.join(objects, ", ") }))
-        }
-        let count = removal_count(s)
-        if count > 0 {
-            menu_row(p, mut v, "remove", "Remove selected local sources", "$count of ${s.tree.selected.len()}", false, file_msg(.RemoveSelected))
-        }
-        menu_row(p, mut v, "reset", "Clear selection", "Esc", false, .Library { action: .Unselect })
-        return
-    }
-    dialog_title(mut v, p, short(name, 62))
-    if s.folders.contains(key) {
-        help_line(mut v, p, "path", short(key, 92))
-        menu_row(p, mut v, "refresh", "Refresh folder", "", false, file_msg(.RefreshFolder { path: key.clone() }))
-        menu_row(p, mut v, "schema", "View schema", "", false, .NewSchema { scope: key.clone(), objects: [] })
-        menu_row(p, mut v, "forget", "Remove folder from workspace", "", false, file_msg(.ForgetFolder { path: key.clone() }))
-        return
-    }
-    let local = source_index(s, key)
-    if local is .Some(i) {
-        let source = s.sources[i]
-        help_line(mut v, p, "path", short(source.path, 104))
-        if extension(source.path) == "xlsx" { help_line(mut v, p, "sheet", "Sheet   ${source.sheet}") }
-    }
-    if !table.is_empty() {
-        menu_row(p, mut v, "open", "Open in tab", "", false, .OpenTable { qualified: table.clone() })
-        menu_row(p, mut v, "query", "Create query from source", "", false, file_msg(.Query { key: key.clone() }))
-        let identifier = sql_name(name)
-        menu_row(p, mut v, "copyName", "Copy name", short(identifier, 37), false, file_msg(.Copy { text: move identifier }))
-        menu_row(p, mut v, "copy", "Copy qualified name", short(table, 37), false, file_msg(.Copy { text: table.clone() }))
-        menu_row(p, mut v, "columns", "Toggle columns", "Alt click", false, file_msg(.Expand { key: key.clone() }))
-        menu_row(p, mut v, "schema", "View schema", "", false, .NewSchema { scope: table.clone(), objects: [] })
-        let kind = drop_type(s, table)
-        if local.is_none() && !kind.is_empty() {
-            menu_row(p, mut v, "drop", "Drop $kind…", "", false, file_msg(.Drop { key: table.clone() }))
-        }
-        if s.tabs[s.active].meta.info.kind == "comparison" {
-            menu_row(p, mut v, "a", "Set as Source A", "", false, .Compare { action: .Source { right: false, qualified: table.clone() } })
-            menu_row(p, mut v, "b", "Set as Source B", "", false, .Compare { action: .Source { right: true, qualified: table.clone() } })
-        } else {
-            menu_row(p, mut v, "compare", "Add to Comparison", "", false, file_msg(.AddComparison { key: key.clone() }))
-        }
-        let source_format = if local is .Some(i) { extension(s.sources[i].path) } else { "" }
-        v.row("convert", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 2.0 }) { mut v =>
-            v.text("label", "Convert to", v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
-            for format in ["csv", "tsv", "xlsx", "parquet", "md", "xml", "sql"] {
-                if format == source_format { continue }
-                v.button_styled(format, std.text.upper(format), v.style(compact(p, false)), .Convert { qualified: table.clone(), format: format.clone() })
+    let index = workbook_index(s, key)
+    if index.is_none() { index = source_index(s, key) }
+    let .Some(i) = index else { dialog_title(mut v, p, "Source unavailable"); return }
+    let source = s.sources[i]
+    dialog_title(mut v, p, "Could not open ${short(filename(source.path), 48)}")
+    help_line(mut v, p, "path", short(source.path, 86))
+    let reason = s.catalog.errors.get(source.alias) ?? "This source is available again."
+    v.text_box("message", short(reason, 2000), .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
+    if extension(source.path) is "csv" | "tsv" {
+        help_line(mut v, p, "hint", "Try reading the file another way:")
+        v.row("repair", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            for option in ["auto", "csv:header", "csv:noheader", "csv:auto:ignore_errors"] {
+                v.button_styled(option, repair_label(option), v.style(compact(p, option == source.sheet)),
+                    file_msg(.Retry { key: key.clone(), option: option.clone() }))
             }
         }
-    } else if local.is_none() {
-        menu_row(p, mut v, "schema", "View database schema", "", false, .NewSchema { scope: key.clone(), objects: [] })
-        menu_row(p, mut v, "copy", "Copy database name", "", false, file_msg(.Copy { text: sql_name(key) }))
     }
-    if local is .Some(i) {
-        let source = s.sources[i]
-        rule(mut v, "sep", p)
-        if is_database(source.path) {
-            menu_row(p, mut v, "diagram", "View database schema", "", false, .NewSchema { scope: key.clone(), objects: [] })
-            menu_row(p, mut v, "database", "Copy database name", "", false, file_msg(.Copy { text: sql_name(key) }))
-        }
-        menu_row(p, mut v, "rename", "Rename alias", "", false, file_msg(.Rename { key: key.clone() }))
-        menu_row(p, mut v, "relink", "Relink or replace file", "", false, file_msg(.Relink { key: key.clone() }))
-        menu_row(p, mut v, "refresh", "Reload file and schema", "", false, file_msg(.Retry { key: key.clone(), option: "" }))
-        if extension(source.path) is "csv" | "tsv" {
-            v.row("repair", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                for option in ["auto", "csv:header", "csv:noheader", "csv:auto:ignore_errors"] {
-                    let label = match option {
-                        "auto" => "Detect"
-                        "csv:header" => "Use headers"
-                        "csv:noheader" => "No headers"
-                        _ => "Skip invalid rows"
-                    }
-                    v.button_styled(option, label, v.style(compact(p, option == source.sheet)),
-                        file_msg(.Retry { key: key.clone(), option: option.clone() }))
-                }
-            }
-        }
-        if removable_source(s, key) {
-            menu_row(p, mut v, "remove", "Remove from workspace", "", false, file_msg(.Remove { key: key.clone() }))
-        }
+    v.row("actions", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center }) { mut v =>
+        if removable_source(s, key) { v.button_styled("remove", "Remove", v.style(button(p, false)), file_msg(.Remove { key: key.clone() })) }
+        stretch(mut v)
+        v.button_styled("refresh", "Reload", v.style(button(p, false)), file_msg(.Retry { key: source.alias.clone(), option: "" }))
+        v.button_styled("relink", "Relink or replace…", v.style(primary(p)), file_msg(.Relink { key: key.clone() }))
     }
 }
 
@@ -263,17 +139,10 @@ priv fn clipboard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
 
 priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
     match s.dialog.kind {
-        "tab" | "script" => script_menu(s, p, mut v)
         "wizard" => wizard_view(s, p, mut v)
         "attach" => attachment_dialog(s, p, mut v)
         "clipboard" => clipboard_view(s, p, mut v)
-        "multiple" | "source" => source_menu(s, p, mut v)
-        "schema-menu" => {
-            dialog_title(mut v, p, short(s.dialog.key, 62))
-            menu_row(p, mut v, "name", "Copy schema name", "", false, file_msg(.Copy { text: s.dialog.value.clone() }))
-            menu_row(p, mut v, "full", "Copy qualified schema name", "", false, file_msg(.Copy { text: s.dialog.key.clone() }))
-            menu_row(p, mut v, "diagram", "View schema", "", false, .NewSchema { scope: s.dialog.key.clone(), objects: [] })
-        }
+        "source-error" => source_error(s, p, mut v)
         "drop-object" => {
             let kind = s.dialog.value
             dialog_title(mut v, p, "Drop $kind?")
@@ -367,12 +236,11 @@ priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
 
 priv fn dialog_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     if s.dialog.kind == "spotlight" { spotlight_view(s, p, mut v); return }
-    let menu = s.dialog.kind is "script" | "tab" | "multiple" | "source" | "schema-menu"
-    let compact = (menu || s.dialog.kind == "wizard") && v.height() < 660.0
+    if menu_kind(s.dialog.kind) { menu_view(s, p, mut v); return }
+    let compact = s.dialog.kind == "wizard" && v.height() < 660.0
     let inset = if compact { 8.0 } else { std.num.clamp((v.height() - 570.0) * 0.36, 16.0, 160.0) }
-    modal(s, p, mut v, "dialog", if menu { 524.0 } else { 630.0 }, inset) { mut v =>
-        v.col("panel", ui.Box { pad: ui.Insets.xy(if menu { 16.0 } else { 24.0 }, if compact { 10.0 } else { 22.0 }),
-            gap: if compact { 2.0 } else if menu { 4.0 } else { 10.0 },
+    modal(s, p, mut v, "dialog", 630.0, inset) { mut v =>
+        v.col("panel", ui.Box { pad: ui.Insets.xy(24.0, if compact { 10.0 } else { 22.0 }), gap: if compact { 2.0 } else { 10.0 },
             style: v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 12.0 }) }) { mut v =>
             v.describe_dialog()
             dialog_content(s, p, mut v)

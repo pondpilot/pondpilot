@@ -179,7 +179,7 @@ function plan(id) {
     launch(reference);
     for (const label of ['source_a', 'source_b']) send('select', { label });
     click('2 selected    •••');
-    click('Compare selected sources');
+    click('Compare');
   };
   const queries = ([a, b], initial = true) => {
     if (initial) {
@@ -567,15 +567,18 @@ function plan(id) {
     case 'compare.context':
       launch(reference, seed, ['rates.duckdb']);
       click('Actions for source_a');
+      click('Comparison');
       mark('firstMenu', 'menu', 'first-menu');
       click('Add to Comparison');
       mark('first', 'config');
       send('expand', { label: 'prices' });
       click('Actions for prices');
+      click('Comparison');
       mark('sideMenu', 'menu', 'side-menu');
       click('Set as Source B');
       mark('second', 'config');
       click('Actions for source_b');
+      click('Comparison');
       click('Set as Source A');
       mark('changed', 'config', true);
       break;

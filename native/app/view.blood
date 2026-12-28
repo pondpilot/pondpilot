@@ -131,7 +131,7 @@ priv fn tab_chip(s: State, p: Palette, i: u64, width: f32, mut v: ui.View<Msg>) 
                 v.decorative()
             }
             v.on_input { move event => match event.kind {
-                .Down { button: .Right, .. } => .Send(.Tab { action: .Menu { index: i } })
+                .Down { button: .Right, .. } => .Send(.Popup { target: .Tab { index: i }, at: menu_point(event) })
                 .Down { button: .Middle, .. } => .Send(.Tab { action: .Close { index: i } })
                 .Down { clicks, .. } => .Send(.Tab { action: .Focus { index: i, permanent: clicks >= 2 } })
                 _ => .Pass
@@ -165,7 +165,7 @@ priv fn tabs(s: State, p: Palette, mut v: ui.View<Msg>) {
         v.button_styled("new", "+", v.style(button(p, false)), .New)
         v.describe(0, "Create new query")
         stretch(mut v)
-        v.button_styled("more", "•••", action, .Tab { action: .Menu { index: s.active } })
+        menu_button(mut v, "more", "•••", action, .Tab { index: s.active })
         v.describe(0, "Tab actions")
     }
     v.on_input { move e => match e.kind {
@@ -205,7 +205,7 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         if !narrow { v.button_styled("share", "Share", small, .Library { action: .Share }) }
         v.button_styled("save", "Save", small, .Save)
         if area >= 450.0 && !t.meta.info.versions.is_empty() { v.button_styled("history", "History", small, .Library { action: .History }) }
-        v.button_styled("more", "•••", small, .Show { kind: "script" })
+        menu_button(mut v, "more", "•••", small, .Query)
         v.describe(0, "Query actions")
     }
 }

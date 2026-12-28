@@ -94,7 +94,6 @@ test "workbook group opens real sheet previews and renames and removes all sheet
         assert !removable_source(s, "sales_Alpha") && removable_source(s, book)
         let scene = source_scene(mut s)
         let root = ui.key("root")
-        let panel = root.child("dialog").child("center").child("panel")
         let group = source_nodes().child("workbook:$book")
         let toggle = group.child("header").child("toggle")
         let alpha = group.child("obj_sales_Alpha").child("row").child("label")
@@ -108,12 +107,11 @@ test "workbook group opens real sheet previews and renames and removes all sheet
         let tab = s.tabs[s.active].meta.info.id
         scene_test_click(mut scene, mut s, group.child("obj_sales_Alpha").child("row").child("menu"))
         assert s.dialog.kind == "source" && s.dialog.key == "sales_Alpha"
-        assert scene.a11y.speak(panel.child("copyName").child("hint")).contains("\"sales_Alpha\"")
-        assert scene.a11y.speak(panel.child("copy").child("hint")).contains("\"pondpilot\".\"main\".\"sales_Alpha\"")
-        assert scene.rect_of(panel.child("remove")).is_none()
-        let convert = panel.child("convert")
-        assert scene.rect_of(convert.child("xlsx")).is_none()
-        scene_test_click(mut scene, mut s, convert.child("parquet"))
+        assert menu_beside(scene, group.child("obj_sales_Alpha").child("row").child("menu"))
+        assert scene.rect_of(menu_item("remove")).is_none()
+        scene_test_click(mut scene, mut s, menu_item("convert"))
+        assert scene.rect_of(menu_subitem("xlsx")).is_none()
+        scene_test_click(mut scene, mut s, menu_subitem("parquet"))
         assert s.exporting.open && s.exporting.format == "parquet" && s.exporting.total == 1
         assert s.tabs[s.active].meta.info.id == tab && s.grid.id == preview
         let title = root.child("export").child("center").child("form").child("title")
@@ -122,8 +120,8 @@ test "workbook group opens real sheet previews and renames and removes all sheet
         assert !s.exporting.open && s.grid.id == preview
         scene_test_click(mut scene, mut s, group.child("header").child("menu"))
         assert s.dialog.kind == "source" && s.dialog.key == book
-        assert scene.a11y.speak(panel.child("remove")).contains("workbook")
-        scene_test_click(mut scene, mut s, panel.child("rename"))
+        assert scene.a11y.speak(menu_item("remove")).contains("workbook")
+        scene_test_click(mut scene, mut s, menu_item("rename"))
         assert s.dialog.kind == "alias" && s.dialog.value == "sales"
         s.dialog.value = "quarter_Alpha"
         file_confirm(mut s)
@@ -148,7 +146,8 @@ test "workbook group opens real sheet previews and renames and removes all sheet
         std.sys.write_text(wrong, "id\n42\n")?
         let after = source_scene(mut s)
         scene_test_click(mut after, mut s, group.child("header").child("menu"))
-        scene_test_click(mut after, mut s, panel.child("relink"))
+        scene_test_click(mut after, mut s, menu_item("file"))
+        scene_test_click(mut after, mut s, menu_subitem("relink"))
         assert s.picker.kind == "one"
         picker_finish(mut s, .Selected { paths: [wrong.clone()] })
         wait_sources(mut s)
@@ -258,9 +257,10 @@ test "an invalid binary CSV is rejected with Cannot add files and other batch me
         assert s.dialog.kind == "notice" && scene.a11y.speak(panel.child("message")).contains("invalid.csv")
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         scene_test_click(mut scene, mut s, source_nodes().child("obj_working").child("row").child("menu"))
-        assert s.dialog.kind == "source" && scene.rect_of(panel.child("convert").child("csv")).is_none()
-        let no_header = panel.child("repair").child("csv:noheader")
-        assert scene.a11y.speak(no_header).contains("No headers")
+        assert s.dialog.kind == "source"
+        scene_test_click(mut scene, mut s, menu_item("file"))
+        let no_header = menu_subitem("csv:noheader")
+        assert scene.a11y.speak(no_header).contains("No header row")
         scene_test_click(mut scene, mut s, no_header)
         wait_sources(mut s)
         assert s.grid.rows[0] == [.Some("id"), .Some("name")] && s.grid.total == 2

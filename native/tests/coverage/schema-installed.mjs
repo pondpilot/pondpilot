@@ -633,8 +633,8 @@ function verifyActions(event, expected, input, expect) {
   if (op === 'open') {
     if (command.kind === 'all') exact('◇  Schema');
     else if (command.kind === 'database')
-      exact('Database actions for ' + command.target, 'View database schema');
-    else exact('Actions for ' + command.target, 'View schema');
+      exact('Database actions for ' + command.target, 'Show schema');
+    else exact('Actions for ' + command.target, 'Show schema');
   } else if (op === 'inspect') {
     const { table } = expected;
     exact(
@@ -713,7 +713,7 @@ function verifyActions(event, expected, input, expect) {
       ...prefix,
       ...command.targets,
       command.targets.length + ' selected    •••',
-      'View schema',
+      'Show schema',
     );
     for (const [i] of command.targets.entries()) {
       const n = actions[start + i];

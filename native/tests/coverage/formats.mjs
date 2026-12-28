@@ -241,11 +241,13 @@ function procedure(id, events) {
       .map((ext) => ext.toUpperCase())
       .sort();
     const label = menu.original === 'xlsx' ? 'Sales' : menu.source;
-    const action = events[events.indexOf(menu) - 1];
+    const [action, submenu] = events.slice(events.indexOf(menu) - 2);
     check(
       equal(choices, menu.choices) &&
         action.event === 'click' &&
-        action.target === 'Actions for ' + label,
+        action.target === 'Actions for ' + label &&
+        submenu.event === 'click' &&
+        submenu.target === 'Convert to',
       fail,
     );
   }

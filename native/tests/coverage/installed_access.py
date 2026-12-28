@@ -190,7 +190,7 @@ class AccessCase(ImportCase):
         self.submit(f"SELECT id FROM read_csv({literal(a)}) ORDER BY id")
         self.observation("open", a)
         self.click("Actions for A")
-        self.click("Remove from workspace")
+        self.click("Remove…")
         self.click("Remove")
         self.registered(0)
         until("released input", lambda: not handles(self.app, [a]))
@@ -227,7 +227,7 @@ class AccessCase(ImportCase):
         self.registered(1)
         self.submit("SELECT sum(id) AS total FROM pondpilot.main.A")
         self.click("Actions for A")
-        self.click("Rename alias")
+        self.click("Rename")
         self.edit("Replacement", "Name")
         a.rename(moved)
         try:

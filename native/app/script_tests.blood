@@ -397,25 +397,3 @@ test "empty version history only creates a first version after explicitly saving
         assert s.tabs[0].doc.text().is_empty() && s.grid.id == 0
     }
 }
-
-test "the script menu stays open while the editor behind it updates and closes for its own action" {
-    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
-        let s = restore("", "")
-        s.onboarded = true
-        new_script(mut s, "menu", "select  1")
-        let scene = spotlight_scene(mut s)
-        let root = ui.key("root")
-        let more = root.child("body").child("workspace").child("session").child("more")
-        let .Some(place) = scene.rect_of(more) else { assert false; return }
-        scene_test_click(mut scene, mut s, more)
-        assert s.dialog.kind == "script"
-        let cmds = ui.Cmds.new<Msg>()
-        cmds = scene_test_dispatch(mut s, .Edit { action: .SyncCursor }, move cmds)
-        cmds = scene_test_dispatch(mut s, .Edit { action: .Tick }, move cmds)
-        assert s.dialog.kind == "script"
-        // The workspace keeps its place but accepts no input behind the menu.
-        assert scene.rect_of(more) == .Some(place) && scene.a11y.node(more).is_none()
-        let _ = scene_test_dispatch(mut s, .Edit { action: .Format }, move cmds)
-        assert s.dialog.kind.is_empty()
-    }
-}

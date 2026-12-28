@@ -72,8 +72,9 @@ priv fn explorer_file(s: State, p: Palette, mut v: ui.View<Msg>, row: ExplorerFi
                 tree_label(s, p, row.label, false, mut v), file_msg(.Expand { key: key.clone() }))
             v.describe(if expanded { ui.EXPANDED } else { 0 }, "Workbook ${row.label}")
             tree_keys(mut v)
+            menu_right_click(mut v, .Source { key: item.path.clone() })
             v.text("kind", "XLS", v.style(ink(p.green, 10.5, ui.FACE_SEMIBOLD)))
-            v.button_styled("menu", "…", v.style(compact(p, false)), file_msg(.Menu { key: item.path.clone() }))
+            menu_button(mut v, "menu", "…", v.style(compact(p, false)), .Source { key: item.path.clone() })
             v.describe(0, "Workbook actions for ${row.label}")
         }
         if expanded {

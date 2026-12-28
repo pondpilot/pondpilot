@@ -3,7 +3,6 @@ namespace pond
 @derive(Copy)
 priv enum TabAction {
     CloseAll, CloseOthers, CloseLeft, CloseRight, Previous, Next, MoveLeft, MoveRight, Reopen, Sidebar, Pin, Start
-    Menu { index: u64 }
     Close { index: u64 }
     Move { index: u64, event: ui.DragEvent, width: f32 }
     Focus { index: u64, permanent: bool }
@@ -57,11 +56,6 @@ priv fn tab_update(mut s: State, move action: TabAction) needs { Duck, std.sys.C
     let n = s.tabs.len()
     close_dialog(mut s)
     match action {
-        .Menu { index } => {
-            if index >= n { return }
-            switch_to(mut s, index)
-            show_dialog(mut s, "tab")
-        }
         .Resize { event } => {
             if event.kind is .Start { s.side_drag = s.sidebar }
             let max = std.num.clamp(s.live_width - 585.0, 200.0, 400.0)

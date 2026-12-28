@@ -418,7 +418,7 @@ class ImportCase:
                 self.quit()
         self.read(path, False)
         self.click(("Database actions for " if database else "Workbook actions for " if workbook else "Actions for ") + name)
-        self.click("Remove workbook from workspace" if workbook else "Remove from workspace")
+        self.click("Remove workbook…" if workbook else "Remove…")
         self.click("Remove")
         self.registered(0)
         watch = Watch([path])
@@ -444,7 +444,7 @@ class ImportCase:
         self.app.find("Toggle columns for test_view")
         self.record("expanded", tab=tab_state(active(workspace())))
         self.click("Actions for test_view")
-        quoted = self.copied("Copy qualified name").decode()
+        quoted = self.copied("Copy full name").decode()
         self.emit("clipboard", text=quoted)
         self.query("SELECT * FROM " + quoted)
         self.frame()
@@ -484,7 +484,7 @@ class ImportCase:
                 for path in hidden:
                     self.read(path, True)
                 self.click("Actions for " + str(root))
-                self.click("Remove folder from workspace")
+                self.click("Remove folder…")
                 self.click("Remove folder")
                 persisted("folder disconnected", lambda s: not s["folders"] and not s["sources"])
             finally:
@@ -502,7 +502,7 @@ class ImportCase:
 
     def rename(self, old, new, invalid=False):
         self.click("Actions for " + old)
-        self.click("Rename alias")
+        self.click("Rename")
         if invalid:
             for value in ["   ", "orders"]:
                 self.edit(value, "Name")
@@ -553,10 +553,11 @@ class ImportCase:
         self.click("Refresh data explorer")
         self.app.find("!")
         self.click("Actions for original")
+        self.click("Show error…")
         warning = self.app.find(lambda n: n.startswith("File unavailable.")).get_name()
         self.record("missing", warning=warning)
         self.frame("missing.png")
-        self.click("Relink or replace file")
+        self.click("Relink or replace…")
         self.relink(moved)
         persisted("new path", lambda s: any(item["path"] == str(moved) for item in s["sources"]))
         label = "original (moved file)"
@@ -590,6 +591,7 @@ class ImportCase:
             self.edit("inside", "Filter by name")
             self.app.find("!")
             self.click("Actions for inside")
+            self.click("Show error…")
             warning = self.app.find(lambda n: n.startswith("File unavailable.")).get_name()
             self.record("lost", warning=warning)
             self.frame("lost.png")
@@ -708,7 +710,7 @@ class ImportCase:
         self.rename("orders", 'West "net"')
         self.click("›  Summary")
         for i, (label, kind) in enumerate([('West "net" (orders)', "BIGINT"), ("Sales Q1", "DOUBLE")]):
-            for action in ["Copy name", "Copy qualified name"]:
+            for action in ["Copy name", "Copy full name"]:
                 self.click("Actions for " + label)
                 self.app.find(action)
                 if action == "Copy name":
@@ -718,7 +720,7 @@ class ImportCase:
             self.click("Toggle columns for " + label)
             self.emit("clipboard", text=self.copied("Copy unit price, " + kind).decode())
             self.click("Actions for " + label)
-            self.click("Create query from source")
+            self.click("Create a query")
             tab = active(persisted("new source script", lambda s: active(s)["info"]["kind"] == "script"
                          and active(s)["sql"] == "SELECT *\nFROM " + identifier))
             self.app.text(tab["sql"])
@@ -795,7 +797,7 @@ class ImportCase:
         self.record("selected", count=self.app.find(target).get_name())
         self.frame("frame.png" if expected == 3 else "filtered.png")
         self.click(target)
-        self.emit("clipboard", text=self.copied("Copy qualified names").decode())
+        self.emit("clipboard", text=self.copied("Copy full names").decode())
         self.app.find(target)
         assert self.app.find(name).grab_focus()
         self.press("Escape")
@@ -848,7 +850,7 @@ class ImportCase:
                     self.emit("pointer", key="ctrl", target=name, position=pos)
                 self.click(f"{count} selected    •••")
                 self.app.find(f"2 of {count}")
-                self.click("Remove selected local sources")
+                self.click("Remove selected…")
                 message = self.app.find(f"Removing 2 of {count} selected sources.").get_name()
                 self.record("confirmation", message=message)
                 self.frame("frame.png" if count == 3 else "eligible.png")
@@ -918,10 +920,10 @@ class ImportCase:
             if device:
                 device.close()
         self.click("Actions for t1024")
-        name = self.copied("Copy qualified name").decode()
+        name = self.copied("Copy full name").decode()
         self.emit("clipboard", text=name)
         self.click("Actions for t1024")
-        self.click("Create query from source")
+        self.click("Create a query")
         tab = active(persisted("tail query", lambda s: active(s)["sql"] == "SELECT *\nFROM " + name))
         self.app.text(tab["sql"])
         self.emit("created", tab=tab_state(tab), sql=tab["sql"], headers=tab["cache"]["headers"],
@@ -979,7 +981,7 @@ class ImportCase:
         self.record("groups", entries=[n for n in labels(self.app) if n in ("VIEW", "TBL")
                     or n.startswith(("Comparison actions for ", "Schema actions for "))])
         self.frame("groups.png")
-        for action in ["Copy schema name", "Copy qualified schema name"]:
+        for action in ["Copy name", "Copy full name"]:
             self.click("Schema actions for " + schema)
             self.emit("clipboard", text=self.copied(action).decode())
         for label in ["lines", "orders", "test_view", "Comparison", name]:
@@ -987,11 +989,11 @@ class ImportCase:
             self.app.find("Copy name")
             self.record("actions", label=label, drops=[n for n in labels(self.app) if n.startswith("Drop ")])
             if label == name:
-                self.emit("clipboard", text=self.copied("Copy qualified name").decode())
+                self.emit("clipboard", text=self.copied("Copy full name").decode())
             else:
                 self.press("Escape")
         self.click("Actions for " + name)
-        self.click("Create query from source")
+        self.click("Create a query")
         tab = active(persisted("quoted source query", lambda s: active(s)["sql"] == "SELECT *\nFROM " + view))
         self.app.text(tab["sql"])
         self.emit("created", tab=tab_state(tab), sql=tab["sql"], headers=tab["cache"]["headers"],
@@ -1025,7 +1027,7 @@ class ImportCase:
         self.quit()
         self.launch()
         self.click("Database actions for saved")
-        self.click("Remove from workspace")
+        self.click("Remove…")
         self.app.find("Remove selected sources?")
         self.click("Cancel")
         self.app.find("Database actions for saved")
@@ -1151,7 +1153,8 @@ class ImportCase:
             self.click("Refresh data explorer")
             self.app.find("!")
             self.click("Actions for " + second.stem)
-            self.click("Relink or replace file")
+            self.click("File")
+            self.click("Relink or replace…")
             self.gtk_choose(pid, [result], title="Relink file", capture="relink.png")
             # The old and new previews have the same tab, alias and row count.
             persisted("relinked input", lambda s: any(item["alias"] == second.stem and item["path"] == str(result)
@@ -1168,7 +1171,7 @@ class ImportCase:
             self.frame("protected.png")
             self.click("Cancel")
             self.click("Actions for " + first.stem)
-            self.click("Remove from workspace")
+            self.click("Remove…")
             self.click("Remove")
             self.registered(1)
             self.record("removed", linked=first.samefile(alias))

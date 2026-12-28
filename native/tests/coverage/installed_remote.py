@@ -1118,7 +1118,7 @@ def close_consumer(app, tab):
 
 
 def schema(app, cmd, folder):
-    actions = [click(app, "Database actions for " + cmd["alias"]), user_click(app, "View database schema")]
+    actions = [click(app, "Database actions for " + cmd["alias"]), user_click(app, "Show schema")]
     app.find("Refresh", lambda n: n.get_description() == "Refresh schema, F5" and
              n.get_state_set().contains(Atspi.StateType.ENABLED))
     tab = active(persisted("active schema", lambda s: active(s)["info"]["kind"] == "schema"))

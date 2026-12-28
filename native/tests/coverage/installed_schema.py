@@ -334,7 +334,7 @@ class Case:
         else:
             database = kind == "database"
             actions = [button(app, ("Database actions for " if database else "Actions for ") + command["target"]),
-                       button(app, "View database schema" if database else "View schema")]
+                       button(app, "Show schema" if database else "Show schema")]
         if self.gate:
             app.find("Loading…")
             persisted("pending schema", lambda s: active(s)["info"]["kind"] == "schema")
@@ -424,7 +424,7 @@ class Case:
             marked = app.find(name, lambda n: n.get_state_set().contains(Atspi.StateType.SELECTED))
             actions.append(dict(**original, modifier="ctrl", point=start, marked=measure(marked)))
         actions.append(button(app, f"{len(command['targets'])} selected    •••"))
-        actions.append(button(app, "View schema"))
+        actions.append(button(app, "Show schema"))
         persisted("new contextual schema", lambda s: active(s)["info"]["id"] != before)
         self.ready()
         return dict(actions=actions, **self.observe())

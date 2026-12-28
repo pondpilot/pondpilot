@@ -180,7 +180,7 @@ priv fn explorer_data(s: State, p: Palette, mut v: ui.View<Msg>) {
                 }
             }
             if s.tree.selected.len() > 1 {
-                v.button_styled("selected", "${s.tree.selected.len()} selected    •••", v.style(compact(p, true)), .Show { kind: "multiple" })
+                menu_button(mut v, "selected", "${s.tree.selected.len()} selected    •••", v.style(compact(p, true)), .Selected)
             }
             let files = file_tree(s, p, mut v, search)
             let databases = database_tree(s, p, mut v, search)
@@ -216,7 +216,7 @@ priv fn explorer_queries(s: State, p: Palette, mut v: ui.View<Msg>) {
         v.on_key(.Escape, ui.Mods {}, pane(.QueryFilter))
     }
     if s.tree.scripts.len() > 1 {
-        v.button_styled("selected", "${s.tree.scripts.len()} selected    •••", v.style(compact(p, true)), .Show { kind: "script" })
+        menu_button(mut v, "selected", "${s.tree.scripts.len()} selected    •••", v.style(compact(p, true)), .Script { id: s.tree.scripts[0] })
     }
     v.scroll("list", ui.Box { h: .Fill }) { mut v =>
         v.col("nodes", ui.Box { gap: 1.0 }) { mut v => script_tree(s, p, mut v) }

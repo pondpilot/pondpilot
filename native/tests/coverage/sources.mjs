@@ -521,7 +521,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
       (database ? 'Database actions for ' : workbook ? 'Workbook actions for ' : 'Actions for ') +
         name,
     );
-    click(workbook ? 'Remove workbook from workspace' : 'Remove from workspace');
+    click(workbook ? 'Remove workbook…' : 'Remove…');
     click('Remove');
     denied(input);
     const removed = state('removed', []);
@@ -579,7 +579,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
       frame(folder === 'mixed' ? 'mixed.png' : 'frame.png');
       for (const child of hidden) denied(child);
       click('Actions for ' + root);
-      click('Remove folder from workspace');
+      click('Remove folder…');
       click('Remove folder');
       const removed = state('removed', [], []);
       noAccess(removed, [
@@ -614,7 +614,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     presents(e, '⌄  ' + label, 'Database actions for ' + alias, '⌄  main', 'Diagram of main');
     leaves(e, ['test_view']);
     click('Actions for test_view');
-    copy('Copy qualified name', ref);
+    copy('Copy full name', ref);
     const q = query('SELECT * FROM ' + ref, ['value'], [['1']], ['INTEGER']);
     expect(q.tab.id !== e.tab.id, 'query reused original tab');
     frame();
@@ -639,7 +639,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     );
   const changeAlias = (name, invalid = false) => {
     click('Actions for ' + name);
-    click('Rename alias');
+    click('Rename');
     if (invalid) {
       for (const input of ['   ', 'orders']) {
         edit('Name', input);
@@ -658,7 +658,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     presents(after, 'Toggle columns for ' + alias + ' (' + name + ')');
   };
   const create = (ref, name) => {
-    click('Create query from source');
+    click('Create a query');
     const script = take('created');
     expect(
       script.tab.kind === 'script' &&
@@ -759,7 +759,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
       frame(type === 'DOUBLE' ? 'sheet.png' : 'frame.png');
       copy('Copy name', quote(name));
       click(menu);
-      copy('Copy qualified name', qualified(name));
+      copy('Copy full name', qualified(name));
       click('Toggle columns for ' + label);
       copy('Copy unit price, ' + type, quote('unit price'));
       click(menu);
@@ -783,9 +783,10 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     require(equal(take('moved').inputs, updated), 'missing external move');
     click('Refresh data explorer');
     click('Actions for original');
+    click('Show error…');
     expect(state('missing').warning?.startsWith('File unavailable.'), 'missing relink warning');
     frame('missing.png');
-    click('Relink or replace file');
+    click('Relink or replace…');
     openPath('moved file.csv');
     for (const restart of [false, true]) {
       if (restart) launch([], updated);
@@ -821,6 +822,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     launch([], { 'public.csv': begin['public.csv'] });
     filter('inside');
     click('Actions for inside');
+    click('Show error…');
     expect(state('lost').warning?.startsWith('File unavailable.'), 'missing access warning');
     frame('lost.png');
     key('Escape');
@@ -1109,7 +1111,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
       }
       const button = names.length + ' selected    •••';
       click(button);
-      click('Remove selected local sources');
+      click('Remove selected…');
       const modal = state('confirmation', [local('alpha'), local('beta'), child], [path('owned')]);
       expect(
         modal.message === 'Removing 2 of ' + names.length + ' selected sources.',
@@ -1161,7 +1163,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
       expect(selected.count === button, 'wrong selected leaf count');
       frame(names.length === 3 ? 'frame.png' : 'filtered.png');
       click(button);
-      copy('Copy qualified names', names.map(qualified).join(', '));
+      copy('Copy full names', names.map(qualified).join(', '));
       key('Escape');
       expect(equal(state('cleared').selected, []), 'Escape left a selection');
     }
@@ -1230,7 +1232,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     scroll(false, 'Actions for t1024');
     const name = '"wide"."tail"."t1024"';
     click('Actions for t1024');
-    copy('Copy qualified name', name);
+    copy('Copy full name', name);
     click('Actions for t1024');
     create(name, 't1024');
     query('SELECT "col_1025" FROM ' + name, ['col_1025'], [['1025']], ['INTEGER']);
@@ -1334,9 +1336,9 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     );
     frame('groups.png');
     click('Schema actions for ' + schema);
-    copy('Copy schema name', '"north.zone"');
+    copy('Copy name', '"north.zone"');
     click('Schema actions for ' + schema);
-    copy('Copy qualified schema name', schema);
+    copy('Copy full name', schema);
     for (const [item, expected] of [
       ['lines', ['Drop table…']],
       ['orders', []],
@@ -1350,7 +1352,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
         menu.label === item && equal([...new Set(menu.drops)], expected),
         'wrong Drop availability for ' + item,
       );
-      if (item === label) copy('Copy qualified name', view);
+      if (item === label) copy('Copy full name', view);
       else key('Escape');
     }
     click('Actions for ' + label);
@@ -1390,7 +1392,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     quit();
     launch([]);
     click('Database actions for saved');
-    click('Remove from workspace');
+    click('Remove…');
     click('Cancel');
     expect(
       equal(state('cancelled').handles, [saved]),
@@ -1492,7 +1494,8 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     require(changed.linked === true && equal(changed.inputs, inputs), 'missing move or hard link');
     click('Refresh data explorer');
     click('Actions for ' + b);
-    click('Relink or replace file');
+    click('File');
+    click('Relink or replace…');
     chooser([target], 'Relink file');
     frame('relink.png');
     const updated = open(b + ' (' + moved + ')', marker(17), b);
@@ -1514,7 +1517,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     frame('protected.png');
     click('Cancel');
     click('Actions for ' + a);
-    click('Remove from workspace');
+    click('Remove…');
     click('Remove');
     expect(state('removed', [relinked]).linked === true, 'source removal replaced a linked input');
     frame('removed.png');

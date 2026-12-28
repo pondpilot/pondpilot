@@ -95,8 +95,8 @@ const plans = {
   d896096c82eccae8: query(
     paste(original, editor, { flush: true }),
     copy,
-    context('query.sql', { wait: 'Delete' }),
-    click('Delete', { wait: 'Delete selected queries and comparisons?' }),
+    context('query.sql', { wait: 'Delete…' }),
+    click('Delete…', { wait: 'Delete selected queries and comparisons?' }),
     click('Delete', { wait: welcome, flush: true, frame: 'deleted.png' }),
     review(),
     accept({ frame: 'restored.png' }),

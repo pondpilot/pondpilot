@@ -1,0 +1,459 @@
+namespace pond
+
+priv const MENU_ROW: f32 = 29.0
+priv const MENU_RULE: f32 = 9.0
+priv const MENU_EDGE: f32 = 5.0
+priv const MENU_MARGIN: f32 = 8.0
+
+// Where a menu opens. A control passes its identity, so keyboard and screen
+// reader activation, which carry no position, open beside it as well. A right
+// click passes the pointer position and no identity.
+@derive(Copy)
+priv struct MenuAnchor {
+    id: ui.Id = ui.Id.none()
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+priv struct MenuState {
+    anchor: MenuAnchor = MenuAnchor {}
+    // The control as drawn, or an empty rectangle at the pointer.
+    place: Option<ui.Rect> = .None
+    open: str = ""
+}
+
+priv enum MenuTarget {
+    Query, Selected
+    Script { id: u64 }
+    Tab { index: u64 }
+    Source { key: str }
+    Schema { catalog: str, schema: str }
+}
+
+priv enum MenuAction {
+    Place { rect: ui.Rect }
+    Submenu { key: str }
+    Enter { key: str, focus: ui.Id }
+    Leave { focus: ui.Id }
+    Focus { id: ui.Id }
+}
+
+priv struct MenuItem {
+    key: str
+    label: str
+    hint: str = ""
+    msg: Option<Msg> = .None
+    items: Vec<MenuItem> = []
+    // Starts a new group. The first visible item never draws the line.
+    group: bool = false
+    danger: bool = false
+    checked: bool = false
+}
+
+priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" }
+
+priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group: bool = false, danger: bool = false) -> MenuItem {
+    MenuItem { key: key.clone(), label: label.clone(), hint: hint.clone(), msg: .Some(move msg), group, danger }
+}
+
+// Messages that arrive on their own while a menu is open. Every other one is
+// a choice from the menu, which closes before the choice runs.
+priv fn menu_background(msg: Msg) -> bool {
+    msg is .Popup { .. } | .Menu { .. } | .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab | .Dismiss ||
+        (msg is .Edit { action } && !(action is .Format))
+}
+
+priv fn open_menu(mut s: State, move target: MenuTarget, at: MenuAnchor) needs { Duck, std.sys.Clock } {
+    match move target {
+        .Query => {
+            select_active_item(mut s)
+            show_dialog(mut s, "query")
+        }
+        .Script { id } => {
+            if !s.tree.scripts.contains(id) || s.tree.scripts.len() == 1 { visit_script(mut s, id) }
+            show_dialog(mut s, "script")
+        }
+        .Tab { index } => {
+            if index >= s.tabs.len() { return }
+            switch_to(mut s, index)
+            show_dialog(mut s, "tab")
+        }
+        .Source { key } => {
+            let many = s.tree.selected.len() > 1 && s.tree.selected.contains(key)
+            source_dialog(mut s, if many { "multiple" } else { "source" }, key)
+        }
+        .Selected => show_dialog(mut s, "multiple")
+        .Schema { catalog, schema } => {
+            show_dialog(mut s, "schema-menu")
+            s.dialog.key = "${sql_name(catalog)}.${sql_name(schema)}"
+            s.dialog.value = sql_name(schema)
+        }
+    }
+    s.dialog.menu = MenuState { anchor: at }
+    if at.id.is_none() { s.dialog.menu.place = .Some(ui.Rect.new(at.x, at.y, 0.0, 0.0)) }
+}
+
+priv fn menu_update(mut s: State, move action: MenuAction, mut cmds: ui.Cmds<Msg>) {
+    if !menu_kind(s.dialog.kind) { return }
+    match move action {
+        .Place { rect } => {
+            s.dialog.menu.place = .Some(rect)
+            let items = menu_items(s)
+            if !items.is_empty() { cmds.focus(menu_panel("main").child(items[menu_step(items, items.len() - 1, false)].key)) }
+        }
+        .Submenu { key } => s.dialog.menu.open = move key
+        .Enter { key, focus } => { s.dialog.menu.open = move key; cmds.focus(focus) }
+        .Leave { focus } => { s.dialog.menu.open = ""; cmds.focus(focus) }
+        .Focus { id } => cmds.focus(id)
+    }
+}
+
+// The draw function cannot read the previous layout. The window resolves the
+// control once its frame is on screen, before the menu itself appears.
+priv fn menu_unplaced(s: State) -> bool { menu_kind(s.dialog.kind) && s.dialog.menu.place.is_none() }
+
+priv fn menu_anchor_rect(s: State, scene: ui.Scene<Msg>) -> ui.Rect {
+    match scene.rect_of(s.dialog.menu.anchor.id) {
+        .Some(rect) => rect
+        .None => ui.Rect.new(MENU_MARGIN, 60.0, 0.0, 0.0)
+    }
+}
+
+priv fn menu_panel(name: str) -> ui.Id { ui.key("root").child("menu").child("layer").child(name).child("panel") }
+
+priv fn menu_height(items: Vec<MenuItem>) -> f32 {
+    let h = 2.0 * MENU_EDGE
+    for i in 0..items.len() { h += MENU_ROW + if i > 0 && items[i].group { MENU_RULE } else { 0.0 } }
+    h
+}
+
+// Under a control, aligned with its right edge. At the pointer for a right
+// click. Open upwards, to the left or alongside when the window has no room.
+priv fn menu_place(at: ui.Rect, w: f32, h: f32, view_w: f32, view_h: f32) -> ui.Rect {
+    let x = if at.w > 0.0 { at.x + at.w - w } else if at.x + w > view_w - MENU_MARGIN { at.x - w } else { at.x }
+    let y = at.y + at.h + 2.0
+    if y + h > view_h - MENU_MARGIN {
+        if at.y - h - 2.0 >= MENU_MARGIN { y = at.y - h - 2.0 }
+        // Neither side has the height. Stand next to the control, not over it.
+        else if at.w > 0.0 { x = if at.x - w - 2.0 >= MENU_MARGIN { at.x - w - 2.0 } else { at.x + at.w + 2.0 } }
+    }
+    ui.Rect.new(std.num.max(MENU_MARGIN, std.num.min(x, view_w - w - MENU_MARGIN)),
+        std.num.max(MENU_MARGIN, std.num.min(y, view_h - h - MENU_MARGIN)), w, h)
+}
+
+priv fn submenu_place(panel: ui.Rect, row: f32, w: f32, h: f32, view_w: f32, view_h: f32) -> ui.Rect {
+    let x = panel.x + panel.w + 3.0
+    if x + w > view_w - MENU_MARGIN { x = panel.x - w - 3.0 }
+    let y = panel.y + row - MENU_EDGE
+    ui.Rect.new(std.num.max(MENU_MARGIN, x),
+        std.num.max(MENU_MARGIN, std.num.min(y, view_h - h - MENU_MARGIN)), w, h)
+}
+
+// Entries that do not apply keep their place, so a menu never reshuffles.
+priv fn menu_enabled(item: MenuItem) -> bool { item.msg.is_some() || !item.items.is_empty() }
+
+priv fn menu_step(items: Vec<MenuItem>, from: u64, back: bool) -> u64 {
+    let n = items.len()
+    let at = from
+    for _ in 0..n {
+        at = if back { (at + n - 1) % n } else { (at + 1) % n }
+        if menu_enabled(items[at]) { return at }
+    }
+    from
+}
+
+priv fn menu_off(key: str, label: str) -> MenuItem { MenuItem { key: key.clone(), label: label.clone() } }
+
+priv fn menu_width(items: Vec<MenuItem>, mut v: ui.View<Msg>) -> f32 {
+    let w: f32 = 152.0
+    for item in items {
+        let row = v.measure_text(item.label, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 2.0 * MENU_EDGE + 24.0
+        if !item.hint.is_empty() { row += 22.0 + v.measure_text(item.hint, ui.Font.sized(11.0, ui.FACE_REGULAR)) }
+        if !item.items.is_empty() { row += 26.0 }
+        if item.checked { row += 22.0 }
+        w = std.num.max(w, row)
+    }
+    std.num.min(w, 330.0)
+}
+
+priv fn menu_action(move action: MenuAction) -> Msg { .Menu { action: move action } }
+
+priv fn menu_panel_view(s: State, p: Palette, mut v: ui.View<Msg>, name: str, at: ui.Rect, items: Vec<MenuItem>, owner: ui.Id) {
+    v.col(name, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: at.x, top: at.y } }) { mut v =>
+        let style = v.style(ui.Style { bg: .Some(menu_surface(p, s.light)), border: .Some(p.border), border_w: 1.0, radius: 8.0,
+            shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: if s.light { 0.18 } else { 0.4 } })
+        v.col("panel", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, pad: ui.Insets.all(MENU_EDGE), style }) { mut v =>
+            v.describe_dialog()
+            let base = v.scope_id()
+            let n = items.len()
+            for i in 0..n {
+                let item = items[i]
+                let enabled = menu_enabled(item)
+                if i > 0 && item.group {
+                    v.col("rule_${item.key}", ui.Box { h: .Fixed { pt: MENU_RULE }, justify: .Center }) { mut v => rule(mut v, "line", p) }
+                }
+                let sub = !item.items.is_empty()
+                let open = sub && s.dialog.menu.open == item.key
+                let color = if !enabled { p.muted.with_alpha(0.6) } else if item.danger { p.red } else { p.ink }
+                let hover = ui.Color.mix_srgb(menu_surface(p, s.light), p.ink, 0.12)
+                v.row(item.key, ui.Box { h: .Fixed { pt: MENU_ROW }, align: .Center, gap: 14.0, pad: ui.Insets.xy(9.0, 0.0),
+                    style: v.style(ui.Style { radius: 5.0, bg: .Some(if open { hover } else { ui.Color.clear() }),
+                        hover_bg: .Some(if enabled { hover } else { ui.Color.clear() }), pressed_bg: .Some(hover) }) }) { mut v =>
+                    v.text_box("name", item.label, .Fill, .Hug, v.style(ink(color, 13.0, ui.FACE_REGULAR)))
+                    if !item.hint.is_empty() { v.text("hint", item.hint, v.style(ink(p.muted, 11.0, ui.FACE_REGULAR))) }
+                    if item.checked { v.text("check", "✓", v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM))) }
+                    if sub { v.text("arrow", "›", v.style(ink(p.muted, 15.0, ui.FACE_REGULAR))) }
+                }
+                let inner = if sub { menu_panel("sub").child(item.items[0].key) } else { ui.Id.none() }
+                if sub { v.on_click(menu_action(.Enter { key: item.key.clone(), focus: inner })) }
+                else if item.msg is .Some(msg) { v.on_click(msg.clone()) }
+                v.describe(if !enabled { ui.DISABLED } else if open { ui.EXPANDED } else if item.checked { ui.CHECKED } else { 0 }, item.label)
+                if !enabled { continue }
+                let none = ui.Mods {}
+                v.on_key(.Down, none, menu_action(.Focus { id: base.child(items[menu_step(items, i, false)].key) }))
+                v.on_key(.Up, none, menu_action(.Focus { id: base.child(items[menu_step(items, i, true)].key) }))
+                v.on_key(.Home, none, menu_action(.Focus { id: base.child(items[menu_step(items, n - 1, false)].key) }))
+                v.on_key(.End, none, menu_action(.Focus { id: base.child(items[menu_step(items, 0, true)].key) }))
+                if sub { v.on_key(.Right, none, menu_action(.Enter { key: item.key.clone(), focus: inner })) }
+                if !owner.is_none() { v.on_key(.Left, none, menu_action(.Leave { focus: owner })) }
+                else {
+                    // Pointing at a row opens its submenu and closes another one.
+                    let want = if sub { item.key.clone() } else { "" }
+                    let stale = s.dialog.menu.open != want
+                    v.on_input { move e => if stale && e.kind is .Move { .Send(menu_action(.Submenu { key: want.clone() })) } else { .Pass } }
+                }
+            }
+        }
+    }
+}
+
+priv fn menu_surface(p: Palette, light: bool) -> ui.Color {
+    if light { p.surface } else { ui.Color.mix_srgb(p.surface, p.ink, 0.07) }
+}
+
+// Same zero-height holder as a modal, without dimming: the workspace keeps its
+// place and the first press outside only closes the menu.
+priv fn menu_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let view_w = v.width()
+    let view_h = v.height()
+    v.col("menu", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
+        v.stack("layer", ui.Box { h: .Fixed { pt: view_h }, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+            app_keys(s, mut v)
+            let items = menu_items(s)
+            let none = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+            let main = none
+            let sub = none
+            let shown: Option<u64> = .None
+            if s.dialog.menu.place is .Some(anchor) && !items.is_empty() {
+                main = menu_place(anchor, menu_width(items, mut v), menu_height(items), view_w, view_h)
+                let row = MENU_EDGE
+                for i in 0..items.len() {
+                    if i > 0 && items[i].group { row += MENU_RULE }
+                    if !items[i].items.is_empty() && items[i].key == s.dialog.menu.open {
+                        shown = .Some(i)
+                        sub = submenu_place(main, row, menu_width(items[i].items, mut v), menu_height(items[i].items), view_w, view_h)
+                    }
+                    row += MENU_ROW
+                }
+            }
+            v.rect("backdrop", ui.Box.fill())
+            // Separators, padding and disabled entries reach the backdrop too.
+            v.on_input { move e =>
+                if !(e.kind is .Down { .. }) { return .Pass }
+                if main.contains(e.x, e.y) || sub.contains(e.x, e.y) { .Take } else { .Send(.Dismiss) }
+            }
+            v.decorative()
+            if main.w == 0.0 { return }
+            v.key(.Down, ui.Mods {}, menu_action(.Focus { id: menu_panel("main").child(items[menu_step(items, items.len() - 1, false)].key) }))
+            v.key(.Up, ui.Mods {}, menu_action(.Focus { id: menu_panel("main").child(items[menu_step(items, 0, true)].key) }))
+            menu_panel_view(s, p, mut v, "main", main, items, ui.Id.none())
+            if shown is .Some(i) { menu_panel_view(s, p, mut v, "sub", sub, items[i].items, menu_panel("main").child(items[i].key)) }
+        }
+    }
+}
+
+// Declare the button that opens a menu. The identity must match the node.
+priv fn menu_button(mut v: ui.View<Msg>, key: str, label: str, style: ui.StyleId, move target: MenuTarget) {
+    let id = v.scope_id().child(key)
+    v.button_styled(key, label, style, .Popup { target: move target, at: MenuAnchor { id } })
+}
+
+priv fn menu_point(e: ui.InputEvent) -> MenuAnchor { MenuAnchor { x: e.rect.x + e.x, y: e.rect.y + e.y } }
+
+// Attach to the row or label that owns the menu.
+priv fn menu_right_click(mut v: ui.View<Msg>, move target: MenuTarget) {
+    v.on_input { move e => match e.kind {
+        .Down { button: .Right, .. } => .Send(.Popup { target: target.clone(), at: menu_point(e) })
+        _ => .Pass
+    } }
+}
+
+priv fn menu_items(s: State) -> Vec<MenuItem> {
+    match s.dialog.kind {
+        "tab" => tab_menu(s)
+        "script" | "query" => query_menu(s)
+        "multiple" => selection_menu(s)
+        "source" => source_menu(s)
+        "schema-menu" => [
+            menu_command("name", "Copy name", file_msg(.Copy { text: s.dialog.value.clone() })),
+            menu_command("full", "Copy full name", file_msg(.Copy { text: s.dialog.key.clone() })),
+            menu_command("diagram", "Show schema", .NewSchema { scope: s.dialog.key.clone(), objects: [] })
+        ]
+        _ => []
+    }
+}
+
+priv fn tab_menu(s: State) -> Vec<MenuItem> {
+    let info = s.tabs[s.active].meta.info
+    let items: Vec<MenuItem> = []
+    if info.preview { items.push(menu_command("pin", "Keep tab open", .Tab { action: .Pin })) }
+    if info.kind is "script" | "comparison" {
+        items.push(menu_command("rename", "Rename", .Library { action: .Rename }))
+        items.push(menu_command("duplicate", "Duplicate", .Library { action: .Duplicate }))
+    }
+    items.push(menu_command("close", "Close tab", .Close, "Ctrl W", true))
+    items.push(if s.tabs.len() > 1 { menu_command("others", "Close other tabs", .Tab { action: .CloseOthers }) }
+        else { menu_off("others", "Close other tabs") })
+    items.push(if s.active > 0 { menu_command("left", "Close tabs to the left", .Tab { action: .CloseLeft }) }
+        else { menu_off("left", "Close tabs to the left") })
+    items.push(if s.active + 1 < s.tabs.len() { menu_command("right", "Close tabs to the right", .Tab { action: .CloseRight }) }
+        else { menu_off("right", "Close tabs to the right") })
+    items.push(menu_command("all", "Close all tabs", .Tab { action: .CloseAll }))
+    if !s.closed.is_empty() { items.push(menu_command("recent", "Reopen closed query", .Tab { action: .Reopen }, "Ctrl Shift T", true)) }
+    move items
+}
+
+// The explorer row offers what applies to a saved query. The editor toolbar
+// adds the commands for the text and its versions.
+priv fn query_menu(s: State) -> Vec<MenuItem> {
+    let info = s.tabs[s.active].meta.info
+    if s.tree.scripts.len() > 1 && s.dialog.kind == "script" {
+        return [
+            menu_command("export", "Export selected queries", .Library { action: .Export }, ".zip"),
+            menu_command("delete", "Delete selected…", .Library { action: .Delete }, "${s.tree.scripts.len()}", true, true)
+        ]
+    }
+    let script = info.kind == "script"
+    let items: Vec<MenuItem> = []
+    if script && s.dialog.kind == "query" {
+        let versions = if info.versions.len() == 1 { "1 version" } else { "${info.versions.len()} versions" }
+        items.push(menu_command("format", "Format query", .Edit { action: .Format }, "Alt Shift F"))
+        items.push(menu_command("saveVersion", "Save version", .Library { action: .SaveVersion }))
+        items.push(menu_command("history", "Version history", .Library { action: .History }, versions))
+    }
+    items.push(menu_command("copy", "Copy name", file_msg(.Copy { text: if script { "${info.name}.sql" } else { info.name.clone() } }), "", true))
+    if script {
+        items.push(menu_command("share", "Share link", .Library { action: .Share }))
+        items.push(menu_command("export", "Export query", .Library { action: .Export }, ".sql"))
+    }
+    items.push(menu_command("rename", "Rename", .Library { action: .Rename }, "", true))
+    items.push(menu_command("duplicate", "Duplicate", .Library { action: .Duplicate }))
+    items.push(menu_command("delete", "Delete…", .Library { action: .Delete }, "", true, true))
+    move items
+}
+
+priv fn selection_menu(s: State) -> Vec<MenuItem> {
+    let objects: Vec<str> = []
+    for selected in s.tree.selected {
+        let q = source_table(s, selected)
+        if !q.is_empty() { objects.push(move q) }
+    }
+    let items: Vec<MenuItem> = []
+    if objects.len() == s.tree.selected.len() && !objects.is_empty() {
+        items.push(menu_command("copy", "Copy full names", file_msg(.Copy { text: std.text.join(objects, ", ") })))
+    }
+    items.push(menu_command("schema", "Show schema", file_msg(.SelectedSchema)))
+    if objects.len() == 2 && s.tree.selected.len() == 2 { items.push(menu_command("compare", "Compare", .NewComparison)) }
+    items.push(menu_command("reset", "Clear selection", .Library { action: .Unselect }, "Esc", true))
+    let count = removal_count(s)
+    if count > 0 {
+        items.push(menu_command("remove", "Remove selected…", file_msg(.RemoveSelected), "$count of ${s.tree.selected.len()}", true, true))
+    }
+    move items
+}
+
+priv fn repair_label(option: str) -> str {
+    match option {
+        "auto" => "Detect format"
+        "csv:header" => "First row is a header"
+        "csv:noheader" => "No header row"
+        _ => "Skip invalid rows"
+    }
+}
+
+priv fn file_menu(key: str, reload: str, source: LocalSource) -> MenuItem {
+    let items: Vec<MenuItem> = [
+        menu_command("relink", "Relink or replace…", file_msg(.Relink { key: key.clone() })),
+        menu_command("refresh", "Reload", file_msg(.Retry { key: reload.clone(), option: "" }))
+    ]
+    if extension(source.path) is "csv" | "tsv" {
+        for option in ["auto", "csv:header", "csv:noheader", "csv:auto:ignore_errors"] {
+            let item = menu_command(option, repair_label(option), file_msg(.Retry { key: key.clone(), option: option.clone() }), "", option == "auto")
+            item.checked = option == source.sheet
+            items.push(move item)
+        }
+    }
+    MenuItem { key: "file", label: "File", items: move items }
+}
+
+priv fn source_menu(s: State) -> Vec<MenuItem> {
+    let key = s.dialog.key
+    let items: Vec<MenuItem> = []
+    if s.folders.contains(key) {
+        return [
+            menu_command("copy", "Copy name", file_msg(.Copy { text: filename(key) })),
+            menu_command("schema", "Show schema", .NewSchema { scope: key.clone(), objects: [] }),
+            menu_command("refresh", "Refresh folder", file_msg(.RefreshFolder { path: key.clone() }), "", true),
+            menu_command("forget", "Remove folder…", file_msg(.ForgetFolder { path: key.clone() }), "", true, true)
+        ]
+    }
+    if workbook_index(s, key) is .Some(index) {
+        let item = s.sources[index]
+        if s.catalog.errors.contains(item.alias) { items.push(menu_command("problem", "Show error…", file_msg(.Problem { key: key.clone() }))) }
+        items.push(menu_command("copy", "Copy name", file_msg(.Copy { text: workbook_name(item) }), "", true))
+        items.push(menu_command("schema", "Show schema", .NewSchema { scope: key.clone(), objects: [] }))
+        items.push(menu_command("rename", "Rename", file_msg(.Rename { key: key.clone() }), "", true))
+        items.push(file_menu(key, item.alias, item))
+        if removable_source(s, key) {
+            items.push(menu_command("remove", "Remove workbook…", file_msg(.Remove { key: key.clone() }), "", true, true))
+        }
+        return move items
+    }
+    let table = source_table(s, key)
+    let local = source_index(s, key)
+    let database = local is .Some(i) && is_database(s.sources[i].path)
+    if s.catalog.errors.contains(key) { items.push(menu_command("problem", "Show error…", file_msg(.Problem { key: key.clone() }))) }
+    if !table.is_empty() {
+        let name = if table_index(s, table) is .Some(n) { s.tables[n].name.clone() } else { key.clone() }
+        let format = if local is .Some(i) { extension(s.sources[i].path) } else { "" }
+        items.push(menu_command("open", "Open in tab", .OpenTable { qualified: table.clone() }))
+        items.push(menu_command("copyName", "Copy name", file_msg(.Copy { text: sql_name(name) })))
+        items.push(menu_command("copy", "Copy full name", file_msg(.Copy { text: table.clone() })))
+        items.push(menu_command("query", "Create a query", file_msg(.Query { key: key.clone() })))
+        items.push(menu_command("schema", "Show schema", .NewSchema { scope: table.clone(), objects: [] }))
+        items.push(menu_command("columns", "Toggle columns", file_msg(.Expand { key: key.clone() })))
+        let compare: Vec<MenuItem> = if s.tabs[s.active].meta.info.kind == "comparison" { [
+            menu_command("a", "Set as Source A", .Compare { action: .Source { right: false, qualified: table.clone() } }),
+            menu_command("b", "Set as Source B", .Compare { action: .Source { right: true, qualified: table.clone() } })
+        ] } else { [menu_command("compare", "Add to Comparison", file_msg(.AddComparison { key: key.clone() }))] }
+        items.push(MenuItem { key: "comparison", label: "Comparison", items: move compare })
+        let formats: Vec<MenuItem> = []
+        for kind in ["csv", "tsv", "xlsx", "parquet", "md", "xml", "sql"] {
+            if kind == format { continue }
+            formats.push(menu_command(kind, std.text.upper(kind), .Convert { qualified: table.clone(), format: kind.clone() }))
+        }
+        items.push(MenuItem { key: "convert", label: "Convert to", items: move formats })
+    } else if local.is_none() || database {
+        items.push(menu_command("copy", "Copy name", file_msg(.Copy { text: sql_name(key) }), "", true))
+        items.push(menu_command("schema", "Show schema", .NewSchema { scope: key.clone(), objects: [] }))
+    }
+    if local is .Some(i) {
+        items.push(menu_command("rename", "Rename", file_msg(.Rename { key: key.clone() }), "", true))
+        items.push(file_menu(key, key, s.sources[i]))
+        if removable_source(s, key) { items.push(menu_command("remove", "Remove…", file_msg(.Remove { key: key.clone() }), "", true, true)) }
+    } else {
+        let kind = drop_type(s, table)
+        if !kind.is_empty() { items.push(menu_command("drop", "Drop $kind…", file_msg(.Drop { key: table.clone() }), "", true, true)) }
+    }
+    move items
+}

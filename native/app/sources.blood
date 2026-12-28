@@ -9,8 +9,7 @@ priv enum FileAction {
     Expand { key: str }
     Group { key: str }
     Select { key: str, mods: ui.Mods, clicks: u64 }
-    Menu { key: str }
-    SchemaMenu { catalog: str, schema: str }
+    Problem { key: str }
     Drop { key: str }
     AddComparison { key: str }
     Query { key: str }
@@ -108,7 +107,7 @@ priv fn select_source(mut s: State, key: str, mods: ui.Mods, permanent: bool) ne
     }
     s.tree.selected = [key.clone()]
     if source_index(s, key) is .Some(index) {
-        if s.catalog.errors.contains(key) { source_dialog(mut s, "source", key); return }
+        if s.catalog.errors.contains(key) { source_dialog(mut s, "source-error", key); return }
         if !s.catalog.registered.contains(key) { s.status = "Waiting for $key"; return }
         let source = s.sources[index].clone()
         s.sources[index].recent = std.time.wall_ns()
@@ -265,10 +264,6 @@ priv fn set_defaults(mut s: State, index: u64) needs { Duck } {
 priv fn source_dialog(mut s: State, kind: str, key: str) {
     show_dialog(mut s, kind)
     s.dialog.key = key.clone()
-    if kind == "source" {
-        let alias = if workbook_index(s, key) is .Some(i) { s.sources[i].alias.clone() } else { key.clone() }
-        s.dialog.error = s.catalog.errors.get(alias) ?? ""
-    }
     if kind == "alias" {
         s.dialog.value = if workbook_index(s, key) is .Some(i) { workbook_name(s.sources[i]) } else { key.clone() }
     }
@@ -331,12 +326,7 @@ priv fn file_update(mut s: State, move action: FileAction)
             s.tree.scripts.clear()
             s.tree.selected = visible_source_keys(s)
         }
-        .Menu { key } => source_dialog(mut s, "source", key)
-        .SchemaMenu { catalog, schema } => {
-            show_dialog(mut s, "schema-menu")
-            s.dialog.key = "${sql_name(catalog)}.${sql_name(schema)}"
-            s.dialog.value = sql_name(schema)
-        }
+        .Problem { key } => source_dialog(mut s, "source-error", key)
         .Drop { key } => request_drop(mut s, key)
         .SelectedSchema => selected_diagram(mut s)
         .AddComparison { key } => {
@@ -372,7 +362,7 @@ priv fn file_update(mut s: State, move action: FileAction)
             if s.tabs[i].meta.info.kind == "file" { refresh_file_preview(mut s) }
             else { refresh(mut s.grid) }
         }
-        .Relink { key } => s.picker = Picker { kind: "one", action: .Relink { alias: move key } }
+        .Relink { key } => { close_dialog(mut s); s.picker = Picker { kind: "one", action: .Relink { alias: move key } } }
         .Retry { key, option } => {
             close_dialog(mut s)
             refresh_source(mut s, key, SourceChange { option })

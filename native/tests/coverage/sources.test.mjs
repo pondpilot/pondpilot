@@ -118,7 +118,7 @@ function database() {
     ],
   });
   run.click('Actions for test_view');
-  run.click('Copy qualified name');
+  run.click('Copy full name');
   run.emit('clipboard', { text: ref });
   run.query(2, 'SELECT * FROM ' + ref, {
     headers: ['value'],
@@ -174,7 +174,7 @@ function csv() {
     total: 1,
   });
   run.click('Actions for in_csv');
-  run.click('Remove from workspace');
+  run.click('Remove…');
   run.click('Remove');
   run.query(5, sql, {
     error: 'Line 1, statement 1\nPermission Error: Cannot access file "' + path + '"',
@@ -464,7 +464,7 @@ test('creating a query and then a blank script clears selection, moves focus and
     run.frame('selected-' + i + '.png');
     if (!i) {
       run.click('Actions for ' + leaf);
-      run.click('Create query from source');
+      run.click('Create a query');
     } else run.emit('key', { shortcut: 'ctrl+alt+n' });
     const sql = i ? '' : 'SELECT *\nFROM "pondpilot"."main"."test_selection"';
     scripts.push({

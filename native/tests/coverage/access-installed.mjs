@@ -209,7 +209,7 @@ function replay(id, events) {
     const tabs = observe('open', first);
     check(equal(tabs, [left, right]), 'Expected two distinct consumers of the same file');
     click('Actions for A');
-    click('Remove from workspace');
+    click('Remove…');
     click('Remove');
     check(equal(observe('removed', []), tabs), 'Removing a source closed a script');
     for (const [i, tab] of tabs.entries()) {
@@ -233,7 +233,7 @@ function replay(id, events) {
   } else if (mode === 'rollback') {
     const tab = sql('SELECT sum(id) AS total FROM pondpilot.main.A', ['total'], [['15']]);
     click('Actions for A');
-    click('Rename alias');
+    click('Rename');
     edit('Name', 'Replacement');
     click('Save');
     next('error', {
@@ -449,7 +449,7 @@ function replayProtected({ next, click, key, edit, frame, observe, sql, reject }
   const alias = 'West "net"';
   const view = 'pondpilot.main."WeSt ""NeT"""';
   click('Actions for A');
-  click('Rename alias');
+  click('Rename');
   edit('Name', alias);
   click('Save');
   const renamed = next('state', {

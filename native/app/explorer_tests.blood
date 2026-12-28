@@ -4,8 +4,8 @@ test "query menu reports the exact version count for the selected script" {
     provide { std.sys.Host, ui.WindowHost, Duck } {
         let s = restore("", "")
         new_script(mut s, "", "")
-        show_dialog(mut s, "script")
-        let hint = ui.key("root").child("dialog").child("center").child("panel").child("history").child("hint")
+        open_menu(mut s, .Query, MenuAnchor { x: 400.0, y: 200.0 })
+        let hint = menu_panel("main").child("history").child("hint")
         let expected = ["0 versions", "1 version", "2 versions"]
         for i in 0..expected.len() {
             if i != 0 { assert remember(mut s.tabs[0].meta.info.versions, "manual", "SELECT $i", i.to_i64()) }
@@ -93,22 +93,24 @@ test "explorer Add to Comparison takes only the clicked file and side actions re
         s.tree.selected = [right.clone(), left.clone()]
         s.tree.expanded = ["catalog:warehouse"]
         let scene = source_scene(mut s)
-        let panel = ui.key("root").child("dialog").child("center").child("panel")
         let tree = source_nodes()
         let db = tree.child("catalog:warehouse")
         let before = s.tabs.len()
         scene_test_click(mut scene, mut s, tree.child("obj_sales").child("row").child("menu"))
-        assert scene.rect_of(panel.child("b")).is_none()
-        scene_test_click(mut scene, mut s, panel.child("compare"))
+        scene_test_click(mut scene, mut s, menu_item("comparison"))
+        assert scene.rect_of(menu_subitem("b")).is_none()
+        scene_test_click(mut scene, mut s, menu_subitem("compare"))
         let tab = s.active
         assert s.tabs.len() == before + 1 && s.tabs[tab].meta.info.kind == "comparison"
         assert s.tabs[tab].meta.info.comparison.left == file && s.tabs[tab].meta.info.comparison.right.is_empty()
         scene_test_click(mut scene, mut s, db.child("obj_$right").child("row").child("menu"))
-        assert scene.rect_of(panel.child("compare")).is_none() && scene.rect_of(panel.child("drop")).is_none()
-        scene_test_click(mut scene, mut s, panel.child("b"))
+        scene_test_click(mut scene, mut s, menu_item("comparison"))
+        assert scene.rect_of(menu_subitem("compare")).is_none() && scene.rect_of(menu_item("drop")).is_none()
+        scene_test_click(mut scene, mut s, menu_subitem("b"))
         assert s.tabs[tab].meta.info.comparison.left == file && s.tabs[tab].meta.info.comparison.right == right
         scene_test_click(mut scene, mut s, db.child("obj_$left").child("row").child("menu"))
-        scene_test_click(mut scene, mut s, panel.child("a"))
+        scene_test_click(mut scene, mut s, menu_item("comparison"))
+        scene_test_click(mut scene, mut s, menu_subitem("a"))
         assert s.tabs[tab].meta.info.comparison.left == left && s.tabs[tab].meta.info.comparison.right == right
         assert s.tabs.len() == before + 1 && s.active == tab && !has_jobs(s)
         assert !s.tabs[tab].meta.info.comparison.summary.available && s.tabs[tab].meta.compare.live == 0
@@ -130,10 +132,9 @@ test "explorer folder selections diagram exact descendants across schemas and re
             file_update(mut s, .Select { key: folder.clone(), clicks: 1, mods: ui.Mods { cmd: true } })
         }
         let scene = source_scene(mut s)
-        let panel = ui.key("root").child("dialog").child("center").child("panel")
         scene_test_click(mut scene, mut s, source_nodes().child("selected"))
-        assert scene.rect_of(panel.child("compare")).is_none()
-        scene_test_click(mut scene, mut s, panel.child("schema"))
+        assert scene.rect_of(menu_item("compare")).is_none()
+        scene_test_click(mut scene, mut s, menu_item("schema"))
         let index = s.active
         assert s.tabs[index].meta.info.kind == "schema"
         assert s.tabs[index].meta.info.schema_view.objects == ["sales", "a.t", "b.t"]
@@ -182,11 +183,12 @@ test "explorer drops only a confirmed writable object and preserves source, comp
         assert scene.a11y.speak(root.child("managed-views").child("toggle")).contains("File Views")
         assert scene.a11y.speak(root.child("managed-comparisons").child("toggle")).contains("Comparisons")
         scene_test_click(mut scene, mut s, root.child("obj_$file").child("row").child("menu"))
-        assert scene.rect_of(panel.child("drop")).is_none()
+        assert menu_beside(scene, root.child("obj_$file").child("row").child("menu"))
+        assert scene.rect_of(menu_item("drop")).is_none()
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         let menu = root.child("obj_$view").child("row").child("menu")
         scene_test_click(mut scene, mut s, menu)
-        scene_test_click(mut scene, mut s, panel.child("drop"))
+        scene_test_click(mut scene, mut s, menu_item("drop"))
         assert s.dialog.kind == "drop-object" && s.dialog.value == "view" && s.dialog.key == view
         assert scene.a11y.speak(panel.child("subject")).contains(view)
         scene_test_click(mut scene, mut s, panel.child("actions").child("cancel"))
@@ -241,7 +243,7 @@ test "an automatic checkpoint allows Drop review but never queues the destructiv
                 step_catalog(mut s)
                 assert s.catalog.current.kind == "auto-checkpoint"
             }
-            file_update(mut s, .Menu { key: view.clone() })
+            open_menu(mut s, .Source { key: view.clone() }, MenuAnchor {})
             file_update(mut s, .Drop { key: view.clone() })
             assert s.dialog.kind == "drop-object" && s.dialog.error.is_empty()
             let scene = source_scene(mut s)

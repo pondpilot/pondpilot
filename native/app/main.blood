@@ -19,7 +19,8 @@ priv enum Msg {
     Edit { action: EditorAction }
     Tab { action: TabAction }
     Explorer { action: ExplorerAction }
-    ScriptMenu { id: u64 }
+    Popup { target: MenuTarget, at: MenuAnchor }
+    Menu { action: MenuAction }
     SourceDrag { qualified: str, event: ui.DragEvent }
     Convert { qualified: str, format: str }
     Library { action: LibraryAction }
@@ -292,6 +293,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     }
     if msg is .New | .NewComparison | .Library { action: .Import } { explorer_reveal(mut s, false) }
     if msg is .Open | .Files { action: .Open | .Folder } { explorer_reveal(mut s, true) }
+    if menu_kind(s.dialog.kind) && !menu_background(msg) { close_dialog(mut s) }
     match move msg {
         .Quit => quit_window(mut s, mut cmds)
         .Tick => {
@@ -303,6 +305,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Flush => () // Handled at the window boundary with the save channel.
         .Size { width, height } => {
             if width <= 0.0 || height <= 0.0 { return }
+            // The control moves with the layout. Do not leave its menu behind.
+            if menu_kind(s.dialog.kind) && (width != s.live_width || height != s.live_height) { close_dialog(mut s) }
             s.live_width = width
             s.live_height = height
             if s.dialog.kind == "spotlight" { spotlight_resize(mut s) }
@@ -319,9 +323,6 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Complete => editor_complete(mut s)
         .Suggest { index } => if index < s.tabs[i].suggestions.len() { accept(mut s.tabs[i], index) }
         .Edit { action } => {
-            // Only the menu's own entry closes it. The editor stays live behind
-            // the menu and keeps sending cursor and timer updates.
-            if s.dialog.kind == "script" && action is .Format { close_dialog(mut s) }
             if s.tabs[i].meta.info.kind != "script" { return }
             if action is .Wrap | .Minimap | .DefaultRun | .Disable | .Zoom { .. } | .Resize { .. } { s.dirty = true }
             editor_update(mut s, move action, mut cmds)
@@ -357,10 +358,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         }
         .Explorer { action } => explorer_update(mut s, move action, mut cmds)
         .Library { action } => library_update(mut s, move action)
-        .ScriptMenu { id } => {
-            if !s.tree.scripts.contains(id) || s.tree.scripts.len() == 1 { visit_script(mut s, id) }
-            show_dialog(mut s, "script")
-        }
+        .Popup { target, at } => open_menu(mut s, move target, at)
+        .Menu { action } => menu_update(mut s, move action, mut cmds)
         .Convert { qualified, format } => {
             close_dialog(mut s)
             if table_index(s, qualified).is_none() { s.status = "Choose an available source."; return }
@@ -484,6 +483,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let revision = s.tabs[s.active].doc.rev()
     let caret = s.tabs[s.active].selection
     let before = s.dialog.kind.clone()
+    let opener = if msg is .Dismiss && menu_kind(before) { s.dialog.menu.anchor.id } else { ui.Id.none() }
     let notice = s.status.clone()
     let forwarding = msg is .Spotlight { .. } | .SpotlightNav { action: .Shortcut { .. } }
     let picking = !s.picker.kind.is_empty()
@@ -507,7 +507,13 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         if revision != s.tabs[i].doc.rev() { document_changed(mut s) }
         else if s.tabs[i].selection != caret { s.dirty = true }
     }
-    if !forwarding { navigate_finish(mut s, mut cmds, id, before) }
+    // A menu closes before its choice runs. Report a refused choice.
+    if menu_kind(before) && s.dialog.kind.is_empty() && !s.dialog.error.is_empty() {
+        s.status = s.dialog.error.clone()
+        s.dialog.error = ""
+    }
+    if !opener.is_none() && s.dialog.kind.is_empty() { cmds.focus(opener) }
+    else if !forwarding { navigate_finish(mut s, mut cmds, id, before) }
     if s.status != notice && !s.status.is_empty() {
         s.notice = s.status.clone()
         let duration: u64 = if s.status is "Version saved" | "Version restored" { 3000000000 } else { 5000000000 }
@@ -598,6 +604,14 @@ priv fn run_window(mut s: State) -> u8
                 if first && !s.block && s.tabs[s.active].meta.info.kind == "script" {
                     let _ = runner.send(mut s, 1, .ResumeTab, update)
                 }
+            }
+            if menu_unplaced(s) && runner.find_slot(1) is .Some(slot) {
+                let rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+                if runner.take_slot(slot) is .Some(window) {
+                    rect = menu_anchor_rect(s, window.session.scene)
+                    runner.restore_slot(slot, move window)
+                }
+                let _ = runner.send(mut s, 1, .Menu { action: .Place { rect } }, update)
             }
             if handle != 0 && s.editor_cursor_pending {
                 let cursor: Option<ui.ImeCursor> = .None

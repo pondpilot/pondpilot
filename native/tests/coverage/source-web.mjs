@@ -341,7 +341,7 @@ export function verifySourceWeb(id, rules) {
       observed += ' A pointer click selected only file1.';
     } else if (id === sections[4]) {
       click('Actions for data');
-      click('Remove from workspace');
+      click('Remove…');
       click('Remove');
       onlyFiles(state('removed', []), []);
       query(
@@ -393,7 +393,7 @@ export function verifySourceWeb(id, rules) {
       frame('selected-' + i + '.png');
       if (!db && !i) {
         click('Actions for ' + leaf);
-        click('Create query from source');
+        click('Create a query');
         docs.push([name + '_query', 'SELECT *\nFROM ' + qualified(name)]);
       } else {
         key('ctrl+alt+n');
@@ -527,13 +527,13 @@ export function verifySourceWeb(id, rules) {
   };
   function rename(title, name) {
     click(title);
-    click('Rename alias');
+    click('Rename');
     edit('Name', name);
     click('Save');
   }
   function remove(title, workbook = false) {
     click(title);
-    click(workbook ? 'Remove workbook from workspace' : 'Remove from workspace');
+    click(workbook ? 'Remove workbook…' : 'Remove…');
     click('Remove');
   }
   if (id === '44ebd5ec31de95b6') {
@@ -614,8 +614,8 @@ export function verifySourceWeb(id, rules) {
       click('Database actions for ' + name);
       const nested = state('nested', children);
       expect(
-        nested.menu.includes('Copy database name') &&
-          !nested.menu.includes('Remove from workspace'),
+        nested.menu.includes('Copy name') &&
+          !nested.menu.includes('Remove…'),
         'inherited database offered direct removal',
       );
       key('Escape');
@@ -1147,7 +1147,7 @@ export function verifySourceWeb(id, rules) {
     function copied(leaf, alias, header, value, type) {
       const ref = qualified(alias);
       click('Actions for ' + leaf);
-      copy('Copy qualified name', ref);
+      copy('Copy full name', ref);
       click('Start.sql');
       query(
         'SELECT current_database() AS catalog, * FROM ' + ref,

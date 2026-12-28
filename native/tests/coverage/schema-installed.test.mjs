@@ -162,7 +162,7 @@ function single() {
   state.config.scope = 'single_table';
   emit(
     {
-      actions: [node('Database actions for single_table'), node('View database schema')],
+      actions: [node('Database actions for single_table'), node('Show schema')],
       state,
       view: view([readOnly(users, 4, 320)]),
     },
@@ -263,7 +263,7 @@ function detached() {
   const source = readOnly(first, 1, 570);
   state.config.scope = 'evolving';
   emit({
-    actions: [node('Database actions for evolving'), node('View database schema')],
+    actions: [node('Database actions for evolving'), node('Show schema')],
     state,
     view: view([old, { ...source, rect: [120, 430, 292, 78] }], false, 1),
   });
@@ -375,7 +375,7 @@ function selectedSources() {
       return card;
     });
     emit({
-      actions: [...actions, node('2 selected    •••'), node('View schema')],
+      actions: [...actions, node('2 selected    •••'), node('Show schema')],
       state,
       view: view(cards),
     });
@@ -434,7 +434,7 @@ function shadowCatalog() {
   state.config.scope = csv;
   const graph = view([readOnly(csv, 4, 320, false, 'File')]);
   emit(
-    { actions: [node('Actions for sample_data'), node('View schema')], state, view: graph },
+    { actions: [node('Actions for sample_data'), node('Show schema')], state, view: graph },
     cardRows('csv'),
   );
   emit({ actions: [refresh], state, view: graph });
@@ -713,7 +713,7 @@ function camera() {
     return [...nodes, node('Large schema detected · 60 tables')];
   }
   emit({
-    actions: [node('Database actions for large_schema'), node('View database schema')],
+    actions: [node('Database actions for large_schema'), node('Show schema')],
     state,
     view: frame(),
   });
@@ -824,7 +824,7 @@ function relationships() {
     ),
   );
   emit({
-    actions: [node('Database actions for edges'), node('View database schema')],
+    actions: [node('Database actions for edges'), node('Show schema')],
     state,
     view: frame(),
   });

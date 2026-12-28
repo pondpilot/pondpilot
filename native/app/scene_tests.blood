@@ -22,6 +22,12 @@ priv fn scene_test_input(mut scene: ui.Scene<Msg>, mut s: State, ev: ui.Input)
     scene.input_with(mut s, ev, scene_test_draw, scene_test_dispatch)
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+    // The window places a menu after the frame that contains its control.
+    if menu_unplaced(s) {
+        s.dialog.menu.place = .Some(menu_anchor_rect(s, scene))
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+    }
 }
 
 priv fn scene_test_click(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id)

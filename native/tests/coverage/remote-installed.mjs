@@ -1948,7 +1948,7 @@ function specific(run, e, cmd, expected, artifact) {
       const qualified = '"' + alias + '"."' + schema + '"."' + table + '"';
       require(equal(e.actions, [
         'Database actions for ' + alias,
-        'View database schema',
+        'Show schema',
         'Tables',
         qualified,
         'Inspect selection',

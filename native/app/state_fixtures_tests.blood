@@ -5,6 +5,22 @@ priv fn gallery_action(mut s: State, move msg: Msg)
     let _ = scene_test_dispatch(mut s, move msg, ui.Cmds.new<Msg>())
 }
 
+// Open a menu from its real control, so its captured place is the real one.
+priv fn gallery_menu(mut s: State, opener: ui.Id)
+    needs { std.sys.Clock, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+    let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(if s.light { .Light } else { .Dark })
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+    scene_test_click(mut scene, mut s, opener)
+    assert menu_kind(s.dialog.kind) && menu_beside(scene, opener)
+}
+
+priv fn gallery_query_row(s: State) -> ui.Id {
+    ui.key("root").child("body").child("explorer").child("queries").child("list").child("nodes")
+        .child("query${s.tabs[s.active].meta.info.id}").child("menu")
+}
+
 // Exercise the actual workers before pinning the visible clock fields. The
 // performance suite measures the original timings in a running application.
 priv fn gallery_wait(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
@@ -144,8 +160,10 @@ priv fn gallery_grid(mut g: Gallery, mut s: State)
     gallery_export(mut g, mut s)
     gallery_chart(mut g, mut s)
     let alias = "regional_sales_metrics_2024"
-    gallery_action(mut s, .Files { action: .Menu { key: alias.clone() } })
+    gallery_menu(mut s, source_nodes().child("obj_$alias").child("row").child("menu"))
     capture(mut g, s, "source-menu")
+    s.dialog.menu.open = "convert"
+    capture(mut g, s, "source-submenu")
     gallery_action(mut s, .Files { action: .Remove { key: alias.clone() } })
     capture(mut g, s, "remove-source")
     gallery_action(mut s, .Dismiss)
@@ -215,7 +233,7 @@ priv fn gallery_editor(mut g: Gallery, mut s: State)
     capture(mut g, s, "queries-no-match")
     gallery_action(mut s, pane(.QueryFilter))
     assert !s.tree.find_queries && s.tree.query_filter.is_empty()
-    gallery_action(mut s, .ScriptMenu { id: s.tabs[s.active].meta.info.id })
+    gallery_menu(mut s, gallery_query_row(s))
     capture(mut g, s, "script-menu")
     close_dialog(mut s)
     capture(mut g, s, "editor")
@@ -243,7 +261,14 @@ priv fn gallery_editor(mut g: Gallery, mut s: State)
     gallery_wait(mut s)
     assert s.grid.total == 1 && s.grid.rows[0][0] == .Some("東京")
     capture(mut g, s, "multilingual")
-    for dialog in ["script", "tab", "rename", "defaults", "bind"] {
+    let workspace = ui.key("root").child("body").child("workspace")
+    gallery_menu(mut s, workspace.child("session").child("more"))
+    capture(mut g, s, "query-script")
+    close_dialog(mut s)
+    gallery_menu(mut s, workspace.child("tabs").child("more"))
+    capture(mut g, s, "query-tab")
+    close_dialog(mut s)
+    for dialog in ["rename", "defaults", "bind"] {
         show_dialog(mut s, dialog)
         capture(mut g, s, "query-$dialog")
         close_dialog(mut s)

@@ -64,23 +64,6 @@ priv fn rename_workbook(mut s: State, index: u64, name: str) -> bool {
     true
 }
 
-priv fn workbook_menu(s: State, p: Palette, mut v: ui.View<Msg>, key: str) -> bool {
-    let .Some(index) = workbook_index(s, key) else { return false }
-    let item = s.sources[index]
-    let name = workbook_name(item)
-    dialog_title(mut v, p, short(name, 62))
-    help_line(mut v, p, "path", short(key, 104))
-    menu_row(p, mut v, "copy", "Copy name", "", false, file_msg(.Copy { text: name.clone() }))
-    menu_row(p, mut v, "schema", "View schema", "", false, .NewSchema { scope: key.clone(), objects: [] })
-    menu_row(p, mut v, "rename", "Rename alias", "", false, file_msg(.Rename { key: key.clone() }))
-    menu_row(p, mut v, "relink", "Relink or replace workbook", "", false, file_msg(.Relink { key: key.clone() }))
-    menu_row(p, mut v, "refresh", "Reload sheets and schema", "", false, file_msg(.Retry { key: item.alias.clone(), option: "" }))
-    if removable_source(s, key) {
-        menu_row(p, mut v, "remove", "Remove workbook from workspace", "", false, file_msg(.Remove { key: key.clone() }))
-    }
-    true
-}
-
 priv fn book_removal(kind: str) -> bool { kind is "remove-book" | "retire-book" | "missing-book" }
 
 priv fn queue_book_removal(mut catalog: Catalog, source: LocalSource, kind: str) {

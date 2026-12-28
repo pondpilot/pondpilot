@@ -193,7 +193,7 @@ def sections(case):
         case.record("selected", buttons=controls(case, [p.stem for p in files], leaves=True))
     elif key == "9bf7927af16acea8":
         case.click("Actions for data")
-        case.click("Remove from workspace")
+        case.click("Remove…")
         case.click("Remove")
         case.registered(0)
         case.app.find("Open files…")
@@ -227,7 +227,7 @@ def scripts(case):
         case.frame(f"selected-{i}.png")
         if not database and not i:
             case.click("Actions for " + leaf)
-            case.click("Create query from source")
+            case.click("Create a query")
         else:
             case.app.focus()
             press("ctrl+alt+n")
@@ -327,13 +327,13 @@ def visible_tree(case):
 
 def remove(case, title, workbook=False):
     case.click(title)
-    case.click("Remove workbook from workspace" if workbook else "Remove from workspace")
+    case.click("Remove workbook…" if workbook else "Remove…")
     case.click("Remove")
 
 
 def rename(case, title, name, workbook=False):
     case.click(title)
-    case.click("Rename alias")
+    case.click("Rename")
     case.edit(name, "Name")
     case.click("Save")
     field = "workbook" if workbook else "alias"
@@ -385,9 +385,9 @@ def database_tree(case):
     case.record("removed")
     for name in ["testdb_1", "testdb_2"]:
         case.click("Database actions for " + name)
-        case.app.find("Copy database name")
+        case.app.find("Copy name")
         case.record("nested", menu=[n for n in labels(case.app) if n in
-                                    ("Copy database name", "Remove from workspace", "Rename alias")])
+                                    ("Copy name", "Remove…", "Rename")])
         case.press("Escape")
     case.query("SELECT a.value, b.value AS second FROM testdb_1.main.testview a CROSS JOIN testdb_2.main.testview b")
     case.frame("survivors.png")
@@ -619,7 +619,7 @@ def attached(case):
 
     def copied(label):
         case.click("Actions for " + label)
-        ref = case.copied("Copy qualified name").decode()
+        ref = case.copied("Copy full name").decode()
         case.emit("clipboard", text=ref)
         case.click("Start.sql")
         case.query("SELECT current_database() AS catalog, * FROM " + ref)

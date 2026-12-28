@@ -187,7 +187,8 @@ def installed_driver():
 
         def menu(self, source, original="csv"):
             self.click(conversion_menu(source, original))
-            self.find("Convert to")
+            self.click("Convert to")
+            self.find("SQL")
             choices = {n.get_name() for n in self.nodes() if n.get_action_iface() and n.get_n_actions()}
             found = choices.intersection(ext.upper() for ext in FORMATS)
             assert found == {ext.upper() for ext in FORMATS if ext != original}, (source, found)

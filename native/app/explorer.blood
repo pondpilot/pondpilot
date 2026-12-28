@@ -92,12 +92,12 @@ priv fn tree_object(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label: 
             v.describe(if selected { ui.SELECTED } else { 0 }, label)
             tree_keys(mut v)
             v.on_input { move e => match e.kind {
-                .Down { button: .Right, .. } => .Send(file_msg(.Menu { key: key.clone() }))
+                .Down { button: .Right, .. } => .Send(.Popup { target: .Source { key: key.clone() }, at: menu_point(e) })
                 .Down { button: .Left, clicks } if e.mods.cmd || e.mods.opt || e.mods.shift || clicks >= 2 =>
                     .Send(file_msg(.Select { key: key.clone(), mods: e.mods, clicks: clicks.to_u64() }))
                 _ => .Pass
             } }
-            v.button_styled("menu", "…", v.style(tree_tool(p, selected)), file_msg(.Menu { key: key.clone() }))
+            menu_button(mut v, "menu", "…", v.style(tree_tool(p, selected)), .Source { key: key.clone() })
             v.describe(0, "Actions for $label")
             tree_keys(mut v)
         }
@@ -170,11 +170,12 @@ priv fn file_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) -> boo
                 v.describe((if open { ui.EXPANDED } else { 0 }) | (if selected { ui.SELECTED } else { 0 }), "Folder $folder")
                 tree_keys(mut v)
                 v.on_input { move e => match e.kind {
+                    .Down { button: .Right, .. } => .Send(.Popup { target: .Source { key: folder.clone() }, at: menu_point(e) })
                     .Down { button: .Left, .. } if e.mods.cmd =>
                         .Send(file_msg(.Select { key: folder.clone(), mods: e.mods, clicks: 1 }))
                     _ => .Pass
                 } }
-                v.button_styled("actions", "…", v.style(compact(p, false)), file_msg(.Menu { key: folder.clone() }))
+                menu_button(mut v, "actions", "…", v.style(compact(p, false)), .Source { key: folder.clone() })
                 v.describe(0, "Actions for $folder")
             }
             if open { folder_files(s, p, mut v, folder, show, lookup, !search.is_empty()) }
@@ -254,7 +255,8 @@ priv fn managed_objects(s: State, p: Palette, mut v: ui.View<Msg>, search: str, 
                 v.button_box("open", short(item.name, 23), .Fill, .Fixed { pt: 27.0 }, tree_label(s, p, item.name, selected, mut v),
                     .Library { action: .Select { id, mods: ui.Mods {} } })
                 v.describe(if selected { ui.SELECTED } else { 0 }, "Open comparison ${item.name}")
-                v.button_styled("menu", "…", v.style(compact(p, false)), .ScriptMenu { id })
+                menu_right_click(mut v, .Script { id })
+                menu_button(mut v, "menu", "…", v.style(compact(p, false)), .Script { id })
                 v.describe(0, "Comparison actions for ${item.name}")
             }
         }
@@ -331,7 +333,8 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) ->
                             file_msg(.Expand { key: key.clone() }))
                         v.describe(if expand { ui.EXPANDED } else { 0 }, "Database $label")
                         tree_keys(mut v)
-                        v.button_styled("menu", "…", v.style(compact(p, false)), file_msg(.Menu { key: name.clone() }))
+                        menu_right_click(mut v, .Source { key: name.clone() })
+                        menu_button(mut v, "menu", "…", v.style(compact(p, false)), .Source { key: name.clone() })
                         v.describe(0, "Database actions for $name")
                     }
                     if expand {
@@ -349,10 +352,11 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) ->
                                     v.button_box("expand", "$mark  $schema", .Fill, .Fixed { pt: 26.0 },
                                         tree_label(s, p, schema, false, mut v), file_msg(.Group { key: id.clone() }))
                                     tree_keys(mut v)
+                                    menu_right_click(mut v, .Schema { catalog: name.clone(), schema: schema.clone() })
                                     v.button_styled("diagram", "◇", v.style(compact(p, false)), .NewSchema { scope: id.clone(), objects: [] })
                                     v.describe(0, "Diagram of $schema")
-                                    v.button_styled("menu", "…", v.style(compact(p, false)),
-                                        file_msg(.SchemaMenu { catalog: name.clone(), schema: schema.clone() }))
+                                    menu_button(mut v, "menu", "…", v.style(compact(p, false)),
+                                        .Schema { catalog: name.clone(), schema: schema.clone() })
                                     v.describe(0, "Schema actions for $id")
                                     tree_keys(mut v)
                                 }
@@ -411,12 +415,12 @@ priv fn script_tree(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.on_key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .Library { action: .SelectAll })
             v.on_key(.Escape, ui.Mods {}, .Library { action: .Unselect })
             v.on_input { move e => match e.kind {
-                .Down { button: .Right, .. } => .Send(.ScriptMenu { id })
+                .Down { button: .Right, .. } => .Send(.Popup { target: .Script { id }, at: menu_point(e) })
                 .Down { button: .Left, clicks } if clicks >= 2 => .Send(.Library { action: .PinScript { id } })
                 .Down { button: .Left, .. } if e.mods.cmd || e.mods.shift => .Send(.Library { action: .Select { id, mods: e.mods } })
                 _ => .Pass
             } }
-            v.button_styled("menu", "…", v.style(tree_tool(p, selected)), .ScriptMenu { id })
+            menu_button(mut v, "menu", "…", v.style(tree_tool(p, selected)), .Script { id })
             v.describe(0, "Actions for $title")
         }
     }
