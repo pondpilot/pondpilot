@@ -57,7 +57,7 @@ static Source *find_source(Source *list, const char *alias) {
 static bool reserved(const char *name) {
     return !strncasecmp(name, PENDING_CATALOG, sizeof(PENDING_CATALOG) - 1) ||
            !strcasecmp(name, "data") || !strcasecmp(name, "pond_result") ||
-           !strcasecmp(name, "pond_snapshot") || !strcasecmp(name, "pond_inspection") || !strcasecmp(name, "pond_visible") || !strcasecmp(name, "pondpilot") ||
+           !strcasecmp(name, "pond_snapshot") || !strcasecmp(name, "pond_inspection") || !strcasecmp(name, "pond_visible") || !strcasecmp(name, "pond_live") || !strcasecmp(name, "pondpilot") ||
            !strcasecmp(name, "memory") || !strcasecmp(name, "system") || !strcasecmp(name, "temp");
 }
 
@@ -313,7 +313,7 @@ static bool workbook(const char *path, PondFileId id, Sheets *s) {
 #define SQL_QUALIFIED(db, schema, name) SQL_QUOTED(db) " || '.' || " SQL_QUOTED(schema) " || '.' || " SQL_QUOTED(name)
 #define SQL_TABLE SQL_QUALIFIED("table_catalog", "table_schema", "table_name")
 #define SQL_COLUMN SQL_QUALIFIED("database_name", "schema_name", "table_name")
-#define SQL_INTERNAL "('pond_result','pond_visible','data')"
+#define SQL_INTERNAL "('pond_result','pond_visible','pond_live','data')"
 // MotherDuck keeps an internal catalog attached whenever its plug-in is loaded.
 #define SQL_LIVE(name) " AND NOT starts_with(" name ", '" PENDING_CATALOG "') AND " name " <> 'md_information_schema' "
 

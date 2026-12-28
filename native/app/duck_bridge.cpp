@@ -8,7 +8,17 @@
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
+#include <duckdb/parser/expression/columnref_expression.hpp>
 #include <duckdb/parser/parser.hpp>
+#include <duckdb/parser/query_node/select_node.hpp>
+#include <duckdb/parser/result_modifier.hpp>
+#include <duckdb/parser/tableref/basetableref.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/planner.hpp>
+#include <duckdb/storage/block_allocator.hpp>
+#include <duckdb/storage/buffer/buffer_pool.hpp>
+#include <duckdb/storage/buffer_manager.hpp>
 #include <duckdb/parser/statement/list.hpp>
 #include <duckdb/parser/statement/multi_statement.hpp>
 #include <duckdb/common/opener_file_system.hpp>
@@ -22,6 +32,7 @@
 #include <duckdb/main/secret/secret_manager.hpp>
 #include <duckdb/main/secret/secret_storage.hpp>
 #include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/table_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_search_path.hpp>
 #include <algorithm>
 #include <atomic>
@@ -838,6 +849,58 @@ void pond_forget_snapshot(duckdb_connection conn) {
     }
 }
 
+// DuckDB takes up to 80% of the machine by default, which suits a server. A
+// desktop app shares it. Larger work spills to disk.
+bool pond_limit_memory(duckdb_connection conn) {
+    try {
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        auto &buffers = BufferManager::GetBufferManager(ctx);
+        auto now = buffers.GetMaxMemory();
+        auto machine = now / 8 * 10;
+        auto limit = std::min(now, std::clamp<idx_t>(machine / 4, 2ULL << 30, 8ULL << 30));
+        if (limit < now) buffers.SetMemoryLimit(limit);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+uint64_t pond_cached_bytes(duckdb_connection conn) {
+    try {
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        uint64_t bytes = 0;
+        for (const auto &use : BufferManager::GetBufferManager(ctx).GetMemoryUsageInfo()) {
+            if (use.tag == MemoryTag::BASE_TABLE || use.tag == MemoryTag::PARQUET_READER ||
+                use.tag == MemoryTag::EXTERNAL_FILE_CACHE) bytes += use.size;
+        }
+        return bytes;
+    } catch (...) {
+        return 0;
+    }
+}
+
+namespace {
+// The pool only offers to purge every queue, which would also write results
+// to disk. File blocks have the first queue to themselves.
+struct Pool : BufferPool {
+    static void drop_blocks(BufferPool &pool) {
+        constexpr auto now = NumericLimits<int64_t>::Maximum();
+        (pool.*(&Pool::PurgeAgedBlocksInternal))(*(pool.*(&Pool::queues)).front(), 0, now, now);
+    }
+};
+}
+
+void pond_drop_cache(duckdb_connection conn) {
+    try {
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        Pool::drop_blocks(BufferManager::GetBufferManager(ctx).GetBufferPool());
+        BlockAllocator::Get(*ctx.db).FlushAll();
+        Allocator::FlushAll();
+    } catch (...) {
+        // The cache is only an optimization, and DuckDB still bounds it.
+    }
+}
+
 // The UI may read this structure only after the worker publishes a nonzero
 // row count. The owner can release the text after copying it into the grid.
 // Bound the preview independently from the actual, fully typed snapshot.
@@ -934,10 +997,126 @@ static void first_rows(ClientContext &ctx, PondPreview &p, DataChunk &chunk, idx
     }
 }
 
-bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint64_t limit,
+// Snapshots up to this size stay in memory and never change. A larger result
+// is only copied when running its query again would cost more than the copy.
+constexpr idx_t LIVE_ROWS = 1000000;
+constexpr idx_t LIVE_BYTES = 128 * 1024 * 1024;
+// Small results never pay for a second look at their plan.
+constexpr idx_t LIVE_PROBE = 8 * STANDARD_VECTOR_SIZE;
+
+struct LivePlan {
+    bool direct = true, filtered = false, sorted = false;
+    idx_t scans = 0, rows = 0;
+    vector<Identifier> names;
+    optional_ptr<TableCatalogEntry> table;
+};
+
+// Scans, filters, projections, a sort and a limit can produce any page on
+// demand. Joins, aggregates and the like do all their work before the first
+// row, and functions such as random() or now() would change between pages.
+static void inspect_plan(ClientContext &ctx, LogicalOperator &op, LivePlan &plan) {
+    switch (op.type) {
+    case LogicalOperatorType::LOGICAL_FILTER: plan.filtered = true; break;
+    case LogicalOperatorType::LOGICAL_ORDER_BY: plan.sorted = true; break;
+    case LogicalOperatorType::LOGICAL_LIMIT: plan.filtered = true; break;
+    case LogicalOperatorType::LOGICAL_PROJECTION: break;
+    case LogicalOperatorType::LOGICAL_GET: {
+        auto &get = op.Cast<LogicalGet>();
+        const auto &name = get.function.GetName();
+        plan.table = get.GetTable();
+        bool file = name == "read_parquet" || name == "parquet_scan" || name == "read_csv" ||
+                    name == "read_csv_auto" || name == "read_json" || name == "read_json_auto" ||
+                    name == "read_ndjson" || name == "read_ndjson_auto";
+        if (plan.table ? !plan.table->IsDuckTable() : !file) plan.direct = false;
+        else plan.rows = get.EstimateCardinality(ctx);
+        plan.scans++;
+        break;
+    }
+    default: plan.direct = false;
+    }
+    LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
+        const auto &e = **expr;
+        if (e.IsVolatile() || !e.IsConsistent() || e.RequiresRebind()) plan.direct = false;
+    });
+    for (auto &child : op.children) {
+        if (plan.direct) inspect_plan(ctx, *child, plan);
+    }
+}
+
+// Equal sort keys can change places between two pages. End every sort with
+// the row number of a table, or with all of the columns for other sources.
+static bool live_query(Connection &connection, const char *sql, PondLive &live, LivePlan &plan) {
+    auto &ctx = *connection.context;
+    auto statements = connection.ExtractStatements(sql);
+    if (statements.size() != 1 || statements[0]->type != StatementType::SELECT_STATEMENT) return false;
+    ctx.RunFunctionInTransaction([&] {
+        Planner planner(ctx);
+        planner.CreatePlan(statements[0]->Copy());
+        inspect_plan(ctx, *planner.plan, plan);
+        plan.names = planner.names;
+    });
+    if (!plan.direct || plan.scans != 1) return false;
+    auto &node = *statements[0]->Cast<SelectStatement>().node;
+    if (node.type != QueryNodeType::SELECT_NODE) return !plan.sorted;
+    auto &select = node.Cast<SelectNode>();
+    // A view reads the same table, but hides its row numbers.
+    bool keyed = plan.table && select.from_table->type == TableReferenceType::BASE_TABLE &&
+                 select.from_table->Cast<BaseTableRef>().Table() == plan.table->name &&
+                 !plan.table->ColumnExists(Identifier("rowid")) && !plan.table->ColumnExists(Identifier("pond_rowid"));
+    if (plan.sorted) {
+        OrderModifier *order = nullptr;
+        for (auto &modifier : node.modifiers) {
+            if (modifier->type == ResultModifierType::ORDER_MODIFIER) order = &modifier->Cast<OrderModifier>();
+        }
+        // The sort belongs to a view or a subquery that this can't reach.
+        if (!order) return false;
+        auto append = [&](unique_ptr<ParsedExpression> key) {
+            order->orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST, std::move(key));
+        };
+        if (keyed) append(make_uniq<ColumnRefExpression>(Identifier("rowid")));
+        else for (idx_t i = 1; i <= plan.names.size(); i++) append(ConstantExpression::Integer(NumericCast<int32_t>(i)));
+    }
+    if (keyed) {
+        auto key = make_uniq<ColumnRefExpression>(Identifier("rowid"));
+        key->SetAlias(Identifier("pond_rowid"));
+        select.select_list.push_back(std::move(key));
+    }
+    auto text = statements[0]->ToString();
+    live.view = strdup(text.c_str());
+    live.keyed = keyed;
+    return live.view != nullptr;
+}
+
+// A sort without a limit reads and orders every row before it returns one.
+static bool sorts_everything(Connection &connection, const char *sql) {
+    auto statements = connection.ExtractStatements(sql);
+    if (statements.size() != 1 || statements[0]->type != StatementType::SELECT_STATEMENT) return false;
+    bool sorted = false;
+    for (const auto &modifier : statements[0]->Cast<SelectStatement>().node->modifiers) {
+        if (modifier->type == ResultModifierType::ORDER_MODIFIER) sorted = true;
+        else return false;
+    }
+    return sorted;
+}
+
+bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint64_t limit, PondLive *live,
                   char *error, size_t error_length) {
     try {
         auto &connection = *reinterpret_cast<Connection *>(conn);
+        if (live && sorts_everything(connection, sql)) {
+            LivePlan plan;
+            PondLive sorted = {};
+            // Let the query itself report any error in the statement.
+            bool found = false;
+            try { found = live_query(connection, sql, sorted, plan); }
+            catch (const std::exception &) {}
+            if (found && plan.rows > LIVE_ROWS) {
+                for (auto &name : plan.names) p->names.push_back(name.GetIdentifierName());
+                *live = sorted;
+                return true;
+            }
+            free(sorted.view);
+        }
         auto result = connection.Submit(sql);
         if (result->HasError()) { snprintf(error, error_length, "%s", result->GetError().c_str()); return false; }
         QueryResultStream<> stream(std::move(result));
@@ -947,8 +1126,10 @@ bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint6
         auto &ctx = *connection.context;
         auto snapshot = make_shared_ptr<Snapshot>();
         snapshot->names = stream.GetNames();
-        for (auto &name : snapshot->names) p->names.push_back(name.GetIdentifierName());
-        for (auto &type : stream.GetTypes()) p->types.push_back(type.ToString());
+        if (p->names.empty()) {
+            for (auto &name : snapshot->names) p->names.push_back(name.GetIdentifierName());
+            for (auto &type : stream.GetTypes()) p->types.push_back(type.ToString());
+        }
         snapshot->values = make_shared_ptr<ColumnDataCollection>(ctx, stream.GetTypes());
         ColumnDataAppendState append;
         snapshot->values->InitializeAppend(append);
@@ -962,9 +1143,24 @@ bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint6
                 p->next.wait(lock, [&] { return p->resumed; });
             }
         }
+        bool probed = !live;
+        PondLive candidate = {};
+        std::unique_ptr<char, decltype(&free)> view(nullptr, free);
         while (chunk) {
             snapshot->values->Append(append, *chunk);
-            p->count.store(snapshot->values->Count());
+            auto count = snapshot->values->Count();
+            p->count.store(count);
+            if (!probed && count >= LIVE_PROBE) {
+                probed = true;
+                LivePlan plan;
+                if (live_query(connection, sql, candidate, plan)) view.reset(candidate.view);
+                if (view && !plan.filtered && plan.rows > LIVE_ROWS) count = LIVE_ROWS;
+            }
+            if (view && (count >= LIVE_ROWS || snapshot->values->AllocationSize() >= LIVE_BYTES)) {
+                candidate.view = view.release();
+                *live = candidate;
+                return true;
+            }
             chunk = stream.Fetch();
         }
         if (stream.HasError()) { snprintf(error, error_length, "%s", stream.GetError().c_str()); return false; }

@@ -22,12 +22,26 @@ bool pond_stream(duckdb_connection conn, const char *sql, duckdb_result *out);
 typedef struct PondPreview PondPreview;
 bool pond_add_snapshot_scan(duckdb_connection conn);
 void pond_forget_snapshot(duckdb_connection conn);
+// Never raises a limit that is already lower.
+bool pond_limit_memory(duckdb_connection conn);
+// File blocks that DuckDB keeps in case a query needs them again. Dropping
+// them leaves results, and any query that is running, alone.
+uint64_t pond_cached_bytes(duckdb_connection conn);
+void pond_drop_cache(duckdb_connection conn);
 PondPreview *pond_preview_new(uint64_t visible);
 void pond_preview_resume(PondPreview *p, bool consumed);
 void pond_preview_free(PondPreview *p);
 uint64_t pond_partial_count(PondPreview *p, uint32_t kind);
 const char *pond_partial_value(PondPreview *p, uint32_t kind, uint64_t row, uint64_t col, size_t *len);
-bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint64_t limit,
+// A large result that only reads stored rows. Each page runs the view again
+// instead of copying every row first. Release both strings with free().
+typedef struct {
+    char *view;
+    bool keyed; // the last column, pond_rowid, numbers the rows of one table
+} PondLive;
+// Pass NULL for live to always keep a snapshot. When live->view is set there
+// is no snapshot, and the preview holds the first rows.
+bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint64_t limit, PondLive *live,
                   char *error, size_t error_length);
 bool pond_add_excel(duckdb_database db);
 bool pond_add_readstat(duckdb_database db, duckdb_connection conn);

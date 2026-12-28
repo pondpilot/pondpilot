@@ -21,18 +21,42 @@ static bool allocate_labels(Query *q, uint64_t count) {
     return true;
 }
 
+static bool make_live(Query *q, const PondLive *live) {
+    char ignored[sizeof(q->error)];
+    memcpy(ignored, q->error, sizeof(ignored));
+    if (query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_live AS %s", live->view) &&
+        execute(q, live->keyed ? "CREATE TEMP VIEW pond_result AS SELECT * EXCLUDE (pond_rowid) FROM temp.main.pond_live"
+                               : "CREATE TEMP VIEW pond_result AS SELECT * FROM temp.main.pond_live", NULL)) {
+        q->live = true;
+        q->keyed = live->keyed;
+        q->writes = atomic_load(&q->workspace->writes);
+        return true;
+    }
+    if (!interrupted(q)) memcpy(q->error, ignored, sizeof(ignored));
+    return false;
+}
+
 // Stream the final read once. Only its connection can see its typed snapshot.
 // The UI may read an independent bounded preview during collection.
 static bool capture(Query *q, const char *sql) {
     if (atomic_load(&q->cancelled)) return false;
     uint64_t limit = !q->offset && !*q->filter && !q->sort && (!q->order || !*q->order) ? q->limit : 0;
-    if (!pond_capture(q->conn, sql, q->partial, limit, q->error, sizeof(q->error))) return false;
+    PondLive live = {0};
+    if (!pond_capture(q->conn, sql, q->partial, limit, &live, q->error, sizeof(q->error))) return false;
+    if (live.view) {
+        bool ok = make_live(q, &live);
+        free(live.view);
+        // Copying every row is slower, and always possible.
+        if (!ok && (interrupted(q) ||
+                    !pond_capture(q->conn, sql, q->partial, 0, NULL, q->error, sizeof(q->error)))) return false;
+    }
     if (!allocate_labels(q, pond_partial_count(q->partial, 1))) return false;
     for (uint64_t i = 0; i < q->width; ++i) {
         size_t length;
         const char *name = pond_partial_value(q->partial, 1, 0, i, &length);
         if (!name || !(q->names[i] = strdup(name))) return fail(q, "Could not allocate column headings.");
     }
+    if (q->live) return true;
     if (!*q->filter) {
         q->total = pond_partial_count(q->partial, 14);
         q->counted = true;
@@ -146,7 +170,10 @@ static bool finish_transaction(Query *q, bool ok, bool catalog_change) {
     if (ok) ok = execute(q, "COMMIT", NULL);
     bool committed = ok;
     if (!ok) rollback(q);
-    else q->committed = true;
+    else {
+        q->committed = true;
+        atomic_fetch_add(&q->workspace->writes, 1);
+    }
     if (q->detach || q->changing_attachments) {
         if (q->detach && !settle_detach(q, committed)) ok = false;
         if (q->changing_attachments) settle_attachments(q, committed, ok);
@@ -229,7 +256,10 @@ static bool script(Query *q) {
         // A presence bit lets a reopened tab explain a fresh session without
         // persisting any temporary object names, values or replayable SQL.
         if (ok && s->session_local) q->used_session_state = true;
-        if (ok && !transaction && (catalog_change || s->kind == POND_WRITE)) q->committed = true;
+        if (ok && !transaction && (catalog_change || s->kind == POND_WRITE)) {
+            q->committed = true;
+            atomic_fetch_add(&q->workspace->writes, 1);
+        }
         if (ok && catalog_change) {
             changed = true;
             if (transaction) staged = true;
@@ -257,7 +287,9 @@ static bool materialize(Query *q) {
     q->total = 0;
     release(&q->page);
     if (!execute(q, "DROP VIEW IF EXISTS temp.main.pond_visible", NULL) ||
-        !execute(q, "DROP VIEW IF EXISTS temp.main.pond_result", NULL)) return false;
+        !execute(q, "DROP VIEW IF EXISTS temp.main.pond_result", NULL) ||
+        !execute(q, "DROP VIEW IF EXISTS temp.main.pond_live", NULL)) return false;
+    q->live = q->keyed = false;
     pond_forget_snapshot(q->conn);
     q->preview = !*q->sql;
     if (!restore_session(q)) return false;
@@ -346,13 +378,36 @@ static bool fetch(Query *q) {
     release(&q->page);
     bool ok = order && where;
     if (!ok) fail(q, "The sort column is unavailable.");
+    if (q->live && q->writes != atomic_load(&q->workspace->writes)) {
+        q->writes = atomic_load(&q->workspace->writes);
+        q->counted = false;
+    }
     // DuckDB can reorder equal keys between scans. Pin the final tie to
     // input order so paging, selection, and export all see the same rows.
-    if (ok) ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS "
-                        "SELECT * FROM temp.main.pond_result%s%s%s", where, order,
-                        *order ? ", row_number() OVER () ASC" : "");
+    // Numbering a live result would read all of it for every page. Its table
+    // already numbers the rows. Otherwise rows that tie on every column look
+    // the same in any order.
+    if (ok && q->keyed && *order) {
+        char *match = *q->filter ? literal(q->filter) : strdup("");
+        ok = match && query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS "
+            "SELECT * EXCLUDE (pond_rowid) FROM temp.main.pond_live%s%s%s%s, pond_rowid",
+            *q->filter ? " WHERE contains(lower(concat_ws(' ', *COLUMNS(* EXCLUDE (pond_rowid)))), lower(" : "",
+            match, *q->filter ? "))" : "", order);
+        free(match);
+    } else if (ok) {
+        char *tie = strdup(*order && !q->live ? ", row_number() OVER () ASC" : "");
+        for (uint64_t i = 1; tie && *order && q->live && i <= q->width; i++) {
+            char *next = format("%s, %llu", tie, (unsigned long long)i);
+            free(tie);
+            tie = next;
+        }
+        ok = tie && query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS "
+                        "SELECT * FROM temp.main.pond_result%s%s%s", where, order, tie);
+        free(tie);
+    }
     if (ok) ok = page_cells(q);
-    if (ok && q->op == RUN && q->preview && !q->offset && q->page.rows)
+    // Show the page while DuckDB counts the rest of the rows.
+    if (ok && ((q->op == RUN && (q->preview || q->live)) || !q->counted) && !q->offset && q->page.rows)
         atomic_store(&q->first_page, true);
     if (ok && !q->counted) {
         if (!q->offset && q->page.rows < q->limit) {

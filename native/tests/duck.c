@@ -1753,6 +1753,80 @@ static void test_formats(const char *base) {
     pond_close(id);
 }
 
+static void page(uint64_t id, const char *filter, const char *order, uint64_t offset, uint64_t total, const char *first) {
+    assert(pond_order(id, order) && pond_start(id, "", "", filter, 0, false, offset, 12));
+    finished(id);
+    assert(pond_count(id, 0) == total);
+    expect(id, 2, 0, 0, first);
+}
+
+static void open_result(uint64_t id, const char *sql) {
+    assert(pond_order(id, "")); // the grid sends its own order with each run
+    submit(id, sql);
+}
+
+// Reading a large table must not copy it. Everything that a snapshot
+// guarantees within one result still has to hold for its pages.
+static void test_live(void) {
+    uint64_t a = pond_open(), b = pond_session(a);
+    Query *q = (Query *)(uintptr_t)a;
+    assert(a && b);
+    open_result(a, "CREATE TABLE facts AS SELECT i AS id, (i % 3)::INTEGER AS grp, 'row ' || i AS label FROM range(1200000) t(i)");
+    open_result(a, "SELECT * FROM facts");
+    assert(q->live && q->keyed && pond_count(a, 0) == 1200000 && pond_count(a, 1) == 3);
+    expect(a, 1, 0, 2, "label");
+    expect(a, 6, 0, 1, "INTEGER");
+    page(a, "", "", 1199995, 1200000, "1199995");
+    assert(pond_count(a, 2) == 5);
+    // Rows that tie keep the order of the table on every page.
+    page(a, "", "-2", 0, 1200000, "2");
+    page(a, "", "-2", 12, 1200000, "38");
+    page(a, "", "2,-1", 0, 1200000, "1199997");
+    page(a, "ROW 119999", "", 0, 11, "119999");
+    page(a, "row 119999", "-1", 0, 11, "1199999");
+    assert(pond_inspect(a, "SELECT count(*), sum(id) FROM temp.main.pond_visible"));
+    finished(a);
+    expect(a, 12, 0, 0, "11");
+
+    open_result(a, "SELECT id, grp FROM facts WHERE grp = 1 ORDER BY grp");
+    assert(q->live && pond_count(a, 0) == 400000);
+    open_result(a, "SELECT id, grp AS id FROM facts ORDER BY grp");
+    assert(q->live && q->keyed && pond_count(a, 0) == 1200000);
+    expect(a, 1, 0, 1, "id");
+    expect(a, 2, 0, 0, "0");
+    page(a, "", "", 12, 1200000, "36");
+    open_result(a, "CREATE VIEW recent AS SELECT * FROM facts");
+    open_result(a, "SELECT * FROM recent ORDER BY grp DESC");
+    assert(q->live && !q->keyed);
+    page(a, "", "", 12, 1200000, "38");
+    page(a, "", "2", 12, 1200000, "36");
+    open_result(a, "CREATE TABLE named AS SELECT 7 AS rowid, id FROM facts");
+    open_result(a, "SELECT * FROM named");
+    assert(q->live && !q->keyed && pond_count(a, 0) == 1200000);
+
+    // These would differ between pages, or repeat expensive work for each.
+    const char *fixed[] = {
+        "SELECT id, random() FROM facts", "SELECT id, now() FROM facts", "SELECT f.id FROM facts f JOIN named n USING (id)",
+        "SELECT DISTINCT id FROM facts", "SELECT id, row_number() OVER () FROM facts", "SELECT * FROM (SELECT * FROM facts ORDER BY label)",
+        "SELECT id FROM facts WHERE id > (SELECT min(id) FROM named)", "SELECT id FROM facts UNION ALL SELECT id FROM named",
+        "SELECT * FROM range(1200000)", "SELECT * FROM facts LIMIT 5000",
+    };
+    for (size_t i = 0; i < sizeof(fixed) / sizeof(*fixed); i++) { open_result(a, fixed[i]); assert(!q->live); }
+
+    // A snapshot ignores later writes. A live result counts its rows again.
+    submit(b, "SELECT * FROM facts LIMIT 100");
+    open_result(a, "SELECT * FROM facts");
+    submit(b, "DELETE FROM facts WHERE id >= 1100000");
+    page(a, "", "", 1099999, 1100000, "1099999");
+    submit(b, "DROP VIEW recent; DROP TABLE facts");
+    assert(pond_start(a, "", "", "", 0, false, 0, 12));
+    failed(a, "facts");
+    open_result(a, "SELECT 1");
+    assert(!q->live);
+    pond_close(b);
+    pond_close(a);
+}
+
 static void test_policy(void) {
     uint64_t id = pond_open();
     assert(id);
@@ -1890,6 +1964,7 @@ int main(int argc, char **argv) {
     test_eager_read(csv);
     test_prepared();
     test_script_statements();
+    test_live();
     phase("sources, attachments and batches");
     test_private_files(argv[1]);
     test_source_changes(argv[1]);

@@ -284,7 +284,8 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
     if g.handoff { Duck.resume(g.id); g.handoff = false }
     if !Duck.ready(g.id) {
         g.progress = Duck.progress(g.id)
-        if g.job == "query" {
+        // A filter shows its first matches while DuckDB counts the others.
+        if g.job == "query" || g.job == "sort" {
             let available = Duck.count(g.id, 14)
             if available > 0 {
                 g.total = available

@@ -121,9 +121,16 @@ typedef struct {
     PondFileId ca_id;
     // SQL commits invalidate snapshots without waiting on metadata readers.
     // Source registry swaps still hold the catalog write lock.
-    _Atomic uint64_t revision;
+    _Atomic uint64_t revision, writes;
     uint64_t next_detach;
     uint32_t extensions;
+    // Returns cached file blocks to the system once the workspace is idle.
+    pthread_t keeper;
+    pthread_mutex_t idle;
+    pthread_cond_t wake;
+    duckdb_connection cache;
+    bool keeping, used, closing;
+    atomic_uint active;
 } Workspace;
 
 typedef enum {
@@ -161,6 +168,10 @@ typedef struct {
     char **names, **types;
     uint64_t width, sort, offset, limit, total;
     bool descending, counted, preview, has_result, committed;
+    // A live result reads its rows again for every page. Writes by any tab
+    // can change how many there are.
+    bool live, keyed;
+    uint64_t writes;
     PondLocation failure;
     bool used_session_state;
     char error[4096];
@@ -492,8 +503,53 @@ static bool load_extensions(Query *q, bool motherduck) {
     return true;
 }
 
+#define POND_IDLE_SECONDS 2
+#define POND_CACHE_KEPT (256u << 20)
+
+static void *keep_cache(void *ctx) {
+    Workspace *w = ctx;
+    pthread_mutex_lock(&w->idle);
+    while (!w->closing) {
+        if (!w->used) { pthread_cond_wait(&w->wake, &w->idle); continue; }
+        // Exports and connectors have their own workers. A cache that still
+        // changes is in use, whoever is reading.
+        uint64_t before = pond_cached_bytes(w->cache);
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += POND_IDLE_SECONDS;
+        w->used = false;
+        while (!w->closing && !w->used && pthread_cond_timedwait(&w->wake, &w->idle, &until) != ETIMEDOUT) {}
+        if (w->closing || w->used) continue;
+        uint64_t after = pond_cached_bytes(w->cache);
+        if (atomic_load(&w->active) || before != after) { w->used = true; continue; }
+        if (after <= POND_CACHE_KEPT) continue;
+        pthread_mutex_unlock(&w->idle);
+        pond_drop_cache(w->cache);
+        pthread_mutex_lock(&w->idle);
+    }
+    pthread_mutex_unlock(&w->idle);
+    return NULL;
+}
+
+static void cache_used(Workspace *w) {
+    pthread_mutex_lock(&w->idle);
+    w->used = true;
+    pthread_cond_signal(&w->wake);
+    pthread_mutex_unlock(&w->idle);
+}
+
 static void release_workspace(Workspace *w) {
     if (!w || atomic_fetch_sub(&w->owners, 1) != 1) return;
+    if (w->keeping) {
+        pthread_mutex_lock(&w->idle);
+        w->closing = true;
+        pthread_cond_signal(&w->wake);
+        pthread_mutex_unlock(&w->idle);
+        pthread_join(w->keeper, NULL);
+    }
+    duckdb_disconnect(&w->cache);
+    pthread_cond_destroy(&w->wake);
+    pthread_mutex_destroy(&w->idle);
     if (w->db_path && w->sources) {
         Query cleanup = { .workspace = w };
         if (duckdb_connect(w->db, &cleanup.conn) != DuckDBSuccess || !clear_file_views(&cleanup))
@@ -564,6 +620,8 @@ uint64_t pond_workspace_remote(const char *db_path, bool motherduck) {
     w->revision = 1;
     pthread_mutex_init(&w->mutation, NULL);
     pthread_rwlock_init(&w->catalog, NULL);
+    pthread_mutex_init(&w->idle, NULL);
+    pthread_cond_init(&w->wake, NULL);
     duckdb_config config = NULL;
     char *reason = NULL;
     bool opened = duckdb_create_config(&config) == DuckDBSuccess &&
@@ -589,6 +647,7 @@ uint64_t pond_workspace_remote(const char *db_path, bool motherduck) {
             return open_failed(q, q->error);
     }
 #endif
+    if (!pond_limit_memory(q->conn)) return open_failed(q, "Could not set DuckDB's memory limit.");
     if (!pond_add_excel(w->db)) return open_failed(q, "Could not load the Excel reader.");
     if (!load_extensions(q, motherduck)) return open_failed(q, q->error);
     if (!pond_add_readstat(w->db, q->conn)) return open_failed(q, "Could not load the ReadStat reader.");
@@ -614,6 +673,9 @@ uint64_t pond_workspace_remote(const char *db_path, bool motherduck) {
         !execute(q, "SET allowed_configs=['schema','search_path','timezone','calendar','default_order',"
                     "'default_null_order','enable_progress_bar','enable_progress_bar_print']; SET enable_external_access=false; SET lock_configuration=true", NULL) ||
         !start_session(q) || (persistent && !clear_file_views(q))) return open_failed(q, q->error);
+    // Without this thread DuckDB keeps its cache, and everything still works.
+    w->keeping = duckdb_connect(w->db, &w->cache) == DuckDBSuccess &&
+                 pthread_create(&w->keeper, NULL, keep_cache, w) == 0;
     return (uintptr_t)q;
 }
 
@@ -724,6 +786,7 @@ static bool prepare_result(Query *q) {
 static void *worker(void *ctx) {
     Query *q = ctx;
     bool ok;
+    atomic_fetch_add(&q->workspace->active, 1);
     if (q->op == PAGE) ok = prepare_result(q) && fetch(q);
     else if (q->op == INSPECT) {
         release(&q->inspection);
@@ -743,6 +806,8 @@ static void *worker(void *ctx) {
     // cancelled. Always read back the actual defaults after the job settles.
     finish_work(q);
     if (q->op == RUN || q->op == DESCRIBE) read_session(q);
+    atomic_fetch_sub(&q->workspace->active, 1);
+    cache_used(q->workspace);
     atomic_store(&q->phase, Q_DONE);
     return NULL;
 }
@@ -982,7 +1047,9 @@ char *pond_result_sql(uint64_t id) {
 
 duckdb_connection pond_result_conn(uint64_t id) {
     Query *q = (Query *)(uintptr_t)id;
-    return q && !q->running ? q->conn : NULL;
+    if (!q || q->running) return NULL;
+    cache_used(q->workspace);
+    return q->conn;
 }
 
 const char *pond_result_name(uint64_t id, uint64_t col) {
