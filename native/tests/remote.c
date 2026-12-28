@@ -339,7 +339,7 @@ static void iceberg(const char *endpoint) {
     uint64_t h = pond_remote_begin(db, false, "iceberg", "probe", endpoint, storage, oauth,
                                    limited, sql, "localfixture", "secret", "");
     online(h);
-    sleep(2);
+    sleep(5);  // The grant lasts four seconds.
     assert(pond_remote_again(h, false));
     wait_for(h, REMOTE_AUTH);
     assert(!pond_remote_live(h));

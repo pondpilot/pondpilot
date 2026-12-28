@@ -138,7 +138,8 @@ class Server(http.server.BaseHTTPRequestHandler):
             if self.server.limited > 1:
                 self.send_error(403)
                 return
-            self.server.catalog[path] = {"token_type": "bearer", "expires_in": 1, "access_token": "short-grant"}
+            # Long enough to connect in a sanitized build on a busy machine.
+            self.server.catalog[path] = {"token_type": "bearer", "expires_in": 4, "access_token": "short-grant"}
         if header == "Bearer short-grant" and path == "/v1/config":
             if self.server.short_config:
                 self.send_error(403)
