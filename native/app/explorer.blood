@@ -316,7 +316,7 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) ->
     if !(s.tree.files is "" | "db" | "remote") { return false }
     let (catalogs, matched, views, comparisons) = explorer_databases(s, search)
     if !catalogs.is_empty() {
-        tree_heading(mut v, s, p, "databases", "Local Databases", catalogs.len(), file_msg(.Open))
+        tree_heading(mut v, s, p, "databases", "Databases", catalogs.len(), file_msg(.Open))
         if !search.is_empty() || !s.tree.collapsed.contains("databases") {
             for name in catalogs {
                 let key = "catalog:$name"

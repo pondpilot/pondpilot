@@ -314,7 +314,8 @@ static bool workbook(const char *path, PondFileId id, Sheets *s) {
 #define SQL_TABLE SQL_QUALIFIED("table_catalog", "table_schema", "table_name")
 #define SQL_COLUMN SQL_QUALIFIED("database_name", "schema_name", "table_name")
 #define SQL_INTERNAL "('pond_result','pond_visible','data')"
-#define SQL_LIVE(name) " AND NOT starts_with(" name ", '" PENDING_CATALOG "') "
+// MotherDuck keeps an internal catalog attached whenever its plug-in is loaded.
+#define SQL_LIVE(name) " AND NOT starts_with(" name ", '" PENDING_CATALOG "') AND " name " <> 'md_information_schema' "
 
 static void free_metadata(Metadata *m) {
     release(&m->tables);
