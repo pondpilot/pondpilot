@@ -135,7 +135,10 @@ def selector(name):
 
 
 def click(app, name):
-    node = app.find(name, lambda n: n.get_action_iface() and n.get_n_actions())
+    # A disabled control accepts the action and ignores it. The query buttons
+    # stay disabled until the database opens, which can follow the first frame.
+    node = app.find(name, lambda n: n.get_action_iface() and n.get_n_actions()
+                    and n.get_state_set().contains(Atspi.StateType.ENABLED))
     target = node.get_name()
     assert node.do_action(0)
     return target
