@@ -310,8 +310,15 @@ def act(app, command, pointer):
     elif op == "focus":
         result["target"] = focus_field(app, command["field"]).get_name()
     elif op == "type":
+        field = app.find(EDITOR)
+        previous = Atspi.Text.get_text(field, 0, -1)
         with clipboard_text(command["text"]):
             result.update(send(["ctrl+v"]))
+            # A busy machine can read the clipboard late, so keep owning it until
+            # the text changes. The verifier judges text that never does.
+            deadline = time.monotonic() + 3
+            while Atspi.Text.get_text(field, 0, -1) == previous and time.monotonic() < deadline:
+                time.sleep(0.02)
             time.sleep(0.08)
     elif op == "point":
         rect = bounds(app.find(command.get("target", EDITOR)))
