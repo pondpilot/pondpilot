@@ -43,18 +43,19 @@ def sample(label, values, budget):
 
 class Measured(App):
     def __init__(self, label, limited=False, state=None):
-        self.trace = Path(f"{label}.frames")
+        # The probe records every frame on the UI thread. A file on disk can block
+        # that write behind unrelated filesystem work and look like a slow frame.
+        self.trace = os.memfd_create(f"{label}.frames")
         self.offset = 0
         self.frames = []
-        with self.trace.open("xb") as output:
-            env = dict(os.environ, LD_PRELOAD=str(Path("../bin/frames.so").resolve()),
-                       POND_TRACE_FD=str(output.fileno()))
-            if state is not None:
-                env["XDG_STATE_HOME"] = str(state)
-            if limited:
-                env["POND_LIMIT_DB"] = "1"
-            self.started = time.monotonic_ns()
-            super().__init__(label, env=env, pass_fds=(output.fileno(),))
+        env = dict(os.environ, LD_PRELOAD=str(Path("../bin/frames.so").resolve()),
+                   POND_TRACE_FD=str(self.trace))
+        if state is not None:
+            env["XDG_STATE_HOME"] = str(state)
+        if limited:
+            env["POND_LIMIT_DB"] = "1"
+        self.started = time.monotonic_ns()
+        super().__init__(label, env=env, pass_fds=(self.trace,))
         # The child can still have the parent's executable while Linux
         # completes execve. The presentation timestamp already uses started.
         binary = Path(f"/proc/{self.process.pid}/exe")
@@ -62,9 +63,8 @@ class Measured(App):
 
     def read(self):
         assert self.process.poll() is None, f"{self.label} exited with {self.process.returncode}"
-        with self.trace.open("rb") as source:
-            source.seek(self.offset)
-            data = source.read()
+        # Both processes share one file position, so never seek here.
+        data = os.pread(self.trace, os.fstat(self.trace).st_size - self.offset, self.offset)
         length = len(data) - len(data) % RECORD.size
         self.offset += length
         self.frames.extend(Frame(*fields) for fields in RECORD.iter_unpack(data[:length]))
@@ -345,6 +345,7 @@ def full_volume(volume):
     app.quit()
     app = App("after-space", env=env)
     app.text(changed)
+    await_run(app)
     app.edit(changed)
     keys("ctrl+Return")
     app.find("1,730")
@@ -355,6 +356,7 @@ def full_volume(volume):
     # larger result exceeds both the 64 MB pool and the 32 MiB volume.
     app = Measured("recover-spill", limited=True, state=volume)
     app.text(changed)
+    await_run(app)
     app.edit("INSERT INTO kept VALUES(-1); SELECT i, md5(i::VARCHAR) AS text FROM range(5000000) t(i)")
     keys("ctrl+Return")
     app.find(lambda label: label.startswith("Line 1, statement 2\n") and
