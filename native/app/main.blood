@@ -21,6 +21,8 @@ priv enum Msg {
     Explorer { action: ExplorerAction }
     Popup { target: MenuTarget, at: MenuAnchor }
     Menu { action: MenuAction }
+    FocusNext { back: bool }
+    FocusAt { id: ui.Id }
     SourceDrag { qualified: str, event: ui.DragEvent }
     Convert { qualified: str, format: str }
     Library { action: LibraryAction }
@@ -258,6 +260,8 @@ priv fn poll_app(mut s: State)
 
 priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     needs { ui.WindowHost, Duck, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if msg is .FocusNext { back } { s.focus_step = .Some(back); return }
+    if msg is .FocusAt { id } { cmds.focus(id); return }
     let i = s.active
     if msg is .Tab { action: .Move { index, event, .. } } && !(event.kind is .Start) {
         // Capture can outlive Escape or a tab replacement. A late release
@@ -358,6 +362,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         }
         .Explorer { action } => explorer_update(mut s, move action, mut cmds)
         .Library { action } => library_update(mut s, move action)
+        .FocusNext { .. } | .FocusAt { .. } => ()
         .Popup { target, at } => open_menu(mut s, move target, at)
         .Menu { action } => menu_update(mut s, move action, mut cmds)
         .Convert { qualified, format } => {
@@ -616,13 +621,18 @@ priv fn run_window(mut s: State) -> u8
                     let _ = runner.send(mut s, 1, .ResumeTab, update)
                 }
             }
-            if menu_unplaced(s) && runner.find_slot(1) is .Some(slot) {
+            // Both need the frame on screen, which update and draw cannot read.
+            if (menu_unplaced(s) || s.focus_step.is_some()) && runner.find_slot(1) is .Some(slot) {
                 let rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+                let step = s.focus_step.take()
+                let next = ui.Id.none()
                 if runner.take_slot(slot) is .Some(window) {
-                    rect = menu_anchor_rect(s, window.session.scene)
+                    if step is .Some(back) { next = next_control(window.session.scene, back) }
+                    else { rect = menu_anchor_rect(s, window.session.scene) }
                     runner.restore_slot(slot, move window)
                 }
-                let _ = runner.send(mut s, 1, .Menu { action: .Place { rect } }, update)
+                let msg: Msg = if step.is_some() { .FocusAt { id: next } } else { .Menu { action: .Place { rect } } }
+                let _ = runner.send(mut s, 1, move msg, update)
             }
             if handle != 0 && s.editor_cursor_pending {
                 let cursor: Option<ui.ImeCursor> = .None

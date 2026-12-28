@@ -214,6 +214,8 @@ priv fn menu_panel_view(s: State, p: Palette, mut v: ui.View<Msg>, name: str, at
                 v.on_key(.Up, none, menu_action(.Focus { id: base.child(items[menu_step(items, i, true)].key) }))
                 v.on_key(.Home, none, menu_action(.Focus { id: base.child(items[menu_step(items, n - 1, false)].key) }))
                 v.on_key(.End, none, menu_action(.Focus { id: base.child(items[menu_step(items, 0, true)].key) }))
+                v.on_key(.Tab, none, .Dismiss)
+                v.on_key(.Tab, ui.Mods { shift: true }, .Dismiss)
                 if sub { v.on_key(.Right, none, menu_action(.Enter { key: item.key.clone(), focus: inner })) }
                 if !owner.is_none() { v.on_key(.Left, none, menu_action(.Leave { focus: owner })) }
                 else {
@@ -264,6 +266,7 @@ priv fn menu_view(s: State, p: Palette, mut v: ui.View<Msg>) {
             }
             v.decorative()
             if main.w == 0.0 { return }
+            v.key(.Tab, ui.Mods {}, .Dismiss)
             v.key(.Down, ui.Mods {}, menu_action(.Focus { id: menu_panel("main").child(items[menu_step(items, items.len() - 1, false)].key) }))
             v.key(.Up, ui.Mods {}, menu_action(.Focus { id: menu_panel("main").child(items[menu_step(items, 0, true)].key) }))
             menu_panel_view(s, p, mut v, "main", main, items, ui.Id.none())

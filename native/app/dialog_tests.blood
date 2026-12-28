@@ -150,3 +150,25 @@ test "the wheel reaches every field of a long connection form" {
         }
     }
 }
+
+test "Tab stays on the visible controls of a dialog in both directions" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for reverse in [false, true] {
+            let s = restore("", "")
+            s.onboarded = true
+            new_script(mut s, "query", "select 1")
+            show_dialog(mut s, "rename")
+            let scene = dialog_scene(mut s, 1260.0, 820.0)
+            let panel = dialog_panel("dialog")
+            let stops = [panel.child("title").child("close"), panel.child("value"),
+                panel.child("actions").child("cancel"), panel.child("actions").child("confirm")]
+            scene_test_click(mut scene, mut s, stops[1])
+            let at: u64 = 1
+            for _ in 0..8 {
+                at = if reverse { (at + 3) % 4 } else { (at + 1) % 4 }
+                scene_test_input(mut scene, mut s, .Key { key: .Tab, mods: ui.Mods { shift: reverse } })
+                assert scene.focused() == stops[at]
+            }
+        }
+    }
+}

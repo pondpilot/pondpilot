@@ -438,11 +438,13 @@ priv fn modal(s: State, p: Palette, mut v: ui.View<Msg>, frame: DialogFrame, bod
         v.stack("center", ui.Box { h: .Fixed { pt: v.height() }, style: v.style(scrim(s, p)) }) { mut v =>
             app_keys(s, mut v)
             v.rect("backdrop", ui.Box.fill())
-            v.on_input { move e =>
-                if !(e.kind is .Down { .. }) { return .Pass }
-                if frame.outside is .Some(msg) { .Send(msg.clone()) } else { .Take }
+            if frame.outside is .Some(msg) {
+                v.on_input { move e => if e.kind is .Down { .. } { .Send(msg.clone()) } else { .Pass } }
             }
             v.decorative()
+            // Blood makes every control a Tab stop, including the backdrop.
+            v.key(.Tab, ui.Mods {}, .FocusNext { back: false })
+            v.key(.Tab, ui.Mods { shift: true }, .FocusNext { back: true })
             // A scroll container does not center its content.
             v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets.xy(side, frame.top) }) { mut v =>
                 v.col("panel", ui.Box { pad: ui.Insets.xy(24.0, if small { 14.0 } else { 22.0 }), gap: if small { 9.0 } else { 12.0 },
@@ -454,6 +456,23 @@ priv fn modal(s: State, p: Palette, mut v: ui.View<Msg>, frame: DialogFrame, bod
             }
         }
     }
+}
+
+// The next control a person can see. Nothing outside the active dialog has a
+// node here, and neither do its decorations.
+priv fn next_control(scene: ui.Scene<Msg>, back: bool) -> ui.Id {
+    let stops: Vec<ui.Id> = []
+    for id in scene.slab.v.decl.id {
+        let .Some(node) = scene.a11y.node(id) else { continue }
+        if node.flags & ui.DISABLED == 0 && scene.control(id).is_some() { stops.push(id) }
+    }
+    let n = stops.len()
+    if n == 0 { return ui.Id.none() }
+    let focus = scene.focused()
+    for i in 0..n {
+        if stops[i] == focus { return stops[if back { (i + n - 1) % n } else { (i + 1) % n }] }
+    }
+    stops[if back { n - 1 } else { 0 }]
 }
 
 priv fn scrim(s: State, p: Palette) -> ui.Style {
