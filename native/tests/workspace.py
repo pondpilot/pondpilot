@@ -98,6 +98,12 @@ def walk(node):
     yield node
     for index in range(node.get_child_count()):
         child = node.get_child_at_index(index)
+        # A repaint can briefly leave a gap. Do not report a control as missing.
+        for _ in range(4):
+            if child is not None or index >= node.get_child_count():
+                break
+            time.sleep(0.005)
+            child = node.get_child_at_index(index)
         if child is not None:
             yield from walk(child)
 

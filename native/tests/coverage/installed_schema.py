@@ -554,6 +554,8 @@ class Case:
             self.ready()
             self.app.find("Database actions for large_schema")
             persisted("completed late catalog", lambda s: any(v["alias"] == "large_schema" for v in s["sources"]))
+            # The late catalog refreshes the diagram once. Judge what follows.
+            self.ready()
             first = diagram(self.app)
             time.sleep(0.5)
             return dict(first=first, handles=handles(self.app.process, self.inputs / "slow"),

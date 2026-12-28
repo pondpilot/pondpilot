@@ -661,6 +661,16 @@ function screenshotTheme(bytes, expected, event) {
   const [left, top, width, height] = window;
   const light = expected === 'light';
   const palette = light ? [0xfdfdfd, 0xf2f4f8, 0x212328] : [0x242b35, 0x191d24, 0xfdfdfd];
+  // A dialog dims the workspace. See scrim() in view.blood.
+  const dialog = command.frame.startsWith('dialog-');
+  const [veil, alpha] = light ? [0x212328, 0.35] : [0x191d24, 0.72];
+  // The renderer blends in linear light.
+  const linear = (c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+  const encoded = (c) => 255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
+  const channels = (color) => [color >> 16, (color >> 8) & 255, color & 255].map(linear);
+  const dimmed = palette.slice(0, 2).map((color) =>
+    channels(color).map((c, i) => encoded(c * (1 - alpha) + channels(veil)[i] * alpha)));
+  let covered = 0;
   const counts = [0, 0, 0];
   check(width >= 850 && height >= 550 && left >= 0 && top >= 0 &&
     left + width <= png.width && top + height <= png.height, 'Theme capture clipped the window');
@@ -669,10 +679,14 @@ function screenshotTheme(bytes, expected, event) {
       const p = (y * png.width + x) * 4;
       const value = (png.data[p] << 16) | (png.data[p + 1] << 8) | png.data[p + 2];
       const i = palette.indexOf(value);
-      if (i >= 0) counts[i]++;
+      // In the dark theme the veil and the workspace background are one color.
+      if (dialog && dimmed.some((rgb) => rgb.every((c, j) => Math.abs(c - png.data[p + j]) <= 2)))
+        covered++;
+      else if (i >= 0) counts[i]++;
     }
   }
-  check(counts[0] + counts[1] > width * height / 2 && counts[2] >= 40,
+  check(counts[0] + counts[1] + covered > width * height / 2 && counts[2] >= 40 &&
+    (!dialog || (covered > width * height / 4 && counts[0] > 40_000)),
     'Rendered background and text do not match the ' + expected + ' palette');
   for (const label of command.measure) {
     const box = boxes[label];
