@@ -63,8 +63,10 @@ done
 # Keep the bound X11 socket alive across restarts in the private namespace.
 Xvfb -displayfd 3 -screen 0 1320x860x24 -nolisten tcp -noreset 3>"$work/display" > "$work/xvfb.log" 2>&1 &
 xpid=$!
-for _ in {1..150}; do [[ ! -s $work/display ]] || break; sleep 0.04; done
-[[ -s $work/display ]] || { cat "$work/xvfb.log"; exit 1; }
+# A loaded machine can take many seconds. Its log also lists the display
+# numbers it tried, which is not an error.
+for _ in {1..750}; do [[ ! -s $work/display ]] && kill -0 "$xpid" 2>/dev/null || break; sleep 0.04; done
+[[ -s $work/display ]] || { cat "$work/xvfb.log"; echo 'Xvfb did not start within 30 seconds.' >&2; exit 1; }
 display=$(<"$work/display")
 socket="/tmp/.X11-unix/X$display"
 box=(bwrap --unshare-all --die-with-parent --new-session --clearenv --proc /proc --dev /dev
