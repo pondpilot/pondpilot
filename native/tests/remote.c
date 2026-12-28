@@ -451,7 +451,7 @@ int main(int argc, char **argv) {
     iceberg(endpoint);
     quack(argv[3]);
     uint64_t md = pond_remote_begin(db, true, "motherduck", "probe", "", "", "",
-        "CREATE TEMPORARY SECRET pond_remote_probe (TYPE MOTHERDUCK, TOKEN $1)", "ATTACH 'md:'", "fake", "", "");
+        "", "", "fake", "", "");
     wait_for(md, REMOTE_MOTHERDUCK);
     pond_remote_close(md);
     clean();

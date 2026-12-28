@@ -1775,7 +1775,8 @@ static void test_policy(void) {
         "BEGIN", "COMMIT", "ROLLBACK", "ABORT", "FORCE CHECKPOINT", "INSTALL excel", "LOAD excel",
         "COPY (SELECT 1) TO 'out.csv'", "IMPORT DATABASE 'tmp'", "EXPORT DATABASE 'tmp'",
         "SELECT * FROM duckdb_secrets()", "SELECT * FROM quack_serve()", "CALL quack_stop()",
-        "SELECT * FROM iceberg_load_table_response()", "SET GLOBAL threads=1", "CREATE SECRET (TYPE S3)",
+        "SELECT * FROM iceberg_load_table_response()", "SELECT * FROM get_md_token()",
+        "PRAGMA print_md_token", "SELECT * FROM MD_ACCESS_TOKENS()", "SET GLOBAL threads=1", "CREATE SECRET (TYPE S3)",
         "SET enable_external_access=true", "SET enable_server_cert_verification=false",
         "SET lock_configuration=false", "DETACH pondpilot", "ATTACH 'other.db' AS other"
     };

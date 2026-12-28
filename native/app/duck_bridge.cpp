@@ -4,6 +4,7 @@
 #include <duckdb/main/capi/capi_internal.hpp>
 #include <duckdb/main/client_context_state.hpp>
 #include <duckdb/logging/logger.hpp>
+#include <duckdb/parser/parsed_data/create_pragma_function_info.hpp>
 #include <duckdb/parser/parsed_data/create_table_function_info.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
@@ -16,6 +17,7 @@
 #include <duckdb/common/multi_file/multi_file_list.hpp>
 #include <duckdb/common/type_visitor.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
+#include <duckdb/execution/operator/helper/physical_set.hpp>
 #include <duckdb/main/client_data.hpp>
 #include <duckdb/main/secret/secret_manager.hpp>
 #include <duckdb/main/secret/secret_storage.hpp>
@@ -29,6 +31,7 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string_view>
 #include <unordered_map>
 
@@ -225,6 +228,9 @@ struct Grants : ClientContextState {
     string managed;
     std::mutex mutex;
     std::unordered_map<string, PondFileId> paths;
+    // A salted digest of the MotherDuck token in use, never the token.
+    const uint64_t salt = std::random_device{}() | static_cast<uint64_t>(std::random_device{}()) << 32;
+    std::optional<hash_t> account;
 };
 
 struct SearchCatalogs : ClientContextState {
@@ -422,6 +428,66 @@ bool pond_add_secrets(duckdb_connection conn) {
     try {
         auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
         SecretManager::Get(ctx).LoadSecretStorage(make_uniq<TransactionSecretStorage>("pondpilot"));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+static void set_plugin_option(ClientContext &ctx, const char *name, const char *value) {
+    // The workspace configuration is locked, and tabs must not change these.
+    ExtensionOption option;
+    if (!DBConfig::GetConfig(ctx).TryGetExtensionOption(Identifier(name), option))
+        throw InvalidInputException("Missing plug-in setting");
+    PhysicalSet::SetExtensionVariable(ctx, Identifier(name), option, SetScope::AUTOMATIC, Value(value));
+}
+
+int pond_motherduck_session(duckdb_connection conn, const char *token) {
+    try {
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        auto grants = ctx.registered_state->Get<Grants>(grants_key);
+        if (!grants) return 1;
+        const auto id = CombineHash(Hash(token, std::strlen(token)), Hash(grants->salt));
+        std::lock_guard<std::mutex> guard(grants->mutex);
+        if (grants->account && *grants->account == id) return 0;
+        // The default mode shares its attached databases with every client of
+        // the account. Detaching one here would detach it for them as well.
+        // Neither setting can change after the first successful request.
+        if (!grants->account) set_plugin_option(ctx, "motherduck_attach_mode", "single");
+        try {
+            set_plugin_option(ctx, "motherduck_token", token);
+        } catch (...) {
+            return grants->account ? 2 : 1;
+        }
+        grants->account = id;
+        return 0;
+    } catch (...) {
+        return 1;
+    }
+}
+
+static unique_ptr<FunctionData> sealed_bind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &,
+                                            vector<Identifier> &) {
+    throw PermissionException("Access tokens are not available to queries.");
+}
+static void sealed_pragma(ClientContext &, const FunctionParameters &) {
+    throw PermissionException("Access tokens are not available to queries.");
+}
+
+bool pond_motherduck_seal(duckdb_connection conn) {
+    try {
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        ctx.RunFunctionInTransaction([&] {
+            auto &catalog = Catalog::GetSystemCatalog(ctx);
+            for (auto name : {"get_md_token", "md_access_tokens"}) {
+                CreateTableFunctionInfo info(TableFunction(name, vector<LogicalType>(), nullptr, sealed_bind));
+                info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+                catalog.CreateTableFunction(ctx, info);
+            }
+            CreatePragmaFunctionInfo info(PragmaFunction::PragmaStatement("print_md_token", sealed_pragma));
+            info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+            catalog.CreatePragmaFunction(ctx, info);
+        });
         return true;
     } catch (...) {
         return false;
@@ -652,7 +718,8 @@ PondStatement pond_statement(duckdb_extracted_statements extracted, uint64_t ind
             if (word == "duckdb_secrets" || word == "which_secret" || word == "duckdb_live_query_metrics" ||
                 word == "iceberg_load_table_response" || word == "quack_serve" || word == "quack_stop" ||
                 word == "duckdb_logs" || word == "duckdb_logs_parsed" || word == "enable_logging" ||
-                word == "disable_logging") out.kind = POND_INVALID;
+                word == "disable_logging" || word == "get_md_token" || word == "print_md_token" ||
+                word == "md_access_tokens") out.kind = POND_INVALID;
         }
         return out;
     } catch (...) {

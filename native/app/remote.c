@@ -141,7 +141,7 @@ static bool kind(const Remote *r, const char *name) { return !strcmp(r->kind, na
 static PondRemoteStatus classify(const char *s) {
     if (!s) return REMOTE_FAILED;
     if (strstr(s, "HTTP 401") || strstr(s, "HTTP 403") || strstr(s, "AccessDenied") ||
-        strstr(s, "Unauthorized") || strstr(s, "Forbidden") || strstr(s, "Invalid token") ||
+        strstr(s, "Unauthorized") || strstr(s, "not authenticated") || strstr(s, "Forbidden") || strstr(s, "Invalid token") ||
         strstr(s, "Authentication") || strstr(s, "authentication failed"))
         return REMOTE_AUTH;
     if (strstr(s, "certificate") || strstr(s, "SSL") || strstr(s, "TLS"))
@@ -296,28 +296,37 @@ static PondRemoteStatus read_names(Remote *r, const char *sql, Names *names) {
 static const char md_list[] =
     "SELECT database_name FROM duckdb_databases() WHERE type = 'motherduck' ORDER BY database_name";
 
+// The plug-in runs in its single attach mode, where detaching is local to this
+// workspace. That mode has no "attach everything", so name each database.
 static PondRemoteStatus motherduck(Remote *r) {
-    Names available = {0};
-    PondRemoteStatus code = read_names(r,
-        "SELECT name FROM md_information_schema.databases WHERE name <> 'md_information_schema'",
-        &available);
-    // Some accounts can use the default database but cannot list the others.
-    if (code == REMOTE_OK) {
+    static const char *const lists[] = {
+        "SELECT fully_qualified_name FROM md_all_databases() WHERE type LIKE 'motherduck%'",
+        "SELECT url FROM md_information_schema.shared_with_me",
+    };
+    for (size_t n = 0; n < sizeof(lists) / sizeof(lists[0]); n++) {
+        Names available = {0};
+        PondRemoteStatus code = read_names(r, lists[n], &available);
+        // The first request also checks the token. An account without access
+        // to its shares can still use its own databases.
+        if (!n) {
+            if (code == REMOTE_OK && !pond_motherduck_seal(r->conn)) code = REMOTE_FAILED;
+            if (code != REMOTE_OK) { clear_names(&available); return code; }
+            r->attached = true;
+        }
         for (size_t i = 0; i < available.count && !cancelled(r); i++) {
-            const char *name = available.items[i];
-            if (!*name || strpbrk(name, "?#\\/")) continue;
-            char *uri = format("md:%s", name);
-            char *q = uri ? quoted(uri, '\'') : NULL;
+            const char *uri = available.items[i];
+            if (!prefix(uri, "md:") || !uri[3] || strpbrk(uri, "?#")) continue;
+            char *q = quoted(uri, '\'');
             char *sql = q ? format("ATTACH IF NOT EXISTS %s", q) : NULL;
             run(r, sql, NULL);
             free(sql);
             free(q);
-            free(uri);
         }
+        clear_names(&available);
     }
-    clear_names(&available);
+    if (cancelled(r)) return REMOTE_CANCELLED;
     Names attached = {0};
-    code = read_names(r, md_list, &attached);
+    PondRemoteStatus code = read_names(r, md_list, &attached);
     if (code == REMOTE_OK && attached.count) {
         clear_names(&r->catalogs);
         r->catalogs = attached;
@@ -516,6 +525,11 @@ static PondRemoteStatus connect_source(Remote *r) {
         if (!kind(r, "file") && !kind(r, "flat") && !pond_remote_load(r->id, r->kind)) return REMOTE_EXTENSION;
         if (!grant_source(r)) return REMOTE_DENIED;
         if (!append(&r->catalogs, r->alias)) return REMOTE_FAILED;
+    }
+    if (kind(r, "motherduck")) {
+        const int state = pond_motherduck_session(r->conn, r->params[0]);
+        clear_params(r);
+        return state == 2 ? REMOTE_ACCOUNT : state ? REMOTE_FAILED : motherduck(r);
     }
     PondRemoteStatus code = create_secret(r);
     clear_params(r);

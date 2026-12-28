@@ -374,8 +374,9 @@ priv fn remote_plan(d: RemoteSource, session: bool, via_proxy: bool) -> RemotePl
     let secret = ""
     if !d.storage.is_empty() { plan.storage = "${remote_without_slash(d.storage)}/" }
     if d.kind == "motherduck" {
-        secret = "TYPE MOTHERDUCK, TOKEN $1"
-        plan.attach = "ATTACH 'md:'"
+        // The plug-in has no secret type. The driver passes it the token and
+        // attaches each database by name.
+        return move plan
     } else if d.kind == "quack" {
         let uri = remote_literal("quack:${remote_quack_host(d.url)}")
         secret = "TYPE QUACK, TOKEN $1, SCOPE $uri"
@@ -429,9 +430,7 @@ priv fn remote_plan(d: RemoteSource, session: bool, via_proxy: bool) -> RemotePl
         }
     }
     if !secret.is_empty() {
-        // Keep the storage expected by the closed-source MotherDuck extension.
-        let place = if d.kind == "motherduck" { "" } else { " IN pondpilot" }
-        plan.create = "CREATE TEMPORARY SECRET ${sql_name(name)}$place ($secret)"
+        plan.create = "CREATE TEMPORARY SECRET ${sql_name(name)} IN pondpilot ($secret)"
     }
     move plan
 }

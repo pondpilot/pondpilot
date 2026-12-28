@@ -55,6 +55,10 @@ parity:
 test-remote: duck
     uv run --offline --no-project --python /usr/bin/python python tests/remote.py
 
+# Reads from the real service. See tests/motherduck.sh for the fixture.
+test-motherduck token database: duck
+    bash tests/motherduck.sh {{quote(token)}} {{quote(database)}}
+
 test-scripts: build
     bash tests/scripts-ui.sh
 

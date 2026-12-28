@@ -34,6 +34,13 @@ bool pond_add_readstat(duckdb_database db, duckdb_connection conn);
 // Credentials for remote connections take effect, and stop applying, at once.
 // Use CREATE TEMPORARY SECRET ... IN pondpilot.
 bool pond_add_secrets(duckdb_connection conn);
+// The MotherDuck plug-in takes its token as a setting, once per workspace.
+// A rejected token can be corrected. Returns 0 when ready, 1 on failure and 2
+// if another token has already connected.
+int pond_motherduck_session(duckdb_connection conn, const char *token);
+// Replace the plug-in's functions that reveal tokens. They exist only after its
+// first request, so call this before making any catalog available to tabs.
+bool pond_motherduck_seal(duckdb_connection conn);
 bool pond_guard_client(duckdb_connection conn, duckdb_connection owner, const char *managed);
 bool pond_track_result(duckdb_connection conn, bool enabled);
 bool pond_revoked_file(duckdb_connection conn);

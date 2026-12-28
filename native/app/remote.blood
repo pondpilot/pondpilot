@@ -99,6 +99,7 @@ priv fn remote_error(code: u32, kind: str) -> str {
         13 => "Enable MotherDuck in Settings, then reopen your workspace."
         14 => "Check the data directory. It must contain all manifest and data files."
         15 => "A signed DuckDB extension for HTTPFS is unavailable. Reinstall PondPilot."
+        17 => "This workspace already uses another MotherDuck token. Reopen it to switch."
         16 => "A signed DuckDB extension for Avro is unavailable. Reinstall PondPilot."
         _ => "Connection failed. Check the endpoint, format and credentials."
     }

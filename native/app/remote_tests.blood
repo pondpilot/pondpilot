@@ -226,6 +226,9 @@ test "remote MotherDuck requires opt-in and keeps the session token outside pers
         remote_update(mut s, .Choose { kind: "motherduck" })
         remote_set_private(mut s.remote, "secret", "synthetic-session-token")
         assert remote_problem(s, remote_clean(s.remote.draft)).contains("Settings")
+        let plan = remote_plan(remote_clean(s.remote.draft), false, false)
+        assert plan.create.is_empty() && plan.attach.is_empty()
+        assert remote_error(17, "motherduck").contains("Reopen")
         s.motherduck = true
         remote_update(mut s, .Test)
         assert s.remote.busy
