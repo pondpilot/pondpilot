@@ -51,9 +51,7 @@ test "settings preserves editor preferences across close and restart and discard
         settings_test_action(mut s, .Toggle { setting: .Format, enabled: true })
         settings_test_action(mut s, .Toggle { setting: .ProxyManual, enabled: true })
         settings_test_action(mut s, .Lines { value: 23 })
-        assert !s.motherduck
-        settings_test_action(mut s, .Toggle { setting: .MotherDuck, enabled: true })
-        assert s.settings.notice.contains("Restart")
+        assert s.settings.plugins.len() == PLUGINS.len()
         settings_test_action(mut s, .Proxy { text: "https://proxy.example.org/trusted/" })
         settings_test_action(mut s, .SaveProxy)
         settings_test_action(mut s, .Proxy { text: "https://user:private@example.org" })
@@ -70,7 +68,7 @@ test "settings preserves editor preferences across close and restart and discard
             assert restored.prefs.font_weight == 600 && restored.prefs.font_size == 20
             assert restored.prefs.run_current && !restored.settings.open
             assert !restored.prefs.wrap && restored.prefs.minimap && restored.prefs.format_on_run
-            assert restored.prefs.lines == 23 && restored.motherduck
+            assert restored.prefs.lines == 23
             assert restored.proxy_manual && restored.proxy_url == "https://proxy.example.org/trusted"
         }
         settings_test_action(mut s, .Back)

@@ -303,7 +303,7 @@ test "a mixed folder joins CSV TSV Parquet and a read-only database after restar
         std.sys.Fs.make_dir_all(root)?
         let db = "$root/metrics.duckdb"
         let parquet = "$root/measure.parquet"
-        let fixture = open_database(db, false)
+        let fixture = open_database(db)
         assert fixture != 0
         assert catalog_query(fixture, "CREATE SCHEMA report; CREATE TABLE report.metrics AS SELECT 1 AS id, 4 AS c; SELECT 1 AS id, 5 AS d", 1)?
         Duck.wait(fixture)
@@ -845,7 +845,7 @@ test "an empty database is skipped in a mixed batch and a failed database relink
         std.sys.Fs.make_dir_all(root)?
         let empty = "$root/empty.duckdb"
         let csv = "$root/working.csv"
-        let fixture = open_database(empty, false)
+        let fixture = open_database(empty)
         assert fixture != 0 && catalog_query(fixture, "CREATE SCHEMA report", 1)?
         Duck.wait(fixture)
         assert duck_error(fixture) == ""
@@ -872,7 +872,7 @@ test "an empty database is skipped in a mixed batch and a failed database relink
         assert s.sources.len() == 1 && s.sources[0].path == csv && s.catalog.errors.is_empty()
         assert s.grid.rows[0][0] == .Some("7") && protected_path(s.db, csv) && !protected_path(s.db, empty)
         assert std.sys.Fs.read(empty)? == before
-        let populated = open_database(empty, false)
+        let populated = open_database(empty)
         assert populated != 0 && catalog_query(populated, "CREATE TABLE report.items AS SELECT 42 AS x", 1)?
         Duck.wait(populated)
         assert duck_error(populated) == ""

@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
     assert(fgets(token, sizeof(token), stdin));
     token[strcspn(token, "\r\n")] = 0;
     snprintf(sum, sizeof(sum), "SELECT sum(revenue)::INT FROM \"%s\".main.sales", argv[1]);
-    db = pond_workspace_remote("workspace.duckdb", true);
+    db = pond_workspace("workspace.duckdb");
     assert(db);
     a = pond_session(db);
     b = pond_session(db);

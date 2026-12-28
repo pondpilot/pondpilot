@@ -17,7 +17,7 @@ test "grid uses full final logical pages and distinct lower-bound counts" {
 
 test "grid drains a parked first page and retains exact counts through overlapping navigation" {
     provide { Duck, std.sys.Host } {
-        let s = State { db: open_database("", false) }
+        let s = State { db: open_database("") }
         defer release_grids(mut s)
         let first = document_tab(mut s, "", "", "numbers")
         push_tab(mut s, move first)
@@ -128,7 +128,7 @@ priv fn grid_test_poll(mut g: Grid) needs { Duck, std.sys.Clock } {
 
 test "a full session pool keeps a pending summary and partial readers until an idle lease is available" {
     provide { Duck, std.sys.Host } {
-        let s = State { db: open_database("", false) }
+        let s = State { db: open_database("") }
         defer release_grids(mut s)
         for i in 0..MAX_LIVE_TABS {
             let t = document_tab(mut s, "", "", "reader $i")

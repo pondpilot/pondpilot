@@ -23,7 +23,7 @@ test "startup accepts edits before the database reply and only runs on an explic
         run_editor(mut s, true)
         database_poll(mut s, replies)
         assert s.catalog.opening && s.grid.id == 0 && !s.grid.busy && s.status == RUN_TOO_EARLY
-        assert replies.try_send(database_open(DatabaseJob { file: "", online: false })) is .Ok(_)
+        assert replies.try_send(database_open(DatabaseJob { file: "" })) is .Ok(_)
         database_poll(mut s, replies)
         assert !database_unavailable(s) && s.db != 0 && s.grid.id == 0 && !s.grid.busy
         assert s.status == "DuckDB is ready. Run the query again."
@@ -50,7 +50,7 @@ test "startup reports an opening failure from the worker and leaves the document
         prepare_catalog(mut s)
         let root = std.sys.Env.var("TMPDIR") ?? "."
         let file = "$root/missing-${std.time.wall_ns()}/test.db"
-        assert worker.jobs.try_send(DatabaseJob { file, online: false }) is .Ok(_)
+        assert worker.jobs.try_send(DatabaseJob { file }) is .Ok(_)
         new_script(mut s, "Draft", "SELECT 99")
         let result = worker.replies.recv() catch { std.sync.ChannelClosed {} => { assert false; return } }
         database_ready(mut s, move result)
@@ -100,7 +100,7 @@ test "startup initializes an empty database only when there is no companion log"
         std.sys.Fs.create_dir_mode(folder, 448)?
         defer { let _ = try std.sys.Fs.remove_tree(folder) }
         let file = "$folder/pondpilot.db"
-        let job = DatabaseJob { file: file.clone(), online: false }
+        let job = DatabaseJob { file: file.clone() }
         std.sys.write_text("$file.wal", "pending")?
         assert database_open(job).db == 0 && !std.sys.Fs.exists(file)?
         std.sys.write_text(file, "")?
@@ -219,7 +219,7 @@ test "automatic checkpoint targets pondpilot and leaves a read-only session sele
         let db = temp.join("rates.duckdb")?
         let folder = temp.join("state")?
         std.sys.Fs.create_dir_mode(folder, 448)?
-        let fixture = open_database(db, false)
+        let fixture = open_database(db)
         assert fixture != 0
         assert catalog_query(fixture, "CREATE TABLE prices AS SELECT 42 AS price", 1)?
         Duck.wait(fixture)

@@ -13,9 +13,24 @@ extern "C" {
 // pond_workspace, owns one independent connection. Close all handles in any order.
 // On an open failure, read the reason with pond_read(0, 0, ...) on the same thread.
 uint64_t pond_workspace(const char *db_path);  // "" for a transient workspace
-uint64_t pond_workspace_remote(const char *db_path, bool motherduck);
 int64_t pond_workspace_error(char *dst, size_t cap);
+// Load an installed extension into the workspace. Safe from any worker.
 bool pond_remote_load(uint64_t id, const char *name);
+// Extensions that don't ship with the app. Download the archive at the URL
+// (kind 0) to the partial file (kind 1), then install it.
+// MotherDuck's extension downloads and loads another one. Wait up to 20
+// seconds for running queries, then load it while no new one can start.
+// Returns 1 when loaded, 0 on failure and -1 while a query is still running.
+int pond_motherduck_load(uint64_t id, bool (*stopped)(const void *), const void *data);
+// Hold the workspace open for queries on a worker of your own.
+void pond_hold(uint64_t id);
+void pond_let_go(uint64_t id);
+bool pond_sqlite_file(const char *path);
+uint64_t pond_plugin_bytes(const char *name); // 0 when installed or not published
+bool pond_plugin_installed(const char *name);
+int64_t pond_plugin_location(const char *name, uint32_t kind, char *dst, size_t cap);
+bool pond_plugin_install(const char *name);
+bool pond_plugin_remove(const char *name);
 bool pond_remote_grant(uint64_t id, const char *url, bool add);
 uint64_t pond_open(void);                     // pond_workspace("")
 uint64_t pond_session(uint64_t anchor);

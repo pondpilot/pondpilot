@@ -82,9 +82,17 @@ readstat=a000e9c88fee1a003a60b3a86ef5a0ed2b38e56e
 if [[ ! -e "$out/libpondduck.a" || ! -e "$out/readstat-$readstat" ||
       ! -e "$out/readstat.h" || ! -e "$out/ReadStat-LICENSE" || ! -e "$out/check-duck" ||
       setup-duck.sh -nt "$out/libpondduck.a" || app/duck_bridge.cpp -nt "$out/libpondduck.a" ||
-      app/duck_bridge.h -nt "$out/libpondduck.a" || app/duck_readstat.c -nt "$out/libpondduck.a" ||
+      app/duck_bridge.h -nt "$out/libpondduck.a" || app/duck_plugins.cpp -nt "$out/libpondduck.a" ||
+      app/duck_plugins.tsv -nt "$out/libpondduck.a" || duck-extensions.sha256 -nt "$out/libpondduck.a" || app/duck_readstat.c -nt "$out/libpondduck.a" ||
       tests/duck_abi.c -nt "$out/libpondduck.a" || "$out/Excel.a" -nt "$out/libpondduck.a" ]]; then
+    # The app downloads these itself. Give it the pins for this platform.
+    awk -v platform="$platform" 'NR == FNR { sum[$2] = $1; next }
+        $1 == platform { file = $1 "/" $2 ".duckdb_extension"
+            if (!sum[file] || !sum[file ".gz"]) { print "Missing pin for " file > "/dev/stderr"; exit 1 }
+            printf "{\"%s\", %s, \"%s\", \"%s\"},\n", $2, $3, sum[file ".gz"], sum[file] }' \
+        duck-extensions.sha256 app/duck_plugins.tsv > "$build/plugins.inc"
     if ! "$cxx" -std=c++17 -O2 -fPIC -Wall -Wextra -Werror -c app/duck_bridge.cpp -o "$build/bridge.o" ||
+       ! "$cxx" -std=c++17 -O2 -fPIC -Wall -Wextra -Werror -I"$build" -c app/duck_plugins.cpp -o "$build/plugins.o" ||
        ! "$cc" -std=c23 -O2 -Iapp -c tests/duck_abi.c -o "$build/abi.o" ||
        ! "$cxx" "$build/abi.o" "$build/bridge.o" -lduckdb -o "$build/check-duck" ||
        ! "$build/check-duck"; then
@@ -102,7 +110,7 @@ if [[ ! -e "$out/libpondduck.a" || ! -e "$out/readstat-$readstat" ||
     )
     "$cc" -std=c23 -Wall -Wextra -Werror -O2 -fPIC -I"$src" -c app/duck_readstat.c -o "$build/objects/adapter.o"
     cp "$out/Excel.a" "$build/libpondduck.a"
-    ar rcs "$build/libpondduck.a" "$build/bridge.o" "$build/objects"/*.o
+    ar rcs "$build/libpondduck.a" "$build/bridge.o" "$build/plugins.o" "$build/objects"/*.o
     mv "$build/check-duck" "$out/"
     mv "$build/readstat/LICENSE" "$out/ReadStat-LICENSE"
     mv "$src/readstat.h" "$out/"

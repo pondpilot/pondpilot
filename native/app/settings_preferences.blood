@@ -228,9 +228,7 @@ priv fn settings_remote(s: State, p: Palette, mut v: ui.View<Msg>) {
             settings_hint("autoHint", "Automatic mode retries eligible anonymous requests through the configured proxy after a network failure.", p, mut v)
         }
         rule(mut v, "line", p)
-        settings_title("motherduck", "MotherDuck", 17.0, p, mut v)
-        settings_hint("network", "Enable only if you want to connect to MotherDuck. Loading the extension can contact MotherDuck over the network. Changes take effect after restart.", p, mut v)
-        settings_switch("online", "Load MotherDuck on startup", s.motherduck, .MotherDuck, p, mut v)
+        plugin_settings(s, p, mut v)
     }
 }
 

@@ -159,6 +159,7 @@ priv fn import_path(mut s: State, path: str, reveal: bool) needs { Duck, std.sys
     }
     if stat.kind is .Dir { add_folder(mut s, canonical); return }
     if !(stat.kind is .File) { s.status = "Choose a regular file or a folder"; return }
+    if plugin_wants_sqlite(mut s, canonical) { return }
     match extension(canonical) {
         "sql" => {
             let text = std.sys.Fs.read_text(canonical) catch {

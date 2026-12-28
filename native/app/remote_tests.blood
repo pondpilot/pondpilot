@@ -217,7 +217,7 @@ test "remote SQL detach uses the selected catalog and cannot forget another live
     }
 }
 
-test "remote MotherDuck requires opt-in and keeps the session token outside persistence" {
+test "remote MotherDuck asks before its download and keeps the session token outside persistence" {
     provide { std.sys.Host, Duck, RemoteDriver, ui.WindowHost } {
         let s = State { db: Duck.open() }
         assert s.db != 0
@@ -225,19 +225,17 @@ test "remote MotherDuck requires opt-in and keeps the session token outside pers
         defer remote_finish(mut s.remote)
         remote_update(mut s, .Choose { kind: "motherduck" })
         remote_set_private(mut s.remote, "secret", "synthetic-session-token")
-        assert remote_problem(s, remote_clean(s.remote.draft)).contains("Settings")
+        assert remote_problem(s, remote_clean(s.remote.draft)).is_empty()
+        s.remote.download = 5285020
         let plan = remote_plan(remote_clean(s.remote.draft), false, false)
         assert plan.create.is_empty() && plan.attach.is_empty()
         assert remote_error(17, "motherduck").contains("Reopen")
-        s.motherduck = true
         remote_update(mut s, .Test)
-        assert s.remote.busy
-        let end = std.sys.Clock.now() + 5000000000
-        while s.remote.busy && std.sys.Clock.now() < end { remote_update(mut s, .Poll) }
-        assert !s.remote.busy && s.remote.failed && s.remote.notice.contains("Settings")
+        // Nothing contacts MotherDuck before the extension is installed.
+        assert !s.remote.busy && s.remote.handle == 0 && plugin_running(s) && s.plugin.name == "motherduck"
         assert !s.remote.notice.contains("synthetic-session-token") && s.remotes.is_empty()
         remote_update(mut s, .Close)
-        assert s.remote.input.secret.is_empty()
+        assert s.remote.input.secret.is_empty() && s.plugin.cancelled
     }
 }
 
@@ -499,7 +497,8 @@ test "remote missing extension messages identify the library and a recovery acti
     assert remote_error(16, "iceberg").contains("Avro")
     assert remote_error(6, "iceberg").contains("Iceberg")
     assert remote_error(6, "ducklake").contains("DuckLake")
-    for code in [6u32, 15u32, 16u32] { assert remote_error(code, "quack").contains("Reinstall PondPilot.") }
+    for code in [15u32, 16u32] { assert remote_error(code, "quack").contains("Reinstall PondPilot.") }
+    for code in [6u32, 13u32] { assert remote_error(code, "motherduck").contains("download it") }
 }
 
 test "remote Quack request failures account for server version incompatibility" {

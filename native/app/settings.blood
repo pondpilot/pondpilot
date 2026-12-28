@@ -9,7 +9,7 @@ priv enum SettingsPage { Preferences, WhatsNew, Report }
 priv enum SettingsSection { Appearance, Editor, Lint, Remote, Storage, Help }
 
 @derive(Eq, Copy)
-priv enum SettingsToggle { Wrap, Minimap, HighContrast, Format, RunCurrent, Lint, ProxyManual, MotherDuck }
+priv enum SettingsToggle { Wrap, Minimap, HighContrast, Format, RunCurrent, Lint, ProxyManual }
 
 priv struct SettingsState {
     open: bool = false
@@ -26,6 +26,7 @@ priv struct SettingsState {
     feed: SettingsFeed = SettingsFeed {}
     report: SettingsReport = SettingsReport {}
     notice: str = ""
+    plugins: Vec<u64> = []
     transfer: SettingsTransfer = SettingsTransfer {}
 }
 
@@ -68,7 +69,7 @@ priv fn settings_matches(section: SettingsSection, query: str, disabled: [str]) 
         .Appearance => "theme light dark system color scheme"
         .Editor => "appearance font size weight text style light regular semibold bold high contrast format on run sql formatting wrap minimap lines height query selection current statement reset editor preferences"
         .Lint => "appearance lint rules disabled re-enable severity filter errors warnings all suggestions diagnostics"
-        .Remote => "cors proxy test connection url manual automatic mode anonymous network cloud motherduck"
+        .Remote => "cors proxy test connection url manual automatic mode anonymous network cloud motherduck extensions sqlite iceberg ducklake quack download"
         .Storage => "export all queries zip archive clear app data reset delete database storage size persistent checkpoint"
         .Help => "documentation docs github issues support feedback report a bug request a feature release notes what's new privacy"
     }
@@ -146,10 +147,6 @@ priv fn settings_toggle(mut s: State, setting: SettingsToggle, enabled: bool) {
         .RunCurrent => s.prefs.run_current = enabled
         .Lint => s.prefs.lint = enabled
         .ProxyManual => s.proxy_manual = enabled
-        .MotherDuck => {
-            s.motherduck = enabled
-            s.settings.notice = "Restart PondPilot to apply the MotherDuck preference."
-        }
     }
 }
 
@@ -195,6 +192,7 @@ priv fn settings_update(mut s: State, move action: SettingsAction)
             s.settings.open = true
             s.settings.proxy = s.proxy_url.clone()
             s.settings.database_size = settings_storage(s.folder)
+            s.settings.plugins = plugin_sizes()
         }
         .Close => settings_leave(mut s, true)
         .Back => {

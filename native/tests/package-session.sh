@@ -18,7 +18,7 @@ if [[ -d $work/previous ]]; then pkg=$work/previous; fi
 
 "$pkg/install.sh" --check
 [[ -z $(find "$pkg" -name motherduck.duckdb_extension) ]]
-for ext in avro iceberg httpfs quack ducklake; do
+for ext in avro httpfs; do
     [[ -s "$pkg/bin/extensions/v2.0.1/linux_amd64/$ext.duckdb_extension" ]]
 done
 mkdir -p "$bin"
@@ -158,7 +158,7 @@ run_app() {
     for lib in libduckdb.so libwgpu_native.so; do
         grep -Fq "$root/$release/lib/$lib" "/proc/$pid/maps"
     done
-    for ext in avro iceberg httpfs quack ducklake; do
+    for ext in avro httpfs; do
         grep -Fq "$root/$release/bin/extensions/v2.0.1/linux_amd64/$ext.duckdb_extension" "/proc/$pid/maps" ||
             { echo "Extension $ext did not load" >&2; cat "$work/launch.log"; exit 1; }
     done

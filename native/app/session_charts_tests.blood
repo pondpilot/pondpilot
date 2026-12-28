@@ -3,7 +3,7 @@ namespace pond
 test "charts follow their own query through parked reads, reorder, rerun and close" {
     provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
         let s = restore("", "")
-        s.db = open_database("", false)
+        s.db = open_database("")
         defer release_grids(mut s)
         new_script(mut s, "alpha", "SELECT 'North' AS region, 11 AS sales")
         run_editor(mut s, false)
@@ -55,7 +55,7 @@ test "charts follow their own query through parked reads, reorder, rerun and clo
 test "chart returns after an explicit retry without hiding SQL errors or replaying mutations" {
     provide { Duck, std.sys.Host } {
         let s = restore("", "")
-        s.db = open_database("", false)
+        s.db = open_database("")
         defer release_grids(mut s)
         new_script(mut s, "retries", "SELECT * FROM unknown_table")
         s.tabs[0].meta.info.chart_mode = true
@@ -117,7 +117,7 @@ test "convert waits for a parked chart and preserves source order, selection and
 test "chart Escape interrupts a pending read and leaves the original reader usable" {
     provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
         let s = restore("", "")
-        s.db = open_database("", false)
+        s.db = open_database("")
         defer release_grids(mut s)
         new_script(mut s, "revenue", "SELECT 'South' AS region, 29 AS sales")
         run_editor(mut s, false)

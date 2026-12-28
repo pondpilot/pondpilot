@@ -2,7 +2,7 @@ namespace pond
 
 // The UI owns the restored tabs before DuckDB is available. Only the
 // connection and the opening thread's error may cross this boundary.
-priv struct DatabaseJob { file: str, online: bool, recover: Option<SourceStamp> = .None }
+priv struct DatabaseJob { file: str, recover: Option<SourceStamp> = .None }
 priv struct DatabaseResult {
     db: u64
     error: str = ""
@@ -14,7 +14,7 @@ priv struct DatabaseResult {
 // diagnostics and can discard an unpublished instance if the receiver left.
 // The general Duck service includes UI and connection-bound operations.
 priv shareable extern service DatabaseOpen {
-    fn open(path: std.ffi.CStr, online: bool) -> u64 = "pond_workspace_remote"
+    fn open(path: std.ffi.CStr) -> u64 = "pond_workspace"
     fn error(mut dst: [u8]) -> i64 = "pond_workspace_error"
     fn discard(db: u64) = "pond_close"
 }
@@ -40,7 +40,7 @@ priv fn database_open(job: DatabaseJob) -> DatabaseResult needs { DatabaseOpen, 
         let path = std.ffi.CStr.from_str(job.file) catch {
             std.Malformed {} => return DatabaseResult { db: 0, error: "Invalid workspace path" }
         }
-        let db = DatabaseOpen.open(path, job.online)
+        let db = DatabaseOpen.open(path)
         if db != 0 { return DatabaseResult { db, backup: move backup } }
         let buf = Vec.filled<u8>(1024, 0)
         let n = DatabaseOpen.error(mut buf.items.slice_mut(0, 1024))
@@ -79,7 +79,7 @@ priv fn database_retry(mut s: State, recover: bool) {
 priv fn submit_database(mut s: State, jobs: std.sync.Channel<DatabaseJob>) {
     let file = if s.folder.is_empty() { "" } else { "${s.folder}/pondpilot.db" }
     let recover: Option<SourceStamp> = if s.catalog.recovering { s.catalog.damaged_wal.clone() } else { .None }
-    if jobs.try_send(DatabaseJob { file: move file, online: s.motherduck, recover: move recover }) is .Err(_) {
+    if jobs.try_send(DatabaseJob { file: move file, recover: move recover }) is .Err(_) {
         s.catalog.opening = false
         s.catalog.recovering = false
         s.catalog.open_error = "Could not start the database worker. Reopen PondPilot."

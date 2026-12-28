@@ -509,13 +509,17 @@ static PondRemoteStatus refresh_source(Remote *r, bool *replacing) {
     return r->attached ? discover(r) : attach_source(r);
 }
 
+static bool stopped(const void *r) { return cancelled(r); }
+
 static PondRemoteStatus connect_source(Remote *r) {
     if (!pond_remote_load(r->id, "httpfs")) return REMOTE_HTTPFS;
     // Iceberg data reads also decode the snapshot and manifest files. Fail
     // before sending authorization if this install cannot read the data.
     if (kind(r, "iceberg") && *r->storage && !pond_remote_load(r->id, "avro")) return REMOTE_AVRO;
     if (kind(r, "motherduck")) {
-        if (!pond_remote_load(r->id, "motherduck")) return REMOTE_MOTHERDUCK;
+        int loaded = pond_motherduck_load(r->id, stopped, r);
+        if (loaded < 0) return REMOTE_WAITING;
+        if (!loaded) return pond_plugin_installed("motherduck") ? REMOTE_NETWORK : REMOTE_MOTHERDUCK;
         Names existing = {0};
         PondRemoteStatus code = read_names(r, md_list, &existing);
         if (code == REMOTE_OK && existing.count) code = REMOTE_CONFLICT;

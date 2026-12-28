@@ -338,6 +338,12 @@ priv fn remote_footer(s: State, p: Palette, online: bool, width: f32, mut v: ui.
     } else if !problem.is_empty() {
         remote_hint(mut v, "required", problem, p.muted)
     }
+    if !online && r.download > 0 {
+        let size = plugin_size(r.download)
+        remote_hint(mut v, "download", if r.draft.kind == "motherduck" {
+            "MotherDuck needs a one-time $size download, under its own terms. It then fetches its own component from MotherDuck."
+        } else { "${remote_title(r.draft.kind)} needs a one-time $size download from DuckDB." }, p.muted)
+    }
     v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         if saved {
             v.button_styled("forget", if width < 440.0 { "Remove" } else { "Forget connection" },
@@ -354,7 +360,7 @@ priv fn remote_footer(s: State, p: Palette, online: bool, width: f32, mut v: ui.
             else {
                 disabled_button(mut v, p, "test", test_label, button(p, false), remote_message(.Test))
             }
-            remote_primary(mut v, "connect", if saved { "Reconnect" } else { "Connect" }, p, can_submit, false, .Connect)
+            remote_primary(mut v, "connect", if r.download > 0 { "Download and connect" } else if saved { "Reconnect" } else { "Connect" }, p, can_submit, false, .Connect)
         }
     }
 }
@@ -381,10 +387,11 @@ priv fn remote_view(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.describe_heading()
             explorer_icon(mut v, p, "close", .Close, "Close", remote_message(.Close))
         }
-        if r.busy {
+        let fetching = plugin_running(s) && s.plugin.next is .Remote { .. }
+        if r.busy || fetching {
             v.col("progress", ui.Box { h: .Fixed { pt: 170.0 }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-                v.text("label", remote_busy_text(r), v.style(ink(p.accent, 16.0, ui.FACE_MEDIUM)))
-                if !r.cancelled && !remote_one(r.operation, ["disconnect", "forget"]) {
+                v.text("label", if fetching { plugin_progress(s.plugin) } else { remote_busy_text(r) }, v.style(ink(p.accent, 16.0, ui.FACE_MEDIUM)))
+                if if fetching { !s.plugin.cancelled } else { !r.cancelled && !remote_one(r.operation, ["disconnect", "forget"]) } {
                     remote_button(mut v, "cancel", "Cancel", p, .Cancel)
                 }
             }

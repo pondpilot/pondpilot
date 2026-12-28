@@ -1,6 +1,6 @@
 # PondPilot for Apple Silicon
 
-This build targets macOS 15 or newer on Apple Silicon with Metal. It uses Blood UI's AppKit and Metal host. The app contains DuckDB 2.0.1, Excel, ReadStat, the HTTP/S3, Avro, Iceberg, DuckLake and Quack extensions, the chart renderer, a sample CSV and a scalable emoji font. These components work without installing a compiler or a package manager.
+This build targets macOS 15 or newer on Apple Silicon with Metal. It uses Blood UI's AppKit and Metal host. The app contains DuckDB 2.0.1, Excel, ReadStat, the HTTP/S3 and Avro extensions, the chart renderer, a sample CSV and a scalable emoji font. These components work without installing a compiler or a package manager.
 
 ## Install a local build
 
@@ -20,9 +20,9 @@ Workspace state defaults to ~/.local/state/pondpilot, or $XDG_STATE_HOME/pondpil
 
 Finder offers an alternate viewer for supported local data files, SQL scripts and query ZIPs. Opening a script imports it. Execute it explicitly in the editor when ready.
 
-## Optional MotherDuck extension
+## Extensions on demand
 
-MotherDuck is distributed separately under [its own terms](https://motherduck.com/terms-of-service/). Users authorized to install it may run ./install.sh --motherduck for the pinned, verified download from DuckDB. It is placed in ~/Library/Application Support/PondPilot/extensions/v2.0.1/osx_arm64/. Loading is opt-in when using a MotherDuck connection. Uninstalling PondPilot retains the separate download.
+Iceberg, DuckLake, Quack, SQLite and MotherDuck support is not part of the app. PondPilot offers each one as a single download from extensions.duckdb.org when it is first needed, or under Extensions in Settings. It accepts only the pinned archive and checks DuckDB's signature again before loading it. Downloads are kept in ~/Library/Application Support/PondPilot/extensions and stay there when the app is updated or uninstalled. MotherDuck is distributed under [its own terms](https://motherduck.com/terms-of-service/), and its extension fetches a further component from MotherDuck.
 
 ## Build and qualify
 

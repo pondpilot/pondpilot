@@ -82,12 +82,12 @@ priv fn extension(path: str) -> str { std.text.lower(std.path.extension(path) ??
 
 priv fn is_database(path: str) -> bool {
     let ext = extension(path)
-    ext == "duckdb" || ext == "db"
+    ext is "duckdb" | "db" | "sqlite" | "sqlite3" | "db3"
 }
 
 priv fn supported_file(path: str) -> bool {
     match extension(path) {
-        "csv" | "tsv" | "json" | "parquet" | "xlsx" | "duckdb" | "db" |
+        "csv" | "tsv" | "json" | "parquet" | "xlsx" | "duckdb" | "db" | "sqlite" | "sqlite3" | "db3" |
         "dta" | "sas7bdat" | "sav" | "por" | "xpt" | "zsav" => true
         _ => false
     }
@@ -571,7 +571,7 @@ priv fn step_catalog(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
 
 priv fn start_catalog(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
     let file = if s.folder.is_empty() { "" } else { "${s.folder}/pondpilot.db" }
-    s.db = open_database(file, s.motherduck)
+    s.db = open_database(file)
     if s.db == 0 { s.status = duck_error(0); return }
     prepare_catalog(mut s)
     step_catalog(mut s)

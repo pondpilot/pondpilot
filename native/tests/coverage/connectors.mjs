@@ -180,7 +180,7 @@ const connections = [
     'MotherDuck with explicit plugin opt-in, session token and two visible databases',
     'finance.main.sales plus a second catalog with a distinct marker',
     5,
-    'remote MotherDuck requires opt-in and keeps the session token outside persistence',
+    'remote MotherDuck asks before its download and keeps the session token outside persistence',
   ],
 ];
 

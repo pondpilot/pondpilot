@@ -67,7 +67,10 @@ static void test_workspace(const char *base) {
     assert(db && a && b && pond_protected_path(a, path));
     const char *extensions[] = {"excel", "httpfs", "avro", "iceberg", "quack", "ducklake"};
     for (size_t i = 0; i < sizeof(extensions) / sizeof(*extensions); i++) assert(pond_remote_load(a, extensions[i]));
-    assert(!pond_remote_load(b, "motherduck")); // opt-in only
+    // Nothing loads until a connection needs it, and SQL can't ask for it.
+    assert(!(((Query *)(uintptr_t)b)->workspace->extensions >> 5));
+    rejects(b, "LOAD sqlite_scanner", "not permitted");
+    assert(!pond_remote_load(b, "spatial") && !pond_plugin_installed("spatial") && !pond_plugin_bytes("spatial"));
     submit(a, "SELECT current_setting('enable_server_cert_verification'), "
               "current_setting('allow_persistent_secrets'), current_setting('enable_external_access'), "
               "current_setting('http_proxy')='', current_setting('http_proxy_username')='', "
@@ -1827,6 +1830,49 @@ static void test_live(void) {
     pond_close(a);
 }
 
+static void write_file(const char *path, const char *text) {
+    FILE *file = fopen(path, "w");
+    assert(file && fputs(text, file) >= 0 && !fclose(file));
+}
+
+// A download only becomes an extension when every byte is the pinned one.
+static void test_plugins(const char *base) {
+    char *home = format("%s.home", base), *part, *file;
+    char path[4097] = {0}, url[513] = {0};
+    char *old_home = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    char *old_data = getenv("XDG_DATA_HOME") ? strdup(getenv("XDG_DATA_HOME")) : NULL;
+    char *old_bundle = getenv("POND_DUCKDB_EXTENSIONS") ? strdup(getenv("POND_DUCKDB_EXTENSIONS")) : NULL;
+    assert(old_bundle && !setenv("HOME", home, 1) && !setenv("XDG_DATA_HOME", home, 1));
+    assert(!setenv("POND_DUCKDB_EXTENSIONS", "/nonexistent", 1) && !mkdir(home, 0700));
+    assert(pond_plugin_bytes("quack") > 1000000 && !pond_plugin_installed("quack"));
+    assert(!pond_plugin_bytes("httpfs") && pond_plugin_location("../quack", 1, path, 4096) < 0);
+    assert(pond_plugin_location("quack", 0, url, 512) > 0 && strstr(url, "https://extensions.duckdb.org/v2.0.1/") == url);
+    assert(pond_plugin_location("quack", 1, path, 4096) > 0 && !strncmp(path, home, strlen(home)));
+    part = strdup(path);
+    file = strndup(path, strlen(path) - 5);
+    write_file(part, "not an extension");
+    assert(!pond_plugin_install("quack") && access(part, F_OK) && access(file, F_OK) && !pond_plugin_installed("quack"));
+
+    // An unsigned file can't be loaded either, wherever it came from.
+    uint64_t id = pond_open();
+    write_file(file, "not an extension");
+    assert(pond_plugin_installed("quack") && !pond_remote_load(id, "quack"));
+    assert(pond_plugin_remove("quack") && !pond_plugin_installed("quack") && !pond_plugin_remove("quack"));
+
+    char *lite = format("%s.lite.db", base);
+    FILE *out = fopen(lite, "wb");
+    assert(out && fwrite("SQLite format 3", 1, 16, out) == 16 && !fclose(out) && pond_sqlite_file(lite));
+    assert(pond_register(id, lite, "", ""));
+    failed(id, "SQLite support isn't installed");
+    submit(id, "SELECT 1");
+    pond_close(id);
+    assert(!remove(lite));
+    if (old_home) setenv("HOME", old_home, 1);
+    if (old_data) setenv("XDG_DATA_HOME", old_data, 1); else unsetenv("XDG_DATA_HOME");
+    setenv("POND_DUCKDB_EXTENSIONS", old_bundle, 1);
+    free(lite); free(old_home); free(old_data); free(old_bundle); free(part); free(file); free(home);
+}
+
 static void test_policy(void) {
     uint64_t id = pond_open();
     assert(id);
@@ -1977,5 +2023,6 @@ int main(int argc, char **argv) {
     test_readstat_chunks(argv[1]);
     test_formats(argv[1]);
     test_policy();
+    test_plugins(argv[1]);
     puts("DuckDB integration checks passed");
 }

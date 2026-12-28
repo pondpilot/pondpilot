@@ -5,7 +5,7 @@ test "database access review is modal, cancellation preserves the result and app
         let temp = std.r#test.TempDir.with_prefix("pond-review")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let db = temp.join("Sales '25 東京.duckdb")?
-        let fixture = open_database(db, false)
+        let fixture = open_database(db)
         assert fixture != 0
         assert catalog_query(fixture, "CREATE TABLE items AS SELECT 42 AS n; SELECT 1", 1)?
         Duck.wait(fixture)
@@ -67,7 +67,7 @@ test "database access review lists every file and rejects changed documents befo
     provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
         let s = restore("", "")
         defer release_grids(mut s)
-        s.db = open_database("", false)
+        s.db = open_database("")
         new_script(mut s, "Multiple", "ATTACH 'first.db' AS a (READ_ONLY); ATTACH 'second.duckdb' AS b (READ_ONLY); SELECT 0")
         run_editor(mut s, false)
         assert s.dialog.kind == "attach" && Duck.count(s.grid.id, 16) == 2

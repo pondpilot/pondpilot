@@ -34,6 +34,7 @@ priv enum Msg {
     Schema { action: SchemaAction }
     Remote { action: RemoteAction }
     Settings { action: SettingsAction }
+    Plugin { action: PluginAction }
 }
 
 priv fn open_comparison(mut s: State) needs { Duck, std.sys.Clock } {
@@ -417,9 +418,12 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
                 file_update(mut s, .Wizard)
                 return
             }
+            let chosen = action is .Choose { .. } | .Manage { .. }
             remote_update(mut s, move action)
+            if chosen { s.remote.download = if s.remote.draft.kind == "file" { 0 } else { plugin_bytes(s.remote.draft.kind) } }
             if was_open && !s.remote.open { focus_script(mut s, mut cmds) }
         }
+        .Plugin { action } => plugin_update(mut s, move action)
         .Settings { action } => {
             close_dialog(mut s)
             settings_focus(s, action, mut cmds)
@@ -565,9 +569,10 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
 }
 
 priv fn run_window(mut s: State) -> u8
-    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
     with_editor_worker { jobs, reports =>
       with_settings_worker { settings_jobs, settings_results =>
+       with_plugin_worker { plugin_jobs, plugin_replies =>
        with_save_worker { saves, receipts =>
         with_folder_worker { folder_jobs, listings =>
         let .Some(database) = start_worker<DatabaseJob, DatabaseResult>("database", database_worker) else { return 2 }
@@ -587,6 +592,7 @@ priv fn run_window(mut s: State) -> u8
             }
             if msg is .Flush { autosave(mut s, saves); return }
             if msg is .Edit { action: .Tick } { editor_poll(mut s, jobs, reports, mut cmds); return }
+            if msg is .Tick && plugin_running(s) && plugin_poll(mut s, plugin_jobs, plugin_replies) { plugin_finish(mut s) }
             if msg is .Tick && settings_pending(s) {
                 let before = s.status.clone()
                 settings_poll(mut s, settings_jobs, settings_results)
@@ -652,12 +658,13 @@ priv fn run_window(mut s: State) -> u8
         code
         }
        }
+       }
       }
     }
 }
 
 priv fn run_workspace(folder: str, exe: str, args: [str], opening: bool) -> u8
-    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
     let recovered = folder.is_empty() || recover_workspace(folder)
     let s = restore(if recovered { folder } else { "" }, "")
     s.executable = exe.clone()
@@ -718,7 +725,7 @@ priv const REOPEN: u8 = 4u8
 priv const HANDED_OFF: u8 = 5u8
 
 priv fn wait_for_workspace(folder: str) -> u8
-    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
     let blocked = restore("", "")
     blocked.folder = folder.clone()
     blocked.block = true
@@ -727,7 +734,7 @@ priv fn wait_for_workspace(folder: str) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, ui.WindowHost, Duck, DatabaseOpen, Exporter, RemoteDriver, std.sys.Threads.Live } {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Threads.Live } {
         let exe = picker_path(std.os.self_path() ?? "")
         let args = std.os.args()
         let root = std.sys.state_dir() ?? ""

@@ -43,6 +43,8 @@ priv struct RemoteState {
     timed_out: bool = false
     via_proxy: bool = false
     typed: bool = false
+    // Bytes to download before this connector works, or 0.
+    download: u64 = 0
 }
 
 priv enum RemoteAction {
@@ -91,13 +93,13 @@ priv fn remote_error(code: u32, kind: str) -> str {
         } else { "Cannot reach the server. Check the endpoint and network." }
         4 => "Connection timed out. Check the server and try again."
         5 => "That name or database is already attached."
-        6 => "A signed DuckDB extension for ${remote_title(kind)} is unavailable. Reinstall PondPilot."
+        6 | 13 => "${remote_title(kind)} support could not load. Remove it under Extensions in Settings, then connect again to download it."
         7 => "TLS verification failed. Check the certificate and host name."
         8 => "File missing or unreadable. Check the path and format."
         9 => "Operation cancelled."
         10 => "Cleanup incomplete. Retry disconnect before reconnecting."
         12 => "Access is restricted. Check the endpoint and allowed paths."
-        13 => "Enable MotherDuck in Settings, then reopen your workspace."
+        18 => "Another query is still running. Wait for it, then connect again."
         14 => "Check the data directory. It must contain all manifest and data files."
         15 => "A signed DuckDB extension for HTTPFS is unavailable. Reinstall PondPilot."
         17 => "This workspace already uses another MotherDuck token. Reopen it to switch."
@@ -138,7 +140,6 @@ priv fn remote_catalogs(handle: u64) -> Vec<str> needs { RemoteDriver } {
 }
 
 priv fn remote_problem(s: State, d: RemoteSource) -> str {
-    if d.kind == "motherduck" && !s.motherduck { return remote_error(13, d.kind) }
     let error = remote_validate(d, s.remote.input)
     if !error.is_empty() { return move error }
     for i in 0..s.remotes.len() {
@@ -176,6 +177,13 @@ priv fn remote_start(mut s: State, op: str) needs { RemoteDriver, std.sys.Clock 
         let error = remote_problem(s, d)
         if !error.is_empty() { remote_alert(mut s.remote, error, true); return }
         s.remote.draft = move d
+        if s.remote.download > 0 {
+            let kind = s.remote.draft.kind.clone()
+            let total = s.remote.download
+            plugin_queue(mut s, kind, total, .Remote { op: op.clone() })
+            remote_alert(mut s.remote, "", false)
+            return
+        }
         s.remote.via_proxy = s.remote.draft.proxy == "manual"
         handle = remote_begin(s.db, s.remote) ?? 0
     } else {
@@ -416,6 +424,17 @@ priv fn remote_private(mut r: RemoteState, name: str, move event: ui.InputEvent,
 
 priv fn remote_update(mut s: State, move action: RemoteAction)
     needs { RemoteDriver, std.sys.Clock, ui.WindowHost } {
+    if plugin_running(s) && s.plugin.next is .Remote { .. } {
+        match action {
+            .Close | .Cancel => {
+                if action is .Close { s.remote.open = false; s.remote.input = RemoteInput {} }
+                s.plugin.cancelled = true
+            }
+            .Open => s.remote.open = true
+            _ => ()
+        }
+        return
+    }
     if s.remote.busy {
         match action {
             .Poll => remote_poll(mut s)

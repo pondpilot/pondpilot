@@ -110,7 +110,7 @@ priv fn file_badge(path: str) -> str {
         "parquet" => "PQ"
         "xlsx" => "XLS"
         "sas7bdat" => "SAS"
-        "duckdb" | "db" => "DB"
+        "duckdb" | "db" | "sqlite" | "sqlite3" | "db3" => "DB"
         "json" => "JS"
         _ => std.text.upper(extension(path))
     }

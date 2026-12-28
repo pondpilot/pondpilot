@@ -18,7 +18,11 @@ priv extern service Duck {
     @target(os = "linux") fn picker_close(handle: u64) = "pond_picker_close"
     @target(os = "macos") fn picker_mac(kind: std.ffi.CStr, name: std.ffi.CStr, mut dst: [u8]) -> i64 = "pond_desktop_dialog"
     @target(os = "windows") fn picker_windows(kind: std.ffi.CStr, name: std.ffi.CStr, mut dst: [u8]) -> i64 = "pond_desktop_dialog"
-    fn workspace(path: std.ffi.CStr, motherduck: bool) -> u64 = "pond_workspace_remote"
+    fn workspace(path: std.ffi.CStr) -> u64 = "pond_workspace"
+    fn plugin_bytes(name: std.ffi.CStr) -> u64 = "pond_plugin_bytes"
+    fn plugin_location(name: std.ffi.CStr, kind: u32, mut dst: [u8]) -> i64 = "pond_plugin_location"
+    fn plugin_remove(name: std.ffi.CStr) -> bool = "pond_plugin_remove"
+    fn sqlite_file(path: std.ffi.CStr) -> bool = "pond_sqlite_file"
     fn session(db: u64) -> u64 = "pond_session"
     fn register(id: u64, path: std.ffi.CStr, alias: std.ffi.CStr, sheet: std.ffi.CStr) -> bool = "pond_register"
     fn replace(id: u64, old: std.ffi.CStr, path: std.ffi.CStr, alias: std.ffi.CStr, sheet: std.ffi.CStr) -> bool = "pond_replace"
@@ -174,10 +178,10 @@ priv fn inspect(id: u64, sql: str) -> bool needs { Duck } {
     }
 }
 
-priv fn open_database(file: str, online: bool) -> u64 needs { Duck } {
+priv fn open_database(file: str) -> u64 needs { Duck } {
     provide { std.mem.Arena } {
         let path = std.ffi.CStr.from_str(file) catch { std.Malformed {} => return 0 }
-        Duck.workspace(path, online)
+        Duck.workspace(path)
     }
 }
 

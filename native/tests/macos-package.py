@@ -79,9 +79,8 @@ def launch(app, work, env, state, metal):
     assert (resources / "licenses/resvg-0.51.0.tar.xz").is_file()
     ext = contents / "Frameworks/extensions/v2.0.1/osx_arm64"
     assert {path.name for path in ext.iterdir()} == {
-        f"{name}.duckdb_extension" for name in ("avro", "httpfs", "iceberg", "ducklake", "quack")
+        f"{name}.duckdb_extension" for name in ("avro", "httpfs")
     }
-    assert not list(contents.rglob("motherduck.duckdb_extension"))
     sample = resources / "sample-data" / package.SAMPLE
     env = {key: env[key] for key in ("HOME", "XDG_STATE_HOME", "TMPDIR")}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8")

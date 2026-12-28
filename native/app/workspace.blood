@@ -87,7 +87,6 @@ priv struct Session {
     explorer: ExplorerLayout = ExplorerLayout {}
     light: bool = false
     system_theme: bool = false
-    motherduck: bool = false
     seen_release: str = ""
     next_id: u64 = 1
 }
@@ -128,6 +127,7 @@ priv struct State {
     settings: SettingsState = SettingsState {}
     chart: ChartState = ChartState {}
     remote: RemoteState = RemoteState {}
+    plugin: PluginState = PluginState {}
     remotes: Vec<RemoteSource> = []
     prefs: EditorPrefs = EditorPrefs {}
     editor_ticket: u64 = 0
@@ -183,7 +183,6 @@ priv struct State {
     refresh_catalog: bool = false
     light: bool = false
     system_theme: bool = false
-    motherduck: bool = false
     seen_release: str = ""
     host: u64 = 0
     file_drag: bool = false
@@ -324,7 +323,7 @@ priv fn snapshot(s: State) -> Session {
         version: WORKSPACE_VERSION, next_id: s.next_id, tabs: [], closed: s.closed.clone()
         active: s.active, sidebar: if sidebar <= EXPLORER_RAIL { 0 } else { sidebar.to_u64() }
         sidebar_width: s.side_last.to_u64(), explorer: s.tree.layout, light: s.light, system_theme: s.system_theme
-        seen_release: s.seen_release.clone(), motherduck: s.motherduck
+        seen_release: s.seen_release.clone()
         sources: s.sources.clone(), folders: s.folders.clone()
         source_exclusions: s.catalog.exclusions.clone()
     }
@@ -435,7 +434,6 @@ priv fn restore_saved(mut s: State, move saved: Session) {
     s.onboarded = saved.onboarded
     s.light = saved.light
     s.system_theme = saved.system_theme
-    s.motherduck = saved.motherduck
     s.seen_release = move saved.seen_release
     let width = if saved.sidebar_width == 0 { saved.sidebar } else { saved.sidebar_width }
     if width != 0 { s.side_last = std.num.clamp(width, 200, 400).to_f32() }

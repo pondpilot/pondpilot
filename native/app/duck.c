@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "duck.h"
 #include "duck_bridge.h"
+#include "duck_plugins.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <expat.h>
@@ -123,7 +124,11 @@ typedef struct {
     // Source registry swaps still hold the catalog write lock.
     _Atomic uint64_t revision, writes;
     uint64_t next_detach;
+    pthread_mutex_t loading;
+    // Queries share it. Only a nested extension load takes it alone.
+    pthread_rwlock_t gate;
     uint32_t extensions;
+    char load_error[512];
     // Returns cached file blocks to the system once the workspace is idle.
     pthread_t keeper;
     pthread_mutex_t idle;
@@ -414,76 +419,182 @@ static char *extension_folder(void) {
     return dir;
 }
 
-static const char *const extensions[] = { "httpfs", "avro", "iceberg", "ducklake", "quack", "motherduck" };
+static const char *const extensions[] = {
+    "httpfs", "avro", "iceberg", "ducklake", "quack", "motherduck", "sqlite_scanner"
+};
 #define EXTENSION_COUNT (sizeof(extensions) / sizeof(*extensions))
 #define EXTENSION_PATH "/v2.0.1/" POND_PLATFORM "/%s.duckdb_extension"
 
-static char *extension_file(const char *dir, const char *name, bool motherduck) {
-    // Loading MotherDuck makes a version request. Only check the optional
-    // plug-in when a workspace was explicitly opened for this connector.
-    bool optional = !strcmp(name, "motherduck");
-    if (optional && !motherduck) return NULL;
-    char *file = format("%s" EXTENSION_PATH, dir, name);
+// Downloads belong to the user, outside of an application that updates and
+// signs itself as a whole.
+static char *plugin_folder(void) {
+#if defined(_WIN32)
+    const char *base = getenv("LOCALAPPDATA");
+    return base && *base ? format("%s/PondPilot/extensions", base) : NULL;
+#else
+    const char *home = getenv("HOME");
 #if defined(__APPLE__)
-    if (optional && file && access(file, F_OK) && errno == ENOENT) {
-        // Keep the user's plug-in outside the signed application bundle.
-        const char *home = getenv("HOME");
-        if (home && *home) {
-            free(file);
-            file = format("%s/Library/Application Support/PondPilot/extensions" EXTENSION_PATH, home, name);
-        }
-    }
+    return home && *home ? format("%s/Library/Application Support/PondPilot/extensions", home) : NULL;
+#else
+    const char *data = getenv("XDG_DATA_HOME");
+    if (data && *data == '/') return format("%s/pondpilot/extensions", data);
+    return home && *home ? format("%s/.local/share/pondpilot/extensions", home) : NULL;
 #endif
+#endif
+}
+
+static char *plugin_file(const char *name) {
+    char *dir = plugin_folder();
+    char *file = dir ? format("%s" EXTENSION_PATH, dir, name) : NULL;
+    free(dir);
     return file;
+}
+
+static char *extension_file(const char *name) {
+    char *dir = extension_folder();
+    char *file = dir ? format("%s" EXTENSION_PATH, dir, name) : NULL;
+    free(dir);
+    if (file && !extension_access(file)) return file;
+    free(file);
+    file = plugin_file(name);
+    if (file && !extension_access(file)) return file;
+    free(file);
+    return NULL;
+}
+
+bool pond_plugin_installed(const char *name) {
+#ifdef POND_WINDOWS_STATIC_EXTENSIONS
+    if (!strcmp(name, "avro") || !strcmp(name, "iceberg")) return true;
+#endif
+    char *file = extension_file(name);
+    free(file);
+    return file != NULL;
+}
+
+uint64_t pond_plugin_bytes(const char *name) {
+    return pond_plugin_installed(name) ? 0 : pond_plugin_download_bytes(name);
+}
+
+static bool make_folders(char *file) {
+    for (char *p = file + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+#ifdef _WIN32
+        bool ok = !_mkdir(file) || errno == EEXIST || (strlen(file) == 2 && file[1] == ':');
+#else
+        bool ok = !mkdir(file, 0700) || errno == EEXIST;
+#endif
+        *p = '/';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+int64_t pond_plugin_location(const char *name, uint32_t kind, char *dst, size_t cap) {
+    if (!pond_plugin_download_bytes(name)) return -1;
+    char *text = NULL;
+    if (kind) {
+        char *file = plugin_file(name);
+        if (file && make_folders(file)) text = format("%s.part", file);
+        free(file);
+    } else text = format("https://extensions.duckdb.org" EXTENSION_PATH ".gz", name);
+    size_t n = text ? strlen(text) : 0;
+    if (text && n <= cap) memcpy(dst, text, n);
+    free(text);
+    return n && n <= cap ? (int64_t)n : -1;
+}
+
+bool pond_plugin_install(const char *name) {
+    char *file = plugin_file(name);
+    char *part = file ? format("%s.part", file) : NULL, *staged = file ? format("%s.new", file) : NULL;
+    bool ok = part && staged && pond_plugin_unpack(name, part, staged);
+#ifdef _WIN32
+    ok = ok && MoveFileExA(staged, file, MOVEFILE_REPLACE_EXISTING);
+#else
+    ok = ok && !rename(staged, file);
+#endif
+    if (part) remove(part);
+    if (staged && !ok) remove(staged);
+    free(staged);
+    free(part);
+    free(file);
+    return ok;
+}
+
+// A workspace that already loaded the extension keeps using it until it closes.
+bool pond_plugin_remove(const char *name) {
+    char *file = plugin_file(name);
+    bool ok = file && !remove(file);
+    free(file);
+    return ok;
+}
+
+static bool load_plugin(Query *q, const char *name, bool nested) {
+    uint32_t bit = 0;
+    for (size_t i = 0; i < EXTENSION_COUNT; i++) if (!strcmp(extensions[i], name)) bit = 1u << i;
+    if (!bit) return false;
+    Workspace *w = q->workspace;
+    pthread_mutex_lock(&w->loading);
+    if (!(w->extensions & bit)) {
+        char *file = extension_file(name);
+        if (file && pond_plugin_load(q->conn, name, file, nested, w->load_error, sizeof(w->load_error)))
+            w->extensions |= bit;
+        free(file);
+    }
+    bool ok = (w->extensions & bit) != 0;
+    pthread_mutex_unlock(&w->loading);
+    return ok;
 }
 
 bool pond_remote_load(uint64_t id, const char *name) {
     Query *q = (Query *)(uintptr_t)id;
     if (!q || !name) return false;
-    if (!strcmp(name, "excel")) return true; // linked statically
-    for (size_t i = 0; i < EXTENSION_COUNT; i++) {
-        if (!strcmp(extensions[i], name)) return (q->workspace->extensions & (1u << i)) != 0;
-    }
-    return false;
+    return !strcmp(name, "excel") || load_plugin(q, name, false); // Excel is linked statically
 }
 
-static bool load_extensions(Query *q, bool motherduck) {
-    char *dir = extension_folder();
-    for (size_t i = 0; i < EXTENSION_COUNT && dir; ++i) {
-#ifdef POND_WINDOWS_STATIC_EXTENSIONS
-        // MinGW has no signed binaries for these two extensions. Windows
-        // packages that link both archives register them before startup.
-        if (!strcmp(extensions[i], "avro") || !strcmp(extensions[i], "iceberg")) {
-            if (!query(q, NULL, "LOAD %s", extensions[i])) {
-                free(dir);
-                return false;
-            }
-            q->workspace->extensions |= 1u << i;
-            continue;
-        }
-#endif
-        char *file = extension_file(dir, extensions[i], motherduck);
-        if (file && !extension_access(file)) {
-            char *path = literal(file);
-            if (path && query(q, NULL, "LOAD %s", path)) q->workspace->extensions |= 1u << i;
-            free(path);
-        }
+int pond_motherduck_load(uint64_t id, bool (*stopped)(const void *), const void *data) {
+    Query *q = (Query *)(uintptr_t)id;
+    for (int i = 0; pthread_rwlock_trywrlock(&q->workspace->gate); i++) {
+        if (i == 2000 || stopped(data)) return -1;
+        struct timespec delay = { .tv_nsec = 10000000 };
+        nanosleep(&delay, NULL);
+    }
+    bool ok = load_plugin(q, "motherduck", true);
+    pthread_rwlock_unlock(&q->workspace->gate);
+    return ok;
+}
+
+void pond_hold(uint64_t id) { pthread_rwlock_rdlock(&((Query *)(uintptr_t)id)->workspace->gate); }
+void pond_let_go(uint64_t id) { pthread_rwlock_unlock(&((Query *)(uintptr_t)id)->workspace->gate); }
+
+// Connectors load when they are first used. HTTPFS has settings that must be
+// in place before the configuration locks. Avro uses DuckDB's C interface,
+// which only LOAD supports, and that stops working then too.
+static bool load_extensions(Query *q) {
+    for (size_t i = 0; i < 2; i++) {
+        char *file = extension_file(extensions[i]);
+        char *path = file ? literal(file) : NULL;
+        if (path && query(q, NULL, "LOAD %s", path)) q->workspace->extensions |= 1u << i;
+        free(path);
         free(file);
+    }
+    q->error[0] = 0;
+#ifdef POND_WINDOWS_STATIC_EXTENSIONS
+    // MinGW has no signed binaries for these two extensions. Windows
+    // packages that link both archives register them before startup.
+    for (size_t i = 1; i <= 2; i++) {
+        if (!query(q, NULL, "LOAD %s", extensions[i])) return false;
+        q->workspace->extensions |= 1u << i;
+    }
+#endif
+    if (pond_remote_load((uintptr_t)q, "httpfs")) {
         // httpfs imports the process proxy on load. Direct requests and
         // signed connections must only use PondPilot's explicit routing
         // and per-source settings, including when another extension opens
         // a connection during its own initialization.
-        if (!strcmp(extensions[i], "httpfs") && (q->workspace->extensions & (1u << i)) &&
-            !execute(q, "SET GLOBAL http_proxy=''; SET GLOBAL http_proxy_username=''; "
-                        "SET GLOBAL http_proxy_password=''; SET GLOBAL enable_global_s3_configuration=false", NULL)) {
-            free(dir);
-            return false;
-        }
-    }
-    free(dir);
-    q->error[0] = 0;
-    if (pond_remote_load((uintptr_t)q, "httpfs")) {
-        if (!execute(q, "SET GLOBAL http_timeout=15; SET GLOBAL http_retries=2; SET GLOBAL enable_server_cert_verification=true", NULL))
+        if (!execute(q, "SET GLOBAL http_proxy=''; SET GLOBAL http_proxy_username=''; "
+                        "SET GLOBAL http_proxy_password=''; SET GLOBAL enable_global_s3_configuration=false; "
+                        "SET GLOBAL http_timeout=15; SET GLOBAL http_retries=2; SET GLOBAL enable_server_cert_verification=true", NULL))
             return false;
         static const char *const roots[] = {
             "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"
@@ -550,6 +661,8 @@ static void release_workspace(Workspace *w) {
     duckdb_disconnect(&w->cache);
     pthread_cond_destroy(&w->wake);
     pthread_mutex_destroy(&w->idle);
+    pthread_mutex_destroy(&w->loading);
+    pthread_rwlock_destroy(&w->gate);
     if (w->db_path && w->sources) {
         Query cleanup = { .workspace = w };
         if (duckdb_connect(w->db, &cleanup.conn) != DuckDBSuccess || !clear_file_views(&cleanup))
@@ -610,7 +723,7 @@ static char *transient_directory(void) {
     return NULL;
 }
 
-uint64_t pond_workspace_remote(const char *db_path, bool motherduck) {
+uint64_t pond_workspace(const char *db_path) {
     if (!pond_compatible()) return open_failed(NULL, "PondPilot requires DuckDB 2.0.1.");
     Query *q = calloc(1, sizeof(*q));
     Workspace *w = calloc(1, sizeof(*w));
@@ -621,6 +734,8 @@ uint64_t pond_workspace_remote(const char *db_path, bool motherduck) {
     pthread_mutex_init(&w->mutation, NULL);
     pthread_rwlock_init(&w->catalog, NULL);
     pthread_mutex_init(&w->idle, NULL);
+    pthread_mutex_init(&w->loading, NULL);
+    pthread_rwlock_init(&w->gate, NULL);
     pthread_cond_init(&w->wake, NULL);
     duckdb_config config = NULL;
     char *reason = NULL;
@@ -649,7 +764,7 @@ uint64_t pond_workspace_remote(const char *db_path, bool motherduck) {
 #endif
     if (!pond_limit_memory(q->conn)) return open_failed(q, "Could not set DuckDB's memory limit.");
     if (!pond_add_excel(w->db)) return open_failed(q, "Could not load the Excel reader.");
-    if (!load_extensions(q, motherduck)) return open_failed(q, q->error);
+    if (!load_extensions(q)) return open_failed(q, q->error);
     if (!pond_add_readstat(w->db, q->conn)) return open_failed(q, "Could not load the ReadStat reader.");
     if (!pond_add_snapshot_scan(q->conn)) return open_failed(q, "Could not register the result reader.");
     if (!pond_add_secrets(q->conn)) return open_failed(q, "Could not prepare session credentials.");
@@ -679,7 +794,6 @@ uint64_t pond_workspace_remote(const char *db_path, bool motherduck) {
     return (uintptr_t)q;
 }
 
-uint64_t pond_workspace(const char *db_path) { return pond_workspace_remote(db_path, false); }
 int64_t pond_workspace_error(char *dst, size_t cap) { return pond_read(0, 0, 0, 0, dst, cap); }
 uint64_t pond_open(void) { return pond_workspace(""); }
 
@@ -786,6 +900,7 @@ static bool prepare_result(Query *q) {
 static void *worker(void *ctx) {
     Query *q = ctx;
     bool ok;
+    pond_hold((uintptr_t)q);
     atomic_fetch_add(&q->workspace->active, 1);
     if (q->op == PAGE) ok = prepare_result(q) && fetch(q);
     else if (q->op == INSPECT) {
@@ -807,6 +922,7 @@ static void *worker(void *ctx) {
     finish_work(q);
     if (q->op == RUN || q->op == DESCRIBE) read_session(q);
     atomic_fetch_sub(&q->workspace->active, 1);
+    pond_let_go((uintptr_t)q);
     cache_used(q->workspace);
     atomic_store(&q->phase, Q_DONE);
     return NULL;

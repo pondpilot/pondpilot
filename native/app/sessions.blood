@@ -269,7 +269,7 @@ test "reordering and switching move results and keep the active document" {
 
 test "actual tab sessions isolate temp tables and variables across switches" {
     provide { Duck, std.sys.Host } {
-        let s = State { db: open_database("", false) }
+        let s = State { db: open_database("") }
         defer release_grids(mut s)
         for value in [11u64, 22] {
             let t = document_tab(mut s, "", "", "session")

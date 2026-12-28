@@ -3,7 +3,7 @@ namespace pond
 test "empty SQL leaves the script, prior result and run history untouched" {
     provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
         let s = restore("", "")
-        s.db = open_database("", false)
+        s.db = open_database("")
         defer release_grids(mut s)
         new_script(mut s, "report", "SELECT ';--' AS marker")
         run_editor(mut s, false)
@@ -59,7 +59,7 @@ test "empty SQL checks keep malformed input and lex selected fragments in isolat
 test "Alt Q cancels the active query even with the SQL editor focused" {
     provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
         let s = restore("", "")
-        s.db = open_database("", false)
+        s.db = open_database("")
         defer release_grids(mut s)
         new_script(mut s, "cancel", "SELECT sum(i+j) FROM range(1000000) t(i), range(500000) s(j)")
         run_editor(mut s, false)
@@ -79,7 +79,7 @@ test "Alt Q cancels the active query even with the SQL editor focused" {
 test "error source maps a Unicode selection to its failing SQL without running it twice" {
     provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
         let s = restore("", "")
-        s.db = open_database("", false)
+        s.db = open_database("")
         defer release_grids(mut s)
         let before = "-- α🦆\n/* 東京 */\n"
         let first = "SELECT '🦆;';\n"
@@ -116,7 +116,7 @@ test "error source maps a Unicode selection to its failing SQL without running i
 test "error source survives parking but expires after edits during execution or a new run" {
     provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
         let s = restore("", "")
-        s.db = open_database("", false)
+        s.db = open_database("")
         defer release_grids(mut s)
         new_script(mut s, "Syntax", "SELECT 'ok'; -- ;\n  SELECT '🍋' FROM ;\nSELECT 99")
         s.prefs.format_on_run = false
@@ -145,7 +145,7 @@ test "error source survives parking but expires after edits during execution or 
 test "session reset explains temporary state after restart until a successful explicit run" {
     provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
         let s = restore("", "")
-        s.db = open_database("", false)
+        s.db = open_database("")
         defer release_grids(mut s)
         s.prefs.format_on_run = false
         new_script(mut s, "Report", "USE memory; CREATE TEMP TABLE t AS SELECT 1 AS n; SELECT n FROM t")
@@ -166,7 +166,7 @@ test "session reset explains temporary state after restart until a successful ex
         assert s.grid.error.is_empty() && s.tabs[2].meta.info.used_session_state
         let saved = snapshot(s)
         release_grids(mut s)
-        let fresh = State { db: open_database("", false) }
+        let fresh = State { db: open_database("") }
         defer release_grids(mut fresh)
         restore_saved(mut fresh, move saved)
         assert fresh.tabs[0].meta.transient && !fresh.tabs[1].meta.transient && fresh.tabs[2].meta.transient

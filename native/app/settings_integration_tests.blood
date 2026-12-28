@@ -71,7 +71,7 @@ test "settings window validates and saves a proxy on Enter and routes clearing t
         scene_test_input(mut scene, mut s, .Commit { text: "https://proxy.example.org/" })
         scene_test_input(mut scene, mut s, .Key { key: .Enter })
         assert s.proxy_url == "https://proxy.example.org" && s.settings.proxy_ok
-        assert !settings_pending(s) && !s.motherduck
+        assert !settings_pending(s)
         scene_test_click(mut scene, mut s, nav.child("Saved Data"))
         let saved = panes.child("Saved Data").child("controls").child("saved")
         scene_test_click(mut scene, mut s, saved.child("clearAll"))

@@ -113,6 +113,7 @@ static bool open_attachment(Query *q, const Attachment *a) {
     if (ok && protected_target(w, path, current))
         ok = fail(q, "This file belongs to the workspace or another open source.");
     free(path);
+    if (ok && pond_sqlite_file(a->path)) ok = open_sqlite(q);
     if (!ok || atomic_load(&q->cancelled)) return false;
     char *file = literal(a->path), *name = identifier(a->alias);
     char *sql = file && name ? format("ATTACH %s AS %s (READ_ONLY)", file, name) : NULL;

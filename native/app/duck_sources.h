@@ -378,7 +378,21 @@ static bool metadata(Query *q) {
 }
 
 static bool is_database(const char *ext) {
-    return !strcasecmp(ext, ".duckdb") || !strcasecmp(ext, ".db");
+    return !strcasecmp(ext, ".duckdb") || !strcasecmp(ext, ".db") || !strcasecmp(ext, ".sqlite") ||
+           !strcasecmp(ext, ".sqlite3") || !strcasecmp(ext, ".db3");
+}
+
+// Both engines use .db. SQLite names itself in the first bytes of the file.
+bool pond_sqlite_file(const char *path) {
+    char start[16] = {0};
+    FILE *file = fopen(path, "rb");
+    bool found = file && fread(start, 1, sizeof(start), file) == sizeof(start) && !memcmp(start, "SQLite format 3", 16);
+    if (file) fclose(file);
+    return found;
+}
+
+static bool open_sqlite(Query *q) {
+    return pond_remote_load((uintptr_t)q, "sqlite_scanner") || fail(q, "SQLite support isn't installed.");
 }
 
 static bool is_workbook(const char *path) {
@@ -440,7 +454,9 @@ static bool install_source(Query *q, Source *source) {
     if (file && alias && source->database) {
         Rows r = {0};
         char *label = literal(source->alias);
-        ok = label && query(q, NULL, "ATTACH %s AS %s (READ_ONLY)", file, alias) &&
+        bool lite = pond_sqlite_file(source->path);
+        ok = label && (!lite || open_sqlite(q)) &&
+             query(q, NULL, "ATTACH %s AS %s (%sREAD_ONLY)", file, alias, lite ? "TYPE sqlite, " : "") &&
              query(q, &r, "SELECT " SQL_TABLE " FROM information_schema.tables WHERE table_catalog=%s "
                    "AND table_schema<>'information_schema' "
                    "ORDER BY table_type, table_schema, table_name LIMIT 1", label);

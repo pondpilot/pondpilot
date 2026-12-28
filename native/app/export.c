@@ -939,8 +939,10 @@ static void complete(Export *e, bool ok) {
 
 static void *worker(void *data) {
     Export *e = data;
+    pond_hold(e->grid);
     bool ok = !cancelled(e) && open_result(e);
     if (ok) ok = e->format == PARQUET ? parquet(e) : text_rows(e);
+    pond_let_go(e->grid);
     complete(e, ok);
     return NULL;
 }

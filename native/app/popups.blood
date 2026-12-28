@@ -73,6 +73,9 @@ priv fn source_error(s: State, p: Palette, mut v: ui.View<Msg>) {
     help_line(mut v, p, "path", short(source.path, 86))
     let reason = s.catalog.errors.get(source.alias) ?? "This source is available again."
     v.text_box("message", short(reason, 2000), .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
+    if reason.contains(SQLITE_MISSING) {
+        v.button_styled("plugin", "Get SQLite support", v.style(primary(p)), plugin_message(.Get { name: SQLITE_PLUGIN }))
+    }
     if extension(source.path) is "csv" | "tsv" {
         help_line(mut v, p, "hint", "Try reading the file another way:")
         v.row("repair", ui.Box { gap: 4.0, align: .Center }) { mut v =>
@@ -113,6 +116,7 @@ priv fn clipboard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
 priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
     match s.dialog.kind {
         "wizard" => wizard_view(s, p, mut v)
+        "plugin" => plugin_dialog(s, p, mut v)
         "attach" => attachment_dialog(s, p, mut v)
         "clipboard" => clipboard_view(s, p, mut v)
         "source-error" => source_error(s, p, mut v)
@@ -213,7 +217,7 @@ priv fn dialog_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     let wizard = s.dialog.kind == "wizard"
     let width = match s.dialog.kind {
         "wizard" => DIALOG_WIDE
-        "defaults" | "bind" | "clipboard" | "attach" | "onboarding" | "notice" | "source-error" => DIALOG_FORM
+        "defaults" | "bind" | "clipboard" | "attach" | "onboarding" | "notice" | "source-error" | "plugin" => DIALOG_FORM
         _ => DIALOG_SMALL
     }
     let frame = DialogFrame { key: "dialog", width, top: dialog_top(v.height(), if wizard { 540.0 } else { 570.0 }),
