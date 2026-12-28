@@ -113,15 +113,20 @@ priv fn grid_order(g: Grid, col: u64) -> str {
 }
 
 @derive(Copy)
-priv struct GridColumn { col: u64, x: f32, width: f32, numeric: bool }
+priv struct GridColumn { col: u64, x: f32, width: f32, full: f32, numeric: bool }
+
+// Too little of the last column is visible for its controls. Lay out its text
+// at the real width and let the cell clip it, instead of fitting an ellipsis.
+priv fn grid_sliver(c: GridColumn) -> bool { c.width < c.full && !grid_header_controls(c.width) }
 
 priv fn grid_columns(g: Grid, width: f32) -> Vec<GridColumn> {
     let columns: Vec<GridColumn> = []
     let x = grid_index_width(g)
     for col in std.num.min(g.left, grid_max_left(g, width))..g.headers.len() {
         if x >= width - GRID_BAR { break }
-        let w = std.num.min(grid_width(g, col), width - GRID_BAR - x)
-        columns.push(GridColumn { col, x, width: w, numeric: grid_numeric(grid_type(g, col)) })
+        let full = grid_width(g, col)
+        let w = std.num.min(full, width - GRID_BAR - x)
+        columns.push(GridColumn { col, x, width: w, full, numeric: grid_numeric(grid_type(g, col)) })
         x += w
     }
     move columns
@@ -157,7 +162,7 @@ priv fn grid_header_cell(s: State, p: Palette, c: GridColumn, mut v: ui.View<Msg
     v.row_ix(col, ui.Box { w: .Fixed { pt: c.width }, h: .Fill, align: .Center,
         pad: ui.Insets { left: 10.0 }, style: v.style(ui.Style { clip_children: true, ..background(bg) }) }) { mut v =>
         v.describe(if selected { ui.SELECTED } else { 0 }, "$full, $kind, column ${col + 1}")
-        let label_width = grid_heading_width(c.width)
+        let label_width = if grid_sliver(c) { c.full } else { grid_heading_width(c.width) }
         v.col("labels", ui.Box { gap: 1.0 }) { mut v =>
             grid_label(mut v, "name", name, label_width, 17.0, color, grid_font(s.fonts, name, 13.0, ui.FACE_SEMIBOLD), false)
             grid_label(mut v, "type", kind, label_width, 14.0, p.muted, grid_font(s.fonts, kind, 10.5, ui.FACE_MONO), false)
@@ -203,7 +208,11 @@ priv fn grid_cell(s: State, p: Palette, c: GridColumn, row: u64, status: Compari
             if col == 0 { cmp_status_badge(status, p, c.width, mut v); return }
         } else if sel { v.describe(ui.SELECTED, text) }
         let font = grid_cell_font(s.fonts, c, text, mut v)
-        grid_label(mut v, "value", text, c.width - 20.0, 18.0, color, font, c.numeric)
+        let room = c.width - 20.0
+        if !grid_sliver(c) { grid_label(mut v, "value", text, room, 18.0, color, font, c.numeric) }
+        // Part of a number would read as a different number.
+        else if !c.numeric { grid_label(mut v, "value", text, c.full - 20.0, 18.0, color, font, false) }
+        else if v.measure_text(text, font) <= room { grid_label(mut v, "value", text, room, 18.0, color, font, true) }
     }
 }
 
