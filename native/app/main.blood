@@ -528,7 +528,10 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     if s.block { return }
     if has_jobs(s) || s.refresh_catalog || catalog_busy(s) || s.functions_job != 0 ||
         s.exporting.job != 0 || s.chart.busy || s.remote.busy {
-        sh.every("duckdb", std.time.millis(24), .Poll)
+        // Each poll repaints the window. An export only updates a counter, and a
+        // software renderer needs the time in between to answer Cancel.
+        let exporting = s.exporting.job != 0 && !has_jobs(s) && !s.chart.busy && !s.remote.busy
+        sh.every("duckdb", std.time.millis(if exporting { 60 } else { 24 }), .Poll)
     }
     if s.tabs[s.active].meta.info.kind == "script" && editor_pending(s) {
         sh.every("editor", std.time.millis(125), .Edit { action: .Tick })
