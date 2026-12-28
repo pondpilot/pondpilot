@@ -765,7 +765,7 @@ test "editor Escape and Cancel interrupt chart work without discarding the chart
             let start = action.label_at.to_u64()
             let hint = action.value_at.to_u64()
             assert std.text.from_utf8_slice(bytes[start..start + action.label_len.to_u64()])? == "Cancel"
-            assert std.text.from_utf8_slice(bytes[hint..hint + action.value_len.to_u64()])? == "Alt+Q"
+            assert std.text.from_utf8_slice(bytes[hint..hint + action.value_len.to_u64()])? == shortcut_label("Alt+Q")
             if keyboard {
                 scene_test_click(mut scene, mut s, editor_id().child("code"))
                 assert scene.focused() == editor_id().child("code")
