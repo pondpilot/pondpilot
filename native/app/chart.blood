@@ -1,0 +1,355 @@
+namespace pond
+
+@derive(Eq, Copy)
+priv enum ChartMenu { Hidden, Type, X, Y, Group, Compare, Aggregate, Order, Settings, Legend }
+
+@derive(Eq, Copy)
+priv enum ChartLabel { Title, X, Y }
+
+@derive(Eq, Copy)
+priv enum ChartJob { Schema, Data, Restart, Cancel, Leave }
+
+@derive(Eq, Copy)
+priv struct ChartHover {
+    index: Option<u64> = .None
+    series: u64 = 0
+    pinned: bool = false
+}
+
+priv struct ChartState {
+    open: bool = false
+    fullscreen: bool = false
+    busy: bool = false
+    started: u64 = 0
+    seconds: u64 = 0
+    job: ChartJob = .Schema
+    columns: Vec<ChartColumn> = []
+    data: ChartData = ChartData {}
+    menu: ChartMenu = .Hidden
+    search: str = ""
+    hover: ChartHover = ChartHover {}
+    error: str = ""
+    notice: str = ""
+}
+
+priv enum ChartAction {
+    Open, Close, Table, Poll, Retry, Cancel, Fullscreen
+    Menu { which: ChartMenu }
+    Search { text: str }
+    Column { name: str }
+    Kind { kind: ChartType }
+    Aggregate { agg: ChartAggregation }
+    Order { sort: ChartSort }
+    Label { field: ChartLabel, text: str }
+    Palette { scheme: ChartScheme }
+    Highlight { index: Option<u64>, series: u64, pin: bool }
+    Step { direction: i64 }
+    Export { width: f32, height: f32, clipboard: bool }
+}
+
+priv fn chart_message(move action: ChartAction) -> Msg { .Chart { action: move action } }
+
+priv fn chart_menu(mut chart: ChartState, which: ChartMenu) {
+    chart.menu = which
+    chart.search = ""
+    chart.hover = ChartHover {}
+    chart.notice = ""
+}
+
+priv fn chart_result_error(g: Grid) -> str {
+    if !g.error.is_empty() { return g.error.clone() }
+    if g.id == 0 || g.stale || g.busy {
+        return "Run a query or open a table before creating a chart."
+    }
+    ""
+}
+
+priv fn chart_inspect(mut chart: ChartState, id: u64, sql: str, job: ChartJob) needs { Duck, std.sys.Clock } {
+    chart.job = job
+    chart.started = std.sys.Clock.now()
+    chart.seconds = 0
+    chart.busy = id != 0 && inspect(id, sql)
+    if !chart.busy { chart.error = "Could not read this result. Run the query again." }
+}
+
+// A pending read owns the connection, even after an interrupt. Coalesce edits
+// into one refresh and let Poll reap the worker before starting the next job.
+priv fn chart_reload_for(mut chart: ChartState, c: ChartConfig, grid: Grid) needs { Duck, std.sys.Clock } {
+    chart.data = ChartData {}
+    chart.error = chart_result_error(grid)
+    if !chart.error.is_empty() { return }
+    chart.notice = ""
+    chart.hover = ChartHover {}
+    if chart.busy {
+        if chart.job != .Schema && chart.job != .Leave {
+            Duck.cancel(grid.id)
+            chart.job = .Restart
+        }
+        return
+    }
+    if c.x.is_empty() || c.y.is_empty() { return }
+    chart_inspect(mut chart, grid.id, chart_sql(c), .Data)
+}
+
+priv fn chart_reload(mut s: State) needs { Duck, std.sys.Clock } {
+    chart_reload_for(mut s.chart, s.tabs[s.active].meta.info.chart, s.grid)
+}
+
+priv fn chart_start(mut chart: ChartState, grid: Grid) needs { Duck, std.sys.Clock } {
+    if grid.busy || chart.busy { return }
+    chart = ChartState { open: true, fullscreen: chart.fullscreen }
+    chart.error = chart_result_error(grid)
+    if !chart.error.is_empty() { return }
+    chart_inspect(mut chart, grid.id, CHART_SCHEMA, .Schema)
+}
+
+priv fn chart_open(mut s: State) needs { Duck, std.sys.Clock } {
+    if s.grid.busy || s.chart.busy { return }
+    s.tabs[s.active].meta.info.chart_mode = true
+    chart_start(mut s.chart, s.grid)
+}
+
+// A chart consumes the completed result on its own session. A cached
+// preview has no reader and must never cause a script to run on restore.
+priv fn chart_after_query(mut chart: ChartState, info: TabInfo, grid: Grid) needs { Duck, std.sys.Clock } {
+    if !info.chart_mode || grid.busy || grid.stale || !grid.error.is_empty() || grid.headers.is_empty() { return }
+    if info.kind is "script" | "file" && grid.job is "query" | "sort" { chart_start(mut chart, grid) }
+}
+
+priv fn chart_stop(mut s: State, leave: bool) needs { Duck } {
+    if leave { s.tabs[s.active].meta.info.chart_mode = false }
+    chart_menu(mut s.chart, .Hidden)
+    if s.chart.busy {
+        Duck.cancel(s.grid.id)
+        s.chart.job = if leave { .Leave } else { .Cancel }
+    } else if leave { s.chart = ChartState {} }
+}
+
+priv fn chart_stack_error(c: ChartConfig, data: ChartData) -> str {
+    if chart_effective_type(c) == .Stacked && data.series.len() > 1 {
+        let axis = chart_series_scale(data, 0, data.series.len(), .Stacked, 6)
+        if !std.f64.is_finite(axis.lo) || !std.f64.is_finite(axis.hi) {
+            return "The stacked total is too large to plot. Try a grouped bar chart."
+        }
+    }
+    ""
+}
+
+priv fn chart_poll_for(mut chart: ChartState, mut config: ChartConfig, grid: Grid) needs { Duck, std.sys.Clock } {
+    let id = grid.id
+    if !chart.busy { return }
+    if !Duck.ready(id) {
+        chart.seconds = (std.sys.Clock.now() - chart.started) / 1000000000
+        return
+    }
+    chart.busy = false
+    match chart.job {
+        .Leave => { chart = ChartState {}; return }
+        .Cancel => { chart.error = "Chart cancelled."; return }
+        .Restart => { chart_reload_for(mut chart, config, grid); return }
+        .Schema | .Data => ()
+    }
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    let err = read_value(id, 0, 0, 0, mut buf) ?? ""
+    if !err.is_empty() {
+        chart.error = if err.contains("Out of Memory Error") {
+            "DuckDB ran out of memory. Try fewer groups or metrics."
+        } else { move err }
+        return
+    }
+    if chart.job == .Schema {
+        chart.columns = chart_read_schema(id)
+        chart_validate(mut config, chart.columns)
+        chart_reload_for(mut chart, config, grid)
+        return
+    }
+    let c = config
+    let metrics = chart_metrics(c).len()
+    let expected = metrics + if chart_grouped(c) { 2 } else { 1 }
+    if Duck.count(id, 11) != expected {
+        chart.error = "The result schema changed. Reload the chart."
+        return
+    }
+    if Duck.count(id, 12) > CHART_POINT_LIMIT / metrics {
+        chart.error = "Too many data points. Filter the result or choose fewer groups."
+        return
+    }
+    chart.data = chart_read_data(id, c)
+    if c.kind == .Pie { chart.error = chart_pie(mut chart.data, c.sort) }
+    else { chart.error = chart_stack_error(c, chart.data) }
+}
+
+priv fn chart_poll(mut s: State) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    chart_poll_for(mut s.chart, mut s.tabs[i].meta.info.chart, s.grid)
+    check_result_inputs(mut s.grid, mut s.chart)
+}
+
+priv fn chart_candidate(col: ChartColumn, which: ChartMenu, c: ChartConfig) -> bool {
+    match which {
+        .X => col.kind != .Other
+        .Y => col.kind == .Number
+        .Group => col.kind == .Category && !chart_comparing(c) && c.kind != .Pie
+        .Compare => col.kind == .Number && col.name != c.y && c.kind != .Pie
+        _ => false
+    }
+}
+
+priv fn chart_choose(mut c: ChartConfig, cols: Vec<ChartColumn>, which: ChartMenu, name: str) -> bool {
+    if !name.is_empty() {
+        let candidate = ChartColumn { name: name.clone(), kind: chart_kind_of(cols, name) }
+        if !chart_candidate(candidate, which, c) { return false }
+    }
+    match which {
+        .X => c.x = name.clone()
+        .Y => c.y = name.clone()
+        .Group => c.group_by = name.clone()
+        .Compare => {
+            if name.is_empty() { c.additional_y.clear() }
+            else if c.additional_y.contains(name) {
+                for i in 0..c.additional_y.len() {
+                    if c.additional_y[i] == name {
+                        let _ = c.additional_y.remove(i) ?? ""
+                        break
+                    }
+                }
+            } else if c.additional_y.len() < CHART_EXTRA_LIMIT {
+                c.additional_y.push(name.clone())
+            } else { return false }
+        }
+        _ => return false
+    }
+    c.configured = true
+    chart_validate(mut c, cols)
+    true
+}
+
+priv fn chart_label(text: str) -> str {
+    let clean = ""
+    let count: u64 = 0
+    let cut: u64 = 0
+    for ch in text.chars() {
+        if ch == '\t' || ch == '\n' || ch == '\r' { clean.push(" ") }
+        else if ch >= 32 && ch != 127 && ch != 65534 && ch != 65535 { std.text.push_char(mut clean, ch) }
+        else { continue }
+        count += 1
+        if count == 97 { cut = clean.len() }
+        if count > 100 { return "${clean[0..cut]}..." }
+    }
+    move clean
+}
+
+priv fn chart_highlight(mut chart: ChartState, index: Option<u64>, series: u64, pin: bool) {
+    if !pin && chart.hover.pinned { return }
+    if index is .Some(at) {
+        if at >= chart.data.keys.len() { return }
+        if !pin || !chart.hover.pinned || chart.hover.index != index {
+            chart.hover = ChartHover { index, series, pinned: pin }
+            return
+        }
+    }
+    chart.hover = ChartHover {}
+}
+
+priv fn chart_announce(s: State) needs { ui.WindowHost } {
+    let .Some(index) = s.chart.hover.index else { return }
+    if s.host == 0 || index >= s.chart.data.keys.len() { return }
+    let text = chart_label(s.chart.data.keys[index])
+    let lines: u64 = 0
+    for series in s.chart.data.series {
+        if lines == 8 { break }
+        for point in series.points {
+            if point.index == index {
+                text.push(", ${chart_label(series.name)} ${chart_tooltip_value(point)}")
+                lines += 1
+                break
+            }
+        }
+    }
+    let _ = ui.WindowHost.a11y_announce(s.host, text, 1)
+}
+
+priv fn chart_update(mut s: State, move action: ChartAction)
+    needs { Duck, std.sys.Process, ui.WindowHost, std.sys.Clock } {
+    if s.tabs.is_empty() || s.active >= s.tabs.len() { return }
+    if action is .Open { chart_open(mut s); return }
+    if !s.chart.open { return }
+    if action is .Poll { chart_poll(mut s); return }
+    if s.chart.busy && s.chart.job == .Leave { return }
+    if !(action is .Highlight { .. } | .Step { .. }) { s.chart.notice = "" }
+    let tab = s.active
+    match move action {
+        .Open | .Poll => ()
+        .Close => {
+            if s.chart.menu != .Hidden { chart_menu(mut s.chart, .Hidden) }
+            else if s.chart.hover.pinned { s.chart.hover = ChartHover {} }
+            else if s.chart.fullscreen { s.chart.fullscreen = false }
+            else { chart_stop(mut s, true) }
+        }
+        .Table => chart_stop(mut s, true)
+        .Cancel => chart_stop(mut s, false)
+        .Retry => chart_open(mut s)
+        .Fullscreen => {
+            s.chart.fullscreen = !s.chart.fullscreen
+            s.chart.hover = ChartHover {}
+        }
+        .Menu { which } => {
+            let next = if s.chart.menu == which { ChartMenu.Hidden } else { which }
+            chart_menu(mut s.chart, next)
+        }
+        .Search { text } => s.chart.search = move text
+        .Column { name } => {
+            let which = s.chart.menu
+            if chart_choose(mut s.tabs[tab].meta.info.chart, s.chart.columns, which, name) {
+                if which != .Compare { chart_menu(mut s.chart, .Hidden) }
+                chart_reload(mut s)
+            }
+        }
+        .Kind { kind } => {
+            let prev = s.tabs[tab].meta.info.chart.kind
+            s.tabs[tab].meta.info.chart.kind = kind
+            chart_menu(mut s.chart, .Hidden)
+            if (prev == .Pie) != (kind == .Pie) { chart_reload(mut s) }
+            else if kind != .Pie && s.chart.data.count > 0 {
+                s.chart.error = chart_stack_error(s.tabs[tab].meta.info.chart, s.chart.data)
+            }
+        }
+        .Aggregate { agg } => {
+            s.tabs[tab].meta.info.chart.aggregation = agg
+            chart_menu(mut s.chart, .Hidden)
+            chart_reload(mut s)
+        }
+        .Order { sort } => {
+            s.tabs[tab].meta.info.chart.sort = sort
+            chart_menu(mut s.chart, .Hidden)
+            chart_reload(mut s)
+        }
+        .Label { field, text } => {
+            let value = chart_label(text)
+            match field {
+                .Title => s.tabs[tab].meta.info.chart.title = move value
+                .X => s.tabs[tab].meta.info.chart.x_label = move value
+                .Y => s.tabs[tab].meta.info.chart.y_label = move value
+            }
+        }
+        .Palette { scheme } => s.tabs[tab].meta.info.chart.scheme = scheme
+        .Highlight { index, series, pin } => {
+            chart_highlight(mut s.chart, index, series, pin)
+            if pin { chart_announce(s) }
+        }
+        .Step { direction } => {
+            let n = s.chart.data.keys.len()
+            if n == 0 { return }
+            let index = s.chart.hover.index ?? if direction < 0 { n } else { 0 }
+            let next = if s.chart.hover.index.is_none() && direction == 1 { 0 }
+                else { std.num.clamp(index.to_i64() + direction, 0, n.to_i64() - 1).to_u64() }
+            s.chart.hover = ChartHover { index: .Some(next), series: s.chart.hover.series, pinned: true }
+            chart_announce(s)
+        }
+        .Export { width, height, clipboard } => {
+            if s.chart.busy || s.chart.data.count == 0 || !s.chart.error.is_empty() { return }
+            let result = chart_export(mut s, width, height, clipboard)
+            s.chart.notice = move result
+        }
+    }
+}

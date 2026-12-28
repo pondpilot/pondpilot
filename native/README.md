@@ -1,0 +1,98 @@
+# PondPilot desktop
+
+PondPilot runs DuckDB 2.0.1 in a native Blood UI workspace. The editor uses FlowScope for SQL analysis. The web client builds separately and provides the behavioral reference for [parity checks](tests/coverage/README.md).
+
+The desktop targets are Linux x86-64 (Wayland and X11), Windows x64 and macOS on Apple Silicon. The app requests a minimum of 850 × 550 logical pixels. If a tiling window manager assigns less than 700 pixels of width, use the explorer button to switch between panes. Growing the window restores your previous layout. There are no iOS, iPadOS or Android packages. See the [qualification requirements](../docs/plans/2026-12-26-native-pondpilot.md) for the checks required before release.
+
+## Get started
+
+For a Linux archive, follow the [per-user install, upgrade and rollback instructions](packaging/README.md). For a development build, install the dependencies below and run these commands from `native/` with a disk-backed `TMPDIR`.
+
+```sh
+just check
+just run
+# Open multiple inputs in the same workspace
+./pondpilot /path/to/orders.parquet /path/to/regions.csv /path/to/analysis.sql
+```
+
+If the graphics driver prevents startup, the app exits with code 2 and prints recovery guidance. Reopen the requested files after restoring graphics. A failed window launch leaves your saved tabs unchanged.
+
+The first launch opens a guide. To explore the bundled sales data, press **Ctrl+K**, choose **Open sample data**, then open a new query and run this example.
+
+```sql
+SELECT region, sum(total_revenue) AS revenue
+FROM pondpilot.main.regional_sales_metrics_2024
+GROUP BY region
+ORDER BY revenue DESC
+```
+
+**Add data** links files, folders and read-only databases. A clipboard import materializes the selected rows in the managed database. Use the explorer to inspect tables, choose an alias or insert a qualified name. The **Set data** action binds the short name `data` for one script. Other scripts can use different bindings.
+
+## Work with results
+
+Each script has its own DuckDB connection. You can use temporary tables, change the current schema or run a transaction in one tab while working in another. A script can contain multiple statements. Run the whole script, the selection or the statement at the caret. Review attachment requests before accepting them. Cancel long queries from the running tab.
+
+Filter, sort and copy typed results in the grid. Use **Export** for CSV, TSV, Excel, SQL, XML, Markdown or Parquet. Charts use the filtered result and support image export. If a chart exceeds 10,000 points, filter the rows or group by fewer categories. Open **Schema** to explore columns and relationships.
+
+**Comparison** accepts tables or SQL queries. Choose keys, map columns and inspect added, removed and modified rows. **Auto** chooses between **Full outer join** and **Hash diff** using input sizes and column counts. **Random sampling** samples keys from source A, so additions only present in B are omitted. The comparison controls have no left, right or inner join selector. Write those joins in the SQL editor.
+
+## Keyboard controls
+
+| Action | Default shortcut on Linux |
+| --- | --- |
+| Search commands, queries and data | Ctrl+K |
+| Add a source, toggle the sidebar | Ctrl+O, Ctrl+B |
+| New query, close tab, reopen closed query | Ctrl+T, Ctrl+W, Ctrl+Shift+T |
+| Run all, run selection or current statement | Ctrl+Enter, Ctrl+Shift+Enter |
+| Cancel a query | Alt+Q |
+| Editor commands, completions | F1, Ctrl+Space |
+| Find, replace, show issues | Ctrl+F, Ctrl+H, Ctrl+. |
+| Add the next matching selection in the editor | Ctrl+D |
+| Save a version, quit | Ctrl+S, Ctrl+Q |
+
+Shortcuts depend on focus. Outside the editor, Ctrl+D opens Add File. Settings can swap the two run shortcuts. The command palette also includes script history, SQL and ZIP import, sharing, comparison and schema actions.
+
+## Workspace and recovery
+
+On Linux, the workspace lives in `$XDG_STATE_HOME/pondpilot` or `~/.local/state/pondpilot`. The application saves the script library, history, source paths, preferences and result previews in `workspace.json`. Managed tables and views live in `pondpilot.db`. Keep the directory private. SQL, previews and data may contain sensitive values. A workspace lock coordinates concurrent launches. Closing or transferring the workspace ends live connections, temporary objects and uncommitted work.
+
+After a restart, inspect the saved preview and rerun a script when you want fresh results. Restoring or importing a script never runs it automatically. You can edit while the database is opening. If opening fails, use **Settings → Saved Data** to retry. A damaged write-ahead log can require recovery from the last checkpoint. Review the warning first. Recovery preserves a copy of the database and damaged log together, but more recent changes may be missing from the reopened database.
+
+**Checkpoint** writes pending changes to the managed database. **Clear Database** removes managed data while keeping scripts, preferences and linked inputs. **Clear all** also resets scripts, versions, sources and preferences. Both actions require confirmation. To back up the entire workspace, close PondPilot and copy its state directory. Keep separate copies of linked files.
+
+Remote connections use session-only authentication. Reconnect after restart. Use the connection forms for private values and review what you include in SQL, exports, shared links and reports. Arbitrary extension installation is restricted. The optional MotherDuck extension has separate licensing and availability requirements. Polly, external AI integrations and credential management are outside this port.
+
+For Quack, use a server with **protocol 3**. The extension packaged with DuckDB 2.0.1 and the desktop client both use it. The older Quack protocol 1 release in the web client's DuckDB 1.5.2 test fixture cannot accept protocol 3 connections. When a local connection fails, check the address, server extension version and TLS setting.
+
+## Build requirements
+
+- Linux x86-64, [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Clang 19 or later, just, curl, GNU tar and sha256sum.
+- Clang++ with C++ support, CMake, patch, pkg-config, the DuckDB C header and shared library for 2.0.1, libarchive, expat and zlib. The setup scripts build the native reader adapters and verify downloaded dependencies.
+- Wayland or X11, Vulkan, wgpu-native 29, and development headers for Wayland, XCB, xkbcommon, xcb-imdkit, FreeType, HarfBuzz, Fontconfig, Pango, ATK 2.46+, ATK bridge and GIO. File dialogs use the XDG desktop portal through GIO. With no FileChooser backend, you can enter paths directly.
+- The justfile honors `BLOOD_CC`, defaulting to `~/.local/bin/blood-ui-cc` when available, otherwise Clang. For a user-local install, extract the [wgpu-native Linux archive](https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip) under a single prefix and place this executable wrapper in its `bin` directory. Set `BLOOD_CC` to its absolute path. The prefix must contain `include/webgpu` and `lib/libwgpu_native.so`.
+
+```sh
+#!/bin/sh
+prefix=$(dirname "$(dirname "$(realpath "$0")")")
+exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
+```
+
+`just setup` verifies a pinned Blood source archive and installs the desktop UI workspace packages under the ignored `pkg/` directory. Blood 0.0.23 rejects the Linux host's inline assembly in a fetched package. The setup script declares the UI guide entry point so the local package can provide its window host. FlowScope is pinned by commit in the app manifest and lockfile. No adjacent checkout is required.
+
+## Shared UI
+
+Start with the Blood UI controls and the [shared styles and helpers](app/styles.blood). Both themes use the same palette roles. Buttons, single-line fields, toggles, action rows and dialog titles share these helpers. [Icons](app/icons.blood) and the [dialog surface](app/popups.blood) are shared too. The editor, result grid, charts and schema diagram own their rendering and input behavior.
+
+For a new control, check both themes and narrow windows in the [UI state gallery](gallery/README.md). Exercise keyboard input, focus, accessible names and persistence in the relevant desktop workflow.
+
+## Verification and packaging
+
+`just check` runs native integration tests, Blood tests, checks, lint and a build. On Linux, give the desktop tests to the same `just` invocation so they share one application build. They use private displays and isolated workspaces.
+
+```sh
+just check test-workspace test-editor test-scripts test-spotlight test-picker test-desktop
+```
+
+`just parity` checks the reference inventory and host verifiers using Node.js and the web dependencies installed at the repository root. `just test-states` exercises the UI gallery. Run `just test-performance` separately on an idle machine. Use `just test-installed-performance "$archive"` to measure the packaged application without rebuilding it.
+
+For a packaged build, see the [Linux](packaging/README.md), [Windows](windows/README.md) and [macOS](macos/README.md) instructions. The cross-platform release check requires evidence from the exact candidate on every target. An unsigned local build, a Wine smoke test or a successful inventory check alone cannot establish release readiness.

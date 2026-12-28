@@ -1,0 +1,373 @@
+namespace pond
+
+// Syntax colors must remain readable on selected text, search hits and the
+// current line. Use the same palette for previews, hover cards and rich copies.
+priv fn editor_palette(light: bool, high: bool) -> Palette {
+    if high && light {
+        Palette { surface: rgb(0xffffff), panel: rgb(0xf0f0f0), border: rgb(0x303848), ink: rgb(0x000000),
+            muted: rgb(0x303848), accent: rgb(0x202288), active: rgb(0xc5dbff), green: rgb(0x003d18),
+            gold: rgb(0x562300), red: rgb(0x72001d) }
+    } else if high {
+        Palette { surface: rgb(0x000000), panel: rgb(0x121212), border: rgb(0xc8d6e7), ink: rgb(0xffffff),
+            muted: rgb(0xc8d6e7), accent: rgb(0xaad9ff), active: rgb(0x122f5b), green: rgb(0x99f6af),
+            gold: rgb(0xffdf85), red: rgb(0xffb6c9) }
+    } else if light {
+        Palette { muted: rgb(0x566074), accent: rgb(0x4351b6), green: rgb(0x1c6936), gold: rgb(0x8d460a),
+            red: rgb(0xb51c40), ..palette(true) }
+    } else {
+        Palette { muted: rgb(0xb1bdce), accent: rgb(0xaeb9ff), green: rgb(0x80ca82), red: rgb(0xff91a8), ..palette(false) }
+    }
+}
+
+priv fn editor_match_color(p: Palette) -> ui.Color {
+    if p.surface.r > 0.5 { rgb(0xf8e8b8) } else { rgb(0x443509) }
+}
+
+priv fn editor_token_color(t: Tab, index: u64, p: Palette) -> ui.Color {
+    let token = t.tokens[index]
+    match token.kind {
+        "number" => p.gold
+        "string" | "quoted" => p.green
+        "comment" => p.muted
+        _ => {
+            if sql_keyword(token.upper) { return p.accent }
+            if token.ident() && index + 1 < t.tokens.len() && t.tokens[index + 1].text == "(" { return p.gold }
+            if token.text is "(" | ")" | "[" | "]" | "{" | "}" {
+                return match token.depth % 3 { 0 => p.muted, 1 => p.green, _ => p.gold }
+            }
+            p.ink
+        }
+    }
+}
+
+priv fn editor_block(mut v: ui.View<Msg>, key: str, x: f32, y: f32, width: f32, height: f32, color: ui.Color) {
+    if width <= 0.0 || height <= 0.0 { return }
+    v.col(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.rect("ink", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(background(color)) })
+    }
+}
+
+priv fn editor_highlight(mut v: ui.View<Msg>, key: str, row: EditorLine, m: EditorMetrics, span: flowscope.Span, color: ui.Color, underline: bool) {
+    let first = row.offsets[0]
+    if span.end < first || span.start > row.last || (span.end == first && span.start != span.end) { return }
+    let start = row.x[editor_stop(row, span.start)]
+    let end = row.x[editor_stop(row, span.end)]
+    let extra = if span.end > row.last && !row.continued { m.space } else { 0.0 }
+    let width = std.num.max(2.0, std.f32.abs(end - start) + extra)
+    let y = if underline { m.line - 2.0 } else { 0.0 }
+    editor_block(mut v, key, m.gutter + std.num.min(start, end), y, width, m.line - y, color)
+}
+
+priv fn editor_backdrop(t: Tab, row: EditorLine, m: EditorMetrics, p: Palette, bracket: Option<(u64, u64)>, symbol: Option<flowscope.Span>, mut v: ui.View<Msg>) {
+    editor_guides(t, row, m, p, mut v)
+    if symbol is .Some(word) { editor_symbol_hits(t, row, m, p, word, mut v) }
+    if bracket is .Some(pair) {
+        editor_highlight(mut v, "open", row, m, flowscope.Span { start: pair.0, end: pair.0 + 1 }, p.active, false)
+        editor_highlight(mut v, "close", row, m, flowscope.Span { start: pair.1, end: pair.1 + 1 }, p.active, false)
+    }
+    if t.picker.preview is .Some(span) {
+        let line = row.pos.line
+        if line_at(t, span.start) <= line && line <= line_at(t, span.end) {
+            editor_block(mut v, "preview", m.gutter, 0.0, m.width, m.line, p.active.with_alpha(0.6))
+        }
+    }
+    if editor_searching(t) || t.panel == .References {
+        let low: u64 = 0
+        let high = t.search.matches.len()
+        while low < high {
+            let mid = (low + high) / 2
+            if t.search.matches[mid].end < row.offsets[0] { low = mid + 1 } else { high = mid }
+        }
+        for i in low..t.search.matches.len() {
+            let span = t.search.matches[i]
+            if span.start > row.last { break }
+            let color = if t.panel == .References && t.menu_index == i { p.active } else { editor_match_color(p) }
+            editor_highlight(mut v, "match$i", row, m, span, color, false)
+        }
+    }
+    if t.selection.anchor != t.selection.caret {
+        if t.panel == .None && t.extra.is_empty() { editor_selection_hits(t, row, m, p, mut v) }
+        editor_highlight(mut v, "selection", row, m, selected_span(t.selection), p.active, false)
+    }
+    for i in 0..t.extra.len() {
+        let span = selected_span(t.extra[i])
+        if span.start != span.end && span.start <= row.last && span.end >= row.offsets[0] {
+            editor_highlight(mut v, "selection$i", row, m, span, p.active, false)
+        }
+    }
+    for i in 0..t.issues.len() {
+        let .Some(span) = t.issues[i].span else { continue }
+        if span.start > row.last || span.end < row.offsets[0] { continue }
+        let color = match t.issues[i].severity { "error" => p.red, "warning" => p.gold, _ => p.accent }
+        editor_highlight(mut v, "problem$i", row, m, span, color, true)
+    }
+}
+
+priv fn editor_spans(t: Tab, row: EditorLine, m: EditorMetrics, p: Palette, active: bool, in_statement: bool, mut v: ui.View<Msg>) {
+    let line = row.pos.line
+    let number = if row.pos.part == 0 { "${line + 1}" } else { "" }
+    let marker = if row.folded { "+" } else if row.pos.part == 0 && editor_fold_end(t, line) > line { "-" } else { "" }
+    let color = if active { p.accent } else { p.muted }
+    v.row("spans", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.rect("statement", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill,
+            style: v.style(background(if in_statement { p.accent } else { ui.Color.clear() })) })
+        let num = v.style(ui.Style { text_align: .Some(.Right), ..ink(color, 12.0, ui.FACE_MONO) })
+        v.text_box("number", number, .Fixed { pt: m.gutter - 23.0 }, .Hug, num)
+        let icon = v.style(ui.Style { text_align: .Some(.Center), ..ink(color, 14.0, ui.FACE_BOLD) })
+        v.text_box("fold", marker, .Fixed { pt: 21.0 }, .Hug, icon)
+        let sql = t.doc.text()
+        let ix: u64 = 0
+        let token = token_at(t, row.offsets[0])
+        while ix + 1 < row.offsets.len() {
+            let at = row.offsets[ix]
+            let face = editor_face_at(m.fonts, sql, at, m.face)
+            while token < t.tokens.len() && t.tokens[token].end <= at { token += 1 }
+            let end = row.last
+            let color = p.ink
+            if token < t.tokens.len() {
+                if t.tokens[token].start > at { end = std.num.min(end, t.tokens[token].start) }
+                else {
+                    color = editor_token_color(t, token, p)
+                    end = std.num.min(end, t.tokens[token].end)
+                }
+            }
+            let j = ix + 1
+            if sql.byte(at) != '\t' {
+                while j + 1 < row.offsets.len() && row.offsets[j] < end && editor_face_at(m.fonts, sql, row.offsets[j], m.face) == face && sql.byte(row.offsets[j]) != '\t' { j += 1 }
+            }
+            let w = std.f32.abs(row.x[j] - row.x[ix])
+            if sql.byte(at) == '\t' { v.spacer("tab$ix", .Fixed { pt: w }, .Hug) }
+            else {
+                let text = sql[at..row.offsets[j]]
+                v.text_box("token$ix", text, .Fixed { pt: w }, .Hug, v.style(ink(color, m.size, face)))
+            }
+            ix = j
+        }
+        if row.folded {
+            v.text("hidden", "    ...  ${editor_fold_end(t, line) - line} lines", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+        }
+    }
+}
+
+priv fn editor_caret(t: Tab, row: EditorLine, m: EditorMetrics, p: Palette, mut v: ui.View<Msg>) {
+    let at = t.selection.caret
+    if editor_caret_here(t, row, at) {
+        let x = m.gutter + row.x[editor_stop(row, at)]
+        let caret = x
+        if !t.composition.is_empty() {
+            let face = text_face(m.fonts, t.composition, m.face)
+            let font = ui.Font.sized(m.size, face)
+            let w = v.measure_text(t.composition, font)
+            caret += v.measure_text(t.composition[0..t.compose_at], font)
+            v.row("ime", ui.Box { pad: ui.Insets { left: x }, h: .Fill, align: .Center }) { mut v =>
+                let style = v.style(ui.Style { bg: .Some(p.panel), ..ink(p.ink, m.size, face) })
+                v.text_box("preedit", t.composition, .Fixed { pt: w }, .Hug, style)
+            }
+            editor_block(mut v, "mark", x, m.line - 2.0, w, 2.0, p.accent)
+        }
+        if t.overwrite { editor_block(mut v, "cursor", caret, m.line - 4.0, m.space, 2.5, p.accent) }
+        else { editor_block(mut v, "cursor", caret, 2.0, 1.5, m.line - 4.0, p.accent) }
+    }
+    for i in 0..t.extra.len() {
+        let cursor = t.extra[i].caret
+        if !editor_line_has(row, cursor) { continue }
+        editor_block(mut v, "extra$i", m.gutter + row.x[editor_stop(row, cursor)], 2.0, 1.5, m.line - 4.0, p.accent)
+    }
+}
+
+priv fn editor_lines(t: Tab, frame: EditorFrame, focused: bool, p: Palette, mut v: ui.View<Msg>) {
+    let m = frame.m
+    let bracket = editor_match_bracket(t, t.selection.caret)
+    let symbol: Option<flowscope.Span> = if focused && t.panel == .None && t.extra.is_empty() && t.composition.is_empty() {
+        editor_symbol_word(t)
+    } else { .None }
+    let statement = nearest_statement(t, t.selection.caret)
+    v.col("lines", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        for index in 0..frame.lines.len() {
+            let row = frame.lines[index]
+            let active = editor_caret_here(t, row, t.selection.caret) && focused
+            let style = if active { v.style(background(p.panel)) } else { ui.StyleId.none() }
+            let current = statement.start <= row.last && row.offsets[0] < statement.end
+            v.stack_ix(index, ui.Box { h: .Fixed { pt: m.line }, style }) { mut v =>
+                editor_backdrop(t, row, m, p, bracket, symbol, mut v)
+                editor_spans(t, row, m, p, active, current, mut v)
+                if focused { editor_caret(t, row, m, p, mut v) }
+            }
+        }
+    }
+}
+
+priv fn editor_minimap(t: Tab, frame: EditorFrame, p: Palette, mut v: ui.View<Msg>) {
+    let m = frame.m
+    let height = m.line * m.rows.to_f32()
+    let count = t.starts.len()
+    let size = ui.Size { w: m.map, h: height }
+    v.canvas_styled("minimap", size, v.style(background(p.panel))) { mut c, _ =>
+        let lines = std.num.min(count, std.num.min(240, (height * 0.5).to_u64()))
+        let scale = std.num.min(3.0, height / count.to_f32())
+        let start = frame.lines[0].pos.line
+        let last = frame.lines[frame.lines.len() - 1].pos.line
+        let top = start.to_f32() * scale
+        let bottom = (last + 1).to_f32() * scale
+        let bar = ui.canvas.StrokeStyle { ink: p.active.with_alpha(0.75), width: std.num.max(bottom - top, 2.0) }
+        let y = (top + bottom) * 0.5
+        c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(m.map, y), bar)
+        for i in 0..lines {
+            let line = (i * count) / lines
+            let begin = t.starts[line]
+            let len = line_end(t, line) - begin
+            if len == 0 { continue }
+            let y = (line.to_f32() + 0.5) * scale
+            let x = std.num.min(m.map - 4.0, 4.0 + len.to_f32() * 0.9)
+            let color = if line == line_at(t, t.selection.caret) { p.accent } else { p.muted.with_alpha(0.55) }
+            c.line(ui.canvas.Pt.new(4.0, y), ui.canvas.Pt.new(x, y), ui.canvas.StrokeStyle { ink: color, width: 1.0 })
+        }
+    }
+}
+
+priv fn editor_suggestions(t: Tab, frame: EditorFrame, popup: ui.Rect, p: Palette, mut v: ui.View<Msg>) {
+    if popup.w == 0.0 { return }
+    let count = editor_suggestion_count(t, editor_suggestion_capacity(frame))
+    let first = editor_suggestion_first(t, count)
+    let w = popup.w
+    let h = popup.h
+    let above = popup.y < frame.caret.y
+    v.col("popover", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: popup.x, top: popup.y } }) { mut v =>
+        let style = v.style(ui.Style { border_w: 1.0, border: .Some(p.border), radius: 5.0, shadow_blur: 6.0,
+            shadow_alpha: 0.2, shadow_dy: 3.0, ..background(p.panel) })
+        v.col("suggestions", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style }) { mut v =>
+            if above { editor_suggestion_grip(w, count, true, p, mut v) }
+            for i in first..first + count {
+                let item = t.suggestions[i]
+                let font = ui.Font.sized(12.0, ui.FACE_MONO)
+                let label = editor_suggestion_label(item, w - 18.0, font, false, mut v)
+                let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 1.0), radius: 2.0,
+                    text_align: .Some(.Left), font, ..button(p, i == t.choice) })
+                v.button_box("option$i", label, .Fill, .Fixed { pt: 25.0 }, st,
+                    .Edit { action: .Choose { index: i } })
+                v.describe(if i == t.choice { ui.SELECTED } else { ui.SELECTABLE }, item.label)
+            }
+            if !above { editor_suggestion_grip(w, count, false, p, mut v) }
+        }
+        v.on_input { move e => match e.kind {
+            .Wheel { dy, .. } => .Send(.Edit { action: .Cycle { back: dy < 0.0, capacity: count } })
+            _ => .Pass
+        } }
+    }
+}
+
+priv fn editor_suggestion_grip(w: f32, rows: u64, above: bool, p: Palette, mut v: ui.View<Msg>) {
+    v.row("size", ui.Box { h: .Fixed { pt: 6.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0),
+        style: v.style(ui.Style { hover_bg: .Some(p.active), pressed_bg: .Some(p.accent) }) }) { mut v =>
+        stretch(mut v)
+        v.rect("grab", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 2.0 }, style: v.style(background(p.border)) })
+    }
+    v.on_drag { event => .Some(.Edit { action: .ResizeSuggestions { event, width: w, rows, above } }) }
+    v.describe(ui.SELECTABLE, "Resize suggestions")
+}
+
+priv fn editor_code(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active]
+    let m = editor_metrics(s, mut v)
+    let frame = editor_frame(t, m, mut v)
+    let h = m.line * m.rows.to_f32()
+    let popup = editor_popup(t, frame)
+    let tip = editor_tip_layout(s, frame, popup, mut v)
+    v.stack("code", ui.Box { h: .Fixed { pt: h }, style: v.style(background(p.surface)) }) { mut v =>
+        desktop_editor(mut v, t.doc.text())
+        v.row("document", ui.Box { h: .Fill }) { mut v =>
+            editor_lines(t, frame, s.focused, p, mut v)
+            if m.map > 0.0 { editor_minimap(t, frame, p, mut v) }
+        }
+        v.decorative()
+        editor_suggestions(t, frame, popup, p, mut v)
+        editor_tip_card(t, tip, p, s.fonts, mut v)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Key { key, .. } => {
+                if t.panel == .References && editor_reference_key(t, key, e.mods) is .Some(action) {
+                    return .Send(.Edit { action: move action })
+                }
+                if t.panel == .QuickFix && editor_fix_key(key, e.mods) is .Some(action) {
+                    return .Send(.Edit { action: move action })
+                }
+                if key is .Char { ch: 'k' } && e.mods.cmd && !e.mods.opt && !e.mods.shift {
+                    return .Send(.EditorPrefix)
+                }
+                if key is .Escape && s.chart.busy { return .Send(chart_message(.Cancel)) }
+                if key is .Escape && s.grid.busy { return .Send(.Cancel) }
+                if (t.suggestions.is_empty() || e.mods.shift) && e.mods.cmd && key is .PageUp | .PageDown { return .Pass }
+                if !editor_handle_key(key, e.mods) && !editor_suggestion_shortcut(t, key, e.mods) { return .Pass }
+            }
+            .Down { .. } | .Up { .. } | .Cancel | .Focus | .Blur | .Wheel { .. }
+            | .Text { .. } | .Composing { .. } | .Move | .Leave => ()
+            _ => return .Pass
+        }
+        let hit = editor_hit(frame, owner, t.starts.len(), e)
+        hit.tip = tip.range
+        hit.over_tip = tip.range.page > 0 && tip.rect.contains(e.x, e.y)
+        if e.kind is .Move && !s.dragging && (hit.over_tip || t.hint_open || t.hover == .Some(hit.offset)) { return .Pass }
+        .Send(.Edit { action: .Input { event: move e, hit } })
+    }
+}
+
+priv fn editor(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let owner = v.scope_id().child("sql-editor")
+    let height = editor_height(s, v.height())
+    v.col("sql-editor", ui.Box { h: .Fixed { pt: height }, style: v.style(background(p.surface)) }) { mut v =>
+        editor_panel(s, p, mut v)
+        editor_code(s, owner, editor_palette(s.light, s.prefs.high_contrast), mut v)
+        editor_status(s, owner, p, mut v)
+        editor_toolbar(s, owner, p, mut v)
+        editor_grip(p, mut v)
+    }
+}
+
+// Include partial words at both edges of a wrapped or horizontally scrolled
+// row without building a full-document match list on every redraw.
+priv fn editor_symbol_hits(t: Tab, row: EditorLine, m: EditorMetrics, p: Palette, word: flowscope.Span, mut v: ui.View<Msg>) {
+    let sql = t.doc.text()
+    let first = row.offsets[0]
+    if row.last == first { return }
+    let extra = word.end - word.start - 1
+    let cursor = first - std.num.min(first, extra)
+    let end = std.num.min(sql.len(), row.last + extra)
+    while !sql.is_char_boundary(cursor) { cursor += 1 }
+    while !sql.is_char_boundary(end) { end -= 1 }
+    loop {
+        let .Some(hit) = editor_symbol_hit(sql, word, cursor, end) else { break }
+        editor_highlight(mut v, "word${hit.start}", row, m, hit, p.active.with_alpha(0.6), false)
+        cursor = hit.end
+    }
+}
+
+priv fn editor_selection_hits(t: Tab, row: EditorLine, m: EditorMetrics, p: Palette, mut v: ui.View<Msg>) {
+    let selection = selected_span(t.selection)
+    let start = row.offsets[0]
+    if selection.start == selection.end || selection.end - selection.start > row.last - start { return }
+    let pattern = t.doc.text()[selection.start..selection.end]
+    if pattern.trim().is_empty() { return }
+    let line = t.doc.text()[start..row.last]
+    let cursor: u64 = 0
+    while cursor < line.len() {
+        let at = line.find_from(pattern, cursor) ?? line.len()
+        if at >= line.len() { break }
+        cursor = at + pattern.len()
+        let hit = flowscope.Span { start: start + at, end: start + cursor }
+        if hit != selection { editor_highlight(mut v, "copy$at", row, m, hit, p.active.with_alpha(0.6), false) }
+    }
+}
+
+priv fn editor_guides(t: Tab, row: EditorLine, m: EditorMetrics, p: Palette, mut v: ui.View<Msg>) {
+    if row.pos.part != 0 || row.offsets[0] != t.starts[row.pos.line] { return }
+    let sql = t.doc.text()
+    let stop: f32 = 0.0
+    for i in 0..row.offsets.len() - 1 {
+        let ch = sql.byte(row.offsets[i])
+        if ch != ' ' && ch != '\t' { break }
+        if row.x[i] + 0.1 < stop { continue }
+        editor_block(mut v, "guide$i", m.gutter + row.x[i], 0.0, 1.0, m.line, p.border)
+        stop = row.x[i] + 4.0 * m.space
+    }
+}

@@ -1,0 +1,74 @@
+namespace pond
+
+// There is at most one immutable session on its way to disk. While it is
+// pending, dirty means that *newer* edits exist in the live workspace.
+// A manual save, close or reset must wait for that writer before proceeding.
+priv struct SaveJob { folder: str, session: Session }
+
+priv const SAVE_FAILURE: str = "Save failed. Check folder permissions and free space."
+
+priv fn commit_session(folder: str, session: Session) -> bool needs { std.sys.Fs } {
+    if !private_folder(folder) { return false }
+    durable_write("$folder/workspace.json", std.json.encode(session))
+}
+
+priv fn prepare_versions(mut s: State) needs { std.sys.Clock } {
+    for t in mut s.tabs {
+        if t.meta.changed && t.meta.info.kind == "script" { user_version(mut t, "auto") }
+    }
+}
+
+priv fn saved_result(mut s: State, ok: bool) needs { std.sys.Clock } {
+    s.saving = false
+    s.save_error = !ok
+    if ok {
+        if s.status == SAVE_FAILURE { s.status = "" }
+        return
+    }
+    s.status = SAVE_FAILURE
+    s.dirty = true
+    if s.save_at == 0 { s.save_at = std.sys.Clock.now() + 5000000000 }
+}
+
+priv fn autosave(mut s: State, jobs: std.sync.Channel<SaveJob>) needs { std.sys.Clock } {
+    if s.saving || !s.dirty || s.folder.is_empty() || s.block || s.discard || !s.clear.is_empty() ||
+        s.dialog.kind == "discard" || std.sys.Clock.now() < s.save_at { return }
+    prepare_versions(mut s)
+    let job = SaveJob { folder: s.folder.clone(), session: snapshot(s) }
+    s.save_at = 0
+    if jobs.try_send(move job) is .Ok(_) {
+        s.saving = true
+        s.dirty = false
+    } else { saved_result(mut s, false) }
+}
+
+priv fn pending_save(mut s: State, results: std.sync.Channel<bool>, wait: bool) needs { std.sys.Clock } {
+    if !s.saving { return }
+    if wait {
+        let ok = results.recv() catch { std.sync.ChannelClosed {} => false }
+        saved_result(mut s, ok)
+    } else {
+        match results.try_recv() {
+            .Ok(ok) => saved_result(mut s, ok)
+            .Err(.Closed) => saved_result(mut s, false)
+            .Err(.Empty) => ()
+        }
+    }
+}
+
+priv fn save_worker(move worker: Worker<SaveJob, bool>) needs { std.sys.Fs } {
+    defer release_worker(move worker)
+    loop {
+        let job = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let ok = commit_session(job.folder, job.session)
+        if worker.replies.send(ok) is .Err(_) { return }
+    }
+}
+
+@inline
+priv fn with_save_worker(body: |std.sync.Channel<SaveJob>, std.sync.Channel<bool>| -> u8) -> u8
+    needs { std.sys.Threads, std.sys.Stdio, std.sys.Fs } {
+    let .Some(worker) = start_worker<SaveJob, bool>("save", save_worker) else { return 2 }
+    defer finish_worker(move worker)
+    body(worker.jobs, worker.replies)
+}

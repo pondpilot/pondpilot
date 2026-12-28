@@ -1,0 +1,115 @@
+namespace pond
+
+// The UI owns the restored tabs before DuckDB is available. Only the
+// connection and the opening thread's error may cross this boundary.
+priv struct DatabaseJob { file: str, online: bool, recover: Option<SourceStamp> = .None }
+priv struct DatabaseResult {
+    db: u64
+    error: str = ""
+    damaged_wal: Option<SourceStamp> = .None
+    backup: str = ""
+}
+
+// This service creates an independent instance, reads only thread-local
+// diagnostics and can discard an unpublished instance if the receiver left.
+// The general Duck service includes UI and connection-bound operations.
+priv shareable extern service DatabaseOpen {
+    fn open(path: std.ffi.CStr, online: bool) -> u64 = "pond_workspace_remote"
+    fn error(mut dst: [u8]) -> i64 = "pond_workspace_error"
+    fn discard(db: u64) = "pond_close"
+}
+
+priv fn database_open(job: DatabaseJob) -> DatabaseResult needs { DatabaseOpen, std.sys.Fs, std.sys.Clock } {
+    let backup = ""
+    if job.recover is .Some(expected) {
+        let folder = std.path.parent(job.file) ?? "."
+        backup = "$folder/recovery-${std.time.wall_ns()}"
+        let problem = preserve_checkpoint(job.file, expected, backup)
+        if !problem.is_empty() { return DatabaseResult { db: 0, error: move problem } }
+    } else if !job.file.is_empty() {
+        if absent_database_file(job.file) {
+            if !absent_database_file("${job.file}.wal") || !database_sidecars_clear(job.file) {
+                return DatabaseResult { db: 0, error: "Found a log without its database. Restore the matching database before retrying." }
+            }
+        } else if (try std.sys.Fs.lstat(job.file)) is .Ok(file) && file.kind is .File && file.len == 0 {
+            let problem = prepare_empty_database(job.file, file)
+            if !problem.is_empty() { return DatabaseResult { db: 0, error: move problem } }
+        }
+    }
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(job.file) catch {
+            std.Malformed {} => return DatabaseResult { db: 0, error: "Invalid workspace path" }
+        }
+        let db = DatabaseOpen.open(path, job.online)
+        if db != 0 { return DatabaseResult { db, backup: move backup } }
+        let buf = Vec.filled<u8>(1024, 0)
+        let n = DatabaseOpen.error(mut buf.items.slice_mut(0, 1024))
+        let error = if n > 0 && n <= 1024 { std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? "DuckDB error" }
+            else { "Could not open DuckDB." }
+        if corrupt_wal(error) && recovery_files(job.file) is .Some(files) {
+            return DatabaseResult { db, damaged_wal: .Some(files),
+                error: "Damaged write-ahead log. Open Settings → Saved Data to recover the last checkpoint." }
+        }
+        DatabaseResult { db, error: remote_diagnostic(error), backup: move backup }
+    }
+}
+
+priv fn database_worker(move worker: Worker<DatabaseJob, DatabaseResult>) needs { DatabaseOpen, std.sys.Fs, std.sys.Clock } {
+    defer release_worker(move worker)
+    loop {
+        let job = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let reply = database_open(job)
+        let db = reply.db
+        if worker.replies.send(move reply) is .Err(_) { DatabaseOpen.discard(db); return }
+        if db != 0 { return }
+    }
+}
+
+priv fn database_retry(mut s: State, recover: bool) {
+    if s.block || s.db != 0 || s.catalog.opening || s.catalog.open_error.is_empty() { return }
+    if recover && (s.folder.is_empty() || s.catalog.damaged_wal.is_none()) { return }
+    s.catalog.opening = true
+    s.catalog.open_error = ""
+    s.catalog.recovering = recover
+    s.status = if recover { "Backing up the database and log…" } else { "Retrying database connection…" }
+}
+
+priv fn submit_database(mut s: State, jobs: std.sync.Channel<DatabaseJob>) {
+    let file = if s.folder.is_empty() { "" } else { "${s.folder}/pondpilot.db" }
+    let recover: Option<SourceStamp> = if s.catalog.recovering { s.catalog.damaged_wal.clone() } else { .None }
+    if jobs.try_send(DatabaseJob { file: move file, online: s.motherduck, recover: move recover }) is .Err(_) {
+        s.catalog.opening = false
+        s.catalog.recovering = false
+        s.catalog.open_error = "Could not start the database worker. Reopen PondPilot."
+        s.status = s.catalog.open_error.clone()
+    }
+}
+
+priv fn database_poll(mut s: State, replies: std.sync.Channel<DatabaseResult>)
+    needs { Duck, std.sys.Clock, std.sys.Fs } {
+    if !s.catalog.opening { return }
+    let .Ok(result) = replies.try_recv() else { return }
+    database_ready(mut s, move result)
+}
+
+priv fn database_ready(mut s: State, move result: DatabaseResult) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    s.catalog.opening = false
+    s.catalog.recovering = false
+    s.catalog.damaged_wal = move result.damaged_wal
+    if !result.backup.is_empty() { s.catalog.backup = picker_path(result.backup) }
+    s.db = result.db
+    if s.db == 0 {
+        s.catalog.open_error = result.error.clone()
+        s.status = move result.error
+        return
+    }
+    s.catalog.open_error = ""
+    if !s.catalog.backup.is_empty() { s.status = "Recovered the last checkpoint. Original files saved in ${s.catalog.backup}" }
+    else if s.status == "Retrying database connection…" { s.status = "Database connected" }
+    step_catalog(mut s)
+    start_functions(mut s)
+}
+
+priv fn database_unavailable(s: State) -> bool {
+    s.catalog.opening || !s.catalog.open_error.is_empty()
+}

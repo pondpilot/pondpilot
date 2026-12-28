@@ -1,0 +1,132 @@
+// Use the same ARC implementations and real AppKit objects as the UI. Keep
+// the system clipboard and default file associations out of this test.
+#import <Cocoa/Cocoa.h>
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#include "../pkg/ui/pond_mac/host.inc"
+#include "../pkg/ui/pond_mac/a11y_mac.m"
+
+static void paths(NSURL *first, NSURL *second, NSPasteboard *board) {
+    NSURL *remote = [NSURL URLWithString:@"file://other.example.test/table.csv"];
+    assert(!pond_enqueue(@[]));
+    assert(!pond_enqueue(@[remote]));
+    assert(!pond_enqueue(@[[NSURL URLWithString:@"https://example.test/table.csv"]]));
+    assert(!pond_enqueue(@[[NSURL URLWithString:@"file:///table.csv#fragment"]]));
+    assert(pond_enqueue(@[first, second]));
+    assert(!pond_enqueue(@[second, remote]));
+    assert(pond_paths.count == 2);
+    NSData *original = [first.path dataUsingEncoding:NSUTF8StringEncoding];
+    uint8_t bytes[PATH_MAX] = {0};
+    int64_t count = pond_desktop_drop(NULL, 0);
+    assert(count == (int64_t)original.length);
+    assert(pond_desktop_drop(bytes, 1) == count && !bytes[0]);
+    bytes[count] = 42;
+    assert(pond_desktop_drop(bytes, count) == count && bytes[count] == 42);
+    assert(!memcmp(bytes, original.bytes, original.length));
+    assert(pond_desktop_drop(bytes, sizeof(bytes)) > 0 && !strcmp((char *)bytes, second.path.UTF8String));
+    assert(!pond_desktop_drop(NULL, 0));
+
+    [board clearContents];
+    assert(([board writeObjects:@[first, second]]));
+    assert(pond_accept_drag(board));
+    assert(pond_desktop_drop(bytes, sizeof(bytes)) == count && !strcmp((char *)bytes, first.path.UTF8String));
+    assert(pond_desktop_drop(bytes, sizeof(bytes)) > 0 && !strcmp((char *)bytes, second.path.UTF8String));
+    assert(pond_drag_operation(nil) == NSDragOperationNone);
+    [board clearContents];
+    assert([board setString:@"file:///not-a-file-offer" forType:NSPasteboardTypeString]);
+    assert(!pond_accept_drag(board) && !pond_desktop_drop(NULL, 0));
+}
+
+static void panels(NSURL *first, NSURL *second) {
+    NSOpenPanel *open = (NSOpenPanel *)pond_panel(@"data", @"");
+    assert(open.canChooseFiles && !open.canChooseDirectories && open.allowsMultipleSelection);
+    assert(open.allowedContentTypes.count > 0);
+    open = (NSOpenPanel *)pond_panel(@"script", @"");
+    assert(open.allowsMultipleSelection && open.allowedContentTypes.count == 2);
+    open = (NSOpenPanel *)pond_panel(@"one", @"");
+    assert(!open.allowsMultipleSelection && open.canChooseFiles);
+    open = (NSOpenPanel *)pond_panel(@"folder", @"");
+    assert(!open.canChooseFiles && open.canChooseDirectories && !open.allowsMultipleSelection);
+    NSSavePanel *save = pond_panel(@"save", second.path);
+    assert([save.nameFieldStringValue isEqualToString:second.lastPathComponent]);
+    assert(!pond_panel(@"unsupported", @""));
+    assert(pond_desktop_dialog("unsupported", "", NULL, 0) == -2);
+
+    // Retain exactly the accepted batch through repeated length probes.
+    pond_pending = pond_selection(@[first, second]);
+    pond_pending_kind = @"data";
+    pond_pending_name = @"";
+    size_t a = strlen(first.path.UTF8String);
+    size_t b = strlen(second.path.UTF8String);
+    int64_t size = (int64_t)(a + 1 + b);
+    uint8_t bytes[PATH_MAX * 2 + 2] = {0};
+    assert(pond_desktop_dialog("data", "", NULL, 0) == size);
+    assert(pond_desktop_dialog("data", "", bytes, size - 1) == size);
+    assert(!bytes[0]);
+    bytes[size] = 42;
+    assert(pond_desktop_dialog("data", "", bytes, size) == size);
+    assert(!pond_pending && !memcmp(bytes, first.path.UTF8String, a + 1));
+    assert(!memcmp(bytes + a + 1, second.path.UTF8String, b) && bytes[size] == 42);
+    assert(!pond_selection(@[]));
+    assert(!pond_selection(@[first, [NSURL URLWithString:@"https://example.test/bad.csv"]]));
+    pond_pending = pond_selection(@[second]);
+    pond_pending_kind = @"save";
+    pond_pending_name = second.path;
+    assert(pond_desktop_dialog("unsupported", "", NULL, 0) == -2);
+    assert(!pond_pending && !pond_pending_kind && !pond_pending_name);
+}
+
+static void rich_text(NSPasteboard *board) {
+    NSString *fragment = @"<pre><span style=\"color:rgb(70,80,90)\">SELECT</span> '🦆 &amp; &lt;'\n</pre>";
+    NSString *sql = @"SELECT '🦆 & <'\n";
+    NSData *html = [fragment dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *plain = [sql dataUsingEncoding:NSUTF8StringEncoding];
+    assert(pond_write_html(board, html.bytes, html.length, plain.bytes, plain.length));
+    assert(board.pasteboardItems.count == 1);
+    assert([[board stringForType:NSPasteboardTypeHTML] isEqualToString:fragment]);
+    assert([[board stringForType:NSPasteboardTypeString] isEqualToString:sql]);
+    assert(![board dataForType:NSPasteboardTypePNG]);
+    NSInteger change = board.changeCount;
+    assert(!pond_write_html(board, NULL, 0, plain.bytes, plain.length));
+    assert(!pond_write_html(board, html.bytes, html.length, NULL, 0));
+    assert(!pond_write_html(board, html.bytes, POND_MAX_CLIPBOARD_BYTES + 1, plain.bytes, plain.length));
+    assert(!pond_write_html(board, (const uint8_t *)"a\0b", 3, plain.bytes, plain.length));
+    assert(!pond_write_html(board, (const uint8_t *)"\xff", 1, plain.bytes, plain.length));
+    assert(!pond_write_html(board, html.bytes, html.length, (const uint8_t *)"\xff", 1));
+    assert(board.changeCount == change);
+    assert([[board dataForType:NSPasteboardTypeHTML] isEqualToData:html]);
+    assert([[board dataForType:NSPasteboardTypeString] isEqualToData:plain]);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2 && [NSThread isMainThread]);
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        assert(pond_desktop_theme() == 1 || pond_desktop_theme() == 2);
+        NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+        NSString *base = NSTemporaryDirectory();
+        NSURL *first = [NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"Sales 🦆\n50% #1.csv"]];
+        NSURL *second = [NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"Review's draft.sql"]];
+        paths(first, second, board);
+        panels(first, second);
+        NSData *png = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
+        assert(pond_write_png(board, png.bytes, png.length));
+        assert(!pond_write_png(board, NULL, 0));
+        assert([[board dataForType:NSPasteboardTypePNG] isEqualToData:png]);
+        rich_text(board);
+        [board releaseGlobally];
+
+        UiA11yStore *store = [[UiA11yStore alloc] initWithView:nil cb:NULL ctx:NULL];
+        UiA11yElement *editor = [[UiA11yElement alloc] initWithNodeId:1 store:store];
+        editor.roleRaw = UI_A11Y_ROLE_TEXT_FIELD;
+        editor.valueText = @"SELECT '🦆'\nFROM data";
+        editor.labelText = @"SQL editor";
+        assert([editor.accessibilityRole isEqualToString:NSAccessibilityTextFieldRole]);
+        editor.flagsRaw = 64;
+        assert([editor.accessibilityRole isEqualToString:NSAccessibilityTextAreaRole]);
+        assert([editor.accessibilityValue isEqualToString:editor.valueText]);
+        assert([editor.accessibilityLabel isEqualToString:editor.labelText]);
+    }
+    return 0;
+}

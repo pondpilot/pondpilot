@@ -1,0 +1,381 @@
+namespace pond
+
+priv fn settings_choice(key: str, label: str, selected: bool, move action: SettingsAction, p: Palette, mut v: ui.View<Msg>) {
+    settings_choice_font(key, label, selected, move action, ui.Font.sized(13.0, ui.FACE_MEDIUM), p, mut v)
+}
+
+priv fn settings_choice_font(key: str, label: str, selected: bool, move action: SettingsAction, font: ui.Font,
+    p: Palette, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { border_w: 1.0, border: .Some(if selected { p.accent } else { p.border }),
+        font, radius: 7.0, pressed_border: .Some(p.ink), ..button(p, selected) })
+    v.button_styled(key, label, style, settings_message(move action))
+    v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, label)
+}
+
+priv fn settings_switch(key: str, label: str, enabled: bool, setting: SettingsToggle, p: Palette, mut v: ui.View<Msg>) {
+    settings_toggle_button(key, label, enabled, .Toggle { setting, enabled: !enabled }, p, mut v)
+}
+
+priv fn settings_swatch(key: str, light: bool, mut v: ui.View<Msg>) {
+    let colors = palette(light)
+    v.col(key, ui.Box { pad: ui.Insets.xy(12.0, 10.0), gap: 5.0, style: v.style(background(colors.surface)) }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(colors.border), radius: 3.0 })
+        for i in 0..2 {
+            v.row_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+                v.rect("icon", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: bar })
+                v.rect("line", ui.Box { h: .Fixed { pt: 7.0 }, style: bar })
+                if i == 1 { v.spacer("space", .Fixed { pt: 10.0 }, .Hug) }
+            }
+        }
+        v.rect("accent", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 7.0 },
+            style: v.style(ui.Style { bg: .Some(colors.accent), radius: 3.0 }) })
+    }
+    v.decorative()
+}
+
+priv fn settings_themes(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.col("appearance", ui.Box { gap: 8.0 }) { mut v =>
+        settings_title("title", "Theme", 17.0, p, mut v)
+        settings_hint("hint", "Choose a color scheme or sync with your system.", p, mut v)
+        v.row("choices", ui.Box { gap: 14.0 }) { mut v =>
+            for name in ["Light", "Dark", "System"] {
+                let system = name == "System"
+                let light = name == "Light"
+                let selected = if system { s.system_theme } else { !s.system_theme && light == s.light }
+                let rim = if selected { p.accent } else { p.border }
+                v.col(name, ui.Box { gap: 6.0, pad: ui.Insets.all(7.0),
+                    style: v.style(ui.Style { border: .Some(rim), border_w: 1.5, radius: 12.0,
+                        hover_border: .Some(p.accent), hover_bg: .Some(p.panel), pressed_bg: .Some(p.active) }) }) { mut v =>
+                    v.row("preview", ui.Box {}) { mut v =>
+                        settings_swatch("a", system || light, mut v)
+                        if system { settings_swatch("b", false, mut v) }
+                    }
+                    v.text("label", name,
+                        v.style(ink(if selected { p.accent } else { p.ink }, 13.0, ui.FACE_MEDIUM)))
+                }
+                v.on_click(settings_message(.Theme { system, light }))
+                v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, name)
+            }
+        }
+    }
+}
+
+priv fn settings_number(value: u64, font: bool, p: Palette, mut v: ui.View<Msg>) {
+    let title = if font { "Text size" } else { "Editor lines" }
+    let raw = if font { std.num.clamp(value, 8, 40) } else { std.num.clamp(value, 2, 120) }
+    let lower = if font { SettingsAction.FontSize { value: raw - 1 } } else { SettingsAction.Lines { value: raw - 1 } }
+    let higher = if font { SettingsAction.FontSize { value: raw + 1 } } else { SettingsAction.Lines { value: raw + 1 } }
+    v.row("number", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text("title", title, v.style(ink(p.ink, 13.0, ui.FACE_MEDIUM)))
+        settings_action("smaller", "−", false, move lower, p, mut v)
+        v.describe(0, "Decrease $title")
+        v.text("value", "$raw", v.style(ink(p.accent, 14.0, ui.FACE_MONO)))
+        settings_action("larger", "+", false, move higher, p, mut v)
+        v.describe(0, "Increase $title")
+    }
+}
+
+// The press target includes both ends of the track. Keep the step buttons
+// beside it so a precise value also works with a keyboard or screen reader.
+priv fn settings_text_size(size: u64, p: Palette, mut v: ui.View<Msg>) {
+    let value = std.num.clamp(size, 8, 40)
+    let track: f32 = 232.0
+    let step = track / 32.0
+    let offset = (value - 8).to_f32() * step
+    v.row("scale", ui.Box.fixed(track + 16.0, 22.0).with_style(
+        v.style(ui.Style { radius: 5.0, ..control_edge(p) }))) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 9.0, track, 4.0), radius: 2.0, fill: p.border })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0, 9.0, offset, 4.0), radius: 2.0, fill: p.accent })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(offset, 3.0, 16.0, 16.0), radius: 8.0,
+            fill: p.surface, border_color: p.accent, border_w: 3.0 })
+    }
+    v.on_drag { event =>
+        if event.kind is .Cancel { return .None }
+        let x = std.num.clamp(event.x - event.rect.x - 8.0, 0.0, track)
+        let next = 8 + (x / step + 0.5).to_u64()
+        if next == value { .None } else { .Some(settings_message(.FontSize { value: next })) }
+    }
+    v.on_key(.Left, ui.Mods {}, settings_message(.FontSize { value: value - 1 }))
+    v.on_key(.Right, ui.Mods {}, settings_message(.FontSize { value: value + 1 }))
+    v.on_key(.Home, ui.Mods {}, settings_message(.FontSize { value: 8 }))
+    v.on_key(.End, ui.Mods {}, settings_message(.FontSize { value: 40 }))
+    v.describe(0, "Text size $value, 8 to 40 points")
+}
+
+priv fn settings_editor(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let prefs = s.prefs
+    let face = match prefs.font_weight {
+        300 => s.fonts.light
+        600 => s.fonts.semi
+        700 => s.fonts.bold
+        _ => s.fonts.regular
+    }
+    let pt = std.num.clamp(prefs.font_size, 8, 40).to_f32()
+    v.col("editor", ui.Box { gap: 10.0 }) { mut v =>
+        settings_title("title", "SQL Editor Font", 17.0, p, mut v)
+        let controls = if pt > 24.0 && v.width() < 1080.0 {
+            v.open_col("controls", ui.Box { gap: 12.0 })
+        } else {
+            v.open_row("controls", ui.Box { gap: 16.0, align: .Center })
+        }
+        v.col("font", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            settings_number(prefs.font_size, true, p, mut v)
+            settings_text_size(prefs.font_size, p, mut v)
+            v.text("label", "Text style", v.style(ink(p.ink, 13.0, ui.FACE_MEDIUM)))
+            v.row("weights", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                let labels = ["Light", "Regular", "SemiBold", "Bold"]
+                let weights: [u64; 4] = [300, 400, 600, 700]
+                let faces = [s.fonts.light, s.fonts.regular, s.fonts.semi, s.fonts.bold]
+                for i in 0..4 {
+                    settings_choice_font("weight$i", labels[i], prefs.font_weight == weights[i],
+                        .FontWeight { value: weights[i] }, ui.Font.sized(12.0, faces[i]), p, mut v)
+                }
+            }
+        }
+        let code = editor_palette(s.light, prefs.high_contrast)
+        v.col("preview", ui.Box { gap: 4.0, pad: ui.Insets.xy(14.0, 12.0),
+            style: v.style(ui.Style { bg: .Some(code.panel), border: .Some(code.border), border_w: 1.0,
+                radius: 12.0, clip_children: true }) }) { mut v =>
+            let keywords = ["SELECT", "FROM", "LIMIT"]
+            let values = [" total", " sales", " 10"]
+            for line in 0..3 {
+                v.row_ix(line, ui.Box { align: .Center }) { mut v =>
+                    v.text("line", "${line + 1}  ", v.style(ink(code.muted, pt, ui.FACE_MONO)))
+                    v.text("keyword", keywords[line], v.style(ink(code.accent, pt, face)))
+                    v.text("field", values[line], v.style(ink(if line == 2 { code.gold } else { code.ink }, pt, face)))
+                }
+            }
+        }
+        v.end(move controls)
+        settings_title("format", "SQL Formatting", 16.0, p, mut v)
+        v.row("run", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            settings_switch("format", "Format on run", prefs.format_on_run, .Format, p, mut v)
+            settings_switch("current", "Run current statement by default", prefs.run_current, .RunCurrent, p, mut v)
+        }
+        if s.settings.section == .Editor {
+            settings_hint("explain", "Format SQL before running it. A selection takes precedence over the default run mode.", p, mut v)
+            rule(mut v, "line", p)
+            settings_title("layout", "Layout", 16.0, p, mut v)
+            v.row("layoutChoices", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                settings_switch("wrap", "Wrap lines", prefs.wrap, .Wrap, p, mut v)
+                settings_switch("minimap", "Minimap", prefs.minimap, .Minimap, p, mut v)
+                settings_number(prefs.lines, false, p, mut v)
+            }
+            settings_switch("contrast", "High contrast SQL colors", prefs.high_contrast, .HighContrast, p, mut v)
+            settings_action("reset", "Reset editor preferences", false, .ResetEditor, p, mut v)
+            settings_hint("defaults", "Restore font, colors, layout, run mode and SQL linting defaults.", p, mut v)
+        }
+    }
+}
+
+priv fn settings_lint(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let prefs = s.prefs
+    v.col("lint", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+            settings_title("title", "SQL Linting", 17.0, p, mut v)
+            stretch(mut v)
+            settings_switch("enable", "Enable SQL linting", prefs.lint, .Lint, p, mut v)
+        }
+        if s.settings.section == .Lint {
+            settings_hint("hint", "Show lint warnings and suggestions from FlowScope in the SQL editor.", p, mut v)
+        }
+        if prefs.lint {
+            v.row("severity", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+                v.text("label", "Severity filter", v.style(ink(p.ink, 13.0, ui.FACE_MEDIUM)))
+                let labels = ["Errors only", "Errors & Warnings", "All"]
+                for i in 0..3 {
+                    settings_choice("level$i", labels[i], prefs.severity == i, .Severity { level: i }, p, mut v)
+                }
+            }
+        }
+        if !prefs.disabled.is_empty() {
+            settings_hint("rules", "Disabled rules · Select a rule to re-enable it.", p, mut v)
+            for i in 0..prefs.disabled.len() {
+                let code = prefs.disabled[i]
+                settings_action("rule$i", "$code   ×", true, .EnableRule { rule: code.clone() }, p, mut v)
+                v.describe(0, "Re-enable $code")
+            }
+        }
+    }
+}
+
+priv fn settings_remote(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.col("remote", ui.Box { gap: 13.0 }) { mut v =>
+        settings_title("title", "CORS Proxy", 17.0, p, mut v)
+        settings_hint("explain", "Leave the URL empty for direct connections. A proxy can see the public URL and data it retrieves. Authenticated connections always go directly to the source.", p, mut v)
+        v.field("url", "Trusted proxy URL", s.settings.proxy, settings_field(p, .Fill, mut v)) { move text =>
+            settings_message(.Proxy { text: move text })
+        }
+        v.on_key(.Enter, ui.Mods {}, settings_message(.SaveProxy))
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            settings_primary("save", "Save proxy", .SaveProxy, p, mut v)
+            if settings_pending(s) {
+                settings_disabled("test", "Test Proxy Connection", settings_message(.TestProxy), p, mut v)
+            } else { settings_action("test", "Test Proxy Connection", false, .TestProxy, p, mut v) }
+            if s.settings.proxy != s.proxy_url {
+                settings_action("reset", "Discard changes", false, .Proxy { text: s.proxy_url.clone() }, p, mut v)
+            }
+        }
+        if !s.settings.proxy_status.is_empty() {
+            v.text_box("result", s.settings.proxy_status, .Fill, .Hug,
+                v.style(ink(if s.settings.proxy_ok { p.green } else { p.red }, 13.0, ui.FACE_MEDIUM)))
+        }
+        settings_switch("manual", "Manual mode", s.proxy_manual, .ProxyManual, p, mut v)
+        if s.proxy_manual {
+            settings_hint("manualHint", "Select the proxy for a specific connection or use the proxy: prefix.", p, mut v)
+            v.text("example", "proxy:https://example.org/db.duckdb", v.style(ink(p.accent, 13.0, ui.FACE_MONO)))
+        } else {
+            settings_hint("autoHint", "Automatic mode retries eligible anonymous requests through the configured proxy after a network failure.", p, mut v)
+        }
+        rule(mut v, "line", p)
+        settings_title("motherduck", "MotherDuck", 17.0, p, mut v)
+        settings_hint("network", "Enable only if you want to connect to MotherDuck. Loading the extension can contact MotherDuck over the network. Changes take effect after restart.", p, mut v)
+        settings_switch("online", "Load MotherDuck on startup", s.motherduck, .MotherDuck, p, mut v)
+    }
+}
+
+priv fn settings_data(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let danger = v.style(ui.Style { color: .Some(p.red), border: .Some(p.red), border_w: 1.0, ..button(p, false) })
+    v.col("saved", ui.Box { gap: 12.0 }) { mut v =>
+        settings_title("queries", "Export queries", 17.0, p, mut v)
+        settings_hint("archive", "Save all SQL scripts in a single ZIP archive.", p, mut v)
+        v.button_styled("export", "Export All", v.style(button(p, true)), .Library { action: .ExportAll })
+        rule(mut v, "line", p)
+        v.row("database", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            settings_title("title", "Database Storage", 17.0, p, mut v)
+            let persistent = !s.folder.is_empty() && s.db != 0
+            let state = if s.catalog.recovering { "Recovering…" } else if s.catalog.opening { "Opening…" }
+                else if persistent { "Persistent" } else { "Unavailable" }
+            v.text("state", state, v.style(ink(if s.catalog.opening { p.gold } else if persistent { p.green } else { p.red }, 13.0, ui.FACE_MEDIUM)))
+        }
+        if !s.catalog.open_error.is_empty() {
+            let detail = if s.catalog.damaged_wal.is_some() {
+                "Damaged write-ahead log. Retry opening or recover the last checkpoint from the database."
+            } else { s.catalog.open_error.clone() }
+            settings_hint("openError", detail, p, mut v)
+            v.row("retry", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.button_styled("open", "Retry opening", v.style(button(p, false)), .RetryDatabase)
+                if s.catalog.damaged_wal.is_some() {
+                    v.button_styled("recover", "Recover last checkpoint", danger, .Show { kind: "recover-wal" })
+                }
+            }
+        }
+        if !s.catalog.backup.is_empty() {
+            settings_hint("backup", "Original database and log saved in ${s.catalog.backup}", p, mut v)
+        }
+        if s.settings.database_size is .Some(bytes) {
+            settings_hint("size", "Database size   ${settings_size(bytes)}", p, mut v)
+        } else { settings_hint("unknown", "Database size unavailable", p, mut v) }
+        settings_hint("explain", "Checkpoint writes pending changes to disk. Clearing the workspace database removes its tables and views. Your SQL scripts and original files are kept.", p, mut v)
+        v.row("management", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            settings_action("refresh", "Refresh size", false, .RefreshStorage, p, mut v)
+            if s.folder.is_empty() || s.db == 0 {
+                settings_disabled("checkpoint", "Checkpoint", .Checkpoint, p, mut v)
+            } else { v.button_styled("checkpoint", "Checkpoint", v.style(button(p, true)), .Checkpoint) }
+            if s.folder.is_empty() || s.db == 0 || s.settings.database_size == .Some(0) {
+                settings_disabled("clear", "Clear Database", .ClearDatabase, p, mut v)
+            } else { v.button_styled("clear", "Clear Database", danger, .ClearDatabase) }
+        }
+        rule(mut v, "dangerLine", p)
+        settings_title("clearData", "Clear app data", 17.0, p, mut v)
+        settings_hint("warning", "Permanently delete this workspace’s saved queries, data and preferences. Original files are kept. This cannot be undone.", p, mut v)
+        if s.folder.is_empty() { settings_disabled("clearAll", "Clear all", .ClearApp, p, mut v) }
+        else { v.button_styled("clearAll", "Clear all", danger, .ClearApp) }
+    }
+}
+
+priv fn settings_help(p: Palette, mut v: ui.View<Msg>) {
+    v.col("help", ui.Box { gap: 14.0 }) { mut v =>
+        settings_title("title", "PondPilot $SETTINGS_VERSION", 18.0, p, mut v)
+        v.row("about", ui.Box { gap: 8.0 }) { mut v =>
+            settings_action("notes", "What's New", true, .WhatsNew, p, mut v)
+            settings_action("docs", "Documentation", false, .Docs, p, mut v)
+            settings_action("repo", "GitHub", false, .GitHub, p, mut v)
+        }
+        rule(mut v, "line", p)
+        settings_title("support", "Feedback", 17.0, p, mut v)
+        settings_hint("hint", "Review a report before sending it or open GitHub Issues in your browser for images and videos.", p, mut v)
+        v.row("feedback", ui.Box { gap: 8.0 }) { mut v =>
+            settings_primary("report", "Report a bug or request a feature", .Report, p, mut v)
+            settings_action("issues", "GitHub Issues", false, .Issues, p, mut v)
+        }
+        rule(mut v, "privacyLine", p)
+        settings_title("privacy", "Privacy", 17.0, p, mut v)
+        settings_hint("local", "PondPilot keeps scripts, preferences and previews in your local workspace. Review SQL for sensitive values before sharing links or exporting queries.", p, mut v)
+        settings_hint("online", "Remote sources, proxy tests and external links use the network. Release highlights are bundled for offline reading. Report drafts stay in memory until you close them.", p, mut v)
+    }
+}
+
+priv fn settings_content(s: State, p: Palette, mut v: ui.View<Msg>) {
+    match s.settings.section {
+        .Appearance => {
+            settings_themes(s, p, mut v)
+            rule(mut v, "editorLine", p)
+            settings_editor(s, p, mut v)
+            rule(mut v, "lintLine", p)
+            settings_lint(s, p, mut v)
+        }
+        .Editor => settings_editor(s, p, mut v)
+        .Lint => settings_lint(s, p, mut v)
+        .Remote => settings_remote(s, p, mut v)
+        .Storage => settings_data(s, p, mut v)
+        .Help => settings_help(p, mut v)
+    }
+}
+
+priv fn settings_preferences(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let current = s.settings.section
+    let query = s.settings.search
+    let options = settings_sections().filter { section => settings_matches(section, query, s.prefs.disabled) }
+    let inset = std.num.max(22.0, (v.width() - 980.0) / 2.0)
+    v.col("settings", ui.Box { h: .Fill, gap: 18.0, pad: ui.Insets.xy(inset, 18.0) }) { mut v =>
+        v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            settings_title("title", "Settings", 23.0, p, mut v)
+            stretch(mut v)
+            let spec = settings_field(p, .Fixed { pt: 285.0 }, mut v)
+            v.field("search", "Search settings", query, spec) { move text =>
+                settings_message(.Search { text: move text })
+            }
+            for i in 0..options.len() {
+                if options[i] == current {
+                    if i > 0 { v.on_key(.Up, ui.Mods {}, settings_message(.Section { section: options[i - 1] })) }
+                    if i + 1 < options.len() { v.on_key(.Down, ui.Mods {}, settings_message(.Section { section: options[i + 1] })) }
+                }
+            }
+            if !query.is_empty() { settings_action("clear", "Clear", false, .Search { text: "" }, p, mut v) }
+            settings_action("close", "Close   Esc", false, .Close, p, mut v)
+        }
+        rule(mut v, "line", p)
+        v.row("panes", ui.Box { h: .Fill, gap: 20.0 }) { mut v =>
+            v.col("navigation", ui.Box { w: .Fixed { pt: 190.0 }, gap: 5.0 }) { mut v =>
+                for section in options {
+                    let title = settings_name(section)
+                    let selected = current == section
+                    v.button_box(title, title, .Fill, .Fixed { pt: 36.0 },
+                        v.style(ui.Style { radius: 14.0, text_align: .Some(.Left), ..button(p, selected) }),
+                        settings_message(.Section { section }))
+                    v.describe(if selected { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, title)
+                }
+            }
+            v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(background(p.border)) })
+            if options.is_empty() {
+                v.col("empty", ui.Box { gap: 12.0 }) { mut v =>
+                    settings_title("title", "No matching settings", 18.0, p, mut v)
+                    settings_hint("hint", "Try a different search or clear the filter to see all settings.", p, mut v)
+                    settings_action("clear", "Clear search", true, .Search { text: "" }, p, mut v)
+                }
+            } else {
+                v.scroll(settings_name(current), ui.Box { h: .Fill }) { mut v =>
+                    v.col("controls", ui.Box { gap: 18.0, pad: ui.Insets.xy(7.0, 5.0) }) { mut v =>
+                        settings_content(s, p, mut v)
+                    }
+                }
+            }
+        }
+        if !s.settings.notice.is_empty() { settings_hint("notice", s.settings.notice, p, mut v) }
+        else if s.save_error { v.text("failed", "Could not save your preferences.", v.style(ink(p.red, 13.0, ui.FACE_MEDIUM))) }
+        else if current == .Storage && !s.status.is_empty() && s.status != s.catalog.open_error {
+            settings_hint("status", short(s.status, 160), p, mut v)
+        }
+    }
+}

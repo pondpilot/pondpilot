@@ -1,0 +1,184 @@
+namespace pond
+
+priv fn editor_sort_folds(mut folds: Vec<EditorFold>) {
+    folds.sort_by { a, b => a.line.cmp(b.line).then(b.last.cmp(a.last)) }
+    let ends: Vec<u64> = []
+    let prev: Option<EditorFold> = .None
+    for fold in mut folds {
+        while !ends.is_empty() && ends[ends.len() - 1] < fold.last {
+            let _ = ends.pop() ?? 0
+        }
+        if prev is .Some(before) && before.line == fold.line && before.last == fold.last {
+            fold.depth = before.depth
+        } else {
+            ends.push(fold.last)
+            fold.depth = ends.len()
+        }
+        prev = .Some(fold)
+    }
+}
+
+priv fn editor_fold_end(t: Tab, line: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = t.folds.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if t.folds[mid].line < line { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < t.folds.len() && t.folds[lo].line == line { t.folds[lo].last } else { line }
+}
+
+priv fn editor_toggle_fold(mut t: Tab, line: u64) {
+    let last = editor_fold_end(t, line)
+    if last == line { return }
+    if t.hidden.contains(line) {
+        t.hidden.retain { n => n != line }
+        return
+    }
+    let active = line_at(t, t.selection.caret)
+    if line < active && active <= last {
+        let end = line_end(t, line)
+        place(mut t, end, false)
+    }
+    t.hidden.push(line)
+    t.reveal = false
+}
+
+priv fn editor_id_name(text: str) -> str {
+    if text.len() > 1 && text.starts_with("\"") && text.ends_with("\"") {
+        return std.text.ascii_lower_str(text[1..text.len() - 1].clone().replace("\"\"", "\""))
+    }
+    std.text.ascii_lower_str(text)
+}
+
+priv fn editor_navigate(mut t: Tab, definitions: bool) {
+    let refs = editor_refs(t, t.selection.caret, definitions, !definitions)
+    editor_dismiss(mut t)
+    if refs.is_empty() {
+        t.message = if definitions { "No matching definition" } else { "No matching references" }
+        return
+    }
+    if definitions {
+        editor_select(mut t, refs[0].start, refs[0].end)
+    } else {
+        let pos = t.selection.caret
+        let index: u64 = 0
+        for i in 0..refs.len() {
+            if refs[i].start <= pos && pos <= refs[i].end { index = i; break }
+        }
+        t.panel = .References
+        t.search.matches = move refs
+        t.refs = EditorReferenceView {}
+        editor_reference_pick(mut t, index)
+    }
+}
+
+priv fn editor_rename(mut t: Tab) {
+    let refs = editor_refs(t, t.selection.caret, true)
+    let name = t.query.value.trim()
+    if refs.is_empty() { t.message = "Select a CTE name"; return }
+    let tokens = flowscope.lex_with_comments(name, "duckdb")
+    if tokens.len() != 1 || !tokens[0].ident() || name.is_empty() || tokens[0].end != name.len() ||
+        (tokens[0].kind == "word" && (sql_keyword(tokens[0].upper) || name.byte(0) == '$')) ||
+        (tokens[0].kind == "quoted" && (!name.ends_with("\"") || name.len() < 3)) {
+        t.message = "Enter a valid SQL identifier"
+        return
+    }
+    let edits: Vec<flowscope.IssuePatchEdit> = []
+    for span in refs { edits.push(flowscope.IssuePatchEdit {span, replacement: name.clone()}) }
+    if editor_patch(mut t, move edits) {
+        t.panel = .None
+        t.message = "Renamed ${refs.len()} occurrences"
+    }
+}
+
+priv fn editor_match_bracket(t: Tab, at: u64) -> Option<(u64, u64)> {
+    let i = token_at(t, at)
+    if i >= t.tokens.len() || t.tokens[i].start != at || !(t.tokens[i].text is "(" | ")" | "[" | "]" | "{" | "}") {
+        if i == 0 || t.tokens[i - 1].end != at { return .None }
+        i -= 1
+    }
+    let token = t.tokens[i].text
+    let forward = token is "(" | "[" | "{"
+    let other = match token {
+        "(" => ")", "[" => "]", "{" => "}", ")" => "(", "]" => "[", "}" => "{"
+        _ => return .None
+    }
+    let level: u64 = 0
+    let j = i
+    loop {
+        if forward {
+            if j + 1 >= t.tokens.len() { break }
+            j += 1
+        } else {
+            if j == 0 { break }
+            j -= 1
+        }
+        if t.tokens[j].text == ";" { break }
+        if t.tokens[j].text == token { level += 1 }
+        if t.tokens[j].text == other {
+            if level == 0 { return .Some((t.tokens[i].start, t.tokens[j].start)) }
+            level -= 1
+        }
+    }
+    .None
+}
+
+test "rename CTE uses FlowScope references including qualifiers without replacing aliases or literals" {
+    let original = "WITH item AS (select 1 as n) SELECT item.n, 'item' FROM item JOIN item i ON item.n=i.n; SELECT * FROM item"
+    let t = tab("", original)
+    let report = analyze_sql(EditorJob { ticket: 1, sql: original.clone() })
+    t.nodes = move report.nodes
+    place(mut t, 7, false)
+    let refs = editor_refs(t, 7, true)
+    assert refs.len() == 5
+    t.query.set("sales")
+    editor_rename(mut t)
+    assert t.doc.text() == "WITH sales AS (select 1 as n) SELECT sales.n, 'item' FROM sales JOIN sales i ON sales.n=i.n; SELECT * FROM item"
+    edit(mut t, .Undo)
+    assert t.doc.text() == original
+}
+
+test "matched pairs and folding skip SQL literals" {
+    let t = tab("", "SELECT\n  ('(' || ')')\nFROM data;")
+    assert editor_match_bracket(t, 9) == .Some((9, 20))
+    editor_toggle_fold(mut t, 0)
+    assert t.hidden == [0]
+    let end = t.doc.len()
+    place(mut t, end, false)
+    assert t.hidden.is_empty()
+}
+
+// Only link actual relation references recognized in this statement. Preserve
+// relative selection within each occurrence and keep the original primary.
+priv fn editor_link_names(mut t: Tab) {
+    if !t.extra.is_empty() || t.nodes.is_empty() { return }
+    let sel = selected_span(t.selection)
+    let .Some(word) = editor_word(t, sel.start) else { return }
+    if sel.start < word.start || sel.end > word.end { return }
+    let refs = editor_refs(t, sel.start, false)
+    if refs.len() < 2 { return }
+    let text = t.doc.text()[word.start..word.end]
+    for span in refs {
+        if span == word || t.doc.text()[span.start..span.end] != text { continue }
+        t.extra.push(ui.doc.Selection {
+            anchor: span.start + (t.selection.anchor - word.start)
+            caret: span.start + (t.selection.caret - word.start)
+        })
+    }
+    t.linked = !t.extra.is_empty()
+}
+
+test "linked edits keep the originating cursor and stop when entering punctuation" {
+    let sql = "WITH item AS (SELECT 1 AS n) SELECT item.n FROM item"
+    let t = tab("", sql)
+    let report = analyze_sql(EditorJob { ticket: 1, sql: sql.clone() })
+    t.nodes = move report.nodes
+    place(mut t, 9, false)
+    editor_type(mut t, "s", 1)
+    assert t.doc.text() == "WITH items AS (SELECT 1 AS n) SELECT items.n FROM items"
+    assert t.selection.caret == 10 && t.linked
+    editor_type(mut t, ",", 2)
+    assert t.doc.text() == "WITH items, AS (SELECT 1 AS n) SELECT items.n FROM items"
+    assert t.extra.is_empty()
+}

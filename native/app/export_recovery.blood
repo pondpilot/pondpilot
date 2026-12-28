@@ -1,0 +1,110 @@
+namespace pond
+
+// Only one export owns the workspace at a time. While it streams, keep
+// matching receipts in the workspace and the private staging directory.
+// Neither receipt contains the final name. Recovery can only remove the
+// specific reserved result and its two receipts.
+@derive(std.Json)
+priv struct ExportReceipt {
+    workspace: str
+    stage: str
+    directory_id: str
+    result_id: str
+    nonce: u64
+}
+
+priv const EXPORT_RECOVERY_FAILURE: str = "Could not verify export recovery. Check workspace.export and the staging folder."
+
+priv fn export_stage_name(name: str) -> bool {
+    if std.os.target() is .Windows {
+        let head = ".pondpilot-{"
+        if !name.starts_with(head) || !name.ends_with("}") || name.len() != head.len() + 37 { return false }
+        for i in 0..36 {
+            let c = name.byte(head.len() + i)
+            if i is 8 | 13 | 18 | 23 {
+                if c != '-' { return false }
+            } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+        }
+        return true
+    }
+    let head = ".pondpilot-export-"
+    if !name.starts_with(head) || name.len() != head.len() + 6 { return false }
+    for i in head.len()..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) { return false } }
+    true
+}
+
+priv fn export_identity(path: str, directory: bool) -> str needs { std.sys.Fs } {
+    let file = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return "" }
+    if directory {
+        if !(file.kind is .Dir) { return "" }
+    } else if !(file.kind is .File) { return "" }
+    let .Some(id) = file.file_id() else { return "" }
+    "${id.dev}:${id.low}:${id.high}"
+}
+
+priv fn export_stage_path(stage: str) -> bool needs { std.sys.Fs } {
+    !stage.contains("\0") && std.path.is_abs_in(std.path.host_flavor(), stage) &&
+        export_stage_name(filename(stage)) && picker_key(std.sys.Fs.resolve(stage) ?? "") == picker_key(stage)
+}
+
+priv fn journal_export(job: u64, folder: str) -> bool needs { Exporter, std.sys.Fs } {
+    let file = "$folder/workspace.export"
+    if std.sys.Fs.exists(file) ?? true { return false }
+    let buf: Vec<u8> = []
+    let n = Exporter.staging(job, mut buf.items.slice_mut(0, 0))
+    if n == 0 { return false }
+    buf = Vec.filled<u8>(n, 0)
+    if Exporter.staging(job, mut buf.items.slice_mut(0, n)) != n { return false }
+    let stage = std.text.from_utf8(buf) ?? ""
+    if !export_stage_path(stage) { return false }
+    let workspace = std.sys.Fs.resolve(folder) ?? ""
+    let directory_id = export_identity(stage, true)
+    let result_id = export_identity("$stage/result", false)
+    if workspace.is_empty() || directory_id.is_empty() || result_id.is_empty() { return false }
+    let (_, nonce) = std.sys.Fs.temp_seed("workspace.export")
+    let bytes = std.json.encode(ExportReceipt { workspace, stage: stage.clone(), directory_id, result_id, nonce })
+    let marker = "$stage/.owner"
+    if (std.sys.Fs.exists(marker) ?? true) || !durable_write(marker, bytes) { return false }
+    if durable_write(file, bytes) { return true }
+    std.sys.Fs.remove(marker) catch { std.sys.IoError { .. } => return false }
+    false
+}
+
+priv fn export_receipt_text(file: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(file) catch { std.sys.IoError { .. } => return "" }
+    if !(st.kind is .File) || st.nlink > 1 || st.len > 1048576 { return "" }
+    std.sys.Fs.read_text(file) ?? ""
+}
+
+priv fn cleanup_export(folder: str) -> bool needs { std.sys.Fs } {
+    let file = "$folder/workspace.export"
+    let body = export_receipt_text(file)
+    let note = std.json.decode<ExportReceipt>(body) catch { std.json.Bad { .. } => return false }
+    let stage = note.stage
+    let marker = "$stage/.owner"
+    if note.workspace.is_empty() || note.workspace != (std.sys.Fs.resolve(folder) ?? "") ||
+        !export_stage_path(stage) || note.directory_id.is_empty() || note.result_id.is_empty() ||
+        export_identity(stage, true) != note.directory_id || export_receipt_text(marker) != body { return false }
+    let contents = std.sys.Fs.list_lossless(stage) catch { std.sys.IoError { .. } => return false }
+    if !contents.invalid.is_empty() { return false }
+    for entry in contents.entries {
+        if !(entry.kind is .File) || !(entry.name is ".owner" | "result") { return false }
+    }
+    // A successful replacement moved result to its final name. A new
+    // export has a second hard link there. Never visit that destination.
+    let output = "$stage/result"
+    if std.sys.Fs.exists(output) ?? true {
+        if export_identity(output, false) != note.result_id { return false }
+        std.sys.Fs.remove(output) catch { std.sys.IoError { .. } => return false }
+    }
+    std.sys.Fs.remove(marker) catch { std.sys.IoError { .. } => return false }
+    std.sys.Fs.remove(stage) catch { std.sys.IoError { .. } => return false }
+    std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn recover_export(folder: str) -> str needs { std.sys.Fs } {
+    if folder.is_empty() || !(std.sys.Fs.exists("$folder/workspace.export") ?? true) { return "" }
+    if cleanup_export(folder) { "An export was interrupted. Check the destination before retrying." }
+    else { EXPORT_RECOVERY_FAILURE }
+}

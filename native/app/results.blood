@@ -1,0 +1,438 @@
+namespace pond
+
+// The C side owns DuckDB handles. During a query, only the immutable
+// preview can be read before ready. Never lend a tab handle to another job.
+priv extern service Duck {
+    @target(os = "macos") fn copy_png(png: [u8]) -> bool = "pond_desktop_copy_png"
+    @target(os = "windows") fn win_copy_png(png: [u8]) -> bool = "pond_desktop_copy_png"
+    @target(os = "linux") fn linux_copy_html(host: u64, html: [u8], plain: [u8]) -> bool = "pond_desktop_copy_html"
+    @target(os = "macos") fn copy_html(html: [u8], plain: [u8]) -> bool = "pond_desktop_copy_html"
+    @target(os = "windows") fn win_copy_html(html: [u8], plain: [u8]) -> bool = "pond_desktop_copy_html"
+    fn drop(mut dst: [u8]) -> i64 = "pond_desktop_drop"
+    @target(os = "linux") fn file_drag(host: u64) -> bool = "pond_desktop_file_drag"
+    @target(os = "linux") fn clipboard_unreadable(host: u64) -> bool = "pond_desktop_clipboard_unreadable"
+    fn theme() -> i64 = "pond_desktop_theme"
+    @target(os = "linux") fn picker_open(host: u64, kind: std.ffi.CStr, name: std.ffi.CStr) -> u64 = "pond_picker_open"
+    @target(os = "linux") fn picker_read(handle: u64, mut dst: [u8]) -> i64 = "pond_picker_read"
+    @target(os = "linux") fn picker_close(handle: u64) = "pond_picker_close"
+    @target(os = "macos") fn picker_mac(kind: std.ffi.CStr, name: std.ffi.CStr, mut dst: [u8]) -> i64 = "pond_desktop_dialog"
+    @target(os = "windows") fn picker_windows(kind: std.ffi.CStr, name: std.ffi.CStr, mut dst: [u8]) -> i64 = "pond_desktop_dialog"
+    fn workspace(path: std.ffi.CStr, motherduck: bool) -> u64 = "pond_workspace_remote"
+    fn session(db: u64) -> u64 = "pond_session"
+    fn register(id: u64, path: std.ffi.CStr, alias: std.ffi.CStr, sheet: std.ffi.CStr) -> bool = "pond_register"
+    fn replace(id: u64, old: std.ffi.CStr, path: std.ffi.CStr, alias: std.ffi.CStr, sheet: std.ffi.CStr) -> bool = "pond_replace"
+    fn remove(id: u64, alias: std.ffi.CStr) -> bool = "pond_remove"
+    fn remove_workbook(id: u64, alias: std.ffi.CStr) -> bool = "pond_remove_workbook"
+    fn workbook(id: u64, old: std.ffi.CStr, path: std.ffi.CStr) -> bool = "pond_workbook"
+    fn named_workbook(id: u64, old: std.ffi.CStr, path: std.ffi.CStr, prefix: std.ffi.CStr) -> bool = "pond_named_workbook"
+    fn review_attachments(id: u64, sql: std.ffi.CStr) -> i64 = "pond_review_attachments"
+    fn approve_attachments(id: u64) -> bool = "pond_approve_attachments"
+    fn clear_attachments(id: u64) = "pond_clear_attachments"
+    fn stage(id: u64, path: std.ffi.CStr, alias: std.ffi.CStr, sheet: std.ffi.CStr) -> bool = "pond_stage"
+    fn register_batch(id: u64) -> bool = "pond_register_batch"
+    fn clear_batch(id: u64) = "pond_clear_batch"
+    fn describe(id: u64) -> bool = "pond_describe"
+    fn inspect(id: u64, sql: std.ffi.CStr) -> bool = "pond_inspect"
+    fn protected(id: u64, path: std.ffi.CStr) -> bool = "pond_protected_path"
+    fn result_revoked(id: u64) -> bool = "pond_result_revoked"
+    fn order(id: u64, sort: std.ffi.CStr) -> bool = "pond_order"
+    fn restore(id: u64, catalog: std.ffi.CStr, schema: std.ffi.CStr, path: std.ffi.CStr) -> bool = "pond_restore"
+    fn open() -> u64 = "pond_open"
+    fn start(id: u64, path: std.ffi.CStr, sql: std.ffi.CStr, filter: std.ffi.CStr,
+        sort: u64, descending: bool, offset: u64, limit: u64) -> bool = "pond_start"
+    fn start_grid(id: u64, path: std.ffi.CStr, sql: std.ffi.CStr, filter: std.ffi.CStr,
+        sort: u64, descending: bool, offset: u64, limit: u64, visible: u64) -> bool = "pond_start_grid"
+    fn resume(id: u64) = "pond_resume"
+    fn ready(id: u64) -> bool = "pond_ready"
+    fn wait(id: u64) = "pond_wait"
+    fn cancel(id: u64) = "pond_cancel"
+    fn close(id: u64) = "pond_close"
+    fn progress(id: u64) -> u64 = "pond_progress"
+    fn count(id: u64, kind: u32) -> u64 = "pond_count"
+    fn read(id: u64, kind: u32, row: u64, col: u64, mut dst: [u8]) -> i64 = "pond_read"
+}
+
+priv const PAGE: u64 = 128
+priv const CELL_BYTES: u64 = 4096
+
+priv struct Selection {
+    kind: str = ""
+    rows: Vec<u64> = []
+    columns: Vec<u64> = []
+    row: u64 = 0
+    col: u64 = 0
+    anchor_row: u64 = 0
+    anchor_col: u64 = 0
+}
+
+priv struct ReloadOrder {
+    headers: Vec<str> = []
+    order: Vec<i64> = []
+    filter: str = ""
+}
+
+priv struct Grid {
+    origin: RunOrigin = RunOrigin {}
+    reload: ReloadOrder = ReloadOrder {}
+    retry: Option<ViewCache> = .None
+    view: GridView = GridView {}
+    id: u64 = 0
+    busy: bool = false
+    streaming: bool = false
+    handoff: bool = false
+    progress: u64 = 0
+    error: str = ""
+    job: str = ""
+    headers: Vec<str> = []
+    types: Vec<str> = []
+    widths: Vec<u64> = []
+    order: Vec<i64> = []
+    stale: bool = false
+    check_inputs: bool = false
+    columns: Vec<flowscope.ColumnSchema> = []
+    tables: Vec<str> = []
+    total: u64 = 0
+    offset: u64 = 0
+    top: u64 = 0
+    left: u64 = 0
+    sort: u64 = 0
+    descending: bool = false
+    filter: str = ""
+    applied: str = ""
+    elapsed: u64 = 0
+    started: u64 = 0
+    rows: Vec<Vec<Option<str>>> = []
+    selection: Selection = Selection {}
+    summary: str = ""
+    summary_col: u64 = 0
+    page_input: str = ""
+    resizing: u64 = 0
+    hover: str = ""
+    active: bool = false
+}
+
+priv fn read_value(id: u64, kind: u32, row: u64, col: u64, mut buffer: Vec<u8>) -> Option<str> needs { Duck } {
+    let bounded = kind == 2 || kind == 19
+    let size = if bounded { 256 } else { CELL_BYTES }
+    let n = Duck.read(id, kind, row, col, mut buffer.items.slice_mut(0, size))
+    if n < 0 { return .None }
+    if !bounded && n.to_u64() >= size - 3 {
+        let full = Duck.read(id, kind, row, col, mut buffer.items.slice_mut(0, 0))
+        if full > n {
+            let large = Vec.filled<u8>(full.to_u64(), 0)
+            if Duck.read(id, kind, row, col, mut large.items.slice_mut(0, full.to_u64())) != full { return .None }
+            let value = std.text.from_utf8(large) ?? "�"
+            return .Some(if kind == 0 { remote_diagnostic(value) } else { move value })
+        }
+    }
+    if n.to_u64() > size { return .None }
+    let value = std.text.from_utf8_slice(buffer.view_of()[0..n.to_u64()]) ?? "�"
+    .Some(if kind == 0 { remote_diagnostic(value) } else { move value })
+}
+
+priv fn duck_error(id: u64) -> str needs { Duck } {
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    read_value(id, 0, 0, 0, mut buf) ?? "DuckDB error"
+}
+
+priv fn cell_text(g: Grid, row: u64, col: u64) -> str needs { Duck } {
+    full_cell_text(g, row, col, 5)
+}
+
+priv fn full_cell_text(g: Grid, row: u64, col: u64, kind: u32) -> str needs { Duck } {
+    if row >= g.rows.len() || col >= g.headers.len() || g.busy || g.id == 0 || g.stale { return "" }
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    let n = Duck.read(g.id, kind, row, col, mut buf.items.slice_mut(0, CELL_BYTES))
+    if n < 0 { return "NULL" }
+    if n > CELL_BYTES.to_i64() {
+        buf = Vec.filled<u8>(n.to_u64(), 0)
+        if Duck.read(g.id, kind, row, col, mut buf.items.slice_mut(0, n.to_u64())) != n { return "" }
+    }
+    std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? "�"
+}
+
+priv fn copy_cell(g: Grid, row: u64, col: u64, host: u64) -> str needs { Duck, ui.WindowHost } {
+    if g.busy || g.stale || g.id == 0 { return "Run the query to copy the complete value" }
+    if row >= g.rows.len() || col >= g.headers.len() { return "Cell unavailable" }
+    if std.os.target_os() == 0 {
+        let empty: Vec<u8> = []
+        if Duck.read(g.id, 20, row, col, mut empty.items.slice_mut(0, 0)) > GRID_LINUX_CLIPBOARD_BYTES.to_i64() {
+            return "This cell exceeds the Linux clipboard limit of ${GRID_LINUX_CLIPBOARD_BYTES / 1048576} MiB. Export it to a file."
+        }
+    }
+    let value = full_cell_text(g, row, col, 20)
+    if value.contains("\0") { return "Clipboard text cannot contain NUL. Export this value to a file." }
+    if ui.engine.host_clipboard_write(host, value) { "Cell copied" } else { "Clipboard unavailable or value too large" }
+}
+
+priv fn inspect(id: u64, sql: str) -> bool needs { Duck } {
+    if id == 0 { return false }
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed {} => return false }
+        Duck.inspect(id, text)
+    }
+}
+
+priv fn open_database(file: str, online: bool) -> u64 needs { Duck } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(file) catch { std.Malformed {} => return 0 }
+        Duck.workspace(path, online)
+    }
+}
+
+priv fn restore_session(id: u64, pref: SessionDefaults) -> bool needs { Duck } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Duck.restore(id, std.ffi.CStr.from_str(pref.catalog)?, std.ffi.CStr.from_str(pref.schema)?, std.ffi.CStr.from_str(pref.search_path)?)
+    }
+}
+
+priv fn start_query(g: Grid, path: str, sql: str) -> bool needs { Duck } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let specs: Vec<str> = []
+        for pos in g.order { specs.push("$pos") }
+        if !Duck.order(g.id, std.ffi.CStr.from_str(std.text.join(specs, ","))?) { return false }
+        Duck.start_grid(g.id, std.ffi.CStr.from_str(path)?, std.ffi.CStr.from_str(sql)?,
+            std.ffi.CStr.from_str(g.applied)?, g.sort, g.descending, g.offset, PAGE, GRID_PAGE)
+    }
+}
+
+priv fn request(mut g: Grid, path: str, sql: str) needs { Duck, std.sys.Clock } {
+    if g.busy { return }
+    g.error = ""
+    g.progress = 0
+    g.started = std.sys.Clock.now()
+    g.busy = g.id != 0 && (start_query(g, path, sql) ?? false)
+    if !g.busy { g.error = "Could not start DuckDB. Check the query and connection." }
+}
+
+priv fn run_query(mut g: Grid, path: str, sql: str) needs { Duck, std.sys.Clock } {
+    if g.busy { return }
+    if sql.trim().is_empty() { g.error = "Enter a statement to run."; return }
+    if g.id == 0 { g.id = Duck.open() }
+    let id = g.id
+    let widths = move g.widths
+    let headers = move g.headers
+    g = Grid { id, widths: move widths, headers: move headers, job: "query" }
+    let preview = !path.is_empty() && path != "alias:" && sql == DEFAULT_SQL
+    request(mut g, path, if preview { "" } else { sql })
+}
+
+// A file preview may be re-read. Preserve the sort by label and occurrence
+// so inserting or reordering a column cannot silently change its meaning.
+priv fn reload_grid(mut g: Grid, path: str, sql: str) needs { Duck, std.sys.Clock } {
+    if g.busy { return }
+    let keep = ReloadOrder { headers: g.headers.clone(), order: g.order.clone(), filter: g.applied.clone() }
+    let retry: Option<ViewCache> = .None
+    if g.stale && g.view.recovering {
+        retry = .Some(ViewCache { headers: g.headers.clone(), types: std.mem.replace(mut g.types, []),
+            rows: std.mem.replace(mut g.rows, []),
+            offset: g.offset, top: g.top, left: g.left, total: g.total,
+            order: std.mem.replace(mut g.order, []), filter: std.mem.replace(mut g.applied, ""), widths: g.widths.clone() })
+    }
+    run_query(mut g, path, sql)
+    g.retry = move retry
+    if g.busy { g.reload = move keep }
+    else if !g.error.is_empty() { let _ = grid_keep_preview(mut g) }
+}
+
+priv fn restore_order(mut g: Grid) needs { Duck, std.sys.Clock } {
+    let keep = std.mem.replace(mut g.reload, ReloadOrder {})
+    for key in keep.order {
+        if key == 0 || key < -keep.headers.len().to_i64() || key > keep.headers.len().to_i64() { continue }
+        let col = (if key < 0 { -key } else { key }).to_u64() - 1
+        let name = keep.headers[col]
+        let skip: u64 = 0
+        for i in 0..col { if keep.headers[i] == name { skip += 1 } }
+        for i in 0..g.headers.len() {
+            if g.headers[i] != name { continue }
+            if skip != 0 { skip -= 1; continue }
+            g.order.push(if key < 0 { -(i + 1).to_i64() } else { (i + 1).to_i64() })
+            break
+        }
+    }
+    g.filter = move keep.filter
+    if !g.filter.is_empty() || !g.order.is_empty() { refresh(mut g) }
+}
+
+priv fn refresh(mut g: Grid) needs { Duck, std.sys.Clock } {
+    if g.busy || g.stale || g.headers.is_empty() { return }
+    g.top = 0
+    g.offset = 0
+    g.applied = g.filter.clone()
+    g.selection = Selection {}
+    g.summary = ""
+    g.job = "sort"
+    request(mut g, "", "")
+}
+
+priv fn scroll_rows(mut g: Grid, delta: i64, visible: u64) needs { Duck, std.sys.Clock } {
+    if g.busy || g.stale || g.total <= visible { return }
+    g.top = std.num.clamp(g.top.to_i64() + delta, 0, (g.total - visible).to_i64()).to_u64()
+    if g.top < g.offset || g.top + visible > g.offset + g.rows.len() {
+        g.offset = if g.top > 32 { g.top - 32 } else { 0 }
+        g.job = "page"
+        request(mut g, "", "")
+    }
+}
+
+priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
+    if !g.busy { return }
+    // Keep the first page stable for a complete UI turn. An immediate
+    // resume can let a one-chunk reader reach EOF before its first paint.
+    // Parked tabs are polled too, and wait/cancel/close release directly.
+    if g.handoff { Duck.resume(g.id); g.handoff = false }
+    if !Duck.ready(g.id) {
+        g.progress = Duck.progress(g.id)
+        if g.job == "query" {
+            let available = Duck.count(g.id, 14)
+            if available > 0 {
+                g.total = available
+                if !g.streaming {
+                    g.streaming = true
+                    let preview = Vec.filled<u8>(CELL_BYTES, 0)
+                    load_page(mut g, mut preview)
+                    g.handoff = true
+                }
+            }
+        }
+        return
+    }
+    g.streaming = false
+    g.busy = false
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    let error = read_value(g.id, 0, 0, 0, mut buf) ?? "Query failed."
+    if g.job == "summary" {
+        g.summary = error.clone()
+        if error.is_empty() && Duck.count(g.id, 12) > 0 { g.summary = grid_summary_text(g.id, mut buf) }
+        return
+    }
+    if g.job == "query" {
+        g.elapsed = (std.sys.Clock.now() - g.started) / 1000000
+        if !error.is_empty() { read_error_location(mut g) }
+    }
+    g.error = move error
+    if !g.error.is_empty() && (grid_recover(mut g) || grid_keep_preview(mut g)) { return }
+    g.view.recovering = false
+    g.retry = .None
+    g.rows.clear()
+    if g.job == "query" {
+        g.columns.clear()
+        for i in 0..Duck.count(g.id, 3) {
+            let name = read_value(g.id, 3, i, 0, mut buf) ?? ""
+            let data_type = read_value(g.id, 3, i, 1, mut buf)
+            g.columns.push(flowscope.ColumnSchema { name: move name, data_type: move data_type })
+        }
+    }
+    if !g.error.is_empty() { g.headers.clear(); g.total = 0; return }
+    g.total = Duck.count(g.id, 0)
+    load_page(mut g, mut buf)
+    if g.job == "query" && !g.reload.headers.is_empty() { restore_order(mut g) }
+}
+
+priv fn load_page(mut g: Grid, mut buf: Vec<u8>) needs { Duck } {
+    g.rows.clear()
+    let headers: Vec<str> = []
+    let widths: Vec<u64> = []
+    g.types.clear()
+    for i in 0..Duck.count(g.id, 1) {
+        let name = read_value(g.id, 1, 0, i, mut buf) ?? ""
+        let width = if i < g.headers.len() && g.headers[i] == name && i < g.widths.len() { g.widths[i] } else { 0 }
+        widths.push(width)
+        headers.push(move name)
+        g.types.push(read_value(g.id, 6, 0, i, mut buf) ?? "")
+    }
+    g.widths = move widths
+    g.headers = move headers
+    if g.left >= g.headers.len() { g.left = 0 }
+    for row in 0..Duck.count(g.id, 2) {
+        let cells: Vec<Option<str>> = []
+        for col in 0..g.headers.len() {
+            cells.push(read_value(g.id, if g.streaming { 2 } else { 19 }, row, col, mut buf))
+        }
+        g.rows.push(move cells)
+    }
+}
+
+test "DuckDB reads the sample data, sorts and filters it" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "../docs/sample-data/regional_sales_metrics_2024.csv", "select * from data")
+        assert g.busy
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.error.is_empty()
+        assert g.total == 36 && g.columns.len() == 8
+        assert g.headers[1] == "region"
+        g.filter = "North"
+        g.sort = 1
+        g.descending = true
+        refresh(mut g)
+        assert g.busy
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.total == 12 && g.rows[0][0] == .Some("2024-12")
+        run_query(mut g, SAMPLE, "SELECT * FROM range(1000000)")
+        assert g.busy
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.total == 1000000 && g.rows.len() == PAGE
+        scroll_rows(mut g, 999999, 12)
+        assert g.busy
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.rows[g.top - g.offset][0] == .Some("999988")
+        assert g.rows.len() <= PAGE
+    }
+}
+
+// Only the bounded visible preview belongs on disk. An in-memory retry
+// can also contain the rows above and below the user's viewport.
+priv fn grid_preview(move cache: ViewCache, rows: Vec<Vec<Option<str>>>) -> ViewCache {
+    let first = if cache.top >= cache.offset { std.num.min(rows.len(), cache.top - cache.offset) } else { 0 }
+    let count = std.num.min(40, 4096 / std.num.max(1, cache.headers.len()))
+    for i in first..std.num.min(rows.len(), first + count) { cache.rows.push(rows[i].clone()) }
+    cache.offset += first
+    cache.top = cache.offset
+    move cache
+}
+
+priv fn grid_snapshot(g: Grid) -> ViewCache {
+    if g.headers.is_empty() || !g.error.is_empty() { return ViewCache {} }
+    if g.busy && g.job == "query" {
+        let .Some(old) = g.retry else { return ViewCache {} }
+        return grid_preview(ViewCache { headers: old.headers.clone(), types: old.types.clone(), total: old.total,
+            offset: old.offset, top: old.top, left: old.left, order: old.order.clone(),
+            filter: old.filter.clone(), widths: old.widths.clone() }, old.rows)
+    }
+    // Autosave and quit can interrupt a page or sort. Until completion the
+    // rows still belong to the previous position, order and applied filter.
+    if g.busy && !g.view.recovering && (g.job == "sort" || g.job == "page") {
+        let .Some(old) = g.view.previous else { return ViewCache {} }
+        return grid_preview(ViewCache { headers: g.headers.clone(), types: g.types.clone(), total: g.total,
+            offset: old.offset, top: old.top, left: old.left, order: old.order.clone(),
+            filter: old.filter.clone(), widths: g.widths.clone() }, g.rows)
+    }
+    grid_preview(ViewCache { headers: g.headers.clone(), types: g.types.clone(), total: g.total,
+        offset: g.offset, top: g.top, left: g.left, order: g.order.clone(),
+        filter: g.applied.clone(), widths: g.widths.clone() }, g.rows)
+}
+
+priv fn cached_grid(cache: ViewCache) -> Grid {
+    if cache.headers.is_empty() || cache.offset > cache.total || cache.rows.len() > cache.total - cache.offset {
+        return Grid {}
+    }
+    for row in cache.rows { if row.len() != cache.headers.len() { return Grid {} } }
+    Grid { headers: cache.headers.clone(), types: cache.types.clone(), rows: cache.rows.clone(),
+        total: cache.total, offset: cache.offset, top: cache.offset, left: std.num.min(cache.left, cache.headers.len() - 1),
+        stale: true, filter: cache.filter.clone(), applied: cache.filter.clone(), order: cache.order.clone(),
+        widths: cache.widths.clone() }
+}
+
+priv fn protected_path(id: u64, path: str) -> bool needs { Duck } {
+    if id == 0 { return true }
+    provide { std.mem.Arena } {
+        let target = std.ffi.CStr.from_str(path) catch { std.Malformed {} => return true }
+        Duck.protected(id, target)
+    }
+}

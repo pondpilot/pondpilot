@@ -1,0 +1,276 @@
+namespace pond
+
+priv fn editor_problem_test_tab(id: u64, sql: str) -> Tab {
+    let t = tab("", sql)
+    t.meta.info.id = id
+    t.meta.info.name = "Script $id"
+    t.dirty = false
+    move t
+}
+
+priv fn editor_test_issue(start: u64, end: u64, severity: str) -> flowscope.Issue {
+    flowscope.Issue { code: "LINT_$start", message: "Problem $start", severity: severity.clone(),
+        span: .Some(flowscope.Span { start, end }) }
+}
+
+test "problem navigation distinguishes F8 across scripts and Alt F8 in the current script" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { tabs: [
+            editor_problem_test_tab(1, "one two"),
+            editor_problem_test_tab(2, "ignore"),
+            editor_problem_test_tab(3, "SELECT 123"),
+            editor_problem_test_tab(4, "last")
+        ], live_width: 1260.0, live_height: 820.0 }
+        s.tabs[0].issues = [editor_test_issue(0, 3, "warning"), editor_test_issue(4, 7, "error")]
+        s.tabs[1].meta.info.kind = "file"
+        s.tabs[1].issues = [editor_test_issue(1, 4, "error")]
+        s.tabs[3].issues = [editor_test_issue(1, 4, "info")]
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let code = editor_id().child("code")
+        scene_test_click(mut scene, mut s, code)
+        place(mut s.tabs[0], 0, false)
+        let f8 = ui.KeyIn.F { n: 8 }
+        scene_test_input(mut scene, mut s, .Key { key: f8 })
+        assert s.active == 0 && s.tabs[0].panel == .Issues && selected(s.tabs[0]) == "two"
+        assert s.tabs[0].issue_number == 0 && s.tabs[0].issue == 1
+        scene_test_input(mut scene, mut s, .Key { key: f8, mods: ui.Mods { opt: true } })
+        assert s.active == 0 && selected(s.tabs[0]) == "one" && s.tabs[0].issue_number == 1
+        scene_test_input(mut scene, mut s, .Key { key: f8, mods: ui.Mods { opt: true } })
+        assert s.active == 0 && selected(s.tabs[0]) == "two"
+        scene_test_input(mut scene, mut s, .Key { key: f8, mods: ui.Mods { opt: true, shift: true } })
+        assert s.active == 0 && selected(s.tabs[0]) == "one"
+        scene_test_input(mut scene, mut s, .Key { key: f8 })
+        assert s.active == 3 && s.tabs[3].panel == .Issues && selected(s.tabs[3]) == "ast"
+        assert s.focused && scene.focused() == code
+        scene_test_input(mut scene, mut s, .Key { key: f8 })
+        assert s.active == 0 && selected(s.tabs[0]) == "two"
+        scene_test_input(mut scene, mut s, .Key { key: f8, mods: ui.Mods { shift: true } })
+        assert s.active == 3 && selected(s.tabs[3]) == "ast"
+        for t in mut s.tabs { t.issues.clear() }
+        scene_test_input(mut scene, mut s, .Key { key: f8 })
+        assert s.active == 3 && s.tabs[3].panel == .None && s.tabs[3].message == "No problems"
+    }
+}
+
+test "problem navigation waits for untouched scripts with their own schema and ignores stale results" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State { tabs: [editor_problem_test_tab(1, "SELECT 1"), tab("", "SELECT a,b FROM data")], focused: true }
+        s.tabs[1].meta.info.id = 2
+        s.tabs[1].meta.info.binding = "sales"
+        s.catalog.registered.insert("sales", "pondpilot.main.sales")
+        s.tables.push(CatalogTable { qualified: "pondpilot.main.sales", name: "sales", catalog: "pondpilot", schema: "main", kind: "VIEW",
+            columns: [flowscope.ColumnSchema { name: "a" }] })
+        s.tabs[1].meta.parked.columns = [flowscope.ColumnSchema { name: "old" }]
+        s.grid.columns = [flowscope.ColumnSchema { name: "wrong" }]
+        let cmds = ui.Cmds.new<Msg>()
+        let jobs = std.sync.Channel.new<EditorJob>(1)
+        let reports = std.sync.Channel.new<EditorReport>(1)
+        defer std.sync.Channel.release<EditorJob>(move jobs)
+        defer std.sync.Channel.release<EditorReport>(move reports)
+        editor_invoke(mut s, .NextIssueFiles, mut cmds)
+        assert s.active == 0 && editor_pending(s)
+        editor_poll(mut s, jobs, reports, mut cmds)
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => { assert false; return } }
+        assert job.schema[0].name == "data" && job.schema[0].columns[0].name == "a" && job.ticket == s.tabs[1].ticket
+        insert(mut s.tabs[1], "-- note\n")
+        assert reports.try_send(analyze_sql(move job)) is .Ok(_)
+        editor_poll(mut s, jobs, reports, mut cmds)
+        assert s.tabs[1].issues.is_empty() && s.active == 0 && s.tabs[0].problem_move.is_some()
+        let fresh = jobs.recv() catch { std.sync.ChannelClosed {} => { assert false; return } }
+        assert fresh.sql.starts_with("-- note") && fresh.ticket == s.tabs[1].ticket
+        assert reports.try_send(analyze_sql(move fresh)) is .Ok(_)
+        editor_poll(mut s, jobs, reports, mut cmds)
+        assert !editor_pending(s) && !s.tabs[1].issues.is_empty() && s.tabs[1].panel == .Issues
+        assert cmds.pop() is .Some(.Send { msg: .Switch { index: 1 } })
+        assert s.tabs[1].selection.caret > 8
+        editor_refresh(mut s)
+        editor_invoke(mut s, .PrevIssueFiles, mut cmds)
+        assert s.tabs[0].problem_move.is_some()
+        place(mut s.tabs[0], 2, false)
+        assert s.tabs[0].problem_move.is_none()
+        editor_invoke(mut s, .PrevIssueFiles, mut cmds)
+        switch_to(mut s, 1)
+        assert s.tabs[0].problem_move.is_none()
+        jobs.close()
+        reports.close()
+    }
+}
+
+test "problem navigation includes diagnostics without ranges at the document start" {
+    let t = editor_problem_test_tab(1, "SELECT 1")
+    let issue = editor_test_issue(1, 3, "error")
+    issue.span = .None
+    t.issues = [move issue]
+    place(mut t, 5, false)
+    assert editor_problem_index(t, true, true) == .Some(0)
+    editor_show_issue(mut t, 0)
+    assert t.selection == ui.doc.Selection {} && t.issue_number == 0
+}
+
+test "rebinding data updates suggestions before a run and invalidates only that tab's analysis" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State { tabs: [tab("", "SELECT d. FROM data d"), tab("", "SELECT 1")] }
+        for name in ["sales", "regions"] {
+            let qualified = "pondpilot.main.$name"
+            s.catalog.registered.insert(name.clone(), qualified.clone())
+            s.tables.push(CatalogTable { qualified: move qualified, name: name.clone(), catalog: "pondpilot", schema: "main",
+                kind: "VIEW", columns: [flowscope.ColumnSchema { name: "${name}_code" }] })
+        }
+        s.grid.columns = [flowscope.ColumnSchema { name: "stale" }]
+        place(mut s.tabs[0], 9, false)
+        assert editor_schema(s).len() == 2
+        file_update(mut s, .Bind { key: "sales" })
+        editor_suggest(mut s, false)
+        assert s.tabs[0].suggestions.len() == 1 && s.tabs[0].suggestions[0].label == "sales_code"
+        s.tabs[0].dirty = false
+        s.tabs[0].ticket = 1
+        s.tabs[1].ticket = 2
+        file_update(mut s, .Bind { key: "regions" })
+        assert s.tabs[0].suggestions.is_empty() && s.tabs[0].dirty && s.tabs[0].ticket == 0
+        assert s.tabs[1].ticket == 2
+        editor_deliver(mut s, EditorReport { ticket: 1, issues: [editor_test_issue(0, 6, "error")] })
+        assert s.tabs[0].issues.is_empty()
+        editor_suggest(mut s, false)
+        assert s.tabs[0].suggestions.len() == 1 && s.tabs[0].suggestions[0].label == "regions_code"
+        file_update(mut s, .Bind { key: "" })
+        assert editor_schema(s).len() == 2 && s.tabs[0].suggestions.is_empty()
+        assert s.grid.columns[0].name == "stale"
+    }
+}
+
+test "clipboard refusal leaves every Unicode selection and both history stacks intact" {
+    provide { ui.WindowHost } {
+        let sql = "α🦆\nβ\n三"
+        let t = tab("", sql)
+        editor_select(mut t, 0, 6)
+        t.extra.push(ui.doc.Selection { anchor: 9, caret: 7 })
+        t.extra.push(ui.doc.Selection { anchor: 10, caret: 13 })
+        let shortcuts: Vec<u32> = ['x', 'v', 'c']
+        for ch in shortcuts {
+            t.message = ""
+            edit_key(mut t, .Char { ch }, ui.Mods { ctrl: true }, 0)
+            assert t.message == EDITOR_CLIPBOARD_BLOCKED
+            assert t.doc.text() == sql && t.undo.is_empty() && t.redo.is_empty()
+            assert t.selection.anchor == 0 && t.selection.caret == 6
+            assert t.extra.len() == 2 && t.extra[0].anchor == 9 && t.extra[0].caret == 7
+            assert editor_copy_text(t) == sql
+        }
+        insert(mut t, "one\r\ntwo\r\nthree")
+        assert t.message.is_empty() && t.doc.text() == "one\ntwo\nthree"
+        edit(mut t, .Undo)
+        assert t.doc.text() == sql && t.extra.len() == 2 && editor_copy_text(t) == sql
+        edit_key(mut t, .Char { ch: 'x' }, ui.Mods { cmd: true }, 0)
+        assert t.message == EDITOR_CLIPBOARD_BLOCKED && t.redo.len() == 1
+        edit(mut t, .Redo)
+        assert t.doc.text() == "one\ntwo\nthree" && t.extra.len() == 2
+    }
+}
+
+priv fn editor_luminance(c: ui.Color) -> f32 {
+    c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722
+}
+
+test "SQL tokens, diagnostic marks and hover text retain contrast over editor backgrounds" {
+    for high in [true, false] {
+        for light in [true, false] {
+            let p = editor_palette(light, high)
+            for bg in [p.surface, p.panel, p.active, editor_match_color(p)] {
+                for fg in [p.ink, p.muted, p.green, p.gold, p.accent, p.red] {
+                    let a = editor_luminance(bg)
+                    let b = editor_luminance(fg)
+                    let ratio = (std.num.max(a, b) + 0.05) / (std.num.min(a, b) + 0.05)
+                    assert ratio >= if high { 7.0 } else { 4.5 }
+                }
+            }
+        }
+    }
+}
+
+test "upgrading editor preferences defaults contrast off and preserves the chosen theme" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let previous = std.json.decode<EditorPrefs>(r#"{"minimap":true,"font_size":17}"#) catch {
+            std.json.Bad { .. } => { assert false; return }
+        }
+        let s = State { prefs: move previous, light: true }
+        assert !s.prefs.high_contrast && s.prefs.minimap && s.prefs.font_size == 17
+        settings_test_action(mut s, .Open)
+        settings_test_action(mut s, .Toggle { setting: .HighContrast, enabled: true })
+        let stored = std.json.decode<EditorPrefs>(std.json.encode(s.prefs)) catch {
+            std.json.Bad { .. } => { assert false; return }
+        }
+        assert stored.high_contrast && stored.minimap && stored.font_size == 17 && s.light
+        settings_test_action(mut s, .ResetEditor)
+        assert !s.prefs.high_contrast && s.light
+    }
+}
+
+test "F1 Find with arguments preserves existing terms and options and Shift Escape closes either field" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "SELECT city FROM sales"
+        let s = State { tabs: [tab("", sql)], live_width: 1120.0, live_height: 680.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let code = editor_id().child("code")
+        let find = editor_id().child("find").child("query")
+        let replace = editor_id().child("replace").child("value")
+        let shift = ui.Mods { shift: true }
+        let cmd = ui.Mods { cmd: true }
+        scene_test_click(mut scene, mut s, code)
+        for saved in [false, true] {
+            if saved {
+                editor_set_find(mut s.tabs[0].search, "city")
+                s.tabs[0].search.pattern = true
+                s.tabs[0].search.exact = true
+                s.tabs[0].search.whole = true
+                s.tabs[0].search.preserve = true
+            }
+            editor_select(mut s.tabs[0], 17, 22)
+            scene_test_input(mut scene, mut s, .Key { key: .F { n: 1 } })
+            scene_test_input(mut scene, mut s, .Commit { text: "find with arguments" })
+            scene_test_input(mut scene, mut s, .Key { key: .Enter })
+            assert s.tabs[0].panel == .Find && scene.focused() == find
+            assert editor_find_term(s.tabs[0].search) == if saved { "city" } else { "sales" }
+            assert s.tabs[0].search.pattern == saved && s.tabs[0].search.exact == saved
+            assert s.tabs[0].search.whole == saved && s.tabs[0].search.preserve == saved
+            scene_test_input(mut scene, mut s, .Key { key: .Escape, mods: shift })
+            assert scene.focused() == code && s.tabs[0].panel == .None
+            assert selected(s.tabs[0]) == "sales" && s.tabs[0].doc.text() == sql
+        }
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'h' }, mods: cmd })
+        assert s.tabs[0].panel == .Replace && scene.focused() == replace
+        scene_test_input(mut scene, mut s, .Key { key: .Escape, mods: shift })
+        assert scene.focused() == code && s.tabs[0].panel == .None && selected(s.tabs[0]) == "sales"
+    }
+}
+
+test "web transfer exposes missing inputs until both the alias and database resolve" {
+    let sql = "SELECT s.amount, d.city FROM data AS s INNER JOIN catalogue.main.locations AS d ON s.id = d.id ORDER BY s.id"
+    let sales = flowscope.SchemaTable { name: "data", columns: [
+        flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "amount" }
+    ] }
+    let places = flowscope.SchemaTable { name: "locations", catalog: .Some("catalogue"), schema: .Some("main"),
+        columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "city" }] }
+    let s = State { tabs: [tab("", sql)], focused: true }
+    place(mut s.tabs[0], 0, false)
+    s.tabs[0].ticket = 1
+    editor_deliver(mut s, analyze_sql(EditorJob { ticket: 1, sql: sql.clone() }))
+    assert s.tabs[0].source_hint.contains("data, catalogue.main.locations")
+    assert editor_issue_at(s.tabs[0], 0).is_some()
+    assert editor_hint(s, EditorSignature {}) == s.tabs[0].source_hint
+    editor_refresh_tab(mut s.tabs[0])
+    assert s.tabs[0].source_hint.is_empty()
+    s.tabs[0].ticket = 2
+    editor_deliver(mut s, analyze_sql(EditorJob { ticket: 2, sql: sql.clone(), schema: [sales.clone()] }))
+    assert s.tabs[0].source_hint.contains("catalogue.main.locations") && !s.tabs[0].source_hint.contains("data, ")
+    s.tabs[0].ticket = 3
+    editor_deliver(mut s, analyze_sql(EditorJob { ticket: 3, sql: sql.clone(), schema: [sales, places] }))
+    assert s.tabs[0].source_hint.is_empty() && s.tabs[0].doc.text() == sql
+    assert editor_hint(s, EditorSignature {}).starts_with("LINT_LT_009")
+    let cte = analyze_sql(EditorJob { ticket: 4, sql: "WITH data AS (SELECT 1) SELECT * FROM data" })
+    assert cte.source_hint.is_empty()
+}

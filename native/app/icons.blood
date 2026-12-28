@@ -1,0 +1,120 @@
+namespace pond
+
+// Simple 16 pt strokes use the same Blood canvas on every desktop, including
+// hosts without a symbol font. Keep the action's accessible name on its owner.
+@derive(Copy, Eq)
+priv enum AppIcon {
+    Search, Plus, File, Folder, Database, Import, Compare, Table, External
+    Refresh, Close, Settings, Report, Expand, Collapse, Next
+}
+
+priv fn icon_path(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, path: [(f32, f32)]) {
+    for i in 1..path.len() {
+        let (ax, ay) = path[i - 1]
+        let (bx, by) = path[i]
+        ctx.line(ui.canvas.Pt.new(ax, ay), ui.canvas.Pt.new(bx, by), pen)
+    }
+}
+
+priv fn icon_add(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, x: f32, y: f32, r: f32) {
+    icon_path(mut ctx, pen, [(x - r, y), (x + r, y)])
+    icon_path(mut ctx, pen, [(x, y - r), (x, y + r)])
+}
+
+priv fn draw_app_icon(mut ctx: ui.canvas.Ctx, icon: AppIcon, color: ui.Color) {
+    let pen = ui.canvas.StrokeStyle { width: 1.3, ink: color, caps: ui.CAP_ROUND }
+    match icon {
+        .Search => {
+            ctx.arc(ui.canvas.Pt.new(6.9, 6.9), 5.0, 0.0, std.f32.TAU, pen)
+            icon_path(mut ctx, pen, [(10.6, 10.6), (14.4, 14.4)])
+        }
+        .Plus => icon_add(mut ctx, pen, 8.0, 8.0, 5.4)
+        .File | .Import => {
+            icon_path(mut ctx, pen, [(3.0, 7.0), (3.0, 2.2), (3.8, 1.4), (9.4, 1.4),
+                (13.2, 5.2), (13.2, 8.0)])
+            icon_path(mut ctx, pen, [(9.1, 1.6), (9.1, 5.4), (13.0, 5.4)])
+            if icon == .File {
+                icon_path(mut ctx, pen, [(3.0, 6.9), (3.0, 13.7), (3.8, 14.5), (8.0, 14.5)])
+                icon_add(mut ctx, pen, 12.4, 12.4, 2.4)
+            } else {
+                icon_path(mut ctx, pen, [(13.2, 7.9), (13.2, 13.7), (12.4, 14.5), (8.0, 14.5)])
+                icon_path(mut ctx, pen, [(1.0, 10.7), (7.8, 10.7)])
+                icon_path(mut ctx, pen, [(5.4, 8.3), (7.8, 10.7), (5.4, 13.1)])
+            }
+        }
+        .Folder => {
+            icon_path(mut ctx, pen, [(8.0, 13.4), (2.4, 13.4), (1.5, 12.5), (1.5, 3.4),
+                (2.4, 2.5), (6.0, 2.5), (8.0, 4.5), (13.6, 4.5), (14.5, 5.4), (14.5, 8.0)])
+            icon_add(mut ctx, pen, 12.2, 12.0, 2.6)
+        }
+        .Database => {
+            let left = ui.canvas.Pt.new(2.5, 3.6)
+            let right = ui.canvas.Pt.new(13.5, 3.6)
+            ctx.quad_bezier(left, ui.canvas.Pt.new(8.0, -0.7), right, pen)
+            ctx.quad_bezier(left, ui.canvas.Pt.new(8.0, 7.9), right, pen)
+            ctx.quad_bezier(ui.canvas.Pt.new(2.5, 7.8), ui.canvas.Pt.new(7.4, 11.2), ui.canvas.Pt.new(13.5, 7.8), pen)
+            ctx.line(right, ui.canvas.Pt.new(13.5, 7.8), pen)
+            ctx.line(left, ui.canvas.Pt.new(2.5, 12.2), pen)
+            ctx.quad_bezier(ui.canvas.Pt.new(2.5, 12.2), ui.canvas.Pt.new(4.0, 14.2), ui.canvas.Pt.new(8.0, 14.2), pen)
+            icon_add(mut ctx, pen, 12.4, 12.5, 2.4)
+        }
+        .Compare => {
+            icon_path(mut ctx, pen, [(8.0, 1.7), (8.0, 14.0)])
+            icon_path(mut ctx, pen, [(5.0, 14.0), (11.0, 14.0)])
+            icon_path(mut ctx, pen, [(1.5, 4.3), (14.5, 3.1)])
+            for x in [3.5f32, 12.5] {
+                let y = if x < 8.0 { 9.3f32 } else { 8.6f32 }
+                icon_path(mut ctx, pen, [(x - 2.4, y), (x, y - 5.2), (x + 2.4, y), (x - 2.4, y)])
+                ctx.quad_bezier(ui.canvas.Pt.new(x - 2.4, y), ui.canvas.Pt.new(x, y + 3.6), ui.canvas.Pt.new(x + 2.4, y), pen)
+            }
+        }
+        .Table | .Expand | .Collapse => {
+            icon_path(mut ctx, pen, [(2.5, 2.2), (13.5, 2.2), (14.5, 3.2), (14.5, 12.8),
+                (13.5, 13.8), (2.5, 13.8), (1.5, 12.8), (1.5, 3.2), (2.5, 2.2)])
+            icon_path(mut ctx, pen, [(6.0, 2.4), (6.0, 13.6)])
+            if icon == .Table {
+                icon_path(mut ctx, pen, [(1.8, 6.0), (14.2, 6.0)])
+                icon_path(mut ctx, pen, [(1.8, 9.8), (14.2, 9.8)])
+            } else {
+                let dx = if icon == .Collapse { -1.3f32 } else { 1.3f32 }
+                icon_path(mut ctx, pen, [(10.2 - dx, 5.4), (10.2 + dx, 8.0), (10.2 - dx, 10.6)])
+            }
+        }
+        .External => {
+            icon_path(mut ctx, pen, [(6.0, 3.8), (2.0, 3.8), (2.0, 14.0), (12.2, 14.0), (12.2, 10.0)])
+            icon_path(mut ctx, pen, [(8.7, 1.9), (14.1, 1.9), (14.1, 7.3)])
+            icon_path(mut ctx, pen, [(14.0, 2.0), (6.2, 9.8)])
+        }
+        .Refresh => {
+            ctx.arc(ui.canvas.Pt.new(8.0, 8.0), 5.6, 0.35, 5.75, pen)
+            icon_path(mut ctx, pen, [(9.3, 5.3), (13.2, 5.3), (13.2, 1.6)])
+        }
+        .Close => {
+            icon_path(mut ctx, pen, [(3.7, 3.7), (12.3, 12.3)])
+            icon_path(mut ctx, pen, [(3.7, 12.3), (12.3, 3.7)])
+        }
+        .Settings => {
+            let center = ui.canvas.Pt.new(8.0, 8.0)
+            ctx.arc(center, 2.1, 0.0, std.f32.TAU, pen)
+            ctx.arc(center, 5.3, 0.0, std.f32.TAU, pen)
+            for i in 0..8 {
+                let angle = i.to_f32() * std.f32.TAU / 8.0
+                ctx.line(ui.canvas.Pt.new(13.3, 8.0).rotate(center, angle),
+                    ui.canvas.Pt.new(14.8, 8.0).rotate(center, angle), pen)
+            }
+        }
+        .Report => {
+            ctx.arc(ui.canvas.Pt.new(8.0, 8.0), 6.1, 0.0, std.f32.TAU, pen)
+            icon_path(mut ctx, pen, [(8.0, 4.6), (8.0, 8.5)])
+            icon_path(mut ctx, pen, [(8.0, 11.0), (8.0, 11.2)])
+        }
+        .Next => icon_path(mut ctx, pen, [(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)])
+    }
+}
+
+priv fn app_icon(mut v: ui.View<Msg>, icon: AppIcon, color: ui.Color) {
+    v.canvas_static("glyph", ui.Size { w: 16.0, h: 16.0 }) { mut ctx =>
+        draw_app_icon(mut ctx, icon, color)
+    }
+    v.decorative()
+}

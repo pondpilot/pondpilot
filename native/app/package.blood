@@ -1,0 +1,25 @@
+Package {
+    name: "pond"
+    entry: "pond.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.doc" }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
+        Dep {
+            name: "flowscope"
+            source: .Git { url: "https://github.com/pondpilot/flowscope.git", rev: "5e75fbe83d6e75daf33f345fe94ce09ef409e28f", path: "blood" }
+            allow_ffi: true
+            caps: [.Clock, .Stdio, .Env]
+            allow_callbacks: ["flowscope_request"]
+        }
+    ]
+    ffi: Ffi {
+        symbols: ["pond_*"]
+        macos: Link { c_sources: ["duck.c", "export.c", "remote.c"], libs: ["pondduck", "c++", "duckdb", "archive", "expat", "z", "iconv"], ld_flags: ["-Wl,-rpath,@executable_path/../Frameworks"] }
+        windows: Link { libs: ["pondwin"] }
+        linux: Link { c_sources: ["duck.c", "export.c", "remote.c"], libs: ["pondduck", "stdc++", "duckdb", "archive", "expat", "z", "m"], ld_flags: ["-pthread"] }
+    }
+}

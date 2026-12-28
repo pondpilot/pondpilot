@@ -1,0 +1,12 @@
+Component	Version	License	Deployment
+PondPilot	@VERSION@	AGPL-3.0-only	native program, icons and sample data
+Blood and Blood UI	0.0.23 (f3fc22cb0beab5bef698feaf274a7d472deb61af)	MIT, Unicode-3.0, bundled notices	compiled, includes PondPilot desktop patches
+FlowScope	5e75fbe83d6e75daf33f345fe94ce09ef409e28f	Apache-2.0	compiled
+DuckDB	2.0.1	MIT, bundled notices	lib/libduckdb.so
+DuckDB Excel	81bb84b115b97cc4edec4827714cac80da0127e1	MIT, Apache-2.0	compiled with PondPilot handle lifetime patch
+minizip-ng	4.0.7	Zlib	compiled
+ReadStat	a000e9c88fee1a003a60b3a86ef5a0ed2b38e56e	MIT	compiled
+Apache Avro C	aad036b7ad5d1eb183e68162132cf85e3bfba138	Apache-2.0	bundled in Avro
+wgpu-native	29.0.1.1	Apache-2.0 OR MIT, bundled notices	lib/libwgpu_native.so
+Noto Emoji	8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5	OFL-1.1	share/pondpilot/fonts/NotoEmoji.ttf
+MotherDuck	2.0.1-2026-12-550	proprietary, https://motherduck.com/terms-of-service/	separate optional download

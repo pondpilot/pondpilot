@@ -1,0 +1,400 @@
+namespace pond
+
+priv fn gallery_action(mut s: State, move msg: Msg)
+    needs { std.sys.Clock, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+    let _ = scene_test_dispatch(mut s, move msg, ui.Cmds.new<Msg>())
+}
+
+// Exercise the actual workers before pinning the visible clock fields. The
+// performance suite measures the original timings in a running application.
+priv fn gallery_wait(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    wait_sources(mut s)
+    s.grid.elapsed = 18
+}
+
+priv fn gallery_wait_comparison(mut s: State) needs { Duck, std.sys.Clock } {
+    cmp_test_drain(mut s)
+    s.grid.elapsed = 12
+}
+
+priv fn gallery_explorer(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(if s.light { .Light } else { .Dark })
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+    let body = ui.key("root").child("body")
+    let tree = body.child("explorer")
+    let data = tree.child("data")
+    let queries = tree.child("queries")
+    let toggle_data = data.child("head").child("toggle")
+    let toggle_queries = queries.child("head").child("toggle")
+    let split = tree.child("split")
+    let .Some(before) = scene.rect_of(data) else { assert false; return }
+    let .Some(handle) = scene.rect_of(split) else { assert false; return }
+    let x = handle.x + handle.w / 2.0
+    let y = handle.y + handle.h / 2.0
+    scene_test_input(mut scene, mut s, .Down { x, y })
+    scene_test_input(mut scene, mut s, .Move { x, y: y + 20.0 })
+    scene_test_input(mut scene, mut s, .Move { x, y: y + 40.0 })
+    scene_test_input(mut scene, mut s, .Up { x, y: y + 40.0 })
+    assert (scene.rect_of(data) ?? ui.Rect.zero()).h >= before.h + 39.0
+    capture(mut g, s, "explorer-resized")
+    scene_test_click(mut scene, mut s, toggle_data)
+    assert scene.rect_of(data.child("filter")).is_none() && scene.rect_of(queries.child("list")).is_some()
+    assert scene.rect_of(split).is_none()
+    capture(mut g, s, "explorer-collapsed")
+    scene_test_click(mut scene, mut s, toggle_queries)
+    assert !s.tree.layout.data && !s.tree.layout.queries && scene.rect_of(queries.child("list")).is_none()
+    capture(mut g, s, "explorer-both-collapsed")
+    scene_test_click(mut scene, mut s, toggle_data)
+    assert (scene.rect_of(data) ?? ui.Rect.zero()).h > before.h && scene.rect_of(queries.child("list")).is_none()
+    capture(mut g, s, "queries-collapsed")
+    scene_test_click(mut scene, mut s, toggle_queries)
+    assert s.tree.layout.split == 0 && (scene.rect_of(data) ?? ui.Rect.zero()).h == before.h
+    scene_test_click(mut scene, mut s, tree.child("footer").child("collapse"))
+    assert s.sidebar == EXPLORER_RAIL && scene.rect_of(tree).is_none()
+    capture(mut g, s, "explorer-rail")
+    scene_test_click(mut scene, mut s, body.child("rail").child("restore"))
+    assert s.sidebar == before.w + 16.0 && scene.rect_of(split).is_some()
+}
+
+priv fn gallery_chart(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    let i = s.active
+    gallery_action(mut s, .Chart { action: .Open })
+    while s.chart.busy { Duck.wait(s.grid.id); chart_poll(mut s) }
+    assert s.chart.error.is_empty() && s.chart.data.count > 0
+    capture(mut g, s, "chart")
+    let labels = ["bar", "horizontal", "stacked", "line", "area", "scatter", "pie"]
+    let kinds: Vec<ChartType> = [.Bar, .Horizontal, .Stacked, .Line, .Area, .Scatter, .Pie]
+    for j in 0..kinds.len() {
+        s.tabs[i].meta.info.chart = ChartConfig { x: "region", y: "total_revenue", kind: kinds[j], configured: true }
+        chart_reload(mut s)
+        while s.chart.busy { Duck.wait(s.grid.id); chart_poll(mut s) }
+        assert s.chart.error.is_empty() && s.chart.data.count > 0
+        capture(mut g, s, "chart-${labels[j]}")
+    }
+    gallery_action(mut s, .Chart { action: .Fullscreen })
+    capture(mut g, s, "chart-fullscreen")
+    gallery_action(mut s, .Chart { action: .Table })
+    assert !s.chart.open
+}
+
+priv fn gallery_export(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    gallery_action(mut s, .Export { action: .Open })
+    assert s.exporting.open
+    capture(mut g, s, "export")
+    for format in ["tsv", "xlsx", "sql", "xml", "md", "parquet"] {
+        gallery_action(mut s, .Export { action: .Format { format: format.clone() } })
+        assert s.exporting.format == format
+        capture(mut g, s, "export-$format")
+    }
+    gallery_action(mut s, .Export { action: .Close })
+}
+
+priv fn gallery_preferences(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    gallery_action(mut s, .Settings { action: .Open })
+    assert s.settings.open
+    capture(mut g, s, "settings")
+    let labels = ["editor", "lint", "remote", "storage", "help"]
+    let pages: Vec<SettingsSection> = [.Editor, .Lint, .Remote, .Storage, .Help]
+    for i in 0..labels.len() {
+        gallery_action(mut s, .Settings { action: .Section { section: pages[i] } })
+        capture(mut g, s, "settings-${labels[i]}")
+        if pages[i] == .Storage {
+            gallery_action(mut s, .ClearDatabase)
+            capture(mut g, s, "clear-database")
+            gallery_action(mut s, .Dismiss)
+            gallery_action(mut s, .ClearApp)
+            capture(mut g, s, "clear-data")
+            gallery_action(mut s, .Dismiss)
+        }
+    }
+    gallery_action(mut s, .Settings { action: .Close })
+    gallery_action(mut s, .Settings { action: .Report })
+    capture(mut g, s, "report")
+    gallery_action(mut s, .Settings { action: .Close })
+    gallery_action(mut s, .Settings { action: .WhatsNew })
+    capture(mut g, s, "release-notes")
+    gallery_action(mut s, .Settings { action: .Close })
+    gallery_action(mut s, .Remote { action: .Open })
+    capture(mut g, s, "remote")
+    for kind in ["file", "iceberg", "quack", "ducklake"] {
+        gallery_action(mut s, .Remote { action: .Choose { kind: kind.clone() } })
+        assert s.remote.draft.kind == kind
+        capture(mut g, s, "remote-$kind")
+        if kind == "file" {
+            gallery_action(mut s, .Remote { action: .Field { name: "url", value: "https://example.invalid/sales.duckdb" } })
+            gallery_action(mut s, .Remote { action: .Field { name: "alias", value: "sales" } })
+            assert remote_validate(s.remote.draft, s.remote.input).is_empty()
+            capture(mut g, s, "remote-source")
+        }
+    }
+    gallery_action(mut s, .Remote { action: .Close })
+}
+
+priv fn gallery_grid(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    let i = s.active
+    assert s.grid.total == 36 && s.grid.headers.len() == 8 && s.grid.rows[0][1] == .Some("North")
+    capture(mut g, s, "results")
+    gallery_export(mut g, mut s)
+    gallery_chart(mut g, mut s)
+    let alias = "regional_sales_metrics_2024"
+    gallery_action(mut s, .Files { action: .Menu { key: alias.clone() } })
+    capture(mut g, s, "source-menu")
+    gallery_action(mut s, .Files { action: .Remove { key: alias.clone() } })
+    capture(mut g, s, "remove-source")
+    gallery_action(mut s, .Dismiss)
+    gallery_action(mut s, .Files { action: .Search { text: "sales" } })
+    capture(mut g, s, "explorer-search")
+    gallery_action(mut s, .Files { action: .ResetFilter })
+    gallery_action(mut s, .Files { action: .ToggleTypes })
+    capture(mut g, s, "explorer-filter")
+    gallery_action(mut s, .Files { action: .FileType { ext: "csv" } })
+    capture(mut g, s, "explorer-no-types")
+    gallery_action(mut s, .Files { action: .ResetFilter })
+    gallery_action(mut s, .Grid { action: .Sort { col: 1, append: false } })
+    gallery_wait(mut s)
+    assert s.grid.total == 36 && !s.grid.order.is_empty()
+    capture(mut g, s, "grid-sort")
+    grid_pick(mut s.grid, "row", 0, 0, ui.Mods {})
+    capture(mut g, s, "grid-selection")
+    grid_pick(mut s.grid, "cell", 0, 1, ui.Mods {})
+    grid_pick(mut s.grid, "cell", 2, 3, ui.Mods { shift: true })
+    capture(mut g, s, "grid-range")
+    grid_pick(mut s.grid, "cell", 0, 1, ui.Mods {})
+    gallery_action(mut s, .Grid { action: .Inspect })
+    capture(mut g, s, "grid-inspector")
+    gallery_action(mut s, .Grid { action: .Close })
+    gallery_action(mut s, .Grid { action: .Filter { text: "North" } })
+    gallery_action(mut s, .Grid { action: .Apply })
+    gallery_wait(mut s)
+    assert s.grid.total == 12 && s.grid.error.is_empty()
+    capture(mut g, s, "grid-filter")
+    s.grid.stale = true
+    capture(mut g, s, "restored-results")
+    assert !s.tabs[i].meta.info.versions.is_empty()
+    gallery_action(mut s, .Library { action: .History })
+    assert s.history.open && s.history.dates.len() == 1
+    // The row renders local time, but its accessible description reads the
+    // version's UTC timestamp. Keep both stable across hosts and midnight.
+    s.history.dates[0].group = "Today"
+    s.history.dates[0].time = "09:41:07"
+    s.tabs[i].meta.info.versions[0].time = 1709199667000000000
+    assert version_label(s.tabs[i].meta.info.versions[0]) == "2024-02-29 09:41:07 UTC   run"
+    capture(mut g, s, "version-history")
+    for dialog in ["version-clear", "version-delete", "version-name", "restore"] {
+        show_dialog(mut s, dialog)
+        capture(mut g, s, if dialog == "version-clear" { "clear-history" } else { dialog })
+        close_dialog(mut s)
+    }
+    gallery_action(mut s, .Library { action: .History })
+}
+
+priv fn gallery_editor(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    import_path(mut s, SAMPLE, false)
+    gallery_wait(mut s)
+    assert s.catalog.registered.contains("regional_sales_metrics_2024")
+    let file = "${s.folder}/sales.sql"
+    assert durable_write(file, "SELECT * FROM regional_sales_metrics_2024")
+    import_path(mut s, file, true)
+    assert s.tabs[s.active].meta.info.name == "sales" && s.grid.rows.is_empty() && !s.grid.busy
+    capture(mut g, s, "sql-import")
+    gallery_action(mut s, pane(.QueryFilter))
+    gallery_action(mut s, pane(.Find { text: "sales" }))
+    let matches = script_items(s, s.tree.query_filter)
+    assert matches.len() == 1 && matches[0].name == "sales"
+    capture(mut g, s, "queries-search")
+    gallery_action(mut s, pane(.Find { text: "does not exist" }))
+    assert script_items(s, s.tree.query_filter).is_empty()
+    capture(mut g, s, "queries-no-match")
+    gallery_action(mut s, pane(.QueryFilter))
+    assert !s.tree.find_queries && s.tree.query_filter.is_empty()
+    gallery_action(mut s, .ScriptMenu { id: s.tabs[s.active].meta.info.id })
+    capture(mut g, s, "script-menu")
+    close_dialog(mut s)
+    capture(mut g, s, "editor")
+    gallery_action(mut s, .Search)
+    gallery_action(mut s, .DialogText { text: "format", detail: false })
+    capture(mut g, s, "spotlight-query")
+    gallery_action(mut s, .Dismiss)
+    gallery_action(mut s, .Run)
+    gallery_wait(mut s)
+    gallery_grid(mut g, mut s)
+    new_script(mut s, "Missing table", "SELECT * FROM missing_sales")
+    gallery_action(mut s, .Run)
+    gallery_wait(mut s)
+    assert s.grid.error.contains("missing_sales")
+    capture(mut g, s, "query-error")
+    new_script(mut s, "Quarterly revenue", "WITH sales AS (\n  SELECT region, total_revenue\n  FROM regional_sales_metrics_2024\n)\nSELECT region, SUM(total_revenue) AS revenue\nFROM sales\nGROUP BY region")
+    let labels = ["find", "replace", "issues", "outline", "actions", "goto"]
+    let panels: Vec<EditorPanel> = [.Find, .Replace, .Issues, .Outline, .Actions, .GoTo]
+    for j in 0..panels.len() {
+        gallery_action(mut s, .Edit { action: .Open { panel: panels[j] } })
+        capture(mut g, s, "editor-${labels[j]}")
+    }
+    new_script(mut s, "都市 🌱", "SELECT '東京' AS 都市, '안녕' AS 例, '👩🏽‍💻' AS emoji,\n       'Καλημέρα' AS greeting, 'مرحبا' AS message")
+    gallery_action(mut s, .Run)
+    gallery_wait(mut s)
+    assert s.grid.total == 1 && s.grid.rows[0][0] == .Some("東京")
+    capture(mut g, s, "multilingual")
+    for dialog in ["script", "tab", "rename", "defaults", "bind"] {
+        show_dialog(mut s, dialog)
+        capture(mut g, s, "query-$dialog")
+        close_dialog(mut s)
+    }
+    gallery_action(mut s, .Library { action: .Share })
+    capture(mut g, s, "query-share")
+    close_dialog(mut s)
+}
+
+priv fn gallery_compare(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    open_comparison(mut s)
+    capture(mut g, s, "comparison")
+    close_at(mut s, s.active)
+    let a = "${s.folder}/january.csv"
+    let b = "${s.folder}/february.csv"
+    assert durable_write(a, "id,region,revenue\n1,North,10\n2,West,12\n3,South,20\n")
+    assert durable_write(b, "id,region,revenue\n1,North,12\n2,West,12\n4,East,24\n")
+    import_path(mut s, a, false)
+    import_path(mut s, b, false)
+    gallery_wait(mut s)
+    s.tree.selected = ["january", "february"]
+    open_comparison(mut s)
+    let i = s.active
+    comparison_update(mut s, .Run)
+    assert s.tabs[i].meta.compare.confirm == "run"
+    capture(mut g, s, "comparison-confirm")
+    comparison_update(mut s, .Confirm)
+    gallery_wait_comparison(mut s)
+    let summary = s.tabs[i].meta.info.comparison.summary
+    assert summary.added == 1 && summary.removed == 1 && summary.modified == 1
+    assert !summary.at.is_empty()
+    s.tabs[i].meta.info.comparison.summary.at = "2024-02-29T09:41:07Z"
+    s.tabs[i].meta.info.comparison.summary.elapsed_ms = 84
+    capture(mut g, s, "comparison-results")
+    comparison_update(mut s, .Table)
+    gallery_wait_comparison(mut s)
+    assert s.grid.headers[0] == "_row_status" && s.grid.total == 3
+    capture(mut g, s, "comparison-raw")
+    comparison_update(mut s, .Table)
+    gallery_wait_comparison(mut s)
+    let width = grid_layout(s, s.live_width, s.live_height)
+    grid_reveal(mut s.grid, 0, 2, width.width, width.body)
+    grid_pick(mut s.grid, "cell", 0, 2, ui.Mods {})
+    capture(mut g, s, "comparison-table")
+    comparison_update(mut s, .Columns)
+    comparison_update(mut s, .Filter { index: 0, text: "1" })
+    comparison_update(mut s, .Apply)
+    gallery_wait_comparison(mut s)
+    assert s.grid.total == 1 && s.grid.rows[0][0] == .Some("Modified")
+    grid_reveal(mut s.grid, 0, 6, width.width, width.body)
+    capture(mut g, s, "comparison-details")
+}
+
+priv fn gallery_fixtures(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    capture(mut g, s, "start")
+    gallery_explorer(mut g, mut s)
+    gallery_action(mut s, .Welcome)
+    capture(mut g, s, "onboarding")
+    gallery_action(mut s, .Confirm)
+    assert s.onboarded
+    show_dialog(mut s, "wizard")
+    capture(mut g, s, "add-data")
+    s.dialog.detail = std.sys.Fs.read_text(SAMPLE) ?? ""
+    assert !s.dialog.detail.is_empty()
+    gallery_action(mut s, .Files { action: .Paste { format: "csv" } })
+    gallery_action(mut s, .DialogText { text: "regional_sales_metrics_2024", detail: false })
+    assert s.dialog.kind == "clipboard" && s.dialog.flag
+    capture(mut g, s, "clipboard-preview")
+    close_dialog(mut s)
+    gallery_action(mut s, .Search)
+    capture(mut g, s, "spotlight")
+    gallery_action(mut s, .DialogText { text: "?", detail: false })
+    capture(mut g, s, "spotlight-help")
+    gallery_action(mut s, .Dismiss)
+    gallery_preferences(mut g, mut s)
+    gallery_editor(mut g, mut s)
+    gallery_compare(mut g, mut s)
+    gallery_schema(mut g, s)
+    gallery_database(mut g, s)
+    let first = "SELECT * FROM regional_sales_metrics_2024;"
+    new_script(mut s, "Selection", "$first\nSELECT 99 AS ignored")
+    let i = s.active
+    editor_select(mut s.tabs[i], 0, first.len())
+    gallery_action(mut s, .RunCurrent)
+    gallery_wait(mut s)
+    assert s.grid.total == 36 && s.grid.headers.len() == 8
+    capture(mut g, s, "run-selection")
+    let partial = "SELECT * FROM regional_sa"
+    new_script(mut s, "Completions", partial)
+    let j = s.active
+    s.focused = true
+    place(mut s.tabs[j], partial.len(), false)
+    gallery_action(mut s, .Complete)
+    assert !s.tabs[j].suggestions.is_empty()
+    capture(mut g, s, "autocomplete")
+    new_script(mut s, "Local databases", "ATTACH '/data/Quarterly revenue.duckdb' AS quarter (READ_ONLY); ATTACH '/data/targets.db' AS targets (READ_ONLY)")
+    gallery_action(mut s, .Run)
+    assert s.dialog.kind == "attach" && Duck.count(s.grid.id, 16) == 2 && !s.grid.busy
+    capture(mut g, s, "database-review")
+    gallery_action(mut s, .Dismiss)
+    assert s.dialog.kind.is_empty() && Duck.count(s.grid.id, 16) == 0
+}
+
+priv fn gallery_database(mut g: Gallery, workspace: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    let s = restore("", "")
+    s.folder = workspace.folder.clone()
+    s.host = workspace.host
+    s.fonts = workspace.fonts
+    s.light = workspace.light
+    s.seen_release = SETTINGS_VERSION
+    s.onboarded = true
+    gallery_action(mut s, .Size { width: workspace.live_width, height: workspace.live_height })
+    s.catalog.opening = true
+    let sql = "SELECT region, SUM(total_revenue)\nFROM sales\nGROUP BY region"
+    new_script(mut s, "Regional revenue", sql)
+    capture(mut g, s, "database-opening")
+    database_ready(mut s, DatabaseResult { db: 0, error: "The database is read-only. Check the folder permissions and retry." })
+    gallery_action(mut s, .Settings { action: .Open })
+    gallery_action(mut s, .Settings { action: .Section { section: .Storage } })
+    capture(mut g, s, "database-unavailable")
+    gallery_action(mut s, .RetryDatabase)
+    assert s.catalog.opening
+    database_ready(mut s, DatabaseResult { db: 0, damaged_wal: .Some(SourceStamp {}),
+        error: "Damaged write-ahead log. Open Settings → Saved Data to recover the last checkpoint." })
+    capture(mut g, s, "database-damaged")
+    gallery_action(mut s, .Show { kind: "recover-wal" })
+    assert s.dialog.kind == "recover-wal" && s.tabs[s.active].doc.text() == sql
+    capture(mut g, s, "database-recovery")
+    gallery_action(mut s, .Dismiss)
+    assert !s.catalog.opening && s.tabs[s.active].doc.text() == sql
+}
+
+priv fn gallery_schema(mut g: Gallery, workspace: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    let s = restore("", "")
+    s.host = workspace.host
+    s.fonts = workspace.fonts
+    s.light = workspace.light
+    gallery_action(mut s, .Size { width: workspace.live_width, height: workspace.live_height })
+    start_catalog(mut s)
+    defer release_grids(mut s)
+    gallery_wait(mut s)
+    new_script(mut s, "Orders", "CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR); CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id))")
+    gallery_action(mut s, .Run)
+    gallery_wait(mut s)
+    assert s.grid.error.is_empty() && s.tables.len() == 2 && s.relations.len() == 1
+    open_diagram(mut s, "", [])
+    capture(mut g, s, "schema")
+    s.tabs[s.active].meta.info.schema_view.horizontal = true
+    capture(mut g, s, "schema-horizontal")
+}

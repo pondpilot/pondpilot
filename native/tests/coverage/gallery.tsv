@@ -1,0 +1,54 @@
+scene	cases
+start	9cceecc0acb2882c 4789baa560866973
+explorer-collapsed	nav.layout
+queries-collapsed	nav.layout
+explorer-both-collapsed	nav.layout
+explorer-resized	nav.layout
+explorer-rail	nav.layout
+onboarding	41fa73b5eed59fda 119eb824ef898d93
+editor	f881097c6fe8f2a9 editor.run-mode
+results	grid.sales-sql grid.first-paint
+query-error	sql.error-span
+spotlight	317888795ab6a996 nav.spotlight-mode
+settings	38d6910aad7e1359 settings.appearance
+add-data	0a5928afbd4f4513 remote.empty
+export	format.csv
+chart	chart.suggestions 32ff8ac66c94383c
+schema	5e821c52e56fdeee schema.edges
+comparison	compare.empty
+spotlight-query	spotlight.format-sql
+spotlight-help	nav.spotlight-mode spotlight.search-scripts spotlight.search-data-sources
+settings-editor	settings.editor-font editor.format-run
+settings-storage	settings.saved-data settings.export-queries
+clear-data	settings.clear-data storage.clear-app
+sql-import	library.import-sql spotlight.import-script
+script-menu	library.share library.rename library.delete a615cc977e249adb
+explorer-search	source.fuzzy
+explorer-filter	14c398a2239ca2d9 d67319c586d0ca96
+source-menu	source.copy-name export.convert source.multi-delete
+grid-sort	grid.sort
+grid-selection	grid.range
+grid-filter	grid.sales-sql
+version-history	16177c420d5e3ffa library.named
+clear-history	library.clear-history
+export-tsv	format.tsv
+export-xlsx	format.xlsx
+export-sql	format.sql
+export-xml	format.xml
+export-md	format.md
+export-parquet	format.parquet
+chart-bar	chart.type.bar
+chart-line	chart.type.line
+chart-area	chart.type.area
+chart-scatter	chart.type.scatter
+chart-pie	chart.type.pie
+chart-stacked	chart.type.stacked-bar
+chart-horizontal	chart.type.horizontal-bar
+comparison-confirm	compare.confirm
+comparison-results	compare.details compare.join
+clipboard-preview	1e32f8a971dab1fd
+remote-source	4b1a3a00786a2baf 3b37473686a6dd93
+run-selection	sql.selection
+autocomplete	editor.completion
+comparison-table	compare.details
+comparison-details	compare.details

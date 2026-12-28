@@ -1,0 +1,195 @@
+namespace pond
+
+// Browsing the reference list and scrolling its SQL preview must leave the
+// document's selection, folds and scroll origin untouched until Open.
+@derive(Copy)
+priv struct EditorReferenceView {
+    preview: bool = false
+    chord: bool = false
+    top: u64 = 0
+    pan: i64 = 0
+}
+
+@derive(Copy)
+priv enum EditorReferenceAction {
+    Pick { index: u64 }
+    Preview { active: bool }
+    Chord
+    Move { key: ui.KeyIn, preview: bool }
+}
+
+priv fn editor_reference_pick(mut t: Tab, index: u64) {
+    if index >= t.search.matches.len() { return }
+    t.menu_index = index
+    let line = line_at(t, t.search.matches[index].start)
+    let last = t.starts.len() - std.num.min(3, t.starts.len())
+    t.refs.top = std.num.min(last, line - std.num.min(line, 1))
+    t.refs.pan = 0
+    t.refs.chord = false
+}
+
+priv fn editor_reference_next(mut t: Tab, back: bool) {
+    let count = t.search.matches.len()
+    if count == 0 { return }
+    let index = (t.menu_index + if back { count - 1 } else { 1 }) % count
+    editor_reference_pick(mut t, index)
+}
+
+priv fn editor_reference_open(mut t: Tab) {
+    if t.menu_index >= t.search.matches.len() { editor_dismiss(mut t); return }
+    let target = t.search.matches[t.menu_index]
+    editor_dismiss(mut t)
+    if valid_sql_span(t.doc.text(), target) {
+        editor_select(mut t, target.start, target.end)
+    }
+}
+
+priv fn editor_reference_key(t: Tab, key: ui.KeyIn, mods: ui.Mods) -> Option<EditorAction> {
+    let command = mods.cmd || mods.ctrl
+    if key is .Escape { return .Some(.Close) }
+    if t.refs.chord && key is .F { n: 2 } || key is .Tab && !command {
+        return .Some(.Reference { action: .Preview { active: !t.refs.preview } })
+    }
+    if command && key is .Char { ch: 'k' } {
+        return .Some(.Reference { action: .Chord })
+    }
+    // The web provider returns only model.uri. Standalone Monaco resolves
+    // side-by-side requests to this same model, including Ctrl+Enter.
+    if key is .Enter && !mods.shift && !mods.opt { return .Some(.Apply) }
+    if !command && !mods.opt && key is .F { n: 4 } | .F { n: 12 } { return .Some(.Go { back: mods.shift }) }
+    if key is .Up | .Down && !t.refs.preview { return .Some(.Go { back: key is .Up }) }
+    if key is .Up | .Down | .Left | .Right | .Home | .End | .PageUp | .PageDown {
+        return .Some(.Reference { action: .Move { key, preview: t.refs.preview } })
+    }
+    .None
+}
+
+priv fn editor_reference_update(mut t: Tab, action: EditorReferenceAction) {
+    if t.panel != .References || t.menu_index >= t.search.matches.len() { return }
+    t.refs.chord = false
+    match action {
+        .Chord => t.refs.chord = true
+        .Preview { active } => t.refs.preview = active
+        .Pick { index } => { t.refs.preview = false; editor_reference_pick(mut t, index) }
+        .Move { key, preview } => {
+            if preview {
+                let last = t.starts.len() - std.num.min(3, t.starts.len())
+                let step = if key is .PageUp | .PageDown { 3 } else { 1 }
+                let pos = t.refs.top
+                match key {
+                    .Up | .PageUp => t.refs.top = pos - std.num.min(step, pos)
+                    .Down | .PageDown => t.refs.top = std.num.min(last, pos + step)
+                    .Home => t.refs.top = 0
+                    .End => t.refs.top = last
+                    .Left => t.refs.pan -= 4
+                    .Right => t.refs.pan += 4
+                    _ => ()
+                }
+                return
+            }
+            let i = t.menu_index
+            let last = t.search.matches.len() - 1
+            let index = match key {
+                .Home => 0, .End => last
+                .PageUp => i - std.num.min(3, i)
+                .PageDown => std.num.min(last, i + 3)
+                _ => return
+            }
+            editor_reference_pick(mut t, index)
+        }
+    }
+}
+
+priv fn editor_reference_left(t: Tab, target: flowscope.Span, m: EditorMetrics, mut v: ui.View<Msg>) -> u64 {
+    let line = line_at(t, target.start)
+    let prefix = EditorMetrics { width: m.width * 0.35, ..m }
+    let start = t.starts[line] + editor_back_from(t, line, target.start, prefix, mut v)
+    let origin = column_at(t, line, start)
+    std.num.max(0, origin.to_i64() + t.refs.pan).to_u64()
+}
+
+priv fn editor_reference_preview(s: State, width: f32, p: Palette, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active]
+    let target = t.search.matches[t.menu_index]
+    let face = s.fonts.regular
+    let size: f32 = 13.0
+    let space = std.num.max(1.0, v.measure_text("M", ui.Font.sized(size, face)))
+    let gutter = std.num.max(50.0, 30.0 + v.measure_text("${t.starts.len()}", ui.Font.sized(12.0, ui.FACE_MONO)))
+    let w = std.num.max(space, width - gutter - 8.0)
+    let m = EditorMetrics { face, size, space, fonts: s.fonts, gutter, map: 0.0, line: 24.0, width: w,
+        rows: 3, capacity: (w / space).to_u64(), wrap: false }
+    let left = editor_reference_left(t, target, m, mut v)
+    let border = if t.refs.preview { p.accent } else { p.border }
+    let style = v.style(ui.Style { border_w: 1.0, border: .Some(border), ..background(p.surface) })
+    v.col("preview", ui.Box { h: .Fill, pad: ui.Insets.xy(3.0, 1.0), style }) { mut v =>
+        for line in t.refs.top..std.num.min(t.starts.len(), t.refs.top + m.rows) {
+            let row = editor_visual_line(t, EditorPosition { line }, left, m, mut v)
+            row.folded = false
+            let active = line == line_at(t, target.start)
+            v.stack_ix(line, ui.Box { h: .Fixed { pt: m.line } }) { mut v =>
+                editor_highlight(mut v, "target", row, m, target, p.accent.with_alpha(0.36), false)
+                editor_spans(t, row, m, p, active, active, mut v)
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { .. } => .Send(.Edit { action: .Reference { action: .Preview { active: true } } })
+        .Wheel { dy, .. } => .Send(.Edit { action: .Reference { action: .Move { preview: true, key: if dy < 0.0 { .Up } else { .Down } } } })
+        _ => .Pass
+    } }
+    v.describe(ui.SELECTABLE, "Reference preview")
+}
+
+priv fn editor_reference_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active]
+    let count = t.search.matches.len()
+    let bar = ui.Box { style: v.style(background(p.panel)), ..editor_bar() }
+    let button = v.style(editor_button(p, false))
+    let list: f32 = 145.0
+    let width = grid_workspace_width(s, v.width()) - list - 16.0
+    let index = t.menu_index
+    let active = t.refs.preview
+    v.row("references", bar) { mut v =>
+        v.text("title", "References", v.style(ink(p.ink, 13.0, ui.FACE_SEMIBOLD)))
+        if index < count {
+            v.text("count", "${index + 1} of $count", v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
+            v.button_styled("previous", "↑", button, .Edit { action: .Go { back: true } })
+            v.describe(0, "Previous reference    Shift+F4")
+            v.button_styled("next", "↓", button, .Edit { action: .Go { back: false } })
+            v.describe(0, "Next reference    F4")
+            stretch(mut v)
+            let focus = if active { "Focus list" } else { "Focus preview" }
+            v.button_styled("focus", if t.refs.chord { "Press F2" } else { focus }, button,
+                .Edit { action: .Reference { action: .Preview { active: !active } } })
+            v.describe(0, "$focus    Ctrl+K F2")
+            v.button_styled("open", "Open", v.style(editor_button(p, true)), .Edit { action: .Apply })
+            v.describe(0, "Open reference    Enter")
+        } else { stretch(mut v) }
+        v.button_styled("close", "×", button, .Edit { action: .Close })
+        v.describe(0, "Dismiss references")
+    }
+    let body = ui.Box { h: .Fixed { pt: EDITOR_FIND * 2.0 }, pad: ui.Insets.xy(6.0, 1.0), gap: 4.0, style: bar.style }
+    v.row("results", body) { mut v =>
+        if index >= count {
+            v.text("empty", "No matching references", v.style(ink(p.muted, 13.0, ui.FACE_MEDIUM)))
+        } else {
+            let first = std.num.min(index - std.num.min(index, 1), count - std.num.min(count, 3))
+            v.col("list", ui.Box { w: .Fixed { pt: list }, h: .Fill }) { mut v =>
+                for i in first..std.num.min(first + 3, count) {
+                    let at = t.search.matches[i].start
+                    let line = line_at(t, at)
+                    let col = column_at(t, line, at)
+                    let label = "Ln ${line + 1}, Col ${col + 1}"
+                    let style = v.style(ui.Style { text_align: .Some(.Left), pad: ui.Insets.xy(8.0, 2.0), ..editor_button(p, i == index) })
+                    v.button_box("item$i", label, .Fill, .Fixed { pt: 24.0 }, style, .Edit { action: .Reference { action: .Pick { index: i } } })
+                    v.describe(if i == index { ui.SELECTED } else { ui.SELECTABLE }, "Reference ${i + 1}    $label")
+                }
+            }
+            v.on_input { move e => match e.kind {
+                .Wheel { dy, .. } => .Send(.Edit { action: .Go { back: dy < 0.0 } })
+                _ => .Pass
+            } }
+            editor_reference_preview(s, width, p, mut v)
+        }
+    }
+}

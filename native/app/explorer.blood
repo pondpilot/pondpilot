@@ -1,0 +1,508 @@
+namespace pond
+
+priv fn file_msg(move action: FileAction) -> Msg { .Files { action: move action } }
+
+// Keep these chords local to tree controls. An editor or a filter with
+// keyboard focus must retain its own Select All and Escape behavior.
+priv fn tree_keys(mut v: ui.View<Msg>) {
+    v.on_key(.Char { ch: 'a' }, ui.Mods { cmd: true }, file_msg(.SelectAll))
+    v.on_key(.Escape, ui.Mods {}, .Library { action: .Unselect })
+}
+
+// A selected row already paints the normal pressed color behind its
+// buttons. Invert the small actions so keyboard focus stays distinct.
+priv fn tree_tool(p: Palette, selected: bool) -> ui.Style {
+    let style = compact(p, false)
+    if !selected { return style }
+    ui.Style { pressed_bg: .Some(p.accent), pressed_color: .Some(p.surface), ..style }
+}
+
+priv fn tree_label(s: State, p: Palette, text: str, active: bool, mut v: ui.View<Msg>) -> ui.StyleId {
+    let face = text_face(s.fonts, text, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+    v.style(ui.Style { text_trim: .Cap, text_align: .Some(.Left), pad: ui.Insets.xy(6.0, 4.0), radius: 4.0,
+        font: ui.Font.sized(13.0, face), ..button(p, active) })
+}
+
+priv fn tree_heading(mut v: ui.View<Msg>, s: State, p: Palette, key: str, text: str, count: u64, move add: Msg) {
+    let expanded = !s.tree.filter.trim().is_empty() || !s.tree.collapsed.contains(key)
+    let arrow = if expanded { "⌄" } else { "›" }
+    let style = v.style(ui.Style { text_align: .Some(.Left), color: .Some(p.muted), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        ..compact(p, false) })
+    v.row("head_$key", ui.Box { align: .Center, gap: 3.0, h: .Fixed { pt: 34.0 } }) { mut v =>
+        if key == "files" {
+            // Keep the section title static. Only its chevron toggles the tree.
+            v.button_box("toggle", arrow, .Fixed { pt: 22.0 }, .Fixed { pt: 28.0 }, style, file_msg(.Group { key: key.clone() }))
+            v.describe(if expanded { ui.EXPANDED } else { 0 }, "Toggle Local Files")
+            tree_keys(mut v)
+            v.text("heading", "Local Files", v.style(ink(p.muted, 12.0, ui.FACE_SEMIBOLD)))
+            v.text_box("count", "$count", .Fill, .Hug, v.style(ink(p.muted, 11.0, ui.FACE_SEMIBOLD)))
+        } else {
+            v.button_box("heading", "$arrow   $text   $count", .Fill, .Fixed { pt: 28.0 }, style, file_msg(.Group { key: key.clone() }))
+            v.describe(if expanded { ui.EXPANDED } else { 0 }, text)
+            tree_keys(mut v)
+        }
+        v.button_styled("add", "+", v.style(compact(p, false)), move add)
+        v.describe(0, "Add to $text")
+    }
+}
+
+priv fn tree_columns(s: State, p: Palette, mut v: ui.View<Msg>, table: CatalogTable) {
+    let limit = std.num.max(4.0, (s.sidebar - 121.0) / 7.2).to_u64()
+    for i in 0..table.columns.len() {
+        let col = table.columns[i]
+        let type = col.data_type.clone().unwrap_or("")
+        let prefix = if col.is_primary_key == .Some(true) { "PK" } else if col.foreign_key.is_some() { "FK" } else { "·" }
+        v.row("col$i", ui.Box { h: .Fixed { pt: 25.0 }, align: .Center, gap: 5.0,
+            pad: ui.Insets { left: 21.0, right: 5.0 }, style: v.style(ui.Style { hover_bg: .Some(p.border), radius: 4.0 }) }) { mut v =>
+            v.text_box("key", prefix, .Fixed { pt: 15.0 }, .Hug, v.style(ink(p.gold, 10.0, ui.FACE_SEMIBOLD)))
+            v.text_box("label", short(col.name, limit), .Fill, .Hug, v.style(ink(p.ink, 12.0, text_face(s.fonts, col.name, ui.FACE_REGULAR))))
+            v.text("type", short(type, 9), v.style(ink(p.muted, 10.0, ui.FACE_MONO)))
+        }
+        v.on_click(file_msg(.Copy { text: sql_name(col.name) }))
+        v.describe(0, "Copy ${col.name}, $type")
+    }
+}
+
+priv fn tree_object(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label: str, glyph: str, table: Option<u64>, indent: f32) {
+    let selected = s.tree.selected.contains(key)
+    let expanded = s.tree.expanded.contains(key)
+    let arrow = if expanded { "⌄" } else { "›" }
+    let limit = std.num.max(4.0, (s.sidebar - 97.0 - indent) / 7.1).to_u64()
+    let error = s.catalog.errors.contains(key)
+    v.col("obj_$key", ui.Box { pad: ui.Insets { left: indent } }) { mut v =>
+        v.row("row", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0,
+            style: v.style(ui.Style { bg: .Some(if selected { p.active } else { ui.Color.clear() }), radius: 5.0,
+                hover_bg: .Some(p.border), clip_children: true }) }) { mut v =>
+            if table.is_some() {
+                v.button_box("chevron", arrow, .Fixed { pt: 18.0 }, .Fixed { pt: 25.0 }, v.style(ui.Style {
+                    pad: ui.Insets.all(1.0), ..tree_tool(p, selected) }), file_msg(.Expand { key: key.clone() }))
+                v.describe(0, "Toggle columns for $label")
+                tree_keys(mut v)
+            } else { v.spacer("offset", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 }) }
+            v.text_box("kind", if error { "!" } else { glyph }, .Fixed { pt: 28.0 }, .Hug,
+                v.style(ui.Style { hover_color: .Some(p.ink), pressed_color: .Some(p.ink),
+                    ..ink(if error { p.red } else { p.green }, 10.5, ui.FACE_SEMIBOLD) }))
+            if table is .Some(index) {
+                v.on_drag { event => .Some(.SourceDrag { qualified: s.tables[index].qualified.clone(), event }) }
+                v.describe(0, "Drag $label into a comparison")
+            }
+            let style = tree_label(s, p, label, selected, mut v)
+            v.button_box("label", short(label, limit), .Fill, .Fixed { pt: 27.0 }, style,
+                file_msg(.Select { key: key.clone(), mods: ui.Mods {}, clicks: 1 }))
+            v.describe(if selected { ui.SELECTED } else { 0 }, label)
+            tree_keys(mut v)
+            v.on_input { move e => match e.kind {
+                .Down { button: .Right, .. } => .Send(file_msg(.Menu { key: key.clone() }))
+                .Down { button: .Left, clicks } if e.mods.cmd || e.mods.opt || e.mods.shift || clicks >= 2 =>
+                    .Send(file_msg(.Select { key: key.clone(), mods: e.mods, clicks: clicks.to_u64() }))
+                _ => .Pass
+            } }
+            v.button_styled("menu", "…", v.style(tree_tool(p, selected)), file_msg(.Menu { key: key.clone() }))
+            v.describe(0, "Actions for $label")
+            tree_keys(mut v)
+        }
+        if expanded && table is .Some(index) { tree_columns(s, p, mut v, s.tables[index]) }
+    }
+}
+
+priv fn file_badge(path: str) -> str {
+    match extension(path) {
+        "parquet" => "PQ"
+        "xlsx" => "XLS"
+        "sas7bdat" => "SAS"
+        "duckdb" | "db" => "DB"
+        "json" => "JS"
+        _ => std.text.upper(extension(path))
+    }
+}
+
+priv fn match_filter(text: str, needle: str) -> bool {
+    needle.is_empty() || std.text.lower(text).contains(needle)
+}
+
+// Match the web explorer's bounded subsequence search. The filter is folded
+// once in explorer_data. Count gaps in UTF-16 units, never UTF-8 bytes.
+priv fn explorer_match(text: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let lower = std.text.lower(text)
+    if lower.contains(needle) { return true }
+    if needle.len() > lower.len() || ui.edit_utf16(needle, 0, needle.len(), needle.len()) <= 2 { return false }
+    let at: u64 = 0
+    let gap: u64 = 0
+    for ch in lower.chars() {
+        let (want, size) = ui.utf8_scalar(needle, at, needle.len())
+        if ch == want {
+            if gap >= 3 { at = 0 } else { at += size }
+            if at == needle.len() { return true }
+            gap = 0
+        } else if at > 0 { gap += if ch > 0xffff { 2 } else { 1 } }
+    }
+    false
+}
+
+priv fn visible_source(s: State, item: LocalSource, search: str) -> bool {
+    let ext = extension(item.path)
+    let category = s.tree.files
+    if category == "remote" { return false }
+    if category == "db" && !is_database(item.path) { return false }
+    if category == "files" && (is_database(item.path) || (search.is_empty() && s.tree.excluded_types.contains(ext))) { return false }
+    explorer_match(item.alias, search) || explorer_match(filename(item.path), search) ||
+        (worksheet(item) && (explorer_match(item.sheet, search) || explorer_match(workbook_name(item), search)))
+}
+
+priv fn file_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) -> bool {
+    let show = explorer_files(s, search)
+    let lookup = Map.new<str, u64>()
+    for i in 0..s.tables.len() { lookup.insert(s.tables[i].qualified.clone(), i) }
+    if show.is_empty() && (s.folders.is_empty() || !search.is_empty() || !s.tree.files.is_empty()) { return false }
+    tree_heading(mut v, s, p, "files", "FILES", show.len(), file_msg(.Open))
+    if search.is_empty() && s.tree.collapsed.contains("files") { return true }
+    for folder in s.folders {
+        let open = !search.is_empty() || s.tree.expanded.contains(folder)
+        let visible = show.any { row => s.sources[row.index].folder == folder }
+        if !visible && (!search.is_empty() || !s.tree.files.is_empty()) { continue }
+        let selected = s.tree.selected.contains(folder)
+        v.col("folder$folder", ui.Box {}) { mut v =>
+            v.row("name", ui.Box { align: .Center, h: .Fixed { pt: 31.0 } }) { mut v =>
+                let mark = if open { "⌄" } else { "›" }
+                v.button_box("expand", "$mark   ${short(filename(folder), 24)}", .Fill, .Fixed { pt: 26.0 },
+                    tree_label(s, p, folder, selected, mut v), file_msg(.Expand { key: folder.clone() }))
+                v.describe((if open { ui.EXPANDED } else { 0 }) | (if selected { ui.SELECTED } else { 0 }), "Folder $folder")
+                tree_keys(mut v)
+                v.on_input { move e => match e.kind {
+                    .Down { button: .Left, .. } if e.mods.cmd =>
+                        .Send(file_msg(.Select { key: folder.clone(), mods: e.mods, clicks: 1 }))
+                    _ => .Pass
+                } }
+                v.button_styled("actions", "…", v.style(compact(p, false)), file_msg(.Menu { key: folder.clone() }))
+                v.describe(0, "Actions for $folder")
+            }
+            if open { folder_files(s, p, mut v, folder, show, lookup, !search.is_empty()) }
+        }
+    }
+    for row in show {
+        let item = s.sources[row.index]
+        if !item.folder.is_empty() && s.folders.contains(item.folder) { continue }
+        explorer_file(s, p, mut v, row, lookup, 0.0, !search.is_empty())
+    }
+    true
+}
+
+priv fn explorer_databases(s: State, search: str) -> (Vec<str>, Vec<u64>, Vec<u64>, Vec<ScriptItem>) {
+    let catalogs: Vec<str> = []
+    let matched: Vec<u64> = []
+    let views: Vec<u64> = []
+    let comparisons: Vec<ScriptItem> = []
+    for i in 0..s.tables.len() {
+        let obj = s.tables[i]
+        if !obj.path.is_empty() && !is_database(obj.path) {
+            if obj.catalog == "pondpilot" && obj.kind == "VIEW" &&
+                (explorer_match(obj.name, search) || explorer_match(obj.qualified, search)) { views.push(i) }
+            continue
+        }
+        let remote = remote_catalog_connected(s.remote, obj.catalog)
+        if (s.tree.files == "remote" && !remote) || (s.tree.files == "db" && remote) { continue }
+        if !(explorer_match(obj.name, search) || explorer_match(obj.qualified, search)) { continue }
+        if !catalogs.contains(obj.catalog) { catalogs.push(obj.catalog.clone()) }
+        matched.push(i)
+    }
+    // In All, file-only workspaces already expose all files in the Files
+    // tree. The DB filter must still make their managed views discoverable.
+    if s.tree.files == "db" || catalogs.contains("pondpilot") {
+        for i in 0..s.tabs.len() {
+            let info = s.tabs[i].meta.info
+            if info.kind == "comparison" && explorer_match(info.name, search) { script_entry(mut comparisons, info, "", .Some(i)) }
+        }
+        for tab in s.closed {
+            let info = tab.info
+            if info.kind == "comparison" && explorer_match(info.name, search) { script_entry(mut comparisons, info, "", .None) }
+        }
+        comparisons.sort_by { a, b => script_order(a.sort_key, b.sort_key).then(a.id.cmp(b.id)) }
+        if (!views.is_empty() || !comparisons.is_empty()) && !catalogs.contains("pondpilot") { catalogs.push("pondpilot") }
+    }
+    (move catalogs, move matched, move views, move comparisons)
+}
+
+priv fn show_managed_group(s: State, key: str, search: str) -> bool {
+    (s.tree.files == "db" && !search.is_empty()) || s.tree.expanded.contains(key)
+}
+
+priv fn managed_group(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label: str, search: str) -> bool {
+    let expanded = show_managed_group(s, key, search)
+    let mark = if expanded { "⌄" } else { "›" }
+    v.row(key, ui.Box { pad: ui.Insets { left: 11.0 } }) { mut v =>
+        v.button_box("toggle", "$mark  $label", .Fill, .Fixed { pt: 26.0 },
+            tree_label(s, p, label, false, mut v), file_msg(.Expand { key: key.clone() }))
+        tree_keys(mut v)
+    }
+    expanded
+}
+
+priv fn managed_objects(s: State, p: Palette, mut v: ui.View<Msg>, search: str, views: Vec<u64>, comparisons: Vec<ScriptItem>) {
+    if !views.is_empty() && managed_group(s, p, mut v, "managed-views", "File Views", search) {
+        for index in views {
+            let t = s.tables[index]
+            tree_object(s, p, mut v, t.qualified, t.name, "VIEW", .Some(index), 13.0)
+        }
+    }
+    if !comparisons.is_empty() && managed_group(s, p, mut v, "managed-comparisons", "Comparisons", search) {
+        for item in comparisons {
+            let id = item.id
+            let selected = item.tab == .Some(s.active)
+            v.row("comparison$id", ui.Box { align: .Center, pad: ui.Insets { left: 26.0 } }) { mut v =>
+                v.text("kind", "⇄", v.style(ink(p.green, 13.0, ui.FACE_SEMIBOLD)))
+                v.button_box("open", short(item.name, 23), .Fill, .Fixed { pt: 27.0 }, tree_label(s, p, item.name, selected, mut v),
+                    .Library { action: .Select { id, mods: ui.Mods {} } })
+                v.describe(if selected { ui.SELECTED } else { 0 }, "Open comparison ${item.name}")
+                v.button_styled("menu", "…", v.style(compact(p, false)), .ScriptMenu { id })
+                v.describe(0, "Comparison actions for ${item.name}")
+            }
+        }
+    }
+}
+
+// Selection and Shift ranges follow the same display order and open
+// ancestors as the tree. A collapsed folder never contributes its children.
+priv fn visible_source_keys(s: State) -> Vec<str> {
+    let keys: Vec<str> = []
+    let search = std.text.lower(s.tree.filter.trim())
+    let searching = !search.is_empty()
+    if searching || !s.tree.collapsed.contains("files") {
+        let show = explorer_files(s, search)
+        let groups = s.folders.clone()
+        groups.push("")
+        for folder in groups {
+            if !folder.is_empty() && !searching && !s.tree.expanded.contains(folder) { continue }
+            for row in show {
+                let item = s.sources[row.index]
+                if item.folder != folder && (!folder.is_empty() || s.folders.contains(item.folder)) { continue }
+                if !searching {
+                    let dir = folder.clone()
+                    let visible = for part in row.dirs {
+                        dir = picker_path(std.path.join(dir, part))
+                        if !s.tree.expanded.contains("directory:$dir") { break false }
+                    } else { true }
+                    if !visible { continue }
+                }
+                if row.sheets.is_empty() { keys.push(item.alias.clone()) }
+                else if searching || s.tree.expanded.contains("workbook:${item.path}") {
+                    for sheet in row.sheets { keys.push(s.sources[sheet].alias.clone()) }
+                }
+            }
+        }
+    }
+    if (s.tree.files is "" | "db" | "remote") && (searching || !s.tree.collapsed.contains("databases")) {
+        let (catalogs, matched, views, _) = explorer_databases(s, search)
+        for name in catalogs {
+            if !searching && !s.tree.expanded.contains("catalog:$name") { continue }
+            for index in matched {
+                let item = s.tables[index]
+                if item.catalog != name { continue }
+                if !searching && s.tree.collapsed.contains("${sql_name(name)}.${sql_name(item.schema)}") { continue }
+                keys.push(item.qualified.clone())
+            }
+            if name == "pondpilot" && show_managed_group(s, "managed-views", search) {
+                for index in views {
+                    let item = s.tables[index]
+                    if !keys.contains(item.name) { keys.push(item.qualified.clone()) }
+                }
+            }
+        }
+    }
+    move keys
+}
+
+priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) -> bool {
+    if !(s.tree.files is "" | "db" | "remote") { return false }
+    let (catalogs, matched, views, comparisons) = explorer_databases(s, search)
+    if !catalogs.is_empty() {
+        tree_heading(mut v, s, p, "databases", "DATABASES", catalogs.len(), file_msg(.Open))
+        if !search.is_empty() || !s.tree.collapsed.contains("databases") {
+            for name in catalogs {
+                let key = "catalog:$name"
+                let expand = s.tree.expanded.contains(key) || !search.is_empty()
+                let arrow = if expand { "⌄" } else { "›" }
+                let label = if source_index(s, name) is .Some(i) && is_database(s.sources[i].path) {
+                    source_label(name, s.sources[i].path)
+                } else { name.clone() }
+                v.col(key, ui.Box { gap: 1.0 }) { mut v =>
+                    v.row("db", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+                        v.button_box("title", "$arrow  ${short(label, 26)}", .Fill, .Fixed { pt: 28.0 }, tree_label(s, p, label, false, mut v),
+                            file_msg(.Expand { key: key.clone() }))
+                        v.describe(if expand { ui.EXPANDED } else { 0 }, "Database $label")
+                        tree_keys(mut v)
+                        v.button_styled("menu", "…", v.style(compact(p, false)), file_msg(.Menu { key: name.clone() }))
+                        v.describe(0, "Database actions for $name")
+                    }
+                    if expand {
+                        let schema = ""
+                        let open_schema = true
+                        for index in matched {
+                            let t = s.tables[index]
+                            if t.catalog != name { continue }
+                            if schema != t.schema {
+                                schema = t.schema.clone()
+                                let id = "${sql_name(name)}.${sql_name(schema)}"
+                                open_schema = !s.tree.collapsed.contains(id) || !search.is_empty()
+                                let mark = if open_schema { "⌄" } else { "›" }
+                                v.row("schema$index", ui.Box { align: .Center, pad: ui.Insets { left: 11.0 } }) { mut v =>
+                                    v.button_box("expand", "$mark  $schema", .Fill, .Fixed { pt: 26.0 },
+                                        tree_label(s, p, schema, false, mut v), file_msg(.Group { key: id.clone() }))
+                                    tree_keys(mut v)
+                                    v.button_styled("diagram", "◇", v.style(compact(p, false)), .NewSchema { scope: id.clone(), objects: [] })
+                                    v.describe(0, "Diagram of $schema")
+                                    v.button_styled("menu", "…", v.style(compact(p, false)),
+                                        file_msg(.SchemaMenu { catalog: name.clone(), schema: schema.clone() }))
+                                    v.describe(0, "Schema actions for $id")
+                                    tree_keys(mut v)
+                                }
+                            }
+                            if open_schema {
+                                let glyph = if t.kind.contains("VIEW") { "VIEW" } else { "TBL" }
+                                tree_object(s, p, mut v, t.qualified, t.name, glyph, .Some(index), 13.0)
+                            }
+                        }
+                        if name == "pondpilot" { managed_objects(s, p, mut v, search, views, comparisons) }
+                    }
+                }
+            }
+        }
+    }
+    let found = !catalogs.is_empty()
+    if s.tree.files == "db" || s.remotes.is_empty() { return found }
+    if !search.is_empty() && !(s.remotes.any { item => explorer_match(item.alias, search) }) { return found }
+    tree_heading(mut v, s, p, "remotes", "CONNECTIONS", s.remotes.len(), .Remote { action: .Open })
+    if search.is_empty() && s.tree.collapsed.contains("remotes") { return true }
+    for i in 0..s.remotes.len() {
+        let item = s.remotes[i]
+        if !explorer_match(item.alias, search) { continue }
+        let online = remote_connected(s.remote, item.alias)
+        let icon = if online { "●" } else { "○" }
+        let label = "$icon   ${item.alias}"
+        v.button_box("remote$i", label, .Fill, .Fixed { pt: 28.0 }, tree_label(s, p, label, online, mut v), .Remote { action: .Manage { index: i } })
+    }
+    true
+}
+
+priv fn script_tree(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let scripts = script_items(s, s.tree.query_filter)
+    if scripts.is_empty() {
+        inset(mut v, "gap", 9.0)
+        v.text_box("empty", if s.tree.query_filter.is_empty() { "No data to display" } else { "No matching queries" },
+            .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Center), ..ink(p.muted, 13.0, ui.FACE_REGULAR) }))
+        return
+    }
+    for item in scripts {
+        let id = item.id
+        let selected = s.tree.scripts.contains(id)
+        let title = if item.kind == "script" { "${item.name}.sql" } else { item.name.clone() }
+        let face = grid_font(s.fonts, title, 13.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        let label = grid_fit(title, s.sidebar - 92.0, face, mut v)
+        v.row("query$id", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { left: 3.0 },
+            style: v.style(ui.Style { bg: .Some(if selected { p.active } else { ui.Color.clear() }), hover_bg: .Some(p.border), radius: 5.0 }) }) { mut v =>
+            if item.tab is .Some(index) {
+                explorer_icon(mut v, p, "close", .Close, "Close tab for $title", .Tab { action: .Close { index } })
+            } else {
+                v.text_box("icon", tab_mark(item.kind), .Fixed { pt: 25.0 }, .Hug, v.style(ink(p.muted, 11.0, ui.FACE_MEDIUM)))
+            }
+            v.button_box("title", label, .Fill, .Fixed { pt: 27.0 }, tree_label(s, p, title, selected, mut v),
+                .Library { action: .Select { id, mods: ui.Mods {} } })
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title)
+            v.on_key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .Library { action: .SelectAll })
+            v.on_key(.Escape, ui.Mods {}, .Library { action: .Unselect })
+            v.on_input { move e => match e.kind {
+                .Down { button: .Right, .. } => .Send(.ScriptMenu { id })
+                .Down { button: .Left, clicks } if clicks >= 2 => .Send(.Library { action: .PinScript { id } })
+                .Down { button: .Left, .. } if e.mods.cmd || e.mods.shift => .Send(.Library { action: .Select { id, mods: e.mods } })
+                _ => .Pass
+            } }
+            v.button_styled("menu", "…", v.style(tree_tool(p, selected)), .ScriptMenu { id })
+            v.describe(0, "Actions for $title")
+        }
+    }
+}
+
+priv fn quick_filter(s: State, p: Palette, mut v: ui.View<Msg>, value: str, label: str, description: str) {
+    let active = s.tree.files == value
+    v.button_styled("filter_$value", label, v.style(ui.Style { pad: ui.Insets.xy(5.5, 4.0), ..compact(p, active) }),
+        file_msg(.Filter { value: value.clone() }))
+    v.describe(if active { ui.SELECTED } else { 0 }, description)
+}
+
+priv fn explorer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let layout = s.tree.layout
+    let height = explorer_height(s, v.height(), layout.split.to_f32())
+    let data: ui.Sizing = if !layout.data { .Fixed { pt: EXPLORER_HEAD } } else if !layout.queries { .Fill } else { .Fixed { pt: height } }
+    let queries: ui.Sizing = if layout.queries { .Fill } else { .Fixed { pt: EXPLORER_HEAD } }
+    v.col("explorer", ui.Box { w: .Fixed { pt: s.sidebar }, h: .Fill, pad: ui.Insets.xy(8.0, 0.0),
+        style: v.style(background(p.surface)) }) { mut v =>
+        v.col("data", ui.Box { h: data, style: v.style(background(p.surface)) }) { mut v => explorer_data(s, p, mut v) }
+        if layout.data && layout.queries {
+            v.row("split", ui.Box { h: .Fixed { pt: EXPLORER_GRIP }, align: .Center,
+                style: v.style(ui.Style { hover_bg: .Some(p.active), pressed_bg: .Some(p.accent) }) }) { mut v =>
+                rule(mut v, "line", p)
+            }
+            v.on_drag { event => .Some(pane(.Resize { event })) }
+            v.on_key(.Up, ui.Mods {}, pane(.Adjust { delta: -10.0 }))
+            v.on_key(.Down, ui.Mods {}, pane(.Adjust { delta: 10.0 }))
+            v.describe(ui.SELECTABLE, "Resize Data Explorer and Queries with the up and down arrows")
+        } else { rule(mut v, "splitLine", p) }
+        v.col("queries", ui.Box { h: queries, style: v.style(background(p.surface)) }) { mut v => explorer_queries(s, p, mut v) }
+        if !layout.queries && !layout.data { v.spacer("space", .Fill, .Fill) }
+        rule(mut v, "line", p)
+        explorer_footer(s, p, mut v)
+    }
+}
+
+priv fn available_types(s: State) -> Vec<str> {
+    let present: Vec<str> = []
+    for source in s.sources {
+        let ext = extension(source.path)
+        if !present.contains(ext) && !is_database(source.path) { present.push(move ext) }
+    }
+    let choices: Vec<str> = []
+    for ext in ["csv", "json", "tsv", "parquet", "xlsx", "sas7bdat", "xpt", "sav", "zsav", "por", "dta"] {
+        if present.is_empty() || present.contains(ext) { choices.push(ext.clone()) }
+    }
+    move choices
+}
+
+priv fn type_count(s: State, types: Vec<str>) -> u64 {
+    let count: u64 = 0
+    for ext in types { if !s.tree.excluded_types.contains(ext) { count += 1 } }
+    count
+}
+
+priv fn type_name(ext: str) -> str {
+    match ext {
+        "" => "All file types"
+        "xlsx" => "Excel"
+        "parquet" => "Parquet"
+        "dta" => "Stata"
+        "sas7bdat" => "SAS"
+        "xpt" => "SAS XPT"
+        "sav" => "SPSS"
+        "zsav" => "SPSS (Z)"
+        "por" => "SPSS (POR)"
+        _ => std.text.upper(ext)
+    }
+}
+
+priv fn type_choice(p: Palette, mut v: ui.View<Msg>, ext: str, checked: bool, partial: bool) {
+    let label = type_name(ext)
+    let mark = if partial { "−" } else if checked { "✓" } else { " " }
+    v.button_box("type_$ext", "$mark   $label", .Fill, .Fixed { pt: 26.0 },
+        v.style(ui.Style { text_align: .Some(.Left), ..compact(p, checked) }), file_msg(.FileType { ext: ext.clone() }))
+    v.describe(if checked { ui.CHECKED } else { 0 }, label)
+}
+
+priv fn type_choices(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let types = available_types(s)
+    let count = type_count(s, types)
+    v.scroll("types", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        v.col("choices", ui.Box {}) { mut v =>
+            type_choice(p, mut v, "", count == types.len(), count > 0 && count < types.len())
+            for ext in types { type_choice(p, mut v, ext, !s.tree.excluded_types.contains(ext), false) }
+        }
+    }
+}

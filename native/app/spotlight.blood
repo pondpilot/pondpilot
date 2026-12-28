@@ -1,0 +1,302 @@
+namespace pond
+
+@derive(Copy, Eq)
+priv enum SpotlightPage { Home, Queries, Sources, Shortcuts }
+
+@derive(Copy)
+priv enum SpotlightQuick { Query, Comparison, Import, Format, File, Folder, Remote }
+
+priv enum SpotlightAction {
+    Page { page: SpotlightPage }
+    Mode { prefix: str }
+    Shortcut { quick: SpotlightQuick }
+    Step { by: i64 }
+    Wheel { delta: f32 }
+    Scroll { ratio: f32 }
+    Create { name: str }
+    Focus
+}
+
+priv struct Command {
+    label: str
+    msg: Msg
+    group: str = ""
+    hint: str = ""
+    icon: str = ""
+    shortcut: bool = false
+    script: bool = false
+    recent: i64 = 0
+    rank: f64 = 0.0
+    order: str = ""
+}
+
+priv struct SpotlightState {
+    chord_tab: u64 = 0
+    chord_until: u64 = 0
+    page: SpotlightPage = .Home
+    compare_right: Option<bool> = .None
+    entries: Vec<Command> = []
+    list: ui.VList = ui.VList.from(0, 0, [], [], 0.0, 0.0)
+}
+
+priv fn spotlight_nav(move action: SpotlightAction) -> Msg { .SpotlightNav { action: move action } }
+
+priv fn spotlight_shortcut(keys: str) -> str {
+    if std.os.target_os() == 1 { keys.replace("Ctrl", "⌘").replace("Alt", "⌥").replace("Shift", "⇧") }
+    else { keys.clone() }
+}
+
+// Preserve search terms from the desktop menus when the web action has a
+// shorter label. An alias never outranks a match on the displayed label.
+priv fn spotlight_alias(msg: Msg) -> str {
+    match msg {
+        .New => "create new query"
+        .NewComparison => "compare data"
+        .Library { action: .Import } => "import sql queries or zip"
+        .Library { action: .ImportLink } => "import shared script link"
+        .Files { action: .Open } => "add files or duckdb database"
+        .Remote { action: .Open } => "connect to a remote source"
+        .Settings { action: .Open } => "settings and preferences"
+        _ => ""
+    }
+}
+
+priv fn command(mut items: Vec<Command>, label: str, keys: str, icon: str, move msg: Msg) {
+    items.push(Command { label: label.clone(), hint: spotlight_shortcut(keys), shortcut: !keys.is_empty(), icon: icon.clone(), msg: move msg })
+}
+
+priv fn spotlight_quick(quick: SpotlightQuick) -> Msg {
+    match quick {
+        .Query => .New
+        .Comparison => .NewComparison
+        .Import => .Library { action: .Import }
+        .Format => .Edit { action: .Format }
+        .File => .Files { action: .Open }
+        .Folder => .Files { action: .Folder }
+        .Remote => .Remote { action: .Open }
+    }
+}
+
+priv fn spotlight_query_actions(mut items: Vec<Command>) {
+    command(mut items, "New Query", "Ctrl Alt N", "+", spotlight_quick(.Query))
+    command(mut items, "New Comparison", "Ctrl Alt C", "⇄", spotlight_quick(.Comparison))
+    command(mut items, "Import Queries", "Ctrl I", "↓", spotlight_quick(.Import))
+    command(mut items, "Import From URL", "", "↗", .Library { action: .ImportLink })
+    command(mut items, "Format SQL", "Ctrl Shift F", "<>", spotlight_quick(.Format))
+}
+
+priv fn spotlight_source_actions(mut items: Vec<Command>) {
+    command(mut items, "Add File", "Ctrl D", "+", spotlight_quick(.File))
+    command(mut items, "Add Folder", "Ctrl Alt F", "⊞", spotlight_quick(.Folder))
+    command(mut items, "Add Remote Database", "Ctrl Alt D", "⊕", spotlight_quick(.Remote))
+}
+
+priv fn spotlight_actions(s: State, mut entries: Vec<Command>, term: str) {
+    let items: Vec<Command> = []
+    let page = s.dialog.spotlight.page
+    if page != .Sources { spotlight_query_actions(mut items) }
+    if page != .Queries { spotlight_source_actions(mut items) }
+    if page == .Sources || page == .Queries {
+        spotlight_group(mut entries, move items, if page == .Sources { "Data Sources" } else { "Queries" }, term, false)
+        return
+    }
+    command(mut items, "Close All Tabs", "", "⊟", .Tab { action: .CloseAll })
+    command(mut items, "Close All But Active Tab", "", "▣", .Tab { action: .CloseOthers })
+    command(mut items, if s.prefs.minimap { "Hide Minimap" } else { "Show Minimap" }, "", "▥",
+        .Settings { action: .Toggle { setting: .Minimap, enabled: !s.prefs.minimap } })
+    spotlight_group(mut entries, move items, "Quick Actions", term, false)
+
+    let nav: Vec<Command> = []
+    command(mut nav, "Data Sources", "", "▦", spotlight_nav(.Page { page: .Sources }))
+    command(mut nav, "Queries", "", "<>", spotlight_nav(.Page { page: .Queries }))
+    command(mut nav, "Settings", "Ctrl ,", "⚙", .Settings { action: .Open })
+    spotlight_group(mut entries, move nav, "Navigate", term, false)
+
+    let help: Vec<Command> = []
+    command(mut help, "Documentation", "", "↗", .Settings { action: .Docs })
+    command(mut help, "Report an Issue", "", "↗", .Settings { action: .Issues })
+    command(mut help, "Keyboard Shortcuts", "", "⌨", spotlight_nav(.Page { page: .Shortcuts }))
+    command(mut help, "Start guide", "", "◦", .Tab { action: .Start })
+    command(mut help, "Show welcome tour", "", "◦", .Welcome)
+    command(mut help, "What's new", "", "✧", .Settings { action: .WhatsNew })
+    command(mut help, "Report a bug", "", "!", .Settings { action: .Report })
+    command(mut help, "PondPilot on GitHub", "", "↗", .Settings { action: .GitHub })
+    spotlight_group(mut entries, move help, "Help", term, false)
+    spotlight_desktop_actions(s, mut entries, term)
+    if page == .Shortcuts { entries.retain { item => item.shortcut } }
+}
+
+priv fn spotlight_desktop_actions(s: State, mut entries: Vec<Command>, term: str) {
+    let app: Vec<Command> = []
+    command(mut app, "Add data source", "Ctrl O", "+", .Open)
+    command(mut app, "Explore schema", "", "◇", .NewSchema { scope: "", objects: [] })
+    command(mut app, "Open sample data", "", "▦", .Files { action: .Sample })
+    command(mut app, "Filter explorer", "", "⌕", .FilterFocus)
+    command(mut app, "Refresh data explorer", "", "↻", .RefreshCatalog)
+    command(mut app, "Toggle sidebar", "Ctrl B", "◧", .Tab { action: .Sidebar })
+    command(mut app, "Close tabs to the left", "", "←", .Tab { action: .CloseLeft })
+    command(mut app, "Close tabs to the right", "", "→", .Tab { action: .CloseRight })
+    command(mut app, "Close active tab", "Ctrl W", "×", .Close)
+    command(mut app, "Reopen closed query", "Ctrl Shift T", "↶", .Tab { action: .Reopen })
+    command(mut app, "Previous tab", "Ctrl Shift Tab", "←", .Tab { action: .Previous })
+    command(mut app, "Next tab", "Ctrl Tab", "→", .Tab { action: .Next })
+    command(mut app, "Export all queries", "", "↑", .Library { action: .ExportAll })
+    command(mut app, "Switch light or dark mode", "", "◐", .Theme)
+    command(mut app, "Toggle fullscreen", "F11", "□", .Fullscreen)
+    spotlight_group(mut entries, move app, "Workspace", term, false)
+    if s.tabs[s.active].meta.info.kind == "script" {
+        let edit: Vec<Command> = []
+        if !database_unavailable(s) {
+            command(mut edit, "Run all statements", "Ctrl Enter", "▷", .Run)
+            command(mut edit, "Run selection or current statement", "Ctrl Shift Enter", "▷", .RunCurrent)
+        }
+        command(mut edit, "Editor commands", "F1", "⌨", .Edit { action: .Open { panel: .Commands } })
+        command(mut edit, "Find in editor", "Ctrl F", "⌕", .Edit { action: .Open { panel: .Find } })
+        command(mut edit, "Find and replace", "Ctrl H", "⇄", .Edit { action: .Open { panel: .Replace } })
+        command(mut edit, "Show query issues", "Ctrl .", "!", .Edit { action: .Open { panel: .Issues } })
+        command(mut edit, "Fix all issues", "", "✓", .Edit { action: .Fix { all: true } })
+        command(mut edit, "Set database and schema", "", "▦", .Show { kind: "defaults" })
+        command(mut edit, "Set data alias", "", "=", .Show { kind: "bind" })
+        command(mut edit, "Save version", "Ctrl S", "✓", .Save)
+        command(mut edit, "Save named version", "", "+", .Library { action: .SaveVersion })
+        command(mut edit, "Show version history", "", "↶", .Library { action: .History })
+        command(mut edit, "Rename query", "", "✎", .Library { action: .Rename })
+        command(mut edit, "Duplicate query", "", "+", .Library { action: .Duplicate })
+        command(mut edit, "Share query link", "", "↗", .Library { action: .Share })
+        command(mut edit, "Export SQL query", "", "↑", .Library { action: .Export })
+        spotlight_group(mut entries, move edit, "Editor", term, false)
+    }
+    if !s.grid.headers.is_empty() && !s.grid.stale {
+        let results: Vec<Command> = []
+        command(mut results, "Export results", "", "↑", .Export { action: .Open })
+        command(mut results, "Quick export CSV", "", "↑", .Export { action: .QuickCsv })
+        command(mut results, "Copy table with headers", "", "▦", .Export { action: .CopyTable })
+        command(mut results, "Create chart", "", "▥", .Chart { action: .Open })
+        spotlight_group(mut entries, move results, "Results", term, false)
+    }
+}
+
+priv fn spotlight_modes() -> Vec<Command> {
+    let modes: Vec<Command> = []
+    command(mut modes, "Search for Queries", "&", "<>", spotlight_nav(.Mode { prefix: "&" }))
+    command(mut modes, "Search for Files", "/", "▦", spotlight_nav(.Mode { prefix: "/" }))
+    for item in mut modes { item.group = "Modes" }
+    move modes
+}
+
+priv fn spotlight_document(mut queries: Vec<Command>, mut comparisons: Vec<Command>, info: TabInfo) {
+    if info.kind != "script" && info.kind != "comparison" { return }
+    let query = info.kind == "script"
+    let item = Command { label: info.name.clone(), script: query, recent: info.recent, icon: if query { "<>" } else { "⇄" },
+        msg: .Library { action: .PinScript { id: info.id } } }
+    if query { queries.push(move item) } else { comparisons.push(move item) }
+}
+
+priv fn spotlight_documents(s: State, mut entries: Vec<Command>, term: str, only_queries: bool) -> bool {
+    let queries: Vec<Command> = []
+    let comparisons: Vec<Command> = []
+    for t in s.tabs { spotlight_document(mut queries, mut comparisons, t.meta.info) }
+    for item in s.closed { spotlight_document(mut queries, mut comparisons, item.info) }
+    let before = entries.len()
+    let page = s.dialog.spotlight.page == .Queries && !only_queries
+    spotlight_group(mut entries, move queries, if page { "Recent Queries" } else { "Queries" }, term, !page || term.is_empty())
+    let matched = entries.len() > before
+    if !only_queries { spotlight_group(mut entries, move comparisons, "Comparisons", term, false) }
+    matched
+}
+
+// DuckDB's quoted catalog.schema.object identifier remains unambiguous when
+// individual names contain dots. A file tab instead owns its source alias.
+priv fn record_source_visit(mut s: State) {
+    let info = s.tabs[s.active].meta.info
+    if info.kind != "file" { return }
+    if !info.object.is_empty() { s.table_access.insert(info.object.clone(), info.recent) }
+    else if source_index(s, info.binding) is .Some(i) { s.sources[i].recent = info.recent }
+    s.dirty = true
+}
+
+priv fn spotlight_qualifier(name: str) -> str {
+    if name.contains(".") || name.contains("\"") { sql_name(name) } else { name.clone() }
+}
+
+priv fn spotlight_sources(s: State, mut entries: Vec<Command>, term: str, only_files: bool) {
+    let items: Vec<Command> = []
+    let databases = Map.new<str, i64>()
+    for source in s.sources {
+        if is_database(source.path) {
+            databases.insert(source.alias.clone(), source.recent)
+            continue
+        }
+        let name = filename(source.path)
+        let label = if extension(source.path) == "xlsx" && !source.sheet.is_empty() { "${source.alias} ($name::${source.sheet})" }
+            else if name == source.alias || name.is_empty() { source.alias.clone() }
+            else { "${source.alias} ($name)" }
+        let msg: Msg = if s.dialog.spotlight.compare_right is .Some(right) {
+            let .Some(qualified) = s.catalog.registered.lookup(source.alias) else { continue }
+            .Compare { action: .Source { right, qualified: move qualified } }
+        } else { .Files { action: .Select { key: source.alias.clone(), mods: ui.Mods {}, clicks: 2 } } }
+        items.push(Command { label: move label, icon: "▤", recent: source.recent, msg: move msg })
+    }
+    for t in s.tables {
+        // Flat-file views already have a file action above.
+        if !t.path.is_empty() && !is_database(t.path) { continue }
+        let recent = s.table_access.get(t.qualified) ?? (databases.get(t.catalog) ?? 0)
+        let msg: Msg = if s.dialog.spotlight.compare_right is .Some(right) {
+            .Compare { action: .Source { right, qualified: t.qualified.clone() } }
+        } else { .OpenTable { qualified: t.qualified.clone() } }
+        let hint = "${spotlight_qualifier(t.catalog)}.${spotlight_qualifier(t.schema)}"
+        items.push(Command { label: t.name.clone(), hint: move hint, recent, msg: move msg,
+            icon: if t.kind == "VIEW" { "▧" } else { "▦" } })
+    }
+    let page = s.dialog.spotlight.page == .Sources && !only_files
+    spotlight_group(mut entries, move items, if page { "Recent Data Sources" } else { "Files" }, term, true)
+}
+
+priv fn spotlight_more(s: State, mut entries: Vec<Command>, term: str) {
+    let tabs: Vec<Command> = []
+    for i in 0..s.tabs.len() {
+        let info = s.tabs[i].meta.info
+        if info.kind != "schema" { continue }
+        tabs.push(Command { label: info.name.clone(), hint: "Schema", icon: "◇", recent: info.recent, msg: .Switch { index: i } })
+    }
+    spotlight_group(mut entries, move tabs, "Open tabs", term, true)
+    let connections: Vec<Command> = []
+    for i in 0..s.remotes.len() {
+        let source = s.remotes[i]
+        if source.kind == "motherduck" { continue }
+        connections.push(Command { label: source.alias.clone(), hint: remote_title(source.kind), icon: "↗",
+            msg: .Remote { action: .Manage { index: i } } })
+    }
+    spotlight_group(mut entries, move connections, "Connections", term, false)
+}
+
+priv fn spotlight_entries(s: State) -> Vec<Command> {
+    let value = s.dialog.value.trim()
+    if value.ends_with("?") { return spotlight_modes() }
+    let term = spotlight_term(value)
+    let page = s.dialog.spotlight.page
+    let scripts = value.starts_with("&")
+    let files = value.starts_with("/")
+    let home = page == .Home && !scripts && !files
+    let search = home && !term.is_empty()
+    let entries: Vec<Command> = []
+    if !home && !scripts && !files { spotlight_actions(s, mut entries, term) }
+    let create = false
+    if scripts || search || (!files && page == .Queries) {
+        let found = spotlight_documents(s, mut entries, term, scripts)
+        create = !found && (scripts || search)
+    }
+    if files || search || (!scripts && page == .Sources) { spotlight_sources(s, mut entries, term, files) }
+    if home {
+        spotlight_actions(s, mut entries, term)
+        if search { spotlight_more(s, mut entries, term) }
+    }
+    // A real action, including an exact match such as "Report a bug", must
+    // remain reachable by Enter when no existing query bears its name.
+    if create {
+        let label = if term.is_empty() { "Create new query" } else { "Create \"$term\" query" }
+        entries.push(Command { label: move label, group: "Queries", icon: "+", msg: spotlight_nav(.Create { name: term.clone() }) })
+    }
+    move entries
+}
+

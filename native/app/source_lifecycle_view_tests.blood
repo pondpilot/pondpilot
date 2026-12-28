@@ -1,0 +1,269 @@
+namespace pond
+
+priv fn source_scene(mut s: State) -> ui.Scene<Msg> needs { ui.WindowHost } {
+    s.live_width = 1260.0
+    s.live_height = 920.0
+    let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, scene_test_draw)
+    move scene
+}
+
+priv fn source_nodes() -> ui.Id {
+    ui.key("root").child("body").child("explorer").child("data").child("tree").child("nodes")
+}
+
+test "file aliases avoid collisions in pondpilot.main without reserving every other table name" {
+    let s = State {}
+    s.tables = [
+        CatalogTable { qualified: "pondpilot.main.Orders", catalog: "pondpilot", schema: "main", name: "Orders", kind: "BASE TABLE" },
+        CatalogTable { qualified: "pondpilot.report.Sales", catalog: "pondpilot", schema: "report", name: "Sales", kind: "VIEW" },
+        CatalogTable { qualified: "external.main.Prices", catalog: "external", schema: "main", name: "Prices", kind: "BASE TABLE" }
+    ]
+    assert unique_alias(s, "orders.csv") == "orders_1"
+    assert unique_alias(s, "external.csv") == "external_1"
+    assert unique_alias(s, "sales.csv") == "sales" && unique_alias(s, "prices.csv") == "prices"
+    assert unique_alias(s, "DATA.csv") == "DATA" && unique_alias(s, "DATA.db") == "DATA_1"
+    queue_source(mut s, "prices.csv", "", false, "")
+    assert unique_alias(s, "Prices.json") == "Prices_1"
+}
+
+test "a file named data coexists with a different bound preview and stays protected in unbound scripts" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-data-view")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let file = temp.join("data.csv")?
+        let other = temp.join("other.csv")?
+        std.sys.write_text(file, "n\n7\n")?
+        std.sys.write_text(other, "n\n12\n")?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        assert unique_alias(s, "data.duckdb") == "data_1"
+        import_path(mut s, file, false)
+        wait_sources(mut s)
+        assert s.catalog.registered.contains("data")
+        new_script(mut s, "Unbound", "")
+        let unbound = s.tabs[s.active].meta.info.id
+        execute_sql(mut s, "SELECT n FROM data")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("7")
+        import_path(mut s, other, true)
+        wait_sources(mut s)
+        new_script(mut s, "Bound", "")
+        assert s.tabs[s.active].meta.info.binding == "other"
+        execute_sql(mut s, "SELECT a.n,b.n FROM data a CROSS JOIN pondpilot.main.data b")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0] == [.Some("12"), .Some("7")]
+        visit_script(mut s, unbound)
+        execute_sql(mut s, "DROP VIEW pondpilot.main.data")
+        wait_sources(mut s)
+        assert !s.grid.error.is_empty() && s.catalog.registered.contains("data")
+        execute_sql(mut s, "SELECT n FROM data")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("7")
+        remove_source(mut s, "data")
+        wait_sources(mut s)
+        execute_sql(mut s, "SELECT n FROM data")
+        wait_sources(mut s)
+        assert !s.grid.error.is_empty() && std.sys.Fs.read_text(file)? == "n\n7\n"
+    }
+}
+
+test "workbook group opens real sheet previews and renames and removes all sheets across restart" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-book-menu")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let book = temp.join("sales.xlsx")?
+        let other = temp.join("quarter_Alpha.csv")?
+        write_test_book(book, ["Zulu", "Alpha", "Blank"], [2, 1, 0])?
+        let original = std.sys.Fs.read(book)?
+        std.sys.write_text(other, "id\n777\n")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, book, false)
+        import_path(mut s, other, false)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        let rows = explorer_files(s, "")
+        assert rows.len() == 2 && rows[1].label == "sales"
+        assert rows[1].sheets.len() == 2 && s.sources[rows[1].sheets[0]].sheet == "Alpha"
+        assert !removable_source(s, "sales_Alpha") && removable_source(s, book)
+        let scene = source_scene(mut s)
+        let root = ui.key("root")
+        let panel = root.child("dialog").child("center").child("panel")
+        let group = source_nodes().child("workbook:$book")
+        let toggle = group.child("header").child("toggle")
+        let alpha = group.child("obj_sales_Alpha").child("row").child("label")
+        assert scene.a11y.speak(toggle).contains("sales") && scene.a11y.node(alpha).is_none()
+        scene_test_click(mut scene, mut s, toggle)
+        assert scene.a11y.speak(alpha).contains("Alpha")
+        scene_test_click(mut scene, mut s, alpha)
+        wait_sources(mut s)
+        assert s.tabs[s.active].meta.info.binding == "sales_Alpha" && s.grid.rows[0][0] == .Some("1.0")
+        let preview = s.grid.id
+        let tab = s.tabs[s.active].meta.info.id
+        scene_test_click(mut scene, mut s, group.child("obj_sales_Alpha").child("row").child("menu"))
+        assert s.dialog.kind == "source" && s.dialog.key == "sales_Alpha"
+        assert scene.a11y.speak(panel.child("copyName").child("hint")).contains("\"sales_Alpha\"")
+        assert scene.a11y.speak(panel.child("copy").child("hint")).contains("\"pondpilot\".\"main\".\"sales_Alpha\"")
+        assert scene.rect_of(panel.child("remove")).is_none()
+        let convert = panel.child("convert")
+        assert scene.rect_of(convert.child("xlsx")).is_none()
+        scene_test_click(mut scene, mut s, convert.child("parquet"))
+        assert s.exporting.open && s.exporting.format == "parquet" && s.exporting.total == 1
+        assert s.tabs[s.active].meta.info.id == tab && s.grid.id == preview
+        let title = root.child("export").child("center").child("form").child("title")
+        assert scene.a11y.speak(title.child("count")).contains("1 row")
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.exporting.open && s.grid.id == preview
+        scene_test_click(mut scene, mut s, group.child("header").child("menu"))
+        assert s.dialog.kind == "source" && s.dialog.key == book
+        assert scene.a11y.speak(panel.child("remove")).contains("workbook")
+        scene_test_click(mut scene, mut s, panel.child("rename"))
+        assert s.dialog.kind == "alias" && s.dialog.value == "sales"
+        s.dialog.value = "quarter_Alpha"
+        file_confirm(mut s)
+        assert !s.dialog.error.is_empty() && !catalog_busy(s)
+        s.dialog.value = "quarter"
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 3 && s.catalog.registered.len() == 3
+        assert s.catalog.registered.contains("quarter_Zulu") && s.catalog.registered.contains("quarter_Alpha_1")
+        assert s.tabs[s.active].meta.info.binding == "quarter_Alpha_1" && s.grid.rows[0][0] == .Some("1.0")
+        assert flush(mut s)
+        release_grids(mut s)
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        let matching = explorer_files(s, "zulu")
+        assert matching.len() == 1 && matching[0].label == "quarter (sales)" && matching[0].sheets.len() == 1
+        assert s.tabs[s.active].meta.info.binding == "quarter_Alpha_1" && s.grid.rows[0][0] == .Some("1.0")
+        let wrong = temp.join("wrong.csv")?
+        std.sys.write_text(wrong, "id\n42\n")?
+        let after = source_scene(mut s)
+        scene_test_click(mut after, mut s, group.child("header").child("menu"))
+        scene_test_click(mut after, mut s, panel.child("relink"))
+        assert s.picker.kind == "one"
+        picker_finish(mut s, .Selected { paths: [wrong.clone()] })
+        wait_sources(mut s)
+        assert s.status.contains("Excel workbook") && !protected_path(s.db, wrong)
+        assert s.sources.len() == 3 && s.catalog.registered.contains("quarter_Zulu")
+        for item in s.sources { assert item.path == book || item.path == other }
+        assert std.sys.Fs.read_text(wrong)? == "id\n42\n"
+        file_update(mut s, .Remove { key: book.clone() })
+        assert s.dialog.kind == "remove"
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.sources.len() == 1 && s.catalog.registered.len() == 1 && s.sources[0].path == other
+        assert !protected_path(s.db, book) && protected_path(s.db, other)
+        assert s.tabs[s.active].meta.info.kind == "guide"
+        assert std.sys.Fs.read(book)? == original
+    }
+}
+
+test "nested folder names expand independently and bulk removal skips inherited children" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-file-groups")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("dir-a")?
+        std.sys.Fs.make_dir_all("$root/dir-b")?
+        let explicit = temp.join("a.csv")?
+        std.sys.write_text(explicit, "id\n11\n")?
+        std.sys.write_text("$root/a.csv", "id\n22\n")?
+        std.sys.write_text("$root/dir-b/a.csv", "id\n33\n")?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, explicit, false)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 3 && removable_source(s, "a") && !removable_source(s, "a_1")
+        let scene = source_scene(mut s)
+        let parent = source_nodes().child("folder$root")
+        let nested = parent.child("directory:$root/dir-b").child("toggle")
+        let child = parent.child("obj_a_1").child("row").child("label")
+        assert scene.a11y.node(nested).is_none()
+        scene_test_click(mut scene, mut s, parent.child("name").child("expand"))
+        assert scene.a11y.speak(nested).contains("dir-b") && scene.a11y.node(child).is_none()
+        assert scene.a11y.speak(parent.child("obj_a_2").child("row").child("label")).contains("a_2 (a)")
+        scene_test_click(mut scene, mut s, nested)
+        assert scene.a11y.speak(child).contains("a_1 (a)")
+        scene_test_click(mut scene, mut s, child)
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("33")
+        s.tree.selected = ["a", "a_1", "a_2"]
+        file_update(mut s, .RemoveSelected)
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.sources.len() == 2 && !s.catalog.registered.contains("a")
+        assert s.catalog.registered.contains("a_1") && s.catalog.registered.contains("a_2")
+        assert !protected_path(s.db, explicit) && std.sys.Fs.read_text(explicit)? == "id\n11\n"
+    }
+}
+
+test "an inaccessible choice shows the filename before the full path and leaves no source" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-inaccessible")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        let path = temp.join("missing directory/東京 orders.csv")?
+        import_path(mut s, path, true)
+        assert s.status == "Cannot read 東京 orders.csv. Check the path and permissions.\n$path"
+        assert s.sources.is_empty() && s.catalog.queue.is_empty() && s.catalog.registered.is_empty()
+        let scene = source_scene(mut s)
+        let notice = ui.key("root").child("status").child("notice")
+        assert scene_test_label(scene, notice).starts_with("Cannot read 東京 orders.csv. Check the path and permissions.")
+    }
+}
+
+test "an invalid binary CSV is rejected with Cannot add files and other batch members remain usable" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-binary-csv")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let bad = temp.join("invalid.csv")?
+        let bytes = Vec.filled<u8>(1000, 255)
+        std.sys.Fs.write(bad, bytes)?
+        let good = temp.join("working.csv")?
+        std.sys.write_text(good, "id,name\n1,Jane\n")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, bad, true)
+        wait_sources(mut s)
+        assert s.status == "Cannot add files   invalid.csv is not valid UTF-8. Save a UTF-8 copy and try again."
+        assert s.sources.is_empty() && s.catalog.registered.is_empty() && !protected_path(s.db, bad)
+        import_path(mut s, bad, false)
+        import_path(mut s, good, true)
+        wait_sources(mut s)
+        assert s.status.contains("Cannot add files") && s.status.contains("invalid.csv")
+        assert s.catalog.registered.len() == 1 && s.sources.len() == 1
+        assert s.grid.rows[0] == [.Some("1"), .Some("Jane")]
+        assert std.sys.Fs.read(bad)? == bytes && !protected_path(s.db, bad)
+        let scene = source_scene(mut s)
+        let root = ui.key("root")
+        let notice = root.child("status").child("notice")
+        assert scene.a11y.speak(notice).contains("Cannot add files")
+        assert scene.rect_of(source_nodes().child("obj_invalid")).is_none()
+        scene_test_click(mut scene, mut s, notice)
+        let panel = root.child("dialog").child("center").child("panel")
+        assert s.dialog.kind == "notice" && scene.a11y.speak(panel.child("message")).contains("invalid.csv")
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        scene_test_click(mut scene, mut s, source_nodes().child("obj_working").child("row").child("menu"))
+        assert s.dialog.kind == "source" && scene.rect_of(panel.child("convert").child("csv")).is_none()
+        let no_header = panel.child("repair").child("csv:noheader")
+        assert scene.a11y.speak(no_header).contains("No headers")
+        scene_test_click(mut scene, mut s, no_header)
+        wait_sources(mut s)
+        assert s.grid.rows[0] == [.Some("id"), .Some("name")] && s.grid.total == 2
+        assert std.sys.Fs.read_text(good)? == "id,name\n1,Jane\n"
+    }
+}

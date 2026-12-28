@@ -1,0 +1,224 @@
+namespace pond
+
+priv const EXPLORER_RAIL: f32 = 56.0
+priv const EXPLORER_GRIP: f32 = 7.0
+priv const EXPLORER_HEAD: f32 = 36.0
+
+@derive(Copy, std.Json)
+priv struct ExplorerLayout {
+    data: bool = true
+    queries: bool = true
+    // Zero follows the window. A dragged split keeps its preferred point
+    // size while a short window borrows room for the other section.
+    split: u64 = 0
+}
+
+priv enum ExplorerAction {
+    Data, Queries, QueryFilter
+    Find { text: str }
+    Adjust { delta: f32 }
+    Resize { event: ui.DragEvent }
+}
+
+priv fn pane(move action: ExplorerAction) -> Msg { .Explorer { action: move action } }
+
+priv fn explorer_width(s: State) -> f32 {
+    std.num.clamp(s.side_last, 200.0, std.num.clamp(s.live_width - 585.0, 200.0, 400.0))
+}
+
+// With less than 500 points left for work, swap between panes instead
+// of clipping both. Keep the user's collapsed/expanded choice intact.
+priv fn fit_explorer(mut s: State) {
+    if s.live_width < 700.0 {
+        if s.wide_sidebar.is_none() {
+            s.wide_sidebar = .Some(s.sidebar)
+            s.sidebar = 0.0
+        } else if s.sidebar > 0.0 { s.sidebar = s.live_width }
+        return
+    }
+    if s.wide_sidebar.take() is .Some(previous) { s.sidebar = previous }
+    if s.sidebar > EXPLORER_RAIL { s.sidebar = explorer_width(s) }
+}
+
+priv fn toggle_explorer(mut s: State) {
+    if s.wide_sidebar.is_some() {
+        s.sidebar = if s.sidebar > 0.0 { 0.0 } else { s.live_width }
+        return
+    }
+    s.sidebar = if s.sidebar > EXPLORER_RAIL { EXPLORER_RAIL } else { explorer_width(s) }
+    s.dirty = true
+}
+
+priv fn explorer_height(s: State, height: f32, desired: f32) -> f32 {
+    let alert = if !s.tabs.is_empty() && s.tabs[s.active].meta.info.kind == "guide" && settings_release_unread(s) { 50.0 } else { 0.0 }
+    let room = height - 54.0 - 30.0 - 36.0 - EXPLORER_GRIP - alert
+    let target = if desired == 0.0 { room * 0.5 } else { desired }
+    // Leave space below the two toolbars for at least one full row. The
+    // vertical lists consume the rest independently, including the picker.
+    std.num.clamp(target, 164.0, std.num.max(164.0, room - 130.0))
+}
+
+priv fn explorer_reveal(mut s: State, data: bool) {
+    if data {
+        if s.tree.layout.data { return }
+        s.tree.layout.data = true
+    } else {
+        if s.tree.layout.queries { return }
+        s.tree.layout.queries = true
+    }
+    if s.tree.layout.data && s.tree.layout.queries { s.tree.layout.split = 0 }
+    s.dirty = true
+}
+
+priv fn explorer_update(mut s: State, move action: ExplorerAction, mut cmds: ui.Cmds<Msg>) {
+    match move action {
+        .Data => {
+            if s.tree.layout.data { s.tree.layout.data = false; s.tree.show_types = false; s.dirty = true }
+            else { explorer_reveal(mut s, true) }
+        }
+        .Queries => {
+            if s.tree.layout.queries { s.tree.layout.queries = false; s.dirty = true }
+            else { explorer_reveal(mut s, false) }
+        }
+        .QueryFilter => {
+            explorer_reveal(mut s, false)
+            s.tree.find_queries = !s.tree.find_queries
+            if s.tree.find_queries {
+                cmds.focus(ui.key("root").child("body").child("explorer").child("queries").child("queryFilter"))
+            } else { s.tree.query_filter = "" }
+        }
+        .Find { text } => s.tree.query_filter = move text
+        .Adjust { delta } => {
+            let current = explorer_height(s, s.live_height, s.tree.layout.split.to_f32())
+            s.tree.layout.split = explorer_height(s, s.live_height, current + delta).to_u64()
+            s.dirty = true
+        }
+        .Resize { event } => {
+            if event.kind is .Start { s.tree.drag_split = s.tree.layout.split }
+            let origin = explorer_height(s, s.live_height, s.tree.drag_split.to_f32())
+            let height = explorer_height(s, s.live_height, std.num.max(1.0, origin + event.dy))
+            s.tree.layout.split = if event.kind is .Cancel || height == origin { s.tree.drag_split }
+                else { height.to_u64() }
+            if event.kind is .End && s.tree.layout.split != s.tree.drag_split { s.dirty = true }
+        }
+    }
+}
+
+priv fn explorer_icon(mut v: ui.View<Msg>, p: Palette, key: str, icon: AppIcon, label: str, move msg: Msg) {
+    let hovered = v.is_hovered(v.scope_id().child(key))
+    v.row(key, ui.Box { w: .Fixed { pt: 25.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center,
+        style: v.style(ui.Style { hover_bg: .Some(p.border), pressed_bg: .Some(p.active), radius: 5.0, ..control_edge(p) }) }) { mut v =>
+        app_icon(mut v, icon, if hovered { p.accent } else { p.muted })
+    }
+    v.on_click(move msg)
+    v.describe(0, label)
+}
+
+priv fn explorer_rail(p: Palette, mut v: ui.View<Msg>) {
+    v.col("rail", ui.Box { w: .Fixed { pt: EXPLORER_RAIL }, h: .Fill, gap: 8.0, align: .Center,
+        pad: ui.Insets.xy(0.0, 8.0), style: v.style(background(p.surface)) }) { mut v =>
+        explorer_icon(mut v, p, "new", .Plus, "New query", .New)
+        rule(mut v, "top", p)
+        v.spacer("gap", .Fixed { pt: 1.0 }, .Fill)
+        rule(mut v, "bottom", p)
+        explorer_icon(mut v, p, "preferences", .Settings, "Open settings", settings_message(.Open))
+        explorer_icon(mut v, p, "repository", .External, "Visit GitHub repository", settings_message(.GitHub))
+        explorer_icon(mut v, p, "report", .Report, "Report a bug", settings_message(.Report))
+        explorer_icon(mut v, p, "restore", .Expand, "Expand sidebar", .Tab { action: .Sidebar })
+    }
+}
+
+priv fn explorer_footer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.row("footer", ui.Box { h: .Fixed { pt: 35.0 }, align: .Center, gap: 3.0 }) { mut v =>
+        explorer_icon(mut v, p, "preferences", .Settings, "Open settings", settings_message(.Open))
+        explorer_icon(mut v, p, "repository", .External, "Visit GitHub repository", settings_message(.GitHub))
+        explorer_icon(mut v, p, "report", .Report, "Report a bug", settings_message(.Report))
+        stretch(mut v)
+        v.button_styled("schema", if s.sidebar < 240.0 { "Schema" } else { "◇  Schema" },
+            v.style(compact(p, false)), .NewSchema { scope: "", objects: [] })
+        explorer_icon(mut v, p, "collapse", .Collapse, "Collapse sidebar", .Tab { action: .Sidebar })
+    }
+}
+
+priv fn explorer_toggle(p: Palette, mut v: ui.View<Msg>, title: str, open: bool, move msg: Msg) {
+    let mark = if open { "⌄" } else { "›" }
+    let style = v.style(ui.Style { text_align: .Some(.Left), font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(4.0, 3.0), ..button(p, false) })
+    v.button_box("toggle", "$mark  $title", .Fill, .Fixed { pt: 30.0 }, style, move msg)
+    v.describe(if open { ui.EXPANDED } else { 0 }, title)
+}
+
+priv fn explorer_data(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let search = std.text.lower(s.tree.filter.trim())
+    let narrow = s.sidebar < 228.0
+    v.row("head", ui.Box { h: .Fixed { pt: EXPLORER_HEAD }, gap: 2.0, align: .Center }) { mut v =>
+        explorer_toggle(p, mut v, "Data Explorer", s.tree.layout.data, pane(.Data))
+        if s.tree.layout.data { explorer_icon(mut v, p, "refresh", .Refresh, "Refresh data explorer", .RefreshCatalog) }
+        explorer_icon(mut v, p, "add", .Plus, "Add data source", .Open)
+    }
+    if !s.tree.layout.data { return }
+    v.field("filter", "Filter by name", s.tree.filter, line_field(p, mut v)) { move text => file_msg(.Search { text: move text }) }
+    v.on_key(.Escape, ui.Mods {}, file_msg(.ResetFilter))
+    v.row("filters", ui.Box { align: .Center, gap: 1.0, h: .Fixed { pt: 31.0 } }) { mut v =>
+        quick_filter(s, p, mut v, "", "All", "Show all")
+        quick_filter(s, p, mut v, "files", if narrow { "▦" } else { "Files" }, "Files")
+        quick_filter(s, p, mut v, "db", "DB", "Local databases")
+        quick_filter(s, p, mut v, "remote", if narrow { "◎" } else { "Remote" }, "Remote data sources")
+        stretch(mut v)
+        v.button_styled("type", "▾", v.style(compact(p, s.tree.show_types)), file_msg(.ToggleTypes))
+        v.describe(if s.tree.show_types { ui.EXPANDED } else { 0 }, "Filter by file type")
+    }
+    rule(mut v, "separator", p)
+    if s.tree.show_types { type_choices(s, p, mut v); return }
+    v.scroll("tree", ui.Box { h: .Fill }) { mut v =>
+        v.col("nodes", ui.Box { gap: 1.0 }) { mut v =>
+            if s.tree.files == "files" && !s.tree.excluded_types.is_empty() {
+                let types = available_types(s)
+                let count = type_count(s, types)
+                if count < types.len() {
+                    v.button_styled("activeType", "$count of ${types.len()} types    ▾", v.style(compact(p, true)), file_msg(.ToggleTypes))
+                }
+            }
+            if s.tree.selected.len() > 1 {
+                v.button_styled("selected", "${s.tree.selected.len()} selected    •••", v.style(compact(p, true)), .Show { kind: "multiple" })
+            }
+            let files = file_tree(s, p, mut v, search)
+            let databases = database_tree(s, p, mut v, search)
+            if !search.is_empty() && !files && !databases {
+                help_line(mut v, p, "noMatches", "No matching data sources")
+            }
+            if s.sources.is_empty() && s.tables.is_empty() && s.remotes.is_empty() && search.is_empty() {
+                inset(mut v, "emptyGap", 5.0)
+                help_line(mut v, p, "drop", if narrow { "Drop files here" } else { "Drop files or folders here" })
+                v.button_styled("files", "Open files…", v.style(button(p, false)), file_msg(.Open))
+            }
+            if !search.is_empty() || !s.tree.files.is_empty() {
+                v.button_styled("clear", "Clear filter", v.style(compact(p, false)), file_msg(.ResetFilter))
+            }
+        }
+    }
+}
+
+priv fn explorer_queries(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { h: .Fixed { pt: EXPLORER_HEAD }, gap: 1.0, align: .Center }) { mut v =>
+        explorer_toggle(p, mut v, "Queries", s.tree.layout.queries, pane(.Queries))
+        if s.tree.layout.queries {
+            explorer_icon(mut v, p, "find", if s.tree.find_queries { .Close } else { .Search },
+                if s.tree.find_queries { "Clear query search" } else { "Filter queries" }, pane(.QueryFilter))
+            explorer_icon(mut v, p, "import", .Import, "Import SQL or ZIP", .Library { action: .Import })
+        }
+        explorer_icon(mut v, p, "query", .Plus, "New query", .New)
+        explorer_icon(mut v, p, "compare", .Compare, "Compare datasets", .NewComparison)
+    }
+    if !s.tree.layout.queries { return }
+    if s.tree.find_queries {
+        v.field("queryFilter", "Filter queries by name", s.tree.query_filter, line_field(p, mut v)) { move text => pane(.Find { text: move text }) }
+        v.on_key(.Escape, ui.Mods {}, pane(.QueryFilter))
+    }
+    if s.tree.scripts.len() > 1 {
+        v.button_styled("selected", "${s.tree.scripts.len()} selected    •••", v.style(compact(p, true)), .Show { kind: "script" })
+    }
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        v.col("nodes", ui.Box { gap: 1.0 }) { mut v => script_tree(s, p, mut v) }
+    }
+}

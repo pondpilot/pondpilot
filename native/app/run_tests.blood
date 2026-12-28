@@ -1,0 +1,199 @@
+namespace pond
+
+test "empty SQL leaves the script, prior result and run history untouched" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("", false)
+        defer release_grids(mut s)
+        new_script(mut s, "report", "SELECT ';--' AS marker")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some(";--")
+        let result = s.grid.id
+        let recent = s.tabs[0].meta.info.recent
+        let versions = s.tabs[0].meta.info.versions.len()
+        assert versions > 0
+        for sql in ["", " \r\n\t", " ; ; ", "/* blank ; */ -- ;", "-- select 1;\r\n ; /* ; */", "/* a /* ; */ b */"] {
+            let all = editor_query_span(s.tabs[0], false)
+            editor_replace(mut s.tabs[0], all, sql)
+            for current in [false, true] {
+                s.status = ""
+                s.prefs.format_on_run = current
+                run_editor(mut s, current)
+                assert s.status == "No SQL statements found"
+                assert s.tabs[0].doc.text() == sql
+                assert !s.grid.busy && s.grid.id == result && s.grid.rows[0][0] == .Some(";--")
+                assert s.tabs[0].meta.info.recent == recent && s.tabs[0].meta.info.versions.len() == versions
+            }
+        }
+        let prefix = "/* ; */ ; -- ignore\r\n"
+        let sql = "${prefix}SELECT 42 AS answer"
+        let all = editor_query_span(s.tabs[0], false)
+        editor_replace(mut s.tabs[0], all, sql)
+        editor_select(mut s.tabs[0], 0, prefix.len())
+        s.status = ""
+        run_editor(mut s, true)
+        assert s.status == "No SQL statements found" && s.tabs[0].doc.text() == sql
+        assert !s.grid.busy && s.grid.id == result && s.grid.rows[0][0] == .Some(";--")
+        assert s.tabs[0].meta.info.recent == recent && s.tabs[0].meta.info.versions.len() == versions
+        s.prefs.format_on_run = false
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some("42")
+    }
+}
+
+test "empty SQL checks keep malformed input and lex selected fragments in isolation" {
+    for sql in ["/* missing", "/* outer /* inner */", "'unfinished", "-- ;\nSELECT ';'"] {
+        let t = tab("", sql)
+        assert run_has_statement(t, editor_query_span(t, false))
+    }
+    let t = tab("", "-- SELECT 123")
+    editor_select(mut t, 3, t.doc.len())
+    assert run_has_statement(t, editor_query_span(t, true))
+    assert !run_has_statement(t, editor_query_span(t, false))
+}
+
+test "Alt Q cancels the active query even with the SQL editor focused" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("", false)
+        defer release_grids(mut s)
+        new_script(mut s, "cancel", "SELECT sum(i+j) FROM range(1000000) t(i), range(500000) s(j)")
+        run_editor(mut s, false)
+        let scene = explorer_scene(mut s)
+        scene_test_input(mut scene, mut s, .Focus { id: editor_id().child("code") })
+        assert s.grid.busy && scene.focused() == editor_id().child("code")
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'q' }, mods: ui.Mods { opt: true } })
+        let cancelled = s.status == "Cancelling…"
+        if !cancelled { Duck.cancel(s.grid.id) }
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert cancelled && !s.grid.busy
+        assert s.grid.error.contains("cancelled") || s.status.contains("cancelled")
+    }
+}
+
+test "error source maps a Unicode selection to its failing SQL without running it twice" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("", false)
+        defer release_grids(mut s)
+        let before = "-- α🦆\n/* 東京 */\n"
+        let first = "SELECT '🦆;';\n"
+        let problem = "SELECT * FROM missing_relation"
+        let sql = "$before$first$problem;\nSELECT 2"
+        new_script(mut s, "Report", sql)
+        s.prefs.format_on_run = false
+        editor_select(mut s.tabs[0], before.len(), before.len() + first.len() + problem.len())
+        run_editor(mut s, true)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.starts_with("Line 4, statement 2\n") && s.grid.error.contains("missing_relation")
+        assert s.grid.origin.offset == before.len() && error_source_available(s)
+        let runs = s.tabs[0].meta.info.versions.len()
+        let recent = s.tabs[0].meta.info.recent
+        let scene = explorer_scene(mut s)
+        let actions = ui.key("root").child("body").child("workspace").child("notice").child("message").child("actions")
+        scene_test_click(mut scene, mut s, actions.child("source"))
+        assert scene.focused() == editor_id().child("code") && s.focused
+        assert selected(s.tabs[0]) == problem && s.tabs[0].doc.text() == sql
+        assert s.tabs[0].meta.info.versions.len() == runs && s.tabs[0].meta.info.recent == recent && !s.grid.busy
+        new_script(mut s, "Other", sql)
+        assert !error_source_available(s)
+        switch_to(mut s, 0)
+        assert error_source_available(s)
+        editor_replace(mut s.tabs[0], selected_span(s.tabs[0].selection), "SELECT 42")
+        assert !error_source_available(s)
+        let position = s.tabs[0].selection
+        gallery_action(mut s, .ErrorSource)
+        assert s.tabs[0].selection == position && !s.grid.busy
+    }
+}
+
+test "error source survives parking but expires after edits during execution or a new run" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("", false)
+        defer release_grids(mut s)
+        new_script(mut s, "Syntax", "SELECT 'ok'; -- ;\n  SELECT '🍋' FROM ;\nSELECT 99")
+        s.prefs.format_on_run = false
+        run_editor(mut s, false)
+        new_script(mut s, "B", "SELECT 1")
+        Duck.wait(s.tabs[0].meta.parked.id)
+        poll_tabs(mut s)
+        assert !error_source_available(s)
+        switch_to(mut s, 0)
+        gallery_action(mut s, .ErrorSource)
+        assert selected(s.tabs[0]) == "SELECT '🍋' FROM"
+        run_editor(mut s, false)
+        let span = selected_span(s.tabs[0].selection)
+        editor_replace(mut s.tabs[0], span, "SELECT 2")
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert !s.grid.error.is_empty() && !error_source_available(s)
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && !error_source_available(s)
+        assert s.grid.rows[0][0] == .Some("99")
+    }
+}
+
+test "session reset explains temporary state after restart until a successful explicit run" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("", false)
+        defer release_grids(mut s)
+        s.prefs.format_on_run = false
+        new_script(mut s, "Report", "USE memory; CREATE TEMP TABLE t AS SELECT 1 AS n; SELECT n FROM t")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && s.tabs[0].meta.info.used_session_state
+        assert !s.tabs[0].meta.transient
+        new_script(mut s, "Plain", "SET search_path='memory.main'; SELECT 8")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && !s.tabs[1].meta.info.used_session_state
+        new_script(mut s, "Vars", "SET VARIABLE amount = 9; SELECT getvariable('amount') AS n")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && s.tabs[2].meta.info.used_session_state
+        let saved = snapshot(s)
+        release_grids(mut s)
+        let fresh = State { db: open_database("", false) }
+        defer release_grids(mut fresh)
+        restore_saved(mut fresh, move saved)
+        assert fresh.tabs[0].meta.transient && !fresh.tabs[1].meta.transient && fresh.tabs[2].meta.transient
+        assert fresh.grid.id == 0 && fresh.grid.stale
+        switch_to(mut fresh, 0)
+        assert fresh.tabs[0].meta.info.defaults.catalog == "memory"
+        let scene = explorer_scene(mut fresh)
+        let badge = ui.key("root").child("body").child("workspace").child("session").child("transient")
+        scene_test_click(mut scene, mut fresh, badge)
+        assert fresh.dialog.kind == "defaults" && fresh.grid.id == 0
+        close_dialog(mut fresh)
+        let all = editor_query_span(fresh.tabs[0], false)
+        editor_replace(mut fresh.tabs[0], all, "SELECT * FROM t")
+        run_editor(mut fresh, false)
+        Duck.wait(fresh.grid.id)
+        poll_tabs(mut fresh)
+        assert fresh.grid.error.contains("does not exist") && fresh.tabs[0].meta.transient
+        let read = editor_query_span(fresh.tabs[0], false)
+        editor_replace(mut fresh.tabs[0], read, "SELECT current_database(), current_schema(), getvariable('amount')")
+        run_editor(mut fresh, false)
+        Duck.wait(fresh.grid.id)
+        poll_tabs(mut fresh)
+        assert fresh.grid.error.is_empty() && !fresh.tabs[0].meta.transient
+        assert fresh.grid.rows[0] == [.Some("memory"), .Some("main"), .None]
+        assert !fresh.tabs[0].meta.info.used_session_state
+        assert fresh.tabs[2].meta.transient
+        new_script(mut fresh, "New", "SELECT 1")
+        assert !fresh.tabs[fresh.active].meta.transient
+    }
+}

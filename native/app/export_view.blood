@@ -1,0 +1,157 @@
+namespace pond
+
+priv fn export_button(mut v: ui.View<Msg>, key: str, label: str, style: ui.StyleId, move action: ExportAction) {
+    v.button_styled(key, label, style, .Export { action: move action })
+}
+
+priv fn export_toggle(mut v: ui.View<Msg>, p: Palette, key: str, label: str, checked: bool, move action: ExportAction) {
+    toggle_button(mut v, p, key, label, checked, .Export { action: move action }, true)
+}
+
+priv fn export_input(mut v: ui.View<Msg>, p: Palette, field: ExportField, label: str, value: str) {
+    v.field(label, label, value, ui.FieldSpec {
+        style: v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), ..input_style(p) })
+    }) { move text => .Export { action: .Change { field, text: move text } } }
+    v.on_key(.Enter, ui.Mods {}, .Export { action: .Save })
+}
+
+priv fn export_option(mut v: ui.View<Msg>, p: Palette, field: ExportField, label: str, value: str) {
+    v.row(label, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fixed { pt: 110.0 }, .Hug, v.style(ink(p.muted, 13.0, ui.FACE_MEDIUM)))
+        export_input(mut v, p, field, label, value)
+        if field is .Path { export_button(mut v, "browse", "Browse…", v.style(button(p, false)), .Browse) }
+    }
+}
+
+priv fn export_options(e: ExportState, p: Palette, mut v: ui.View<Msg>) {
+    v.row("formats", ui.Box { gap: 3.0, align: .Center, pad: ui.Insets.all(4.0),
+        style: v.style(ui.Style { bg: .Some(p.panel), radius: 8.0 }) }) { mut v =>
+        let formats = ["csv", "tsv", "xlsx", "sql", "xml", "md", "parquet"]
+        let labels = ["CSV", "TSV", "Excel", "SQL", "XML", "Markdown", "Parquet"]
+        for i in 0..formats.len() {
+            let selected = formats[i] == e.format
+            let style = v.style(ui.Style { pad: ui.Insets.xy(4.0, 8.0), text_align: .Some(.Center), ..button(p, selected) })
+            v.button_box(formats[i], labels[i], .Fill, .Hug, style, .Export { action: .Format { format: formats[i].clone() } })
+            if selected { v.describe(ui.SELECTED, labels[i]) }
+        }
+    }
+    rule(mut v, "line", p)
+    export_option(mut v, p, .Path, "Destination", e.path)
+    match e.format {
+        "csv" => export_option(mut v, p, .Delimiter, "Delimiter", e.delimiter)
+        "xlsx" => export_option(mut v, p, .Sheet, "Sheet name", e.sheet)
+        "sql" => {
+            export_option(mut v, p, .Table, "Table name", e.table)
+            export_toggle(mut v, p, "create", "Include DROP and CREATE TABLE", e.create, .Create)
+            if e.create { export_toggle(mut v, p, "types", "Preserve column types", e.types, .Types) }
+        }
+        "xml" => {
+            export_option(mut v, p, .Root, "Root element", e.root)
+            export_option(mut v, p, .Element, "Row element", e.element)
+        }
+        "md" => {
+            v.row("markdown", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("label", "Syntax", .Fixed { pt: 110.0 }, .Hug, v.style(ink(p.muted, 13.0, ui.FACE_MEDIUM)))
+                export_button(mut v, "github", "GitHub", v.style(button(p, !e.standard)), .Github)
+                if !e.standard { v.describe(ui.SELECTED, "GitHub") }
+                export_button(mut v, "standard", "Standard", v.style(button(p, e.standard)), .Standard)
+                if e.standard { v.describe(ui.SELECTED, "Standard") }
+            }
+            export_toggle(mut v, p, "align", "Align columns", e.align, .Align)
+        }
+        "parquet" => {
+            v.row("codec", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.text_box("label", "Compression", .Fixed { pt: 110.0 }, .Hug, v.style(ink(p.muted, 13.0, ui.FACE_MEDIUM)))
+                let codecs = ["snappy", "gzip", "zstd", "uncompressed"]
+                let names = ["Snappy", "Gzip", "Zstd", "None"]
+                for i in 0..codecs.len() {
+                    let style = v.style(button(p, codecs[i] == e.codec))
+                    export_button(mut v, codecs[i], names[i], style, .Codec { codec: codecs[i].clone() })
+                    if codecs[i] == e.codec { v.describe(ui.SELECTED, names[i]) }
+                }
+            }
+        }
+        _ => ()
+    }
+    if e.format != "parquet" {
+        let label = match e.format {
+            "xml" => "Include empty elements for NULL values"
+            "sql" => "Include header comments"
+            _ => "Include header row"
+        }
+        export_toggle(mut v, p, "header", label, e.header, .Header)
+    }
+    if e.total > 1000000 {
+        v.text("large", "This is a large result. You can cancel while it is being written.", v.style(ink(p.gold, 13.0, ui.FACE_REGULAR)))
+    }
+    if !e.error.is_empty() {
+        v.text_box("error", e.error, .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_MEDIUM)))
+    }
+}
+
+priv fn export_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let e = s.exporting
+    let copying = e.format == "clipboard"
+    let title = if copying { "Copy selection" } else if e.confirm { "Replace file?" } else { "Export results" }
+    let subdued = v.style(ink(p.muted, 13.0, ui.FACE_REGULAR))
+    let secondary = v.style(button(p, false))
+    let primary = v.style(ui.Style { bg: .Some(if e.confirm { rgb(0xc12146) } else { rgb(0x4957c1) }),
+        color: .Some(rgb(0xffffff)), hover_bg: .Some(if e.confirm { rgb(0xb01e40) } else { rgb(0x4c61ff) }),
+        pressed_bg: .Some(if e.confirm { rgb(0x9d1434) } else { rgb(0x39469f) }),
+        ..button(p, false) })
+    let inset = std.num.clamp((v.height() - 470.0) * 0.4, 16.0, 180.0)
+    let panel = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), radius: 12.0 })
+    v.scroll("export", ui.Box { h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
+        v.row("center", ui.Box { pad: ui.Insets.xy(20.0, inset), justify: .Center }) { mut v =>
+            v.col("form", ui.Box { max_w: 668.0, style: panel, pad: ui.Insets.xy(24.0, 22.0), gap: 14.0 }) { mut v =>
+                v.describe_dialog()
+                v.row("title", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    v.text("title", title, v.style(ink(p.ink, 19.0, ui.FACE_SEMIBOLD)))
+                    v.describe_heading()
+                    if !e.confirm {
+                        stretch(mut v)
+                        let rows = if e.total == 1 { "1 row" } else { "${e.total} rows" }
+                        let cols = if e.columns == 1 { "1 column" } else { "${e.columns} columns" }
+                        v.text("count", "$rows  ·  $cols", subdued)
+                    }
+                }
+                if e.job != 0 {
+                    let progress = if e.cancelling { "Cancelling…" } else if e.written == 0 { "Preparing data…" } else { "${e.written} rows processed" }
+                    v.text("progress", progress, subdued)
+                    if e.total > 0 {
+                        let fraction = std.num.min(1.0, e.written.to_f32() / e.total.to_f32())
+                        let width = std.num.min(668.0, v.width() - 40.0) - 48.0
+                        v.row("progressTrack", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style {
+                            bg: .Some(p.border), corners: .Capsule }) }) { mut v =>
+                            v.rect("completed", ui.Box { w: .Fixed { pt: width * fraction }, h: .Fill,
+                                style: v.style(ui.Style { bg: .Some(p.accent), corners: .Capsule }) })
+                        }
+                    }
+                    if !e.cancelling {
+                        v.row("controls", ui.Box { justify: .End }) { mut v =>
+                            export_button(mut v, "cancel", "Cancel", secondary, .Close)
+                        }
+                    }
+                } else if e.confirm {
+                    let note = if e.error.is_empty() { "The existing file will be replaced when the export completes." } else { e.error.clone() }
+                    v.text("warn", note, subdued)
+                    v.text_box("path", e.path, .Fill, .Hug, v.style(ink(p.ink, 13.0, ui.FACE_MONO)))
+                    v.row("confirm", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                        export_button(mut v, "back", "Go back", secondary, .Back)
+                        export_button(mut v, "replace", "Replace file", primary, .Replace)
+                    }
+                } else {
+                    export_options(e, p, mut v)
+                    if e.format == "parquet" && (s.grid.types.any { t => t.contains("HUGEINT") || t.contains("BIGNUM") }) {
+                        v.text("wide", "PondPilot writes HUGEINT, UHUGEINT and BIGNUM as text to preserve every digit.", subdued)
+                    }
+                    rule(mut v, "actionsLine", p)
+                    v.row("actions", ui.Box { gap: 10.0, align: .Center, justify: .End }) { mut v =>
+                        export_button(mut v, "cancel", "Cancel", secondary, .Close)
+                        export_button(mut v, "save", if std.path.is_abs_in(std.path.host_flavor(), e.path) { "Export" } else { "Export…" }, primary, .Save)
+                    }
+                }
+            }
+        }
+    }
+}

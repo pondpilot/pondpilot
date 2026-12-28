@@ -1,0 +1,109 @@
+namespace pond
+
+test "autosave acknowledgments only cover the queued immutable edit" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let base = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$base/pondpilot-save-worker-${std.time.wall_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let s = restore(folder, "")
+        let doc = document_tab(mut s, "", "SELECT 1", "numbers")
+        doc.meta.changed = true
+        push_tab(mut s, move doc)
+        let code = with_save_worker { jobs, receipts =>
+            let i = s.active
+            autosave(mut s, jobs)
+            assert s.saving && !s.dirty
+            let end = s.tabs[i].doc.len()
+            place(mut s.tabs[i], end, false)
+            insert(mut s.tabs[i], "2")
+            document_changed(mut s)
+            let later = s.save_at
+            // Neither a timer nor a synchronous caller can overtake the worker.
+            autosave(mut s, jobs)
+            assert !flush(mut s) && s.dirty && s.saving
+            pending_save(mut s, receipts, true)
+            assert !s.saving && !s.save_error && s.dirty && s.save_at == later
+            let first = restore(folder, "")
+            assert first.tabs[first.active].doc.text() == "SELECT 1"
+            assert first.tabs[first.active].meta.info.versions.len() == 1
+            s.save_at = 0
+            autosave(mut s, jobs)
+            pending_save(mut s, receipts, true)
+            assert !s.saving && !s.dirty && s.save_at == 0
+            let latest = restore(folder, "")
+            assert latest.tabs[latest.active].doc.text() == "SELECT 12"
+            0
+        }
+        assert code == 0
+    }
+}
+
+test "autosave failure stays dirty until a durable retry succeeds" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pondpilot-worker-retry-${std.time.wall_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let s = restore(folder, "")
+        let doc = document_tab(mut s, "", "SELECT 'retry'", "retry")
+        push_tab(mut s, move doc)
+        assert private_folder(folder)
+        std.sys.Fs.make_dir_all("$folder/workspace.json")?
+        let code = with_save_worker { jobs, receipts =>
+            autosave(mut s, jobs)
+            pending_save(mut s, receipts, true)
+            assert !s.saving && s.save_error && s.dirty && s.save_at > std.sys.Clock.now()
+            assert s.status == SAVE_FAILURE
+            autosave(mut s, jobs)
+            assert !s.saving
+            let _ = try std.sys.Fs.remove_tree("$folder/workspace.json")
+            s.save_at = 0
+            autosave(mut s, jobs)
+            pending_save(mut s, receipts, true)
+            assert !s.save_error && !s.dirty && !s.saving && s.status.is_empty()
+            0
+        }
+        assert code == 0
+        let restored = restore(folder, "")
+        assert restored.tabs[restored.active].doc.text() == "SELECT 'retry'"
+    }
+}
+
+test "autosave will not write a reset, read-only or discarded workspace" {
+    provide { std.sys.Host } {
+        let jobs = std.sync.Channel.new<SaveJob>(1)
+        defer std.sync.Channel.release<SaveJob>(move jobs)
+        defer jobs.close()
+        let s = State { dirty: true, folder: "saved" }
+        s.block = true
+        autosave(mut s, jobs)
+        s.block = false
+        s.dialog.kind = "discard"
+        autosave(mut s, jobs)
+        s.dialog.kind = ""
+        s.clear = "app"
+        autosave(mut s, jobs)
+        s.clear = ""
+        s.discard = true
+        autosave(mut s, jobs)
+        assert jobs.len() == 0 && s.dirty && !s.saving
+        s.discard = false
+        jobs.close()
+        autosave(mut s, jobs)
+        assert s.dirty && s.save_error && !s.saving
+    }
+}
+
+test "private versions from old sessions never enter open or closed history" {
+    let history: Vec<Version> = [
+        Version { kind: "manual", time: 10, content: "SELECT 1" },
+        Version { kind: "manual", time: 20, content: "SET motherduck_token='synthetic'" },
+        Version { kind: "manual", time: 30, content: "SELECT 3", description: "SET password='example'" }
+    ]
+    let first = Script { path: "", sql: "SELECT 1", info: TabInfo { id: 1, versions: history.clone() } }
+    let second = Script { path: "", sql: "SELECT 2", info: TabInfo { id: 2, versions: history.clone() } }
+    let s = State {}
+    restore_saved(mut s, Session { version: WORKSPACE_VERSION, tabs: [move first], closed: [move second] })
+    assert s.tabs[0].meta.info.versions.len() == 1 && s.closed[0].info.versions.len() == 1
+    let output = std.json.encode(snapshot(s))
+    assert !output.contains("synthetic") && !output.contains("example")
+}

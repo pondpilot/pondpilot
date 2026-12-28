@@ -1,0 +1,85 @@
+--- a/src/excel/xlsx/zip_file.cpp
++++ b/src/excel/xlsx/zip_file.cpp
+@@ -1,4 +1,5 @@
+ #include "xlsx/zip_file.hpp"
++#include <memory>
+ #include "xlsx/xml_util.hpp"
+ 
+ #include "duckdb/common/file_system.hpp"
+@@ -54,7 +55,7 @@
+ 
+ 	if (self.handle) {
+ 		self.handle->Close();
+-		self.handle->~FileHandle();
++		delete self.handle;
+ 		self.handle = nullptr;
+ 		self.last_error.clear();
+ 	}
+@@ -135,7 +136,7 @@
+ int32_t mz_stream_duckdb_close(void *stream) {
+ 	auto &self = *reinterpret_cast<mz_stream_duckdb *>(stream);
+ 	self.handle->Close();
+-	self.handle->~FileHandle();
++	delete self.handle;
+ 	self.handle = nullptr;
+ 	self.last_error.clear();
+ 	return MZ_OK;
+@@ -160,7 +161,7 @@
+ 	auto &self = *reinterpret_cast<mz_stream_duckdb *>(*stream);
+ 	if (self.handle) {
+ 		self.handle->Close();
+-		self.handle->~FileHandle();
++		delete self.handle;
+ 		self.handle = nullptr;
+ 		self.last_error.clear();
+ 	}
+@@ -174,8 +175,13 @@
+ //-------------------------------------------------------------------------
+ 
+ ZipFileWriter::ZipFileWriter(ClientContext &context, const string &file_name) {
+-	handle = mz_zip_writer_create();
+-	stream = mz_stream_duckdb_create();
++	// Own both resources locally until the constructor succeeds.
++	using Owner = std::unique_ptr<void, void (*)(void *)>;
++	Owner own_stream(mz_stream_duckdb_create(), [](void *p) { mz_stream_delete(&p); });
++	Owner own_handle(mz_zip_writer_create(), [](void *p) { mz_zip_writer_delete(&p); });
++	stream = own_stream.get();
++	handle = own_handle.get();
++	if (!handle) throw IOException("Could not allocate Excel archive.");
+ 	is_entry_open = false;
+ 
+ 	auto &fs = FileSystem::GetFileSystem(context);
+@@ -203,6 +209,8 @@
+ 			throw IOException(duckdb_stream.last_error);
+ 		}
+ 	}
++	own_stream.release();
++	own_handle.release();
+ }
+ 
+ ZipFileWriter::~ZipFileWriter() {
+@@ -294,8 +302,13 @@
+ //-------------------------------------------------------------------------
+ 
+ ZipFileReader::ZipFileReader(ClientContext &context, const string &file_name) {
+-	handle = mz_zip_reader_create();
+-	stream = mz_stream_duckdb_create();
++	// Own both resources locally until the constructor succeeds.
++	using Owner = std::unique_ptr<void, void (*)(void *)>;
++	Owner own_stream(mz_stream_duckdb_create(), [](void *p) { mz_stream_delete(&p); });
++	Owner own_handle(mz_zip_reader_create(), [](void *p) { mz_zip_reader_delete(&p); });
++	stream = own_stream.get();
++	handle = own_handle.get();
++	if (!handle) throw IOException("Could not allocate Excel archive.");
+ 	is_entry_open = false;
+ 	entry_pos = 0;
+ 	entry_len = 0;
+@@ -321,6 +334,8 @@
+ 			throw IOException(duckdb_stream.last_error);
+ 		}
+ 	}
++	own_stream.release();
++	own_handle.release();
+ }
+ 
+ bool ZipFileReader::TryOpenEntry(const string &file_name) {

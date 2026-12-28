@@ -1,0 +1,326 @@
+namespace pond
+
+@derive(Copy)
+priv struct GridTrack {
+    start: f32
+    length: f32
+    thumb: f32
+    offset: f32
+    limit: u64
+}
+
+priv fn grid_track(start: f32, length: f32, total: u64, limit: u64, at: u64) -> GridTrack {
+    let span = std.num.max(0.0, length)
+    let fraction = limit.to_f32() / std.num.max(total, 1).to_f32()
+    let thumb = std.num.min(span, std.num.max(24.0, span * (1.0 - fraction)))
+    let offset = (span - thumb) * std.num.min(limit, at).to_f32() / std.num.max(limit, 1).to_f32()
+    GridTrack { start, length: span, thumb, offset, limit }
+}
+
+priv fn grid_vertical(g: Grid, h: f32) -> GridTrack {
+    let visible = grid_visible(h)
+    grid_track(GRID_HEADER, h - GRID_HEADER - GRID_BAR, grid_size(g),
+        grid_max_top(g, visible) - g.offset, grid_top(g, visible) - g.offset)
+}
+
+priv fn grid_horizontal(g: Grid, w: f32) -> GridTrack {
+    let index = grid_index_width(g)
+    grid_track(index, w - index - GRID_BAR, g.headers.len(), grid_max_left(g, w), g.left)
+}
+
+priv fn grid_thumb(track: GridTrack, position: f32, grab: f32) -> u64 {
+    let ratio = (position - track.start - grab) / std.num.max(1.0, track.length - track.thumb)
+    (std.num.clamp(ratio, 0.0, 1.0) * track.limit.to_f32() + 0.5).to_u64()
+}
+
+priv fn grid_grab(track: GridTrack, position: f32) -> f32 {
+    let p = position - track.start - track.offset
+    if p < 0.0 || p > track.thumb { track.thumb * 0.5 } else { p }
+}
+
+priv struct GridHit { kind: str = "", row: u64 = 0, col: u64 = 0 }
+
+priv fn grid_hit(g: Grid, x: f32, y: f32, w: f32, h: f32) -> GridHit {
+    if x < 0.0 || x >= w || y < 0.0 || y >= h { return GridHit {} }
+    if y >= h - GRID_BAR { return GridHit { kind: "horizontal" } }
+    if x >= w - GRID_BAR { return GridHit { kind: "vertical" } }
+    let header = y < GRID_HEADER
+    let visible = grid_visible(h)
+    let top = grid_top(g, visible)
+    let row = top + (std.num.max(0.0, y - GRID_HEADER) / GRID_ROW).to_u64()
+    // The spare pixels below the last fully painted row have no data.
+    if !header && (row >= top + visible || row >= g.offset + grid_size(g)) { return GridHit {} }
+    let edge = grid_index_width(g)
+    if x < edge { return GridHit { kind: if header { "all" } else { "row" }, row, col: g.left } }
+    for col in std.num.min(g.left, grid_max_left(g, w))..g.headers.len() {
+        let left = edge
+        edge += grid_width(g, col)
+        if x >= edge { continue }
+        if !header { return GridHit { kind: "cell", row, col } }
+        let right = std.num.min(w - GRID_BAR, edge)
+        if grid_header_controls(right - left) {
+            if x >= right - 8.0 { return GridHit { kind: "resize", col } }
+            if x >= right - 42.0 { return GridHit { kind: "sort", col } }
+        }
+        return GridHit { kind: "column", col, row }
+    }
+    GridHit {}
+}
+
+priv fn grid_hover(mut g: Grid, hit: GridHit) needs { Duck } {
+    if hit.kind == g.view.hover_kind && hit.row == g.view.hover_row && hit.col == g.view.hover_col { return }
+    g.view.hover_kind = hit.kind.clone()
+    g.view.hover_row = hit.row
+    g.view.hover_col = hit.col
+    g.hover = ""
+    if hit.kind != "cell" || hit.row < g.offset || hit.row - g.offset >= g.rows.len() { return }
+    let index = hit.row - g.offset
+    if hit.col >= g.rows[index].len() { return }
+    let .Some(value) = g.rows[index][hit.col] else { return }
+    // DuckDB previews stop on a UTF-8 boundary at or just below 256 bytes.
+    // Hover reads a bounded extension. Enter opens the complete cell.
+    if value.len() >= 253 && !g.busy && !g.stale && g.id != 0 {
+        let buf = Vec.filled<u8>(CELL_BYTES, 0)
+        let n = Duck.read(g.id, 19, index, hit.col, mut buf.items.slice_mut(0, CELL_BYTES))
+        if n > 0 && n.to_u64() <= CELL_BYTES {
+            g.hover = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? ""
+        }
+    }
+}
+
+priv fn grid_open_cell(mut s: State) needs { Duck } {
+    let row = s.grid.selection.row
+    let col = s.grid.selection.col
+    if !grid_one_cell(s.grid.selection) || row < s.grid.offset || row - s.grid.offset >= s.grid.rows.len() { return }
+    if s.grid.stale { s.status = "Run the query or refresh the source to inspect the full value."; return }
+    if s.grid.busy || s.grid.id == 0 { return }
+    let text = cell_text(s.grid, row - s.grid.offset, col)
+    s.grid.view.text = move text
+    s.grid.view.part = 0
+    s.grid.view.detail = true
+    s.grid.view.drag = ""
+    grid_hide_hint(mut s.grid)
+}
+
+priv fn grid_inspect(mut s: State) needs { Duck } {
+    if grid_one_cell(s.grid.selection) { grid_open_cell(mut s); return }
+    if s.grid.busy || s.grid.view.summarize || s.grid.summary.is_empty() { return }
+    s.grid.view.text = s.grid.summary.clone()
+    s.grid.view.part = 0
+    s.grid.view.detail = true
+    grid_hide_hint(mut s.grid)
+}
+
+priv fn grid_reveal(mut g: Grid, row: u64, col: u64, w: f32, h: f32) needs { Duck, std.sys.Clock } {
+    if row < g.offset || row >= g.offset + grid_size(g) {
+        grid_page(mut g, row / GRID_PAGE)
+    }
+    let visible = grid_visible(h)
+    if row < g.top { g.top = row }
+    if row >= g.top + visible { g.top = row + 1 - visible }
+    if col < g.left { g.left = col }
+    let width = w - grid_index_width(g) - GRID_BAR
+    let used = grid_width(g, col)
+    let from = col
+    while from > g.left {
+        let prev = grid_width(g, from - 1)
+        if used + prev > width { break }
+        from -= 1
+        used += prev
+    }
+    g.left = from
+}
+
+priv fn grid_key(mut s: State, key: ui.KeyIn, mods: ui.Mods)
+    needs { Duck, std.sys.Clock, ui.WindowHost, Exporter, std.sys.Fs } {
+    if s.focused || s.grid.headers.is_empty() { return }
+    if key is .Escape {
+        if s.grid.view.detail { grid_update(mut s, .Close) } else { grid_update(mut s, .Clear) }
+        return
+    }
+    let ctrl = mods.cmd || mods.ctrl
+    if ctrl && key is .Char { ch: 'c' } { grid_update(mut s, .Copy); return }
+    if s.grid.view.detail {
+        if key is .Enter { grid_update(mut s, .Close) }
+        if key is .PageDown | .Right { grid_update(mut s, .DetailPage { next: true }) }
+        if key is .PageUp | .Left { grid_update(mut s, .DetailPage { next: false }) }
+        return
+    }
+    if s.grid.busy {
+        if s.grid.job == "summary" || s.grid.job == "page" {
+            s.grid.view.pending.push(.Key { key, mods })
+            if s.grid.job == "summary" && !(key is .Enter | .F { n: 2 }) { Duck.cancel(s.grid.id) }
+        }
+        return
+    }
+    if s.grid.total == 0 { return }
+    if ctrl && key is .Char { ch: 'a' } { grid_pick(mut s.grid, "all", 0, 0, mods); return }
+    let last_col = s.grid.headers.len() - 1
+    let last_row = if s.grid.stale { s.grid.offset + grid_size(s.grid) } else { s.grid.total }
+    if last_row == 0 || (s.grid.stale && grid_size(s.grid) == 0) { return }
+    let first_row = if s.grid.stale { s.grid.offset } else { 0 }
+    let row = if s.grid.selection.kind.is_empty() { s.grid.top } else { s.grid.selection.row }
+    let col = if s.grid.selection.kind.is_empty() { s.grid.left } else { s.grid.selection.col }
+    row = std.num.clamp(row, first_row, last_row - 1)
+    col = std.num.min(col, last_col)
+    let kind = if mods.shift && (s.grid.selection.kind == "row" || s.grid.selection.kind == "column") {
+        s.grid.selection.kind.clone()
+    } else { "cell" }
+    match key {
+        .Space if ctrl => kind = "column"
+        .Space if mods.shift => kind = "row"
+        .Enter | .F { n: 2 } => { grid_inspect(mut s); return }
+        .Home => { col = 0; if ctrl { row = first_row } }
+        .End => { col = last_col; if ctrl { row = last_row - 1 } }
+        .Left => col = if ctrl || col == 0 { 0 } else { col - 1 }
+        .Right => col = if ctrl { last_col } else { std.num.min(col + 1, last_col) }
+        .Up | .Down if mods.opt => { grid_update(mut s, .Sort { col, append: mods.shift }); return }
+        .Up => row = if ctrl || row == first_row { first_row } else { row - 1 }
+        .Down => row = if ctrl { last_row - 1 } else { std.num.min(row + 1, last_row - 1) }
+        .PageUp => row = if row > first_row + GRID_PAGE { row - GRID_PAGE } else { first_row }
+        .PageDown => row = std.num.min(row + GRID_PAGE, last_row - 1)
+        _ => return
+    }
+    let layout = grid_layout(s, s.live_width, s.live_height)
+    grid_reveal(mut s.grid, row, col, layout.width, layout.body)
+    grid_pick(mut s.grid, kind, row, col, ui.Mods { shift: mods.shift })
+    grid_hover(mut s.grid, GridHit { kind: move kind, row, col })
+    s.dirty = true
+}
+
+priv fn grid_scroll(mut g: Grid, dx: f32, dy: f32, width: f32, height: f32) {
+    grid_hide_hint(mut g)
+    if dx != 0.0 {
+        let limit = grid_max_left(g, width)
+        g.left = std.num.min(g.left, limit)
+        if dx > 0.0 && g.left < limit { g.left += 1 }
+        if dx < 0.0 && g.left > 0 { g.left -= 1 }
+    }
+    if dy != 0.0 {
+        let visible = grid_visible(height)
+        let step: i64 = if dy < 0.0 { -3 } else { 3 }
+        g.top = std.num.clamp(grid_top(g, visible).to_i64() + step,
+            g.offset.to_i64(), grid_max_top(g, visible).to_i64()).to_u64()
+    }
+}
+
+priv fn grid_move(mut g: Grid, e: ui.InputEvent) needs { Duck } {
+    let w = e.rect.w
+    let h = e.rect.h
+    match g.view.drag {
+        "resize" => {
+            if g.resizing > 0 {
+                let width = std.num.max(100.0, g.view.origin + e.x - g.view.start)
+                grid_resize(mut g, g.resizing - 1, width)
+            }
+        }
+        "vertical" => {
+            let t = grid_vertical(g, h)
+            g.top = g.offset + grid_thumb(t, e.y, g.view.start)
+        }
+        "horizontal" => {
+            let t = grid_horizontal(g, w)
+            g.left = grid_thumb(t, e.x, g.view.start)
+        }
+        "" => {
+            let hit = grid_hit(g, e.x, e.y, w, h)
+            grid_hover(mut g, hit)
+        }
+        _ => {
+            if e.y < GRID_HEADER && g.view.drag != "column" { grid_scroll(mut g, 0.0, -1.0, w, h) }
+            if e.y >= h - GRID_BAR && g.view.drag != "column" { grid_scroll(mut g, 0.0, 1.0, w, h) }
+            if e.x < grid_index_width(g) && g.view.drag != "row" { grid_scroll(mut g, -1.0, 0.0, w, h) }
+            if e.x >= w - GRID_BAR && g.view.drag != "row" { grid_scroll(mut g, 1.0, 0.0, w, h) }
+            let x = if g.view.drag == "row" { 1.0 } else { std.num.clamp(e.x, grid_index_width(g), w - GRID_BAR - 1.0) }
+            let painted = std.num.min(grid_size(g), grid_visible(h))
+            let bottom = std.num.min(h - GRID_BAR, GRID_HEADER + painted.to_f32() * GRID_ROW)
+            let y = if g.view.drag == "column" { 1.0 } else { std.num.clamp(e.y, GRID_HEADER, bottom - 1.0) }
+            let hit = grid_hit(g, x, y, w, h)
+            // In a short table the remaining space at the right is empty.
+            // A drag through it still extends to the last data column.
+            if hit.kind.is_empty() && !g.headers.is_empty() {
+                hit = grid_hit(g, 1.0, y, w, h)
+                hit.col = g.headers.len() - 1
+            }
+            if hit.kind.is_empty() { return }
+            if hit.col == g.selection.col && hit.row == g.selection.row { return }
+            let kind = g.view.drag.clone()
+            grid_pick(mut g, kind, hit.row, hit.col, ui.Mods { shift: true })
+        }
+    }
+}
+
+priv fn grid_down(mut s: State, e: ui.InputEvent, clicks: u32)
+    needs { Duck, std.sys.Clock, ui.WindowHost, Exporter, std.sys.Fs } {
+    s.grid.active = true
+    s.grid.view.notice = ""
+    s.focused = false
+    grid_hide_hint(mut s.grid)
+    let hit = grid_hit(s.grid, e.x, e.y, e.rect.w, e.rect.h)
+    match hit.kind {
+        "sort" => grid_update(mut s, .Sort { col: hit.col, append: e.mods.shift || e.mods.cmd || e.mods.ctrl })
+        "resize" => {
+            if clicks == 2 {
+                grid_resize(mut s.grid, hit.col, 0.0)
+                s.dirty = true
+            } else {
+                s.grid.resizing = hit.col + 1
+                s.grid.view.drag = "resize"
+                s.grid.view.origin = grid_width(s.grid, hit.col)
+                s.grid.view.start = e.x
+            }
+        }
+        "vertical" | "horizontal" => {
+            s.grid.view.drag = hit.kind.clone()
+            s.grid.view.start = if hit.kind == "vertical" { grid_grab(grid_vertical(s.grid, e.rect.h), e.y) }
+                else { grid_grab(grid_horizontal(s.grid, e.rect.w), e.x) }
+            grid_move(mut s.grid, e)
+        }
+        "cell" | "column" | "row" | "all" => {
+            if s.grid.busy && s.grid.job != "summary" && !s.grid.streaming { return }
+            if s.grid.busy && s.grid.job == "summary" { Duck.cancel(s.grid.id) }
+            s.grid.view.pending.clear()
+            // The whole grid shares one input node. A page change or scroll
+            // can put another cell under the same pair of screen coordinates.
+            let inspect = hit.kind == "cell" && clicks == 2 && grid_one_cell(s.grid.selection) &&
+                s.grid.selection.row == hit.row && s.grid.selection.col == hit.col
+            grid_pick(mut s.grid, hit.kind, hit.row, hit.col, e.mods)
+            if inspect { grid_open_cell(mut s) }
+            else if hit.kind != "all" && !e.mods.cmd && !e.mods.ctrl { s.grid.view.drag = hit.kind.clone() }
+        }
+        _ => grid_clear(mut s.grid)
+    }
+}
+
+priv fn grid_blur(mut g: Grid) {
+    g.active = false
+    g.view.pending.retain(|action: GridAction| -> bool { !(action is .Copy | .Key { .. }) })
+    g.view.drag = ""
+    g.resizing = 0
+    grid_hide_hint(mut g)
+}
+
+priv fn grid_input(mut s: State, move event: ui.InputEvent)
+    needs { Duck, std.sys.Clock, ui.WindowHost, Exporter, std.sys.Fs } {
+    match event.kind {
+        .Focus => s.grid.active = true
+        .Blur | .Cancel => grid_blur(mut s.grid)
+        .Down { clicks, button: .Left } => grid_down(mut s, event, clicks)
+        .Up { .. } => {
+            if !s.grid.view.drag.is_empty() {
+                s.dirty = true
+                s.grid.view.drag = ""
+                s.grid.resizing = 0
+            }
+        }
+        .Move => grid_move(mut s.grid, event)
+        .Leave => grid_hide_hint(mut s.grid)
+        .Key { key, .. } => grid_key(mut s, key, event.mods)
+        .Wheel { dx, dy, .. } => {
+            let pan = event.mods.shift && dx == 0.0
+            grid_scroll(mut s.grid, if pan { dy } else { dx }, if pan { 0.0 } else { dy }, event.rect.w, event.rect.h)
+            s.dirty = true
+        }
+        _ => ()
+    }
+}

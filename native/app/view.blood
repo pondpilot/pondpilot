@@ -1,0 +1,470 @@
+namespace pond
+
+priv fn mark(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    v.col(key, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.rect("part", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h },
+            style: v.style(ui.Style { bg: .Some(color), radius: h / 2.0 }) })
+    }
+}
+
+priv fn duck_logo(mut v: ui.View<Msg>, p: Palette, k: f32) {
+    let body = ui.Color.mix_srgb(p.surface, p.ink, 0.36)
+    v.stack("duck", ui.Box.fixed(51.0 * k, 42.0 * k)) { mut v =>
+        mark(mut v, "body", 0.0, 15.0*k, 39.0*k, 27.0*k, body)
+        mark(mut v, "wing", 11.0*k, 20.0*k, 20.0*k, 17.0*k, ui.Color.mix_srgb(body, p.ink, 0.34))
+        mark(mut v, "head", 18.0*k, 0.0, 27.0*k, 27.0*k, rgb(0x4cae4f))
+        mark(mut v, "near", 30.0*k, 12.0*k, 3.0*k, 3.0*k, rgb(0x1b255a))
+        mark(mut v, "far", 42.0*k, 12.0*k, 3.0*k, 3.0*k, rgb(0x1b255a))
+        mark(mut v, "bill", 33.0*k, 15.0*k, 18.0*k, 9.0*k, rgb(0xf4a462))
+    }
+    v.decorative()
+}
+
+priv fn shortcut_hint(mut v: ui.View<Msg>, p: Palette, keys: str, filled: bool) {
+    let box = ui.Style { bg: .Some(if filled { p.border } else { p.surface }), radius: 11.0 }
+    v.row("shortcut", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center,
+        pad: ui.Insets.xy(9.0, 0.0), style: v.style(box) }) { mut v =>
+        v.text("keys", spotlight_shortcut(keys), v.style(ink(if filled { p.ink } else { p.muted }, 11.0, ui.FACE_MONO)))
+    }
+    v.decorative()
+}
+
+priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let blocked = s.block || s.exporting.open || !s.dialog.kind.is_empty() || s.chart.busy || s.remote.busy
+    let width = std.num.clamp(v.width() * 0.32, 210.0, 400.0)
+    let side = (v.width() - width - 44.0) / 2.0
+    v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, pad: ui.Insets.xy(15.0, 0.0), align: .Center,
+        gap: 7.0, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, ..background(p.surface) }) }) { mut v =>
+        let home = v.scope_id().child("home")
+        v.row("home", ui.Box { w: .Hug, gap: 7.0, align: .Center,
+            style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(p.border),
+                pressed_bg: .Some(p.active), focus_for: home }) }) { mut v =>
+            duck_logo(mut v, p, 0.64)
+            if v.width() >= 455.0 { v.text("brand", "PondPilot", v.style(ink(p.ink, 18.0, ui.FACE_BOLD))) }
+            if side >= 232.0 { v.text("version", SETTINGS_VERSION, v.style(ink(p.muted, 12.0, ui.FACE_MONO))) }
+        }
+        if !blocked { v.on_click(.Tab { action: .Start }); v.describe(0, "Start guide") }
+        if blocked { stretch(mut v); return }
+        let simple = v.style(button(p, false))
+        if !s.settings.open {
+            let collapsed = s.sidebar <= EXPLORER_RAIL
+            explorer_icon(mut v, p, "explorer", if collapsed { .Expand } else { .Collapse },
+                if collapsed { "Show explorer" } else { "Hide explorer" }, .Tab { action: .Sidebar })
+        }
+        // The two sides have different natural widths. Reserve the trailing
+        // group so the search control stays at the window midpoint.
+        v.spacer("left", .Fill, .Fixed { pt: 1.0 })
+        if v.width() < 700.0 {
+            if s.settings.open {
+                v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close })
+            } else {
+                explorer_icon(mut v, p, "spotlight", .Search, "Go to anything", .Search)
+                explorer_icon(mut v, p, "report", .Report, "Report a bug", .Settings { action: .HeaderReport })
+                explorer_icon(mut v, p, "settings", .Settings, "Settings", .Settings { action: .Open })
+                v.button_styled("open", "+   Add data", v.style(primary(p)), .Open)
+            }
+            return
+        }
+        v.row("spotlight", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 36.0 }, align: .Center,
+            pad: ui.Insets { left: 15.0, right: 6.0 }, gap: 8.0, style: v.style(ui.Style { bg: .Some(p.panel),
+                border: .Some(ui.Color.mix_srgb(p.border, p.muted, 0.33)), border_w: 1.0, radius: 18.0,
+                hover_bg: .Some(p.active), pressed_bg: .Some(p.border) }) }) { mut v =>
+            app_icon(mut v, .Search, p.ink)
+            v.text_box("search", "Search", .Fill, .Hug, v.style(ink(p.muted, 14.0, ui.FACE_REGULAR)))
+            shortcut_hint(mut v, p, "Ctrl K", true)
+        }
+        v.on_click(.Search)
+        v.describe(0, "Go to anything")
+        v.row("actions", ui.Box { w: .Fixed { pt: side }, gap: 4.0, justify: .End, align: .Center }) { mut v =>
+            if s.settings.open {
+                v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close })
+            } else {
+                if side >= 346.0 { v.button_styled("theme", if s.light { "Dark mode" } else { "Light mode" }, simple, .Theme) }
+                explorer_icon(mut v, p, "report", .Report, "Report a bug", .Settings { action: .HeaderReport })
+                v.button_styled("settings", if settings_release_unread(s) { "Settings  •" } else { "Settings" }, simple, .Settings { action: .Open })
+                v.button_styled("open", "+   Add data", v.style(primary(p)), .Open)
+            }
+        }
+    }
+}
+
+priv fn tab_mark(kind: str) -> str {
+    match kind {
+        "script" => "SQL"
+        "file" => "▦"
+        "schema" => "◇"
+        "comparison" => "⇄"
+        _ => "◦"
+    }
+}
+
+priv fn tab_chip(s: State, p: Palette, i: u64, width: f32, mut v: ui.View<Msg>) {
+    let t = s.tabs[i]
+    let active = i == s.active
+    let at = s.tab_drag_id != 0 && s.move_tab == i
+    let busy = if active { s.grid.busy } else { t.meta.parked.busy }
+    let name = t.meta.info.name
+    let font = text_face(s.fonts, name, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+    let label = grid_fit(name, width - 72.0, ui.Font.sized(13.0, font), mut v)
+    let glyph = if busy { "…" } else { tab_mark(t.meta.info.kind) }
+    let color = if t.meta.info.kind == "file" { p.green } else { p.accent }
+    v.col("tab$i", ui.Box { w: .Fixed { pt: width }, h: .Fill,
+        style: v.style(ui.Style { bg: .Some(if active { p.surface } else { p.panel }), hover_bg: .Some(p.border), clip_children: true }) }) { mut v =>
+        v.rect("line", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(background(if at { p.gold } else if active { p.accent } else { p.panel })) })
+        v.row("row", ui.Box { h: .Fill, pad: ui.Insets.xy(6.0, 0.0), gap: 2.0, align: .Center }) { mut v =>
+            // Text nodes expose their painted string to AT-SPI. Give the
+            // controls their own names even when the label is shortened.
+            let row = v.scope_id()
+            v.row("type", ui.Box.fixed(24.0, 24.0).with_style(
+                v.style(ui.Style { radius: 3.0, focus_for: row.child("type") }))) { mut v =>
+                v.text_box("glyph", glyph, .Fill, .Fill, v.style(ink(color, 11.0, ui.FACE_SEMIBOLD)))
+                v.decorative()
+            }
+            v.on_drag { event => .Some(.Tab { action: .Move { index: i, event, width } }) }
+            // Native keyboard and accessibility activation selects the tab
+            // for Ctrl+Shift+PageUp/PageDown. Drag release suppresses click.
+            v.on_click(.Switch { index: i })
+            v.describe(0, "Move $name")
+            v.row("name", ui.Box { h: .Fixed { pt: 24.0 },
+                style: v.style(ui.Style { radius: 3.0, focus_for: row.child("name") }) }) { mut v =>
+                v.text_box("label", label, .Fill, .Fill, v.style(ink(if t.meta.info.preview { p.muted } else { p.ink }, 13.0, font)))
+                v.decorative()
+            }
+            v.on_input { move event => match event.kind {
+                .Down { button: .Right, .. } => .Send(.Tab { action: .Menu { index: i } })
+                .Down { button: .Middle, .. } => .Send(.Tab { action: .Close { index: i } })
+                .Down { clicks, .. } => .Send(.Tab { action: .Focus { index: i, permanent: clicks >= 2 } })
+                _ => .Pass
+            } }
+            v.on_click(.Switch { index: i })
+            v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, name)
+            v.button_styled("close", "×", v.style(compact(p, false)), .Tab { action: .Close { index: i } })
+            v.describe(0, "Close $name")
+        }
+    }
+}
+
+priv fn tabs(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let slots = tab_slots(s, v.width())
+    let start = std.num.min(s.tab_start, s.tabs.len() - 1)
+    let width = std.num.min(195.0, (v.width() - s.sidebar - 161.0) / slots.to_f32())
+    let action = v.style(compact(p, false))
+    // Inset the focus border so the workspace cannot clip it at the top.
+    v.row("tabs", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 1.0,
+        pad: ui.Insets.xy(4.0, 2.0), style: v.style(ui.Style { border: .Some(ui.Color.clear()),
+            pressed_border: .Some(p.accent), border_w: 2.0, ..background(p.panel) }) }) { mut v =>
+        if start > 0 {
+            v.button_styled("left", "‹", action, .Tab { action: .Scroll { by: -1 } })
+            v.describe(0, "Scroll tabs left")
+        }
+        for i in start..std.num.min(start + slots, s.tabs.len()) { tab_chip(s, p, i, width, mut v) }
+        if start + slots < s.tabs.len() {
+            v.button_styled("right", "›", action, .Tab { action: .Scroll { by: 1 } })
+            v.describe(0, "Scroll tabs right")
+        }
+        v.button_styled("new", "+", v.style(button(p, false)), .New)
+        v.describe(0, "Create new query")
+        stretch(mut v)
+        v.button_styled("more", "•••", action, .Tab { action: .Menu { index: s.active } })
+        v.describe(0, "Tab actions")
+    }
+    v.on_input { move e => match e.kind {
+        .Wheel { dx, dy, .. } => .Send(.Tab { action: .Scroll { by: if dx + dy > 0.0 { 1 } else { -1 } } })
+        _ => .Pass
+    } }
+    // The wheel handler makes the strip itself a keyboard stop.
+    v.on_key(.Left, ui.Mods {}, .Tab { action: .Previous })
+    v.on_key(.Right, ui.Mods {}, .Tab { action: .Next })
+    v.describe(ui.SELECTABLE, "Open tabs. ${s.tabs[s.active].meta.info.name} selected. Use Left and Right to switch tabs.")
+}
+
+priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active]
+    let pref = t.meta.info.defaults
+    let db = if pref.catalog.is_empty() { "pondpilot.main" } else { "${pref.catalog}.${pref.schema}" }
+    let binding = if t.meta.info.binding.is_empty() { "Set data" } else { "data  ·  ${t.meta.info.binding}" }
+    let area = v.width() - s.sidebar
+    let narrow = area < 770.0
+    let small = v.style(compact(p, false))
+    v.row("session", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0),
+        gap: 5.0, style: v.style(background(p.surface)) }) { mut v =>
+        v.button_styled("database", "${short(db, if area < 450.0 { 12 } else if narrow { 18 } else { 33 })}  ▾", small, .Show { kind: "defaults" })
+        v.describe(0, "Session database and schema $db")
+        v.button_styled("binding", "${short(binding, if area < 450.0 { 8 } else if narrow { 15 } else { 33 })}  ▾", small, .Show { kind: "bind" })
+        v.describe(0, "Source for the data alias")
+        if t.meta.local_only {
+            v.text("private", "Session only", v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)))
+        }
+        else if t.meta.info.withheld {
+            v.text("withheld", "Private edits omitted", v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)))
+        }
+        else if t.meta.transient {
+            v.button_styled("transient", "Session reset", v.style(ui.Style { color: .Some(p.gold), ..compact(p, false) }), .Show { kind: "defaults" })
+        }
+        stretch(mut v)
+        if !narrow { v.button_styled("share", "Share", small, .Library { action: .Share }) }
+        v.button_styled("save", "Save", small, .Save)
+        if area >= 450.0 && !t.meta.info.versions.is_empty() { v.button_styled("history", "History", small, .Library { action: .History }) }
+        v.button_styled("more", "•••", small, .Show { kind: "script" })
+        v.describe(0, "Query actions")
+    }
+}
+
+priv fn guide_action(p: Palette, mut v: ui.View<Msg>, key: str, label: str, icon: AppIcon, keys: str, move msg: Msg) {
+    let hover = v.is_hovered(v.scope_id().child(key))
+    let style = v.style(ui.Style { hover_bg: .Some(p.surface), pressed_bg: .Some(p.active), radius: 6.0 })
+    v.row(key, ui.Box { h: .Fixed { pt: if v.height() < 650.0 { 33.0 } else { 38.0 } },
+        pad: ui.Insets.xy(10.0, 0.0), gap: 13.0, align: .Center, style }) { mut v =>
+        app_icon(mut v, icon, if hover { p.accent } else { p.ink })
+        v.text_box("name", label, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+        if keys.is_empty() {
+            v.text("hint", "36 rows", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+        } else { shortcut_hint(mut v, p, keys, false) }
+    }
+    v.on_click(move msg)
+    v.describe(0, label)
+}
+
+priv fn guide_wide(s: State, width: f32) -> bool {
+    width >= 1280.0 && width - s.sidebar >= 760.0
+}
+
+priv fn guide_release_id(s: State) -> ui.Id {
+    let guide = ui.key("root").child("body").child("workspace").child("start").child("center").child("guide")
+    let container = if guide_wide(s, s.live_width) { guide.child("shortcuts") } else { guide }
+    container.child("resources").child("release")
+}
+
+priv fn start_guide(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let wide = guide_wide(s, v.width())
+    let small = v.height() < 650.0
+    let top = std.num.clamp((v.height() - if wide { 550.0 } else { 668.0 }) * 0.5, 22.0, 220.0)
+    v.scroll("start", ui.Box { h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
+        let margin = std.num.clamp((v.width() - s.sidebar - 350.0) * 0.5, 20.0, 56.0)
+        v.row("center", ui.Box { pad: ui.Insets.xy(margin, top), justify: .Center }) { mut v =>
+            v.col("guide", ui.Box { max_w: 700.0, gap: if small { 10.0 } else { 15.0 } }) { mut v =>
+                v.row("title", ui.Box { gap: 14.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                    duck_logo(mut v, p, 1.0)
+                    v.text("name", "PondPilot", v.style(ink(p.ink, 32.0, ui.FACE_REGULAR)))
+                    v.describe_heading()
+                }
+                v.row("intro", ui.Box { pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                    v.text("subtitle", "Start data analysis with quick actions", v.style(ink(p.ink, 18.0, ui.FACE_MEDIUM)))
+                }
+                v.row("shortcuts", ui.Box { gap: 32.0 }) { mut v =>
+                    v.col("actions", ui.Box { max_w: 340.0, gap: if small { 3.0 } else { 7.0 } }) { mut v =>
+                        guide_action(p, mut v, "query", "New Query", .Plus, "Ctrl Alt N", .New)
+                        guide_action(p, mut v, "compare", "New Comparison", .Compare, "Ctrl Alt C", .NewComparison)
+                        guide_action(p, mut v, "import", "Import Queries", .Import, "Ctrl I", .Library { action: .Import })
+                        guide_action(p, mut v, "files", "Add File", .File, "Ctrl F", .Files { action: .Open })
+                        guide_action(p, mut v, "folder", "Add Folder", .Folder, "Ctrl Alt F", .Files { action: .Folder })
+                        guide_action(p, mut v, "remote", "Add Remote Database", .Database, "Ctrl Alt D", .Remote { action: .Open })
+                        guide_action(p, mut v, "sample", "Try sample sales data", .Table, "", .Files { action: .Sample })
+                    }
+                    if wide { stretch(mut v); guide_links(p, mut v) }
+                }
+                if !wide { guide_links(p, mut v) }
+            }
+        }
+    }
+}
+
+priv fn guide_link(p: Palette, mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let style = v.style(ui.Style { hover_bg: .Some(p.surface), pressed_bg: .Some(p.active), radius: 6.0 })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 14.0,
+        pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
+        v.text("name", label, v.style(ink(p.muted, 14.0, ui.FACE_REGULAR)))
+        app_icon(mut v, .Next, p.muted)
+    }
+    v.on_click(move msg)
+    v.describe(0, label)
+}
+
+priv fn guide_links(p: Palette, mut v: ui.View<Msg>) {
+    v.col("resources", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+        guide_link(p, mut v, "go", "Go to anything", .Search)
+        guide_link(p, mut v, "tour", "Welcome tour", .Welcome)
+        guide_link(p, mut v, "release", "Release notes", .Settings { action: .WhatsNew })
+        guide_link(p, mut v, "docs", "Documentation", .Settings { action: .Docs })
+    }
+}
+
+priv fn workspace_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.remote.open { remote_view(s, p, mut v); return }
+    if s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide" { start_guide(s, p, mut v); return }
+    tabs(s, p, mut v)
+    if s.chart.open && !s.history.open {
+        let height = v.height() - GRID_FRAME
+        if chart_with_editor(s, v.height()) {
+            script_bar(s, p, mut v)
+            editor(s, p, mut v)
+            height -= GRID_SCRIPT_BAR + editor_height(s, v.height())
+        }
+        chart_view_sized(s, p, grid_workspace_width(s, v.width()), height, mut v)
+        return
+    }
+    match s.tabs[s.active].meta.info.kind {
+        "guide" => start_guide(s, p, mut v)
+        "schema" => schema_view(s, p, mut v)
+        "comparison" => comparison_view(s, p, mut v)
+        "file" => results(s, p, mut v)
+        _ => {
+            if s.history.open { history_view(s, p, mut v); return }
+            script_bar(s, p, mut v)
+            editor(s, p, mut v)
+            results(s, p, mut v)
+        }
+    }
+}
+
+priv fn workspace_notice(s: State) -> str {
+    if !s.status.is_empty() { return s.status.clone() }
+    if !s.storage_warning.is_empty() { return s.storage_warning.clone() }
+    if !s.catalog.open_error.is_empty() { return s.catalog.open_error.clone() }
+    if s.catalog.opening { return "" }
+    if catalog_busy(s) { return "Updating sources   ${s.catalog.queue.len() + 1} left" }
+    s.catalog.failure.clone()
+}
+
+priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let warning = s.save_error || s.folder.is_empty() || s.db == 0
+    let normal = ink(p.muted, 11.5, ui.FACE_MEDIUM)
+    let small = v.style(normal)
+    v.row("status", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 12.0,
+        pad: ui.Insets.xy(13.0, 0.0), style: v.style(background(p.panel)) }) { mut v =>
+        let label = if s.catalog.opening { "●   Opening DuckDB…" } else if s.db == 0 { "●   Unavailable" } else { "●   DuckDB" }
+        let color = if s.catalog.opening { p.gold } else if s.db == 0 { p.red } else { p.green }
+        v.text("db", label, v.style(ink(color, 12.0, ui.FACE_MEDIUM)))
+        let message = workspace_notice(s)
+        if message.is_empty() {
+            v.text_box("notice", "", .Fill, .Hug, small)
+        } else {
+            let text = short(message.replace("\n", " "), std.num.max(8.0, (v.width() - 400.0) / 7.0).to_u64())
+            let label = if warning { ink(p.gold, 12.0, ui.FACE_MEDIUM) } else { normal }
+            let style = v.style(ui.Style { text_align: .Some(.Left), pad: ui.Insets.all(0.0), bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(p.border), pressed_bg: .Some(p.active), pressed_color: .Some(p.ink), ..label })
+            v.button_box("notice", text, .Fill, .Fixed { pt: 24.0 }, style, .Show { kind: "notice" })
+            v.describe(0, message)
+        }
+        if has_jobs(s) { v.text("jobs", "Query running", small) }
+        if v.width() >= 500.0 { v.text("tables", if s.tables.len() == 1 { "1 object" } else { "${s.tables.len()} objects" }, small) }
+        let saved = if s.folder.is_empty() { "Saving disabled" } else if s.save_error { "Save failed" }
+            else if s.dirty || s.saving { "Saving…" } else { "Saved locally" }
+        v.text("saved", saved, if warning { v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)) } else { small })
+        if !s.storage_warning.is_empty() { v.describe(0, s.storage_warning) }
+    }
+}
+
+priv fn app_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    let alt = ui.Mods { cmd: true, opt: true }
+    let shift = ui.Mods { cmd: true, shift: true }
+    let none = ui.Mods {}
+    v.key(.Char { ch: 'q' }, ctrl, .Quit)
+    if !s.picker.kind.is_empty() { v.key(.Escape, none, .Dismiss); return }
+    if s.block { v.key(.Escape, none, .Quit); v.key(.Enter, none, .Takeover); return }
+    if !s.dialog.kind.is_empty() {
+        if s.dialog.kind == "spotlight" { spotlight_keys(s, mut v); return }
+        v.key(.Escape, none, .Dismiss)
+        if s.dialog.kind == "onboarding" { v.key(.Enter, none, .Confirm) }
+        return
+    }
+    if s.exporting.open || s.exporting.job != 0 { v.key(.Escape, none, .Export { action: .Close }); return }
+    if s.remote.open { v.key(.Escape, none, .Remote { action: .Close }); return }
+    if s.tab_drag_id != 0 { v.key(.Escape, none, .CancelTabDrag); return }
+    if s.chart.busy { v.key(.Char { ch: 'q' }, ui.Mods { opt: true }, .Chart { action: .Cancel }) }
+    else if s.grid.busy { v.key(.Char { ch: 'q' }, ui.Mods { opt: true }, .Cancel) }
+    if s.chart.fullscreen { v.key(.Escape, none, .Chart { action: .Close }); return }
+    v.key(.Char { ch: 'k' }, ctrl, .Search)
+    v.key(.F { n: 11 }, none, .Fullscreen)
+    if s.settings.open { settings_keys(s, mut v); return }
+    v.key(.Char { ch: ',' }, ctrl, .Settings { action: .Open })
+    v.key(.Char { ch: 'o' }, ctrl, .Open)
+    v.key(.Char { ch: 'f' }, alt, .Files { action: .Folder })
+    v.key(.Char { ch: 'n' }, alt, .New)
+    v.key(.Char { ch: 'c' }, alt, .NewComparison)
+    v.key(.Char { ch: 'b' }, ctrl, .Tab { action: .Sidebar })
+    v.key(.Char { ch: 's' }, ctrl, .Save)
+    v.key(.Char { ch: 't' }, ctrl, .New)
+    v.key(.Char { ch: 't' }, shift, .Tab { action: .Reopen })
+    v.key(.Char { ch: 'w' }, ctrl, .Close)
+    v.key(.Tab, ctrl, .Tab { action: .Next })
+    v.key(.Tab, shift, .Tab { action: .Previous })
+    v.key(.PageDown, ctrl, .Tab { action: .Next })
+    v.key(.PageUp, ctrl, .Tab { action: .Previous })
+    v.key(.PageDown, shift, .Tab { action: .MoveRight })
+    v.key(.PageUp, shift, .Tab { action: .MoveLeft })
+    for i in 0..std.num.min(9, s.tabs.len()) { v.key(.Char { ch: 49 + i.to_u32() }, ctrl, .Switch { index: i }) }
+    if s.tree.show_types { v.key(.Escape, none, file_msg(.ToggleTypes)); return }
+    if s.history.open { v.key(.Escape, none, .Library { action: .History }); return }
+    if s.chart.open {
+        if s.chart.busy && s.chart.menu == .Hidden && !s.chart.hover.pinned { v.key(.Escape, none, .Chart { action: .Cancel }) }
+        else { v.key(.Escape, none, .Chart { action: .Close }) }
+        if !chart_with_editor(s, v.height()) { return }
+    }
+    if s.tabs[s.active].meta.info.kind == "script" && !database_unavailable(s) {
+        v.key(.Enter, ctrl, .Run)
+        v.key(.Enter, shift, .RunCurrent)
+        v.key(.Space, ctrl, .Complete)
+    }
+    if !s.focused {
+        v.key(.Char { ch: 'i' }, ctrl, .Library { action: .Import })
+        v.key(.Char { ch: 'f' }, ctrl, .Files { action: .Open })
+        v.key(.Char { ch: 'd' }, ctrl, .Files { action: .Open })
+        v.key(.Char { ch: 'd' }, alt, .Remote { action: .Open })
+        if !s.tree.scripts.is_empty() && !s.grid.active {
+            v.key(.Char { ch: 'a' }, ctrl, .Library { action: .SelectAll })
+            v.key(.Delete, none, .Library { action: .Delete })
+            v.key(.Backspace, ctrl, .Library { action: .Delete })
+        }
+    }
+    if s.chart.open { return }
+    if s.grid.busy && s.grid.job != "summary" { v.key(.Escape, none, .Cancel) }
+    else if !s.grid.active && !s.grid.view.detail && !s.focused && s.tabs[s.active].meta.info.kind != "schema" {
+        v.key(.Escape, none, .Library { action: .Unselect })
+    }
+    grid_keys(s, mut v)
+}
+
+priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.light)
+    app_keys(s, mut v)
+    v.col("root", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        if s.file_drag { file_drop_overlay(p, mut v) }
+        if !s.picker.kind.is_empty() { picker_view(s, p, mut v); return }
+        if s.chart.open && s.chart.fullscreen { chart_view(s, p, mut v); return }
+        if s.dialog.kind == "spotlight" && !s.block && !s.settings.open && s.tabs[s.active].meta.info.kind == "guide" {
+            spotlight_guide(s, p, mut v)
+            return
+        }
+        header(s, p, mut v)
+        if s.block { blocked_view(s, p, mut v); return }
+        if !s.dialog.kind.is_empty() { dialog_view(s, p, mut v); return }
+        if s.exporting.open { export_view(s, p, mut v); return }
+        if s.settings.open { settings_view(s, p, mut v); return }
+        workspace_body(s, p, mut v)
+    }
+}
+
+priv fn workspace_body(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.tabs[s.active].meta.info.kind == "guide" { settings_release_alert(s, p, mut v) }
+    v.row("body", ui.Box { h: .Fill }) { mut v =>
+        if s.sidebar == EXPLORER_RAIL {
+            explorer_rail(p, mut v)
+            v.rect("edge", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: v.style(background(p.border)) })
+        } else if s.sidebar > 0.0 {
+            explorer(s, p, mut v)
+            if s.wide_sidebar.is_some() { return }
+            v.rect("divider", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill,
+                style: v.style(ui.Style { bg: .Some(p.border), hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent) }) })
+            v.on_drag { event => .Some(.Tab { action: .Resize { event } }) }
+            v.on_key(.Left, ui.Mods {}, .Tab { action: .AdjustWidth { delta: -10.0 } })
+            v.on_key(.Right, ui.Mods {}, .Tab { action: .AdjustWidth { delta: 10.0 } })
+            v.describe(ui.SELECTABLE, "Resize explorer with the left and right arrows")
+        }
+        v.col("workspace", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+            workspace_view(s, p, mut v)
+        }
+    }
+    status_bar(s, p, mut v)
+}

@@ -1,0 +1,317 @@
+namespace pond
+
+// The flock, not the presence of either marker, establishes ownership.
+// Requests are tied to the current run so a crash cannot evict the next owner.
+priv fn workspace_available(folder: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() { return false }
+    std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> bool { true }) ?? false
+}
+
+priv fn take_over(mut s: State) needs { std.sys.Fs } {
+    if !s.block { return }
+    if workspace_available(s.folder) { s.restart = true; return }
+    let owner = std.sys.Fs.read_text("${s.folder}/workspace.owner") ?? ""
+    if owner.is_empty() || !durable_write("${s.folder}/workspace.takeover", owner) {
+        s.status = "Cannot request a handoff. Close the first window or check permissions."
+        return
+    }
+    s.handoff = move owner
+    s.status = "Waiting for the first window to finish saving…"
+}
+
+priv fn ownership_tick(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    if s.block {
+        if s.handoff.is_empty() { return }
+        if workspace_available(s.folder) { s.restart = true; return }
+        // The previous owner removes its marker just before releasing the lock.
+        let marker = std.sys.Fs.read_text("${s.folder}/workspace.owner") ?? ""
+        if !marker.is_empty() && marker != s.handoff {
+            s.handoff = ""
+            s.status = "A different window acquired this workspace."
+        }
+        return
+    }
+    if s.owner.is_empty() || s.folder.is_empty() { return }
+    let request = "${s.folder}/workspace.takeover"
+    if !(std.sys.Fs.exists(request) ?? false) { return }
+    let target = std.sys.Fs.read_text(request) ?? ""
+    if target != s.owner { return }
+    if s.dialog.kind == "discard" { return }
+    if s.saving || !s.picker.kind.is_empty() || has_jobs(s) || catalog_busy(s) || s.exporting.job != 0 || s.remote.busy || s.chart.busy || settings_pending(s) {
+        s.status = "Waiting for running work to finish before handing off the workspace…"
+        return
+    }
+    if !flush(mut s) { return }
+    std.sys.Fs.remove(request) catch { std.sys.IoError { .. } => s.status = "Could not remove the handoff request." }
+    s.quit_requested = true
+}
+
+priv fn claim_workspace(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    if s.folder.is_empty() { return }
+    s.owner = "${std.time.wall_ns()}-${std.sys.Clock.now()}"
+    if !durable_write("${s.folder}/workspace.owner", s.owner) {
+        s.owner = ""
+        s.status = "Cannot enable handoff. Check workspace permissions."
+    }
+}
+
+// A killed writer can leave its uncommitted bytes beside the target.
+// Match the complete std.os.temp_name format, including both number ranges.
+// workspace.takeover belongs to another window and can still be in flight.
+priv fn atomic_leaf(file: str) -> str {
+    if !file.starts_with(".") { return "" }
+    let parts = file[1..].clone().split(".blood-tmp-")
+    if parts.len() != 2 { return "" }
+    let numbers = parts[1].split("-")
+    if numbers.len() != 2 { return "" }
+    let pid = std.num.parse_u64(numbers[0]) ?? 0
+    let nonce = std.num.parse_u64(numbers[1]) ?? 0
+    if pid == 0 || pid > 2147483647 || parts[1] != "${pid}-${nonce}" { return "" }
+    parts[0].clone()
+}
+
+priv fn remove_staging_file(dir: str, name: str) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(dir, name)
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    if st.kind is .File {
+        std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return false }
+    }
+    true
+}
+
+// Called under the exclusive lock before starting a writer or after draining it.
+priv fn cleanup_workspace_writes(folder: str) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return false }
+    for entry in entries {
+        if !(entry.kind is .File) { continue }
+        let leaf = atomic_leaf(entry.name)
+        if leaf == "workspace.open" {
+            // A desktop launcher may publish while the owner is recovering.
+            // Wait for its rename and recheck this particular temporary name.
+            let ok = std.sys.Fs.with_lock("$folder/workspace.open.lock", .Exclusive, || -> bool {
+                if !(std.sys.Fs.exists(std.path.join(folder, entry.name)) ?? true) { return true }
+                remove_staging_file(folder, entry.name)
+            }) ?? false
+            if !ok { return false }
+        } else if leaf is "workspace.json" | "workspace.before-v1.json" | "workspace.owner" | "workspace.reset" | "workspace.export" {
+            if !remove_staging_file(folder, entry.name) { return false }
+        }
+    }
+    true
+}
+
+priv fn cleanup_imports(folder: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() { return false }
+    let clean = true
+    let dir = "$folder/clipboard"
+    if !(std.sys.Fs.exists(dir) ?? true) { return true }
+    let st = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is .Dir) { return false }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return false }
+    for entry in entries {
+        if !(entry.kind is .File) { continue }
+        let file = if entry.name.starts_with(".") { atomic_leaf(entry.name) } else { entry.name.clone() }
+        if !file.starts_with("clipboard_") { continue }
+        let ext = extension(file)
+        if ext != "csv" && ext != "tsv" && ext != "json" { continue }
+        let suffix = std.text.strip_prefix(stem(file), "clipboard_") ?? ""
+        let stamp = std.num.parse_u64(suffix) ?? 0
+        if file == "clipboard_${stamp}.${ext}" && !remove_staging_file(dir, entry.name) { clean = false }
+    }
+    clean
+}
+
+// Only a workspace owner can stage a reset. A prepared journal means undo
+// every move. A committed one means finish deleting the staged files. Both
+// operations are idempotent, including a crash in recovery itself.
+priv fn reset_files(all: bool) -> Vec<str> {
+    let names: Vec<str> = ["pondpilot.db", "pondpilot.db.wal", "pondpilot.db.wal.checkpoint", "pondpilot.db.wal.recovery"]
+    if all {
+        names.push("workspace.json")
+        names.push("workspace.before-v1.json")
+    }
+    move names
+}
+
+priv fn plain_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File
+}
+
+priv fn recover_workspace(folder: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() || !cleanup_workspace_writes(folder) || !cleanup_launch(folder) { return false }
+    let journal = "$folder/workspace.reset"
+    let pending = std.sys.Fs.exists(journal) ?? true
+    if pending && !plain_file(journal) { return false }
+    let phase = if pending { std.sys.Fs.read_text(journal) ?? "" } else { "" }
+    if pending && !(phase is "prepare-app" | "prepare-db" | "commit-app" | "commit-db") { return false }
+    let committed = phase.starts_with("commit-")
+    let all = phase.ends_with("-app")
+    for name in reset_files(true) {
+        let src = "$folder/$name"
+        let dst = "$src.reset"
+        let present = std.sys.Fs.exists(src) ?? true
+        if present && !plain_file(src) { return false }
+        if !(std.sys.Fs.exists(dst) ?? true) { continue }
+        if !pending || present || !plain_file(dst) || (!all && name.starts_with("workspace.")) { return false }
+        if committed {
+            std.sys.Fs.remove(dst) catch { std.sys.IoError { .. } => return false }
+        } else {
+            std.sys.Fs.rename(dst, src) catch { std.sys.IoError { .. } => return false }
+        }
+    }
+    if pending {
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder)) catch { std.sys.IoError { .. } => return false }
+        std.sys.Fs.remove(journal) catch { std.sys.IoError { .. } => return false }
+    }
+    true
+}
+
+priv fn clear_workspace(folder: str, all: bool) -> bool needs { std.sys.Fs } {
+    if !recover_workspace(folder) { return false }
+    let scope = if all { "app" } else { "db" }
+    let journal = "$folder/workspace.reset"
+    if !durable_write(journal, "prepare-$scope") { return false }
+    for name in reset_files(all) {
+        let src = "$folder/$name"
+        if !(std.sys.Fs.exists(src) ?? true) { continue }
+        std.sys.Fs.rename(src, "$src.reset") catch {
+            std.sys.IoError { .. } => { let _ = recover_workspace(folder); return false }
+        }
+    }
+    // Persist the staged names before publishing the irreversible decision.
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder)) catch {
+        std.sys.IoError { .. } => { let _ = recover_workspace(folder); return false }
+    }
+    if !durable_write(journal, "commit-$scope") { let _ = recover_workspace(folder); return false }
+    recover_workspace(folder) && cleanup_imports(folder)
+}
+
+test "a takeover targets one generation and waits for durable state" {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pondpilot-owner-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let held = std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> bool {
+            let owner = restore(folder, "")
+            claim_workspace(mut owner)
+            let other = State { folder: folder.clone(), block: true }
+            take_over(mut other)
+            if other.restart || other.handoff != owner.owner { return false }
+            claim_workspace(mut owner)
+            ownership_tick(mut owner)
+            if owner.quit_requested { return false }
+            take_over(mut other)
+            ownership_tick(mut owner)
+            owner.quit_requested && (std.sys.Fs.exists("$folder/workspace.json") ?? false)
+        })?
+        assert held && workspace_available(folder)
+    }
+}
+
+test "database and app resets preserve imports and unrelated files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("private/clipboard")?
+        for name in ["workspace.lock", "workspace.json", "pondpilot.db", "pondpilot.db.wal", "pondpilot.db.wal.checkpoint", "pondpilot.db.wal.recovery", "other.db", "clipboard/notes.csv", "clipboard/clipboard_91.json"] {
+            std.sys.write_text("private/$name", "test")?
+        }
+        assert clear_workspace("private", false)
+        assert std.sys.Fs.exists("private/workspace.json")?
+        assert !std.sys.Fs.exists("private/pondpilot.db")? && !std.sys.Fs.exists("private/pondpilot.db.wal")?
+        assert !std.sys.Fs.exists("private/pondpilot.db.wal.checkpoint")? && !std.sys.Fs.exists("private/pondpilot.db.wal.recovery")?
+        assert clear_workspace("private", true)
+        assert !std.sys.Fs.exists("private/workspace.json")?
+        assert !std.sys.Fs.exists("private/clipboard/clipboard_91.json")?
+        for name in ["other.db", "workspace.lock", "clipboard/notes.csv"] { assert std.sys.Fs.read_text("private/$name")? == "test" }
+    }
+}
+
+test "reset recovery is idempotent on both sides of the commit marker" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("private")?
+        std.sys.write_text("private/pondpilot.db.reset", "saved")?
+        std.sys.write_text("private/pondpilot.db.wal", "write")?
+        std.sys.write_text("private/workspace.json", "scripts")?
+        assert !recover_workspace("private")
+        std.sys.write_text("private/workspace.reset", "prepare-db")?
+        assert recover_workspace("private") && recover_workspace("private")
+        assert std.sys.Fs.read_text("private/pondpilot.db")? == "saved"
+        assert std.sys.Fs.read_text("private/pondpilot.db.wal")? == "write"
+        std.sys.Fs.rename("private/pondpilot.db", "private/pondpilot.db.reset")?
+        std.sys.Fs.remove("private/pondpilot.db.wal")?
+        std.sys.write_text("private/workspace.reset", "commit-db")?
+        assert recover_workspace("private") && recover_workspace("private")
+        assert !std.sys.Fs.exists("private/pondpilot.db.reset")?
+        assert !std.sys.Fs.exists("private/pondpilot.db")?
+        assert std.sys.Fs.read_text("private/workspace.json")? == "scripts"
+        std.sys.write_text("private/workspace.json.reset", "other")?
+        std.sys.write_text("private/workspace.reset", "prepare-app")?
+        assert !recover_workspace("private")
+        assert std.sys.Fs.read_text("private/workspace.json")? == "scripts"
+        assert std.sys.Fs.read_text("private/workspace.json.reset")? == "other"
+    }
+}
+
+test "clipboard cleanup refuses a redirected staging directory" {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let dir = "$root/pondpilot-link-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        std.sys.Fs.create_dir_mode("$dir/other", 448)?
+        std.sys.write_text("$dir/other/clipboard_45.csv", "owned by someone else")?
+        std.sys.Fs.symlink("$dir/other", "$dir/clipboard")?
+        assert !cleanup_imports(dir)
+        assert !private_folder("$dir/clipboard")
+        assert std.sys.Fs.exists("$dir/other/clipboard_45.csv")?
+    }
+}
+
+test "orphan cleanup removes only private regular writer files and exact clipboard names" {
+    provide { std.sys.MemFs } {
+        let dir = "mine"
+        std.sys.Fs.make_dir_all("$dir/clipboard")?
+        let files = [
+            ".workspace.json.blood-tmp-42-18446744073709551615",
+            ".workspace.before-v1.json.blood-tmp-128-0",
+            ".workspace.owner.blood-tmp-1-3", ".workspace.export.blood-tmp-13-0",
+            ".workspace.reset.blood-tmp-2147483647-12",
+            "clipboard/.clipboard_5.csv.blood-tmp-34-456", "clipboard/clipboard_6.json"
+        ]
+        let keep = [
+            "workspace.json", "notes.json", ".notes.json.blood-tmp-23-7",
+            ".workspace.json.blood-tmp--9", ".workspace.json.blood-tmp-1-0.txt",
+            ".workspace.json.blood-tmp-01-9", ".workspace.json.blood-tmp-0-0",
+            ".workspace.json.blood-tmp-2-00", ".workspace.json.blood-tmp-42-18446744073709551616",
+            ".workspace.json.blood-tmp-2147483648-90", ".workspace.takeover.blood-tmp-11-23",
+            "clipboard/clipboard_6.data.csv", "clipboard/.clipboard_07.csv.blood-tmp-12-1"
+        ]
+        std.sys.Fs.make_dir_all("$dir/.workspace.owner.blood-tmp-1-2")?
+        for f in files { std.sys.write_text("$dir/$f", "pending")? }
+        for f in keep { std.sys.write_text("$dir/$f", "untouched")? }
+        assert recover_workspace(dir) && cleanup_imports(dir)
+        assert recover_workspace(dir) && cleanup_imports(dir)
+        for f in files { assert !std.sys.Fs.exists("$dir/$f")? }
+        for f in keep { assert std.sys.Fs.read_text("$dir/$f")? == "untouched" }
+        assert std.sys.Fs.exists("$dir/.workspace.owner.blood-tmp-1-2")?
+        std.sys.write_text("$dir/.workspace.json.blood-tmp-23-456", "secret")?
+        assert clear_workspace(dir, true)
+        assert !std.sys.Fs.exists("$dir/.workspace.json.blood-tmp-23-456")?
+    }
+}
+
+test "orphan cleanup leaves linked files and their targets alone" {
+    if std.os.target_os() == 2 { return }
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let dir = "$root/pondpilot-recovery-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let link = "$dir/.workspace.json.blood-tmp-99-21"
+        std.sys.write_text("$dir/keep", "original")?
+        std.sys.Fs.symlink("$dir/keep", link)?
+        assert recover_workspace(dir)
+        assert std.sys.Fs.read_text(link)? == "original"
+    }
+}

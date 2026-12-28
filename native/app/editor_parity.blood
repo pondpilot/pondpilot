@@ -1,0 +1,155 @@
+namespace pond
+
+@derive(std.Json, Eq)
+priv struct EditorWebIssue { code: str, severity: str, span: Option<flowscope.Span> = .None }
+
+@derive(std.Json)
+priv struct EditorWebCase {
+    id: str
+    sql: str
+    statements: Vec<flowscope.Span>
+    diagnostics: Vec<EditorWebIssue>
+    cursor: Option<u64> = .None
+    edit: Option<str> = .None
+}
+
+test "pinned FlowScope matches the web editor's spans, diagnostics and completion edits" {
+    provide { std.sys.Host } {
+        let json = std.sys.Fs.read_text("tests/editor-cases.json")?
+        let cases = std.json.decode<Vec<EditorWebCase>>(json)?
+        assert cases.len() == 12
+        let failures: u64 = 0
+        for fixture in cases {
+            let t = tab("", fixture.sql)
+            if t.statements != fixture.statements {
+                std.sys.Stdio.eprintln("${fixture.id}: spans ${std.json.encode(t.statements)}")
+                failures += 1
+            }
+            let result = analyze_sql(EditorJob { ticket: 1, sql: fixture.sql.clone(), disabled: ["LINT_AM_004"] })
+            let issues: Vec<EditorWebIssue> = []
+            for item in result.issues {
+                issues.push(EditorWebIssue { code: item.code.clone(), severity: item.severity.clone(), span: item.span })
+            }
+            if issues != fixture.diagnostics {
+                std.sys.Stdio.eprintln("${fixture.id}: diagnostics ${std.json.encode(issues)}")
+                failures += 1
+            }
+            if fixture.cursor is .Some(cursor) && fixture.edit is .Some(expected) {
+                place(mut t, cursor, false)
+                complete(mut t, [flowscope.ColumnSchema { name: "region" }, flowscope.ColumnSchema { name: "order_month" }])
+                accept(mut t, 0)
+                if t.doc.text() != expected {
+                    std.sys.Stdio.eprintln("${fixture.id}: completion ${t.doc.text()}")
+                    failures += 1
+                }
+            }
+        }
+        assert failures == 0
+    }
+}
+
+
+@derive(std.Json)
+priv struct EditorWebFormat { sql: str, success: bool, result: str }
+
+test "formatting matches native and web DuckDB dialect fixtures" {
+    provide { std.sys.Host } {
+        let json = std.sys.Fs.read_text("tests/editor-format.json")?
+        let cases = std.json.decode<Vec<EditorWebFormat>>(json)?
+        assert cases.len() == 50
+        let failures: u64 = 0
+        for i in 0..cases.len() {
+            let formatted = editor_try_format(cases[i].sql)
+            let result = formatted.text
+            if cases[i].success { assert editor_format(result) == result }
+            if result != cases[i].result || formatted.problem.is_empty() != cases[i].success {
+                std.sys.Stdio.eprintln("$i: ${formatted.problem} ${std.json.encode(result)}")
+                failures += 1
+            }
+        }
+        assert failures == 0
+    }
+}
+
+@derive(std.Json)
+priv struct EditorWebFix { code: str, safe: bool, edit: str }
+
+@derive(std.Json)
+priv struct EditorWebMarker { span: flowscope.Span, fixes: Vec<EditorWebFix> }
+
+@derive(std.Json)
+priv struct EditorWebFixes { sql: str, filter: str, actions: Vec<EditorWebMarker>, all: Option<str> }
+
+test "web marker actions and complete lint patches match FlowScope byte offsets and undo" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("tests/editor-fixes.json")?
+        let cases = std.json.decode<Vec<EditorWebFixes>>(text)?
+        assert cases.len() == 11
+        for fixture in cases {
+            let severity: u64 = match fixture.filter { "all" => 2, "errors-warnings" => 1, _ => 0 }
+            let report = analyze_sql(EditorJob { ticket: 1, sql: fixture.sql.clone(), disabled: ["LINT_AM_004"], severity })
+            let t = tab("", fixture.sql)
+            t.issues = report.issues.clone()
+            t.hidden_fixes = report.hidden_fixes.clone()
+            for marker in fixture.actions {
+                let actions = editor_marker_menu(t, [marker.span], false).items
+                let preferred = editor_marker_menu(t, [marker.span], true).items
+                assert actions.len() == marker.fixes.len()
+                for i in 0..actions.len() {
+                    let expected = marker.fixes[i]
+                    assert editor_fix_details(t, actions[i]).starts_with(expected.code)
+                    assert preferred.contains(actions[i]) == expected.safe
+                    editor_use_fix(mut t, actions[i])
+                    assert t.doc.text() == expected.edit
+                    edit(mut t, .Undo)
+                    assert t.doc.text() == fixture.sql
+                    t.issues = report.issues.clone()
+                    t.hidden_fixes = report.hidden_fixes.clone()
+                }
+            }
+            let valid = !editor_fix_edits(t, .All).is_empty()
+            assert valid == fixture.all.is_some()
+            editor_use_fix(mut t, .All)
+            if fixture.all is .Some(sql) {
+                assert t.doc.text() == sql
+                edit(mut t, .Undo)
+            }
+            assert t.doc.text() == fixture.sql
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct EditorWebSnippet { @std.Json(rename_all: "camelCase") label: str, insert_text: str }
+
+test "web SQL snippet completions insert literally and leave Tab and Escape in document mode" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let json = std.sys.Fs.read_text("tests/editor-snippets.json")?
+        let fixtures = std.json.decode<Vec<EditorWebSnippet>>(json)?
+        assert fixtures.len() == 6
+        for fixture in fixtures {
+            let t = tab("", "SELECT ")
+            place(mut t, 7, false)
+            complete_schema(mut t, [], [], false)
+            let index: Option<u64> = .None
+            for i in 0..t.suggestions.len() {
+                if t.suggestions[i].kind == "snippet" && t.suggestions[i].label == fixture.label {
+                    index = .Some(i)
+                    break
+                }
+            }
+            let .Some(i) = index else { assert false; return }
+            accept(mut t, i)
+            let expected = "SELECT ${fixture.insert_text}"
+            assert t.doc.text() == expected && t.selection.caret == expected.len()
+            assert t.selection.anchor == t.selection.caret && t.extra.is_empty() && !t.linked
+            edit_key(mut t, .Escape, ui.Mods {}, 0)
+            edit_key(mut t, .Tab, ui.Mods {}, 0)
+            assert t.doc.text() == "$expected    "
+            edit(mut t, .Undo)
+            assert t.doc.text() == expected
+            edit(mut t, .Undo)
+            assert t.doc.text() == "SELECT "
+        }
+    }
+}

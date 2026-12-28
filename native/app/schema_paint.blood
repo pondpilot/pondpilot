@@ -1,0 +1,262 @@
+namespace pond
+
+priv fn schema_fill(mut v: ui.View<Msg>, at: ui.Rect, color: ui.Color, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at, fill: color, radius })
+}
+
+priv fn schema_outline(mut v: ui.View<Msg>, at: ui.Rect, fill: ui.Color, border: ui.Color, width: f32, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at, fill, border_color: border, border_w: width, radius })
+}
+
+priv fn schema_text(mut v: ui.View<Msg>, text: str, at: ui.Rect, color: ui.Color, size: f32, face: u8, align: ui.TextAlign) {
+    let _ = v.paint_text(text, ui.PaintText { at, color, font: ui.Font.aligned(size, face, align), trim_cap: true })
+}
+
+priv fn schema_table_kind(t: CatalogTable) -> str {
+    if (!t.path.is_empty() && !is_database(t.path)) || std.text.eq_ignore_ascii_case(t.kind, "file") { return "File" }
+    if std.text.eq_ignore_ascii_case(t.kind, "view") { return "View" }
+    "Table"
+}
+
+priv fn schema_key(t: CatalogTable, i: u64, foreign: Vec<u64>) -> str {
+    let pk = t.columns[i].is_primary_key ?? false
+    let fk = foreign.contains(i) || t.columns[i].foreign_key.is_some()
+    let key = if pk && fk { "PK FK" } else if pk { "PK" } else if fk { "FK" } else { "" }
+    if t.unique.contains(t.columns[i].name) { key.push(if key.is_empty() { "UQ" } else { " UQ" }) }
+    move key
+}
+
+priv fn schema_sql_type(t: CatalogTable, i: u64) -> str {
+    if t.columns[i].data_type is .Some(value) && !value.is_empty() { return value.clone() }
+    "Unknown"
+}
+
+priv fn schema_column_info(t: CatalogTable, i: u64, foreign: Vec<u64>) -> str {
+    let name = t.columns[i].name
+    let sql = schema_sql_type(t, i)
+    let key = schema_key(t, i, foreign)
+    let info = "$name  $sql"
+    if key.starts_with("PK") { info.push("  Primary key") }
+    if key.contains("FK") { info.push("  Foreign key") }
+    if key.ends_with("UQ") { info.push("  Unique") }
+    if t.not_null.contains(name) || key.starts_with("PK") { info.push("  NOT NULL") } else { info.push("  Nullable") }
+    move info
+}
+
+priv fn schema_column_count(t: CatalogTable) -> str {
+    if t.columns.len() == 1 { "1 column" } else { "${t.columns.len()} columns" }
+}
+
+priv fn schema_card_description(t: CatalogTable, foreign: Vec<u64>, selected: SchemaSelection) -> str {
+    let value = "${schema_table_kind(t)} ${t.qualified}, ${schema_column_count(t)}"
+    if t.qualified == selected.table && schema_column(t, selected.column) is .Some(i) {
+        value.push(", ${schema_column_info(t, i, foreign)}")
+    }
+    if t.qualified == selected.target && schema_column(t, selected.referenced) is .Some(i) {
+        value.push(", referenced column ${schema_column_info(t, i, foreign)}")
+    }
+    move value
+}
+
+priv fn schema_dots(mut v: ui.View<Msg>, camera: SchemaCamera, p: Palette) {
+    let gap = 22.0 * camera.zoom
+    while gap < 17.0 { gap *= 2.0 }
+    while gap > 32.0 { gap /= 2.0 }
+    let x0 = camera.frame.w / 2.0 - camera.x * camera.zoom
+    let y0 = camera.frame.h / 2.0 - camera.y * camera.zoom
+    let first = std.num.clamp(x0 - std.f32.floor(x0 / gap) * gap, 0.0, gap)
+    let y = std.num.clamp(y0 - std.f32.floor(y0 / gap) * gap, 0.0, gap)
+    let color = p.muted.with_alpha(0.24)
+    while y < camera.frame.h {
+        let x = first
+        while x < camera.frame.w {
+            schema_fill(mut v, ui.Rect.new(x, y, 1.7, 1.7), color, 0.85)
+            x += gap
+        }
+        y += gap
+    }
+}
+
+priv fn schema_segment(mut v: ui.View<Msg>, camera: SchemaCamera, x1: f32, y1: f32, x2: f32, y2: f32,
+    stroke: f32, color: ui.Color, dashed: bool) {
+    let a = schema_project(camera, ui.Rect.new(x1, y1, 0.0, 0.0))
+    let b = schema_project(camera, ui.Rect.new(x2, y2, 0.0, 0.0))
+    let horizontal = y1 == y2
+    let cross = if horizontal { a.y } else { a.x }
+    if cross < -stroke || cross > (if horizontal { camera.frame.h } else { camera.frame.w }) + stroke { return }
+    let start = std.num.max(0.0, if horizontal { std.num.min(a.x, b.x) } else { std.num.min(a.y, b.y) })
+    let end = if horizontal { std.num.min(camera.frame.w, std.num.max(a.x, b.x)) }
+        else { std.num.min(camera.frame.h, std.num.max(a.y, b.y)) }
+    while start < end {
+        let length = if dashed { std.num.min(7.0, end - start) } else { end - start }
+        let r = if horizontal { ui.Rect.new(start - stroke * 0.5, cross - stroke * 0.5, length + stroke, stroke) }
+            else { ui.Rect.new(cross - stroke * 0.5, start - stroke * 0.5, stroke, length + stroke) }
+        schema_fill(mut v, r, color, stroke / 2.0)
+        start += length + 5.0
+    }
+}
+
+priv fn schema_edge_selected(g: SchemaGraph, i: u64) -> bool {
+    g.edge == .Some(i) || g.active == .Some(g.edges[i].source) || g.active == .Some(g.edges[i].target)
+}
+
+priv fn schema_connector(mut v: ui.View<Msg>, camera: SchemaCamera, g: SchemaGraph, i: u64, p: Palette) {
+    let route = g.routes[i]
+    let selected = schema_edge_selected(g, i)
+    let width = std.num.max(1.25, (if selected { 3.2 } else { 1.8 }) * camera.zoom)
+    let color = if selected { p.accent } else { p.muted.with_alpha(0.85) }
+    let dash = !selected && g.edges.len() <= 100 && camera.zoom >= 0.48
+    schema_segment(mut v, camera, route.x1, route.y1, route.lane, route.y1, width, color, dash)
+    schema_segment(mut v, camera, route.lane, route.y1, route.lane, route.turn, width, color, dash)
+    schema_segment(mut v, camera, route.lane, route.turn, route.other, route.turn, width, color, dash)
+    schema_segment(mut v, camera, route.other, route.turn, route.other, route.y2, width, color, dash)
+    schema_segment(mut v, camera, route.other, route.y2, route.x2, route.y2, width, color, dash)
+    let tip = schema_project(camera, ui.Rect.new(route.x2, route.y2, 0.0, 0.0))
+    let start = schema_project(camera, ui.Rect.new(route.x1, route.y1, 0.0, 0.0))
+    let scale = std.num.max(0.55, camera.zoom)
+    schema_fill(mut v, ui.Rect.new(start.x - 4.0 * scale, start.y - 4.0 * scale, 8.0 * scale, 8.0 * scale), color, 4.0 * scale)
+    let sign: f32 = if route.other > route.x2 { 1.0 } else { -1.0 }
+    for j in 0..6 {
+        let x = tip.x + sign * (1.0 + j.to_f32() * 1.4) * scale
+        let h = (2.0 + j.to_f32() * 1.7) * scale
+        schema_fill(mut v, ui.Rect.new(x - 0.9 * scale, tip.y - h / 2.0, 1.8 * scale, h), color, 0.0)
+    }
+}
+
+priv fn schema_draw_label(mut v: ui.View<Msg>, camera: SchemaCamera, g: SchemaGraph, i: u64, name: str, p: Palette) {
+    if camera.zoom >= 0.52 && g.routes[i].label.w > 0.0 {
+        let selected = schema_edge_selected(g, i)
+        let color = if selected { p.accent } else { p.muted.with_alpha(0.85) }
+        let scale = camera.zoom
+        let label = schema_project(camera, g.routes[i].label)
+        schema_outline(mut v, label, if selected { p.active } else { p.surface }, color, 1.0, 5.0 * scale)
+        schema_text(mut v, short(name, 13), label.inset_xy(3.0, 0.0), if selected { p.accent } else { p.ink },
+            11.0 * scale, ui.FACE_MEDIUM, .Center)
+    }
+}
+
+priv fn schema_card_header(mut v: ui.View<Msg>, t: CatalogTable, box: ui.Rect, z: f32, active: bool, p: Palette) {
+    let title = if active { p.accent } else { p.ink }
+    let fill = if active { p.active } else { p.panel }
+    let top = box.inset(1.0).with_h(SCHEMA_HEADER * z - 1.0)
+    schema_fill(mut v, top, fill, 6.0 * z)
+    schema_fill(mut v, ui.Rect.new(top.x, top.bottom() - 8.0 * z, top.w, 8.0 * z), fill, 0.0)
+    if z < 0.40 {
+        schema_text(mut v, short(t.name, 19), top.inset_xy(6.0 * z, 0.0), title, 19.0 * z, ui.FACE_BOLD, .Center)
+        return
+    }
+    let kind = schema_table_kind(t)
+    let tint = if kind == "View" { p.green } else { p.accent }
+    let mark = ui.Rect.new(box.x + 12.0 * z, box.y + 15.0 * z, 18.0 * z, 18.0 * z)
+    schema_outline(mut v, mark, ui.Color.clear(), tint, 1.5 * z, 3.0 * z)
+    schema_fill(mut v, ui.Rect.new(mark.x, mark.y + 5.0 * z, mark.w, 1.5 * z), tint, 0.0)
+    schema_fill(mut v, ui.Rect.new(mark.x + 6.0 * z, mark.y + 6.0 * z, 1.5 * z, 11.0 * z), tint, 0.0)
+    if kind != "View" { schema_fill(mut v, ui.Rect.new(mark.x, mark.y + 11.0 * z, mark.w, 1.5 * z), tint, 0.0) }
+    let name_box = ui.Rect.new(box.x + 39.0 * z, box.y + 4.0 * z, box.w - 52.0 * z, 22.0 * z)
+    schema_text(mut v, short(t.name, 28), name_box, title, 14.5 * z, ui.FACE_SEMIBOLD, .Left)
+    let subtitle = ui.Rect.new(name_box.x, name_box.bottom(), name_box.w, 17.0 * z)
+    let location = "${t.catalog}.${t.schema}"
+    schema_text(mut v, "$kind   ·   ${short(location, 27)}", subtitle, p.muted, 11.0 * z, ui.FACE_REGULAR, .Left)
+}
+
+priv fn schema_card(mut v: ui.View<Msg>, t: CatalogTable, foreign: Vec<u64>, sel: SchemaSelection,
+    box: ui.Rect, origin_y: f32, height: f32, z: f32, active: bool, related: bool, p: Palette) {
+    let border = if related { p.accent } else { p.border }
+    let radius = 7.0 * z
+    let stroke = if related { 2.0 } else { 1.0 }
+    if related { schema_fill(mut v, box.inset(-4.0), p.accent.with_alpha(0.18), radius + 4.0) }
+    schema_fill(mut v, box.offset(0.0, 3.0), p.ink.with_alpha(0.06), radius)
+    schema_fill(mut v, box, p.surface, radius)
+    schema_card_header(mut v, t, box, z, active, p)
+    let y = box.y + SCHEMA_HEADER * z
+    let dy = SCHEMA_ROW * z
+    if t.columns.is_empty() {
+        schema_text(mut v, "No column metadata", ui.Rect.new(box.x, y, box.w, dy), p.gold, 12.0 * z, ui.FACE_MEDIUM, .Center)
+    }
+    // Only declare visible rows. A table with thousands of columns remains navigable.
+    let first = std.num.max(0.0, -y / dy).to_u64()
+    let end = std.num.min(t.columns.len(), std.num.max(0.0, (height - y) / dy + 1.0).to_u64())
+    for i in first..end {
+        let row = ui.Rect.new(box.x, y + i.to_f32() * dy, box.w, dy)
+        let name = t.columns[i].name
+        let highlighted = related && ((t.qualified == sel.table && sel.column == name) || (t.qualified == sel.target && sel.referenced == name))
+        if highlighted { schema_fill(mut v, row.inset_xy(1.0, 0.0), p.active, 0.0) }
+        if z < 0.40 {
+            schema_fill(mut v, row.inset_xy(10.0 * z, 9.0 * z).with_w(box.w * 0.6), p.border, 1.0)
+            continue
+        }
+        // Fractional zoom can put both edges on pixel centers. Snap in diagram
+        // coordinates before translating back to the clipped card.
+        let rule_y = std.f32.round(origin_y + row.y) - origin_y
+        schema_fill(mut v, ui.Rect.new(row.x, rule_y, row.w, 1.0), p.border, 0.0)
+        let key = schema_key(t, i, foreign)
+        let required = t.not_null.contains(name) || key.starts_with("PK")
+        let label = if highlighted { p.accent } else { p.ink }
+        let type_color = if required { label } else { p.muted }
+        let sql = schema_sql_type(t, i)
+        let key_width = if key.len() > 5 { 54.0 } else { 38.0 }
+        schema_text(mut v, key, ui.Rect.new(row.x + 4.0 * z, row.y, key_width * z, dy),
+            if key.starts_with("PK") { p.gold } else { p.accent }, 10.0 * z, ui.FACE_BOLD, .Center)
+        schema_text(mut v, short(name, 17), ui.Rect.new(row.x + (key_width + 7.0) * z, row.y, (162.0 - key_width) * z, dy), label, 12.5 * z, ui.FACE_MEDIUM, .Left)
+        schema_text(mut v, short(sql, 15), ui.Rect.new(row.x + 172.0 * z, row.y, 102.0 * z, dy),
+            type_color, 11.5 * z, if required { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Right)
+        let dot = ui.Rect.new(row.right() - 13.0 * z, row.y + 10.0 * z, 5.0 * z, 5.0 * z)
+        schema_outline(mut v, dot, if required { type_color } else { ui.Color.clear() }, type_color, 1.0 * z, 2.5 * z)
+    }
+    schema_outline(mut v, box, ui.Color.clear(), border, stroke, radius)
+}
+
+priv fn schema_draw_node(mut v: ui.View<Msg>, camera: SchemaCamera, g: SchemaGraph, i: u64, t: CatalogTable, c: SchemaConfig, p: Palette) {
+    let box = schema_project(camera, g.nodes[i].box)
+    let x = std.num.max(0.0, box.x)
+    let y = std.num.max(0.0, box.y)
+    let w = std.num.min(camera.frame.w, box.right()) - x
+    let h = std.num.min(camera.frame.h, box.bottom()) - y
+    if w <= 0.0 || h <= 0.0 { return }
+    let active = g.active == .Some(i)
+    // A group per card preserves paint order on overlap and gives the accessibility
+    // tree a stable, catalog-qualified node at the card's visible bounds.
+    v.col(t.qualified, ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("object", ui.Box.fixed(w, h)) { mut v =>
+            schema_card(mut v, t, g.foreign[i], c.selected, box.offset(-x, -y), y, h,
+                camera.zoom, active, g.highlighted[i], p)
+        }
+        let label = if g.highlighted[i] { schema_card_description(t, g.foreign[i], c.selected) }
+            else { schema_card_description(t, g.foreign[i], SchemaSelection {}) }
+        v.describe(if active { ui.READ_ONLY | ui.SELECTED } else { ui.READ_ONLY }, label)
+    }
+}
+
+priv fn schema_draw_map(mut v: ui.View<Msg>, camera: SchemaCamera, g: SchemaGraph, p: Palette) {
+    let map = schema_minimap(camera, g.bounds)
+    v.col("minimap", ui.Box.fill()) { mut v =>
+        schema_outline(mut v, map.frame, p.surface, p.border, 1.0, 6.0)
+        for i in 0..g.nodes.len() {
+            let r = schema_project(map, g.nodes[i].box)
+            let node = r.with_w(std.num.max(1.0, r.w)).with_h(std.num.max(1.0, r.h))
+            schema_fill(mut v, node, if g.highlighted[i] { p.accent } else { p.muted.with_alpha(0.65) }, 1.2)
+        }
+        let visible = schema_project(map, schema_visible(camera))
+        schema_outline(mut v, visible.with_w(std.num.max(2.0, visible.w)).with_h(std.num.max(2.0, visible.h)),
+            p.accent.with_alpha(0.10), p.accent, 1.2, 1.5)
+    }
+    v.describe(0, "Minimap. Drag to pan, scroll to zoom. Keyboard controls are available on the diagram.")
+}
+
+priv fn schema_draw_graph(mut v: ui.View<Msg>, camera: SchemaCamera, g: SchemaGraph, tables: Vec<CatalogTable>,
+    relations: Vec<Relation>, c: SchemaConfig, p: Palette) {
+    schema_dots(mut v, camera, p)
+    for pass in 0..2 {
+        for i in 0..g.edges.len() {
+            if schema_edge_selected(g, i) == (pass == 1) {
+                schema_connector(mut v, camera, g, i, p)
+            }
+        }
+    }
+    for i in 0..g.edges.len() { schema_draw_label(mut v, camera, g, i, relations[g.edges[i].relation].column, p) }
+    for i in 0..g.nodes.len() {
+        if g.active != .Some(i) { schema_draw_node(mut v, camera, g, i, tables[g.nodes[i].table], c, p) }
+    }
+    if g.active is .Some(i) { schema_draw_node(mut v, camera, g, i, tables[g.nodes[i].table], c, p) }
+    if c.minimap { schema_draw_map(mut v, camera, g, p) }
+}

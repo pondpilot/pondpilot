@@ -1,0 +1,211 @@
+namespace pond
+
+// Keep output controls reachable at every width. The same calculation drives
+// the retained tool rows, plot viewport and dimensions passed to PNG export.
+@derive(Copy)
+priv struct ChartToolbar {
+    rows: u64
+    height: f32
+    compact: bool
+    group: bool
+    compare: bool
+    series: bool
+    pad: f32
+    axes: f32
+    tools: f32
+    outputs: f32
+    icon: f32
+}
+
+priv fn chart_toolbar_size(chart: ChartState, c: ChartConfig, width: f32) -> ChartToolbar {
+    let group = c.kind != .Pie && !chart_comparing(c) && !chart_first(chart.columns, .Category, "").is_empty()
+    let compare = c.kind != .Pie && !c.y.is_empty() && !chart_first(chart.columns, .Number, c.y).is_empty()
+    let series = chart_grouped(c)
+    let compact = width < 460.0
+    let rows: u64 = if compact { 3 } else if width < 830.0 { 2 } else { 1 }
+    let pad: f32 = if compact { 6.0 } else if width < 980.0 { 9.0 } else { 16.0 }
+    let icon: f32 = if rows == 1 && width < 980.0 { 26.0 } else { 28.0 }
+    let outputs: f32 = if compact { 143.0 } else if width < 980.0 { 221.0 } else { 240.0 }
+    let controls: f32 = 4.0 + (if series { 1.0 } else { 0.0 }) + (if compare { 1.0 } else { 0.0 })
+    let tools = (icon + 2.0) * controls - 2.0
+    let available = width - pad * 2.0 - if rows == 1 { 178.0 + 2.0 + 24.0 + tools + outputs }
+        else if rows == 2 { tools + 8.0 } else { 0.0 }
+    let axes = if rows == 1 { std.num.min(available, if group { 380.0 } else { 250.0 }) } else { available }
+    ChartToolbar { rows, height: if rows == 1 { 48.0 } else if rows == 2 { 78.0 } else { 113.0 },
+        compact, group, compare, series, pad, axes, tools, outputs, icon }
+}
+
+priv fn chart_tooltip(text: str, right: bool, p: Palette, mut v: ui.View<Msg>) {
+    let font = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+    let width = std.num.clamp(v.measure_text(text, font) + 18.0, 42.0, 224.0)
+    let x = if right { 28.0 - width } else { 0.0 }
+    let fitted = grid_fit(text, width - 8.0, font, mut v)
+    v.stack("hint", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 32.0, width, 25.0), fill: p.ink, radius: 5.0 })
+        let _ = v.paint_text(fitted, ui.PaintText { at: ui.Rect.new(x + 4.0, 37.0, width - 8.0, 16.0), color: p.surface, font })
+    }
+    v.decorative()
+}
+
+priv fn chart_tool(key: str, title: str, icon: ChartIcon, active: bool, move action: ChartAction,
+    p: Palette, mut v: ui.View<Msg>, width: f32 = 28.0, hint_right: bool = false) {
+    let style = v.style(ui.Style { bg: .Some(if active { p.panel } else { ui.Color.clear() }),
+        hover_bg: .Some(p.border), pressed_bg: .Some(p.active), radius: 14.0 })
+    v.stack(key, ui.Box.fixed(width, 28.0)) { mut v =>
+        let hovered = v.is_hovered(v.scope_id().child("button"))
+        let color = if active || hovered { p.ink } else { p.muted }
+        v.row("button", ui.Box { h: .Fill, justify: .Center, align: .Center, style }) { mut v =>
+            v.canvas_static("glyph", ui.Size { w: 16.0, h: 16.0 }) { mut ctx => chart_icon(mut ctx, icon, color) }
+            v.decorative()
+        }
+        v.on_click(chart_message(move action))
+        v.describe(if active { ui.SELECTED } else { 0 }, title)
+        if hovered { chart_tooltip(title, hint_right, p, mut v) }
+    }
+}
+
+priv fn chart_quick_types(c: ChartConfig, menu: ChartMenu, p: Palette, mut v: ui.View<Msg>) {
+    v.row("kinds", ui.Box { w: .Fixed { pt: 178.0 }, h: .Fixed { pt: 28.0 }, gap: 2.0, align: .Center }) { mut v =>
+        let kinds: [ChartType; 5] = [.Bar, .Line, .Area, .Scatter, .Pie]
+        for kind in kinds {
+            let title = chart_type_label(kind)
+            chart_tool(title, title, .Kind { kind }, kind == c.kind, .Kind { kind }, p, mut v)
+        }
+        let secondary = c.kind == .Stacked || c.kind == .Horizontal
+        chart_tool("overflow", "More chart types", .More, secondary || menu == .Type, .Menu { which: .Type }, p, mut v)
+    }
+}
+
+priv fn chart_axis(which: ChartMenu, current: ChartMenu, name: str, width: f32, p: Palette, mut v: ui.View<Msg>) {
+    let active = which == current
+    let label = chart_menu_title(which)
+    let clear = active && !name.is_empty()
+    let value = if name.is_empty() { label.clone() } else { name.clone() }
+    let color = if name.is_empty() { p.muted } else { p.ink }
+    let border = if active { p.accent } else if p.surface.g < 0.5 { rgb(0x5b6b86) } else { p.border }
+    let font = ui.Font.aligned(if width >= 109.0 { 13.0 } else { 12.0 }, ui.FACE_REGULAR, .Left)
+    let text = grid_fit(value, width - 34.0, font, mut v)
+    let style = v.style(ui.Style { bg: .Some(p.surface), border: .Some(border), border_w: 1.0, radius: 15.0,
+        hover_bg: .Some(p.panel), pressed_bg: .Some(p.active) })
+    v.stack(label, ui.Box.fixed(width, 30.0)) { mut v =>
+        v.row("choose", ui.Box { h: .Fill, pad: ui.Insets.xy(10.0, 0.0), align: .Center, style }) { mut v =>
+            v.text_box("text", text, .Fill, .Hug, v.style(ui.Style { font, color: .Some(color) }))
+            v.decorative()
+            v.canvas_static("arrow", ui.Size { w: 12.0, h: 16.0 }) { mut ctx => chart_icon(mut ctx, if clear { .Clear } else { .Choose }, p.muted) }
+            v.decorative()
+        }
+        v.on_click(chart_message(.Menu { which }))
+        v.describe(if active { ui.EXPANDED } else { 0 }, if name.is_empty() { label } else { "$label  $name" })
+        if clear {
+            v.row("trailing", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                v.rect("clear", ui.Box { w: .Fixed { pt: 27.0 }, h: .Fill })
+                v.on_click(chart_message(.Column { name: "" }))
+                v.describe(0, "Clear $label")
+            }
+        }
+        if !active && v.hover_within(v.scope_id()) && !name.is_empty() {
+            chart_tooltip("$label  $name", which == .Group, p, mut v)
+        }
+    }
+}
+
+priv fn chart_axes(c: ChartConfig, menu: ChartMenu, t: ChartToolbar, p: Palette, mut v: ui.View<Msg>) {
+    let gap: f32 = if t.axes >= 360.0 { 10.0 } else { 5.0 }
+    let width = if t.group { (t.axes - gap * 2.0) / 3.0 } else { (t.axes - gap) / 2.0 }
+    v.row("axes", ui.Box { w: .Fixed { pt: t.axes }, h: .Fixed { pt: 30.0 }, gap }) { mut v =>
+        chart_axis(.X, menu, c.x, width, p, mut v)
+        chart_axis(.Y, menu, c.y, width, p, mut v)
+        if t.group { chart_axis(.Group, menu, c.group_by, width, p, mut v) }
+    }
+}
+
+priv fn chart_options(chart: ChartState, c: ChartConfig, t: ChartToolbar, p: Palette, mut v: ui.View<Msg>) {
+    let menu = chart.menu
+    v.row("options", ui.Box { w: .Fixed { pt: t.tools }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0 }) { mut v =>
+        if t.compare {
+            chart_tool("compare", "Compare metrics", .Compare, menu == .Compare || chart_comparing(c),
+                .Menu { which: .Compare }, p, mut v, t.icon, true)
+        }
+        if t.series {
+            chart_tool("legend", "Series", .Series, menu == .Legend, .Menu { which: .Legend }, p, mut v, t.icon, true)
+        }
+        chart_tool("aggregate", "Aggregation · ${chart_agg_label(c.aggregation)}", .Aggregate,
+            menu == .Aggregate || c.aggregation != .Sum, .Menu { which: .Aggregate }, p, mut v, t.icon, true)
+        chart_tool("sort", "Sort · ${chart_sort_label(c.sort)}", .Sort, menu == .Order || c.sort != .Default,
+            .Menu { which: .Order }, p, mut v, t.icon, true)
+        chart_tool("settings", "Chart settings", .Settings, menu == .Settings, .Menu { which: .Settings }, p, mut v, t.icon, true)
+        chart_tool("fullscreen", if chart.fullscreen { "Exit fullscreen" } else { "Fullscreen" },
+            if chart.fullscreen { .Restore } else { .Fullscreen }, false, .Fullscreen, p, mut v, t.icon, true)
+    }
+}
+
+priv fn chart_outputs(chart: ChartState, t: ChartToolbar, width: f32, height: f32, p: Palette, mut v: ui.View<Msg>) {
+    let enabled = !chart.busy && chart.error.is_empty() && chart.data.count > 0
+    let toggle: f32 = if t.compact { 53.0 } else { 92.0 }
+    v.row("outputs", ui.Box { w: .Fixed { pt: t.outputs }, h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center }) { mut v =>
+        let base = ui.Style { radius: 12.0, pad: ui.Insets.xy(2.0, 2.0), color: .Some(p.ink), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center) }
+        v.row("switch", ui.Box { w: .Fixed { pt: toggle }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(4.0),
+            align: .Center, style: v.style(ui.Style { bg: .Some(p.panel), radius: 15.0 }) }) { mut v =>
+            v.row("table", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center,
+                style: v.style(ui.Style { hover_bg: .Some(p.border), pressed_bg: .Some(p.active), radius: 12.0 }) }) { mut v =>
+                v.text("label", "Table", v.style(base))
+                v.decorative()
+            }
+            v.on_click(chart_message(.Table))
+            v.describe(0, "‹ Table")
+            if !t.compact {
+                let selected = if p.surface.g < 0.5 { rgb(0x5b6b86) } else { rgb(0xe5e9f2) }
+                v.row("active", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center,
+                    style: v.style(ui.Style { bg: .Some(selected), radius: 12.0 }) }) { mut v =>
+                    v.text("label", "Chart", v.style(base))
+                }
+                v.describe(ui.SELECTED, "Chart")
+            }
+        }
+        if enabled {
+            chart_tool("copyPng", "Copy PNG", .Copy, false, .Export { width, height, clipboard: true }, p, mut v, 28.0, true)
+            let bg = if p.surface.g < 0.5 { rgb(0x4c61ff) } else { rgb(0x4957c1) }
+            let style = v.style(ui.Style { bg: .Some(bg), radius: 13.0, color: .Some(rgb(0xffffff)),
+                font: ui.Font.aligned(if t.outputs < 240.0 { 12.0 } else { 13.0 }, ui.FACE_MEDIUM, .Center),
+                hover_bg: .Some(rgb(0x384bcc)), pressed_bg: .Some(rgb(0x26349e)) })
+            v.button_box("savePng", if t.compact { "PNG" } else { "Export PNG" }, .Fill, .Fixed { pt: 26.0 }, style,
+                chart_message(.Export { width, height, clipboard: false }))
+            v.describe(0, "Save PNG")
+        }
+    }
+}
+
+priv fn chart_divider(key: str, p: Palette, mut v: ui.View<Msg>) {
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 20.0 },
+        style: v.style(background(if p.surface.g < 0.5 { rgb(0x5b6b86) } else { p.border })) })
+}
+
+priv fn chart_toolbar(chart: ChartState, c: ChartConfig, t: ChartToolbar, width: f32, height: f32, p: Palette, mut v: ui.View<Msg>) {
+    let row = ui.Box { h: .Fixed { pt: if t.rows == 1 { t.height } else { 39.0 } },
+        gap: 4.0, align: .Center, pad: ui.Insets.xy(t.pad, 0.0) }
+    v.row("chartTools", row) { mut v =>
+        if t.compact { chart_chooser("type", chart_type_label(c.kind), .Type, chart.menu, .Fill, p, mut v) }
+        else {
+            chart_quick_types(c, chart.menu, p, mut v)
+            if t.rows == 1 {
+                chart_divider("types", p, mut v)
+                chart_axes(c, chart.menu, t, p, mut v)
+                chart_divider("actions", p, mut v)
+                chart_options(chart, c, t, p, mut v)
+            }
+            stretch(mut v)
+        }
+        chart_outputs(chart, t, width, height, p, mut v)
+    }
+    if t.rows > 1 {
+        v.row("chartAxes", row) { mut v =>
+            chart_axes(c, chart.menu, t, p, mut v)
+            if t.rows == 2 { chart_options(chart, c, t, p, mut v) }
+        }
+    }
+    if t.rows == 3 {
+        v.row("chartOptions", ui.Box { h: .Fixed { pt: 35.0 }, ..row }) { mut v =>
+            chart_options(chart, c, t, p, mut v)
+        }
+    }
+}

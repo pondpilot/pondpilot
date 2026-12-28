@@ -1,0 +1,358 @@
+namespace pond
+
+// Keep scalar copies and the lower bound for selected TSV aligned with the
+// Linux shell and the exporter's byte limit.
+priv const GRID_LINUX_CLIPBOARD_BYTES: u64 = 67108864
+
+// Coordinates are absolute in pond_visible. A contiguous cell range is stored
+// by its endpoints, so extending to the last row doesn't visit every row.
+priv fn grid_between(n: u64, a: u64, b: u64) -> bool {
+    n >= std.num.min(a, b) && n <= std.num.max(a, b)
+}
+
+priv fn grid_interval(a: u64, b: u64) -> Vec<u64> {
+    let ids = Vec.with_capacity<u64>(std.num.max(a, b) - std.num.min(a, b) + 1)
+    for i in std.num.min(a, b)..=std.num.max(a, b) { ids.push(i) }
+    move ids
+}
+
+priv fn grid_toggle(mut ids: Vec<u64>, n: u64) {
+    for i in 0..ids.len() {
+        if ids[i] == n { let _ = ids.try_remove(i); return }
+    }
+    ids.push(n)
+    ids.sort()
+}
+
+// For additive row selection, rows holds sorted half-open boundaries. Toggling
+// one row flips its two boundaries, even in a range spanning millions of rows.
+// Only the exporter needs a list of individual row ordinals.
+priv fn grid_upper_bound(ids: Vec<u64>, n: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = ids.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if ids[mid] <= n { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn grid_row_count(sel: Selection) -> u64 {
+    if sel.rows.is_empty() { return std.num.max(sel.row, sel.anchor_row) - std.num.min(sel.row, sel.anchor_row) + 1 }
+    let count: u64 = 0
+    for i in 0..sel.rows.len() / 2 { count += sel.rows[2 * i + 1] - sel.rows[2 * i] }
+    count
+}
+
+priv fn grid_selected(sel: Selection, row: u64, col: u64) -> bool {
+    match sel.kind {
+        "cell" => grid_between(row, sel.anchor_row, sel.row) && grid_between(col, sel.anchor_col, sel.col)
+        "row" => if sel.rows.is_empty() { grid_between(row, sel.anchor_row, sel.row) }
+            else { grid_upper_bound(sel.rows, row) % 2 == 1 }
+        "column" => {
+            let after = grid_upper_bound(sel.columns, col)
+            after > 0 && sel.columns[after - 1] == col
+        }
+        "all" => true
+        _ => false
+    }
+}
+
+priv fn grid_one_cell(sel: Selection) -> bool {
+    sel.kind == "cell" && sel.row == sel.anchor_row && sel.col == sel.anchor_col
+}
+
+priv fn grid_row_ids(sel: Selection, total: u64) -> Vec<u64> {
+    if sel.kind != "cell" && sel.kind != "row" { return [] }
+    let count = grid_row_count(sel)
+    if count == total { return [] }
+    if sel.rows.is_empty() { return grid_interval(sel.anchor_row, sel.row) }
+    let ids = Vec.with_capacity<u64>(count)
+    for i in 0..sel.rows.len() / 2 {
+        for n in sel.rows[2 * i]..sel.rows[2 * i + 1] { ids.push(n) }
+    }
+    move ids
+}
+
+priv fn grid_column_ids(sel: Selection) -> Vec<u64> {
+    match sel.kind {
+        "cell" => grid_interval(sel.anchor_col, sel.col)
+        "column" => sel.columns.clone()
+        _ => []
+    }
+}
+
+priv fn grid_pick(mut g: Grid, kind: str, row: u64, col: u64, mods: ui.Mods) {
+    if kind != "all" && (col >= g.headers.len() || (kind != "column" && row >= g.total)) { return }
+    let same = kind == g.selection.kind
+    let extend = same && mods.shift
+    let toggle = same && !mods.shift && (mods.cmd || mods.ctrl)
+    let sel = Selection { kind: kind.clone(), row, col, anchor_row: row, anchor_col: col }
+    if extend {
+        sel.anchor_row = g.selection.anchor_row
+        sel.anchor_col = g.selection.anchor_col
+    }
+    if kind == "row" && toggle {
+        sel.rows = if g.selection.rows.is_empty() {
+            [std.num.min(g.selection.anchor_row, g.selection.row), std.num.max(g.selection.anchor_row, g.selection.row) + 1]
+        } else { g.selection.rows.clone() }
+        grid_toggle(mut sel.rows, row)
+        grid_toggle(mut sel.rows, row + 1)
+        if sel.rows.is_empty() { sel = Selection {} }
+    } else if kind == "column" {
+        if toggle {
+            sel.columns = g.selection.columns.clone()
+            grid_toggle(mut sel.columns, col)
+            if sel.columns.is_empty() { sel = Selection {} }
+        } else { sel.columns = grid_interval(sel.anchor_col, col) }
+    }
+    g.selection = move sel
+    g.summary = ""
+    g.view.summarize = true
+}
+
+priv fn grid_numeric(kind: str) -> bool {
+    if kind.ends_with("]") { return false }
+    kind.starts_with("DECIMAL(") || match kind {
+        "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT"
+        | "UINTEGER" | "UBIGINT" | "UHUGEINT" | "FLOAT" | "DOUBLE" | "BIGNUM" => true
+        _ => false
+    }
+}
+
+priv fn grid_type(g: Grid, col: u64) -> str {
+    g.types.get_cloned(col) ?? ""
+}
+
+// The magnitude and scale bound the common type needed by an exact aggregate.
+// DuckDB's native SUM is exact through 38 decimal digits, except UHUGEINT
+// which otherwise resolves to DOUBLE.
+priv fn grid_digits(kind: str) -> (u64, u64) {
+    if kind.starts_with("DECIMAL(") && kind.ends_with(")") {
+        let spec = kind[8..kind.len() - 1].clone().split(",")
+        let width = std.num.parse_u64(spec[0].trim()) ?? 38
+        let scale = std.num.parse_u64((spec.get_cloned(1) ?? "0").trim()) ?? 0
+        return (width - std.num.min(width, scale), scale)
+    }
+    match kind {
+        "HUGEINT" | "UHUGEINT" | "BIGNUM" => (39, 0)
+        "BIGINT" | "UBIGINT" => (20, 0)
+        _ => (10, 0)
+    }
+}
+
+priv fn grid_scaled_sql(expr: str, scale: u64) -> str {
+    if scale == 0 { return expr.clone() }
+    let digits = "replace($expr::VARCHAR, '-', '')"
+    let padded = "lpad($digits, greatest(${scale + 1}, length($digits))::INTEGER, '0')"
+    "if($expr < 0, '-', '') || left($padded, -$scale) || '.' || right($padded, $scale)"
+}
+
+priv fn grid_selection_label(sel: Selection) -> str {
+    let rows = grid_row_count(sel)
+    match sel.kind {
+        "column" => if sel.columns.len() == 1 { "Column ${sel.columns[0] + 1}" } else { "${sel.columns.len()} columns" }
+        "row" => if rows == 1 { "Row ${(sel.rows.get_cloned(0) ?? sel.row) + 1}" } else { "$rows rows" }
+        "all" => "All rows and columns"
+        "cell" => if grid_one_cell(sel) { "Row ${sel.row + 1}   ·   Column ${sel.col + 1}" } else {
+            let cols = std.num.max(sel.col, sel.anchor_col) - std.num.min(sel.col, sel.anchor_col) + 1
+            "$rows × $cols cells"
+        }
+        _ => ""
+    }
+}
+
+// DuckDB's positional references disambiguate identical, empty or quoted
+// labels. The visible view has typed values in grid order, across all pages.
+priv fn grid_summary_sql(g: Grid) -> str {
+    let sel = g.selection
+    if sel.kind.is_empty() || grid_one_cell(sel) { return "" }
+    let ids = grid_column_ids(sel)
+    if ids.is_empty() {
+        for i in 0..g.headers.len() { ids.push(i) }
+    }
+    if ids.is_empty() { return "" }
+    let integral: u64 = 0
+    let scale: u64 = 0
+    let floating = false
+    for i in ids {
+        if i >= g.headers.len() { return "" }
+        let kind = grid_type(g, i)
+        if !grid_numeric(kind) { continue }
+        if kind == "DOUBLE" || kind == "FLOAT" { floating = true }
+        let (whole, fraction) = grid_digits(kind)
+        integral = std.num.max(integral, whole)
+        scale = std.num.max(scale, fraction)
+    }
+    let wide = !floating && integral + scale + "${g.total}".len() + "${ids.len()}".len() > 38
+    let numbers: Vec<str> = []
+    for i in ids {
+        let kind = grid_type(g, i)
+        if !grid_numeric(kind) { continue }
+        let field = "#${i + 1}"
+        if floating { numbers.push("$field::DOUBLE") }
+        // DuckDB cannot cast DECIMAL directly to BIGNUM, even at scale zero.
+        // Use its exact decimal string for that case as well as scaled sums.
+        else if wide && (scale > 0 || kind.starts_with("DECIMAL(")) {
+            let (_, fraction) = grid_digits(kind)
+            numbers.push("(replace($field::VARCHAR, '.', '') || repeat('0', ${scale - fraction}))::BIGNUM")
+        } else if wide { numbers.push("$field::BIGNUM") }
+        else { numbers.push(move field) }
+    }
+    let source = "temp.main.pond_visible"
+    if sel.kind == "row" || sel.kind == "cell" {
+        if sel.rows.len() <= 2 {
+            let first = sel.rows.get_cloned(0) ?? std.num.min(sel.row, sel.anchor_row)
+            let count = grid_row_count(sel)
+            source = "(SELECT * FROM $source LIMIT $count OFFSET $first)"
+        } else {
+            let singles: Vec<str> = []
+            let ranges: Vec<str> = []
+            let ordinal = "row_number() OVER () - 1"
+            for i in 0..sel.rows.len() / 2 {
+                let start = sel.rows[2 * i]
+                let end = sel.rows[2 * i + 1] - 1
+                if start == end { singles.push("$start") }
+                else { ranges.push("$ordinal BETWEEN $start AND $end") }
+            }
+            if !singles.is_empty() { ranges.push("$ordinal IN (${std.text.join(singles, ",")})") }
+            source = "(SELECT * FROM $source QUALIFY ${std.text.join(ranges, " OR ")})"
+        }
+    }
+    // Count all non-null cells, even in mixed ranges. UNNEST pads the
+    // shorter numeric list with NULLs, which SQL aggregates ignore.
+    let count = "count(v) AS \"COUNT:\""
+    let presence = ""
+    if ids.len() > 1 && numbers.len() != ids.len() {
+        let cells: Vec<str> = []
+        for i in ids { cells.push("#${i + 1} IS NOT NULL") }
+        let valid = "unnest([${std.text.join(cells, ",")}]) AS present"
+        count = "count(*) FILTER (WHERE present) AS \"COUNT:\""
+        if numbers.is_empty() { return "SELECT $count FROM (SELECT $valid FROM $source)" }
+        count.push(", count(v) AS \"NUMERIC:\"")
+        presence = ", $valid"
+    }
+    let value = if numbers.is_empty() { "#${ids[0] + 1}" }
+        else if numbers.len() == 1 { numbers[0].clone() }
+        else { "unnest([${std.text.join(numbers, ",")}])" }
+    // When present is unnested, unnest even a single numeric field alongside
+    // it. A scalar would repeat once per selected nonnumeric column.
+    if numbers.len() == 1 && !presence.is_empty() { value = "unnest([$value])" }
+    let decimals: u64 = if wide { scale } else { 0 }
+    let lo = grid_scaled_sql("min(v)", decimals)
+    let hi = grid_scaled_sql("max(v)", decimals)
+    let stats = ""
+    if !numbers.is_empty() {
+        let sum = grid_scaled_sql("sum(v)", decimals)
+        stats = if floating { ", $sum AS \"SUM:\", avg(v) AS \"AVG:\"" }
+            else { ", $sum AS \"exact_sum\"" }
+    }
+    "SELECT $count$stats, $lo AS \"MIN:\", $hi AS \"MAX:\" FROM (SELECT $value AS v$presence FROM $source)"
+}
+
+// DuckDB AVG converts even exact inputs to DOUBLE. Long division on the
+// formatted sum preserves every integer digit and the original decimal scale.
+// Show a continuation mark when the decimal expansion does not fit.
+priv fn grid_average(sum: str, count: u64) -> str {
+    if count == 0 || sum == "NULL" { return "NULL" }
+    if count == 1 { return sum.clone() }
+    if count > std.u64.MAX / 10 { return "$sum / $count" }
+    let negative = sum.starts_with("-")
+    let text = if negative { "-" } else { "" }
+    let started = false
+    let fraction = false
+    let carry: u64 = 0
+    let begin: u64 = if negative { 1 } else { 0 }
+    for i in begin..sum.len() {
+        if sum.byte(i) == 46 {
+            if !started { text.push("0") }
+            text.push(".")
+            fraction = true
+            continue
+        }
+        if sum.byte(i) < 48 || sum.byte(i) > 57 { return "$sum / $count" }
+        carry = carry * 10 + (sum.byte(i) - 48).to_u64()
+        if started || fraction || carry >= count {
+            std.text.push_u64(mut text, carry / count)
+            started = true
+        }
+        carry = carry % count
+    }
+    if !started && !fraction { text.push("0") }
+    if carry > 0 && !fraction { text.push(".") }
+    // Every terminating quotient of a u64 divisor fits in 64 additional
+    // digits. Bound recurring fractions separately so the extrema stay visible.
+    let rest = count
+    while rest % 2 == 0 { rest /= 2 }
+    while rest % 5 == 0 { rest /= 5 }
+    let limit: u64 = if carry % rest == 0 { 64 } else { 20 }
+    for _ in 0..limit {
+        if carry == 0 { break }
+        carry *= 10
+        std.text.push_u64(mut text, carry / count)
+        carry = carry % count
+    }
+    if carry > 0 { text.push("…") }
+    move text
+}
+
+priv fn grid_summary_text(id: u64, mut buf: Vec<u8>) -> str needs { Duck } {
+    let parts: Vec<str> = []
+    let count: u64 = 0
+    for i in 0..Duck.count(id, 11) {
+        let name = read_value(id, 11, 0, i, mut buf) ?? ""
+        let value = read_value(id, 12, 0, i, mut buf) ?? "NULL"
+        // NUMERIC follows COUNT for mixed selections and excludes text cells.
+        if name == "COUNT:" || name == "NUMERIC:" { count = std.num.parse_u64(value) ?? 0 }
+        if name == "exact_sum" {
+            parts.push("SUM: $value")
+            parts.push("AVG: ${grid_average(value, count)}")
+        } else { parts.push("$name $value") }
+    }
+    std.text.join(parts, "\n")
+}
+
+priv fn grid_summarize(mut g: Grid) needs { Duck, std.sys.Clock } {
+    if !g.view.summarize || g.busy || !g.view.drag.is_empty() || !g.view.pending.is_empty() { return }
+    g.view.summarize = false
+    g.summary = ""
+    if g.stale || g.id == 0 || !g.error.is_empty() { return }
+    let sql = grid_summary_sql(g)
+    if sql.is_empty() { return }
+    if inspect(g.id, sql) {
+        g.busy = true
+        g.job = "summary"
+        g.started = std.sys.Clock.now()
+        g.progress = 0
+    } else { g.summary = "Could not start the selection summary." }
+}
+
+// Even if every value is NULL, TSV still has rows * columns - 1 separators.
+priv fn grid_separators_exceed_limit(rows: u64, columns: u64) -> bool {
+    columns > 0 && rows > (GRID_LINUX_CLIPBOARD_BYTES + 1) / columns
+}
+
+priv fn grid_copy(mut s: State) needs { Duck, ui.WindowHost, Exporter, std.sys.Fs } {
+    let sel = s.grid.selection
+    if sel.kind.is_empty() || s.focused { return }
+    if s.grid.stale || s.grid.id == 0 {
+        s.status = "Run the query or refresh the source to copy complete values."
+        return
+    }
+    if grid_one_cell(sel) && sel.row >= s.grid.offset && sel.row - s.grid.offset < s.grid.rows.len() {
+        s.status = copy_cell(s.grid, sel.row - s.grid.offset, sel.col, s.host)
+        return
+    }
+    let columns = grid_column_ids(sel)
+    // Reject an impossible copy before expanding a large row range.
+    if std.os.target_os() == 0 && (sel.kind == "row" || sel.kind == "cell") {
+        let width = if columns.is_empty() { s.grid.headers.len() } else { columns.len() }
+        if grid_separators_exceed_limit(grid_row_count(sel), width) {
+            s.status = "Selection exceeds the ${GRID_LINUX_CLIPBOARD_BYTES / 1048576} MiB clipboard limit. Export as TSV instead."
+            return
+        }
+    }
+    let rows = grid_row_ids(sel, s.grid.total)
+    let header = sel.kind == "column" || sel.kind == "all"
+    export_update(mut s, .Copy { rows: move rows, columns: move columns, header })
+}

@@ -1,0 +1,77 @@
+namespace pond
+
+// The reviewed SQL and connection belong to a single modal. They are never
+// part of the workspace snapshot. Only the engine may interpret file paths.
+priv struct AttachmentReview {
+    connection: u64 = 0
+    origin: RunOrigin = RunOrigin {}
+    sql: str = ""
+    files: str = ""
+}
+
+priv fn review_attachments(mut s: State, sql: str, origin: RunOrigin) -> bool needs { Duck } {
+    if !flowscope.lower(sql).contains("attach") { return false }
+    if !acquire(mut s) { return true }
+    let id = s.grid.id
+    let count = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed {} => { s.status = "SQL contains a NUL character."; return true } }
+        Duck.review_attachments(id, text)
+    }
+    if count == 0 { return false }
+    if count < 0 {
+        s.status = "Could not prepare the list of databases. No statements ran."
+        return true
+    }
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    let files: Vec<str> = []
+    for row in 0..count.to_u64() {
+        let path = read_value(id, 16, row, 0, mut buf) ?? ""
+        let alias = read_value(id, 16, row, 1, mut buf) ?? ""
+        if path.is_empty() || alias.is_empty() {
+            Duck.clear_attachments(id)
+            s.status = "Cannot display the complete list of databases. No statements ran."
+            return true
+        }
+        files.push("${sql_name(alias)}\n$path")
+    }
+    show_dialog(mut s, "attach")
+    s.dialog.owner = s.tabs[s.active].meta.info.id
+    s.dialog.attachment = AttachmentReview {
+        connection: id, origin, sql: sql.clone(), files: std.text.join(files, "\n\n")
+    }
+    true
+}
+
+priv fn finish_attachment_review(mut s: State, approved: bool) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    let owner = s.dialog.owner
+    let review = std.mem.replace(mut s.dialog.attachment, AttachmentReview {})
+    close_dialog(mut s)
+    if review.connection == 0 || s.grid.id != review.connection || s.grid.busy {
+        s.status = "Connection changed. Run the query again to review access."
+        return
+    }
+    if !approved || s.tabs[i].meta.info.id != owner || s.tabs[i].doc.rev() != review.origin.revision {
+        Duck.clear_attachments(review.connection)
+        s.status = if approved { "Query changed. Review it again before running." } else { "Attachment cancelled. No statements ran." }
+        return
+    }
+    if !Duck.approve_attachments(review.connection) {
+        s.status = duck_error(review.connection)
+        if s.status.is_empty() { s.status = "Database access was denied." }
+        Duck.clear_attachments(review.connection)
+        return
+    }
+    s.status = ""
+    run_from_editor(mut s, review.sql, review.origin)
+    if !s.grid.busy { Duck.clear_attachments(review.connection) }
+}
+
+priv fn attachment_dialog(s: State, p: Palette, mut v: ui.View<Msg>) {
+    dialog_title(mut v, p, "Review database access")
+    help_line(mut v, p, "intro", "This query requests read-only access to the following databases.")
+    report_preview(s.dialog.attachment.files, 580.0, s.fonts, p, mut v)
+    help_line(mut v, p, "scope", "All tabs can query these files until you detach them or quit PondPilot.")
+    help_line(mut v, p, "run", "Approving runs all statements in this request. Nothing has run yet.")
+    dialog_actions(mut v, p, "Attach read-only", false)
+}

@@ -1,0 +1,134 @@
+namespace pond
+
+priv struct Palette {
+    surface: ui.Color, panel: ui.Color, border: ui.Color, ink: ui.Color, muted: ui.Color
+    accent: ui.Color, active: ui.Color, green: ui.Color, gold: ui.Color, red: ui.Color
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+priv fn palette(light: bool) -> Palette {
+    if light {
+        Palette { surface: rgb(0xfdfdfd), panel: rgb(0xf2f4f8), border: rgb(0xdbdde1), ink: rgb(0x212328),
+            muted: rgb(0x626c7e), accent: rgb(0x4957c1), active: rgb(0xe1e6ff), green: rgb(0x21753b),
+            gold: rgb(0x9d500e), red: rgb(0xc12146) }
+    } else {
+        Palette { surface: rgb(0x242b35), panel: rgb(0x191d24), border: rgb(0x384252), ink: rgb(0xfdfdfd),
+            muted: rgb(0xa8b3c4), accent: rgb(0xa2afff), active: rgb(0x35416b), green: rgb(0x75c277),
+            gold: rgb(0xf7b987), red: rgb(0xf37391) }
+    }
+}
+
+priv fn background(c: ui.Color) -> ui.Style { ui.Style { bg: .Some(c), clip_children: true } }
+
+priv fn ink(c: ui.Color, pt: f32, face: u8) -> ui.Style {
+    ui.Style { font: ui.Font.sized(pt, face), color: .Some(c) }
+}
+
+// Blood uses the pressed colors for keyboard focus too. An active item
+// already has the pressed fill, as do controls inside a selected row.
+priv fn control_edge(p: Palette, enabled: bool = true) -> ui.Style {
+    if !enabled { return ui.Style {} }
+    ui.Style { border_w: 1.5, border: .Some(ui.Color.clear()), pressed_border: .Some(p.accent) }
+}
+
+priv fn button(p: Palette, active: bool) -> ui.Style {
+    ui.Style { bg: .Some(if active { p.active } else { ui.Color.clear() }),
+        hover_bg: .Some(p.border), pressed_bg: .Some(p.active), radius: 5.0,
+        pad: ui.Insets.xy(10.0, 7.0), color: .Some(if active { p.accent } else { p.ink }),
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), ..control_edge(p, active) }
+}
+
+priv fn rule(mut v: ui.View<Msg>, key: str, p: Palette) {
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(background(p.border)) })
+}
+
+priv fn stretch(mut v: ui.View<Msg>) { v.spacer("stretch", .Fill, .Fixed { pt: 1.0 }) }
+
+priv fn short(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = text.floor_char_boundary(limit)
+    "${text[0..end]}…"
+}
+
+priv fn compact(p: Palette, active: bool) -> ui.Style {
+    ui.Style { pad: ui.Insets.xy(7.0, 4.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        text_trim: .Cap, ..button(p, active) }
+}
+
+priv fn primary(p: Palette) -> ui.Style {
+    ui.Style { bg: .Some(rgb(0x4957c1)), hover_bg: .Some(rgb(0x5366d5)), pressed_bg: .Some(rgb(0x3a49ae)),
+        color: .Some(rgb(0xffffff)), radius: 6.0, ..button(p, false) }
+}
+
+// Use the same pointer and caret feedback in forms and compact toolbars.
+// The caller owns sizing, the field value and keyboard commands.
+priv fn input_style(p: Palette, dense: bool = false) -> ui.Style {
+    ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0,
+        hover_border: .Some(p.muted), pressed_border: .Some(p.accent), caret_ink: .Some(p.accent),
+        radius: if dense { 5.0 } else { 6.0 },
+        pad: if dense { ui.Insets.xy(8.0, 4.0) } else { ui.Insets.xy(10.0, 6.0) },
+        ..ink(p.ink, 13.0, ui.FACE_REGULAR) }
+}
+
+priv fn line_field(p: Palette, mut v: ui.View<Msg>) -> ui.FieldSpec {
+    ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: v.style(input_style(p)) }
+}
+
+priv fn disabled_button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, style: ui.Style, move msg: Msg) {
+    let disabled = v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0,
+        color: .Some(p.muted), font: style.font, radius: style.radius, pad: style.pad })
+    v.button_styled(key, label, disabled, move msg)
+    v.describe(ui.DISABLED, "")
+}
+
+// Keep a single focusable switch for the complete label and track. The
+// decorative track shares the control's focus without adding a tab stop.
+priv fn toggle_button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, checked: bool, move msg: Msg, fill: bool = false) {
+    let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    let box = ui.Box.fixed(v.measure_text(label, font) + 58.0, 32.0)
+    if fill { box.w = .Fill }
+    v.stack(key, box) { mut v =>
+        let owner = v.scope_id().child("control")
+        let style = v.style(ui.Style { pad: ui.Insets { left: 48.0, right: 8.0, top: 6.0, bottom: 6.0 },
+            text_align: .Some(.Left), ..button(p, false) })
+        v.button_box("control", label, .Fill, .Fill, style, move msg)
+        v.describe_switch(checked)
+        v.row("overlay", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.row("track", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 },
+                align: .Center, pad: ui.Insets.all(2.0), justify: if checked { .End } else { .Start },
+                style: v.style(ui.Style { corners: .Capsule, focus_for: owner,
+                    bg: .Some(if checked { p.accent } else { p.muted }) }) }) { mut v =>
+                v.rect("thumb", ui.Box { style: v.style(ui.Style { corners: .Circle, bg: .Some(p.surface) }),
+                    ..ui.Box.fixed(14.0, 14.0) })
+            }
+        }
+    }
+}
+
+priv fn action_row(p: Palette, mut v: ui.View<Msg>, key: str, label: str, hint: str, selected: bool, move msg: Msg, height: f32 = 36.0) {
+    let style = v.style(ui.Style { bg: .Some(if selected { p.active } else { ui.Color.clear() }), radius: 6.0,
+        hover_bg: .Some(p.border), pressed_bg: .Some(p.active), clip_children: true, ..control_edge(p, selected) })
+    v.row(key, ui.Box { h: .Fixed { pt: height }, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
+        v.text_box("name", label, .Fill, .Hug, v.style(ink(if selected { p.accent } else { p.ink }, 14.0, ui.FACE_MEDIUM)))
+        if !hint.is_empty() { v.text("hint", hint, v.style(ink(if selected { p.ink } else { p.muted }, 12.0, ui.FACE_REGULAR))) }
+    }
+    v.on_click(move msg)
+    v.describe(if selected { ui.SELECTED } else { 0 }, label)
+}
+
+priv fn inset(mut v: ui.View<Msg>, key: str, height: f32) { v.spacer(key, .Fill, .Fixed { pt: height }) }
+
+priv fn help_line(mut v: ui.View<Msg>, p: Palette, key: str, label: str) {
+    v.text(key, label, v.style(ink(p.muted, 13.0, ui.FACE_REGULAR)))
+}
+
+priv fn dialog_title(mut v: ui.View<Msg>, p: Palette, label: str) {
+    v.row("title", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.text_box("label", label, .Fill, .Hug, v.style(ink(p.ink, 19.0, ui.FACE_SEMIBOLD)))
+        v.describe_heading()
+        v.button_styled("close", "×", v.style(button(p, false)), .Dismiss)
+        v.describe(0, "Close")
+    }
+}

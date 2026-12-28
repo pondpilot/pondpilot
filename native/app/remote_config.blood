@@ -1,0 +1,437 @@
+namespace pond
+
+// The workspace may encode only this type. Authentication material lives in
+// RemoteInput while editing and in temporary DuckDB secrets while connected.
+@derive(std.Json)
+priv struct RemoteSource {
+    kind: str = "file"
+    alias: str = ""
+    url: str = ""
+    auth: str = "none"
+    proxy: str = "direct"
+    proxy_url: str = ""
+    s3_endpoint: str = ""
+    azure_account: str = ""
+    warehouse: str = ""
+    endpoint_type: str = "rest"
+    oauth_uri: str = ""
+    aws_region: str = "us-east-1"
+    aws_service: str = "execute-api"
+    storage: str = ""
+    disable_ssl: bool = false
+    note: str = ""
+}
+
+priv struct RemoteInput {
+    id: str = ""
+    secret: str = ""
+    session: str = ""
+}
+
+priv struct RemotePlan {
+    kind: str = ""
+    target: str = ""
+    storage: str = ""
+    oauth: str = ""
+    create: str = ""
+    attach: str = ""
+}
+
+priv fn remote_one(value: str, choices: [str]) -> bool {
+    for choice in choices { if choice == value { return true } }
+    false
+}
+
+priv fn remote_title(kind: str) -> str {
+    match kind {
+        "iceberg" => "Iceberg REST"
+        "ducklake" => "DuckLake"
+        "quack" => "Quack"
+        "motherduck" => "MotherDuck"
+        _ => "Files & URLs"
+    }
+}
+
+priv fn remote_literal(s: str) -> str { "'${s.replace("'", "''")}'" }
+
+priv fn remote_http(s: str) -> bool { s.starts_with("https://") || s.starts_with("http://") }
+
+// Schemes are case-insensitive, object names are not.
+priv fn remote_location(value: str) -> str {
+    let url = value.trim()
+    let end = url.find("://") ?? url.len()
+    if end == url.len() || end > 5 { return move url }
+    "${flowscope.lower(url[..end].clone())}${url[end..]}"
+}
+
+priv fn remote_cloud(url: str) -> bool { url.starts_with("gcs://") || url.starts_with("azure://") }
+
+priv fn remote_needs_account(url: str) -> bool {
+    url.starts_with("azure://") && !remote_authority(url).ends_with(".blob.core.windows.net")
+}
+
+priv fn remote_without_slash(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '/' { end -= 1 }
+    s[..end].clone()
+}
+
+priv fn remote_authority(url: str) -> str {
+    let start = (url.find("://") ?? url.len()) + 3
+    if start >= url.len() { return "" }
+    let end = url.find_from("/", start) ?? url.len()
+    url[start..end].clone()
+}
+
+priv fn remote_local(host: str) -> bool {
+    let h = flowscope.lower(host)
+    h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h.starts_with("localhost:") ||
+        h.starts_with("127.0.0.1:") || h.starts_with("[::1]:")
+}
+
+priv fn remote_word(s: str, dns: bool) -> bool {
+    if s.is_empty() || s.starts_with("-") || s.ends_with("-") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+            b == '-' || (dns && (b == '.' || b == '_')) { continue }
+        return false
+    }
+    true
+}
+
+priv fn remote_host_valid(authority: str) -> bool {
+    if authority.starts_with("[") && !remote_local(authority) { return false }
+    let h = if authority.starts_with("[::1]") { "localhost${authority[5..]}" } else { authority.clone() }
+    let parts = h.split(":")
+    if parts.len() > 2 || !remote_word(parts[0], true) || h.starts_with(".") ||
+        parts[0].ends_with(".") || h.contains("..") { return false }
+    if parts.len() == 2 {
+        for b in parts[1].chars() { if b < 48 || b > 57 { return false } }
+        let port = std.num.parse_u64(parts[1]) ?? 0
+        if port == 0 || port > 65535 { return false }
+    }
+    true
+}
+
+priv fn remote_printable(s: str) -> bool {
+    for c in s.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+priv fn remote_clean_path(s: str) -> bool {
+    let lower = flowscope.lower(s)
+    if !remote_printable(s) { return false }
+    for x in ["@", "?", "#", "\\", "..", " ", "*", "\"", "%2e", "%5c", "%25", "%00", "%0d", "%0a"] {
+        if lower.contains(x) { return false }
+    }
+    true
+}
+
+priv fn remote_url_valid(url: str, s3: bool, needs_path: bool) -> bool {
+    if !(remote_http(url) || (s3 && url.starts_with("s3://"))) || !remote_clean_path(url) { return false }
+    let host = remote_authority(url)
+    if !remote_host_valid(host) || (url.starts_with("s3://") && host.contains(":")) { return false }
+    let start = (url.find("://") ?? url.len()) + 3 + host.len()
+    !needs_path || (start + 1 < url.len() && !url.ends_with("/"))
+}
+
+// Use the GCS XML API and Azure Blob REST API through the vetted HTTPS
+// reader. Never use an application-default identity or infer an Azure account
+// from a container name. Only the validated account can affect the host.
+priv fn remote_cloud_target(d: RemoteSource) -> str {
+    let url = d.url
+    if !remote_cloud(url) || !remote_clean_path(url) || url.ends_with("/") { return "" }
+    let host = remote_authority(url)
+    if host.is_empty() { return "" }
+    if url.starts_with("gcs://") {
+        if url.len() <= 6 + host.len() || !remote_word(host, true) || host != flowscope.lower(host) ||
+            host.len() < 3 || host.len() > 222 || host.starts_with(".") || host.ends_with(".") ||
+            host.starts_with("_") || host.ends_with("_") { return "" }
+        for part in host.split(".") { if part.len() > 63 { return "" } }
+        return "https://storage.googleapis.com/${url[6..]}"
+    }
+    let account = d.azure_account.clone()
+    let start: u64 = 8
+    if host.ends_with(".blob.core.windows.net") {
+        account = std.text.strip_suffix(host, ".blob.core.windows.net") ?? ""
+        start += host.len() + 1
+    }
+    if account.len() < 3 || account.len() > 24 || !remote_word(account, false) ||
+        account.contains("-") || account != flowscope.lower(account) || start >= url.len() { return "" }
+    let end = url.find_from("/", start) ?? url.len()
+    if end == url.len() { return "" }
+    let container = url[start..end].clone()
+    if container != r"$web" && container != r"$root" &&
+        (container.len() < 3 || container.len() > 63 || !remote_word(container, false) ||
+        container.contains("--") || container != flowscope.lower(container)) { return "" }
+    "https://$account.blob.core.windows.net/${url[start..]}"
+}
+
+priv fn remote_endpoint(endpoint: str) -> str {
+    if endpoint.is_empty() || remote_http(endpoint) { return endpoint.clone() }
+    if remote_local(endpoint) { "http://$endpoint" } else { "https://$endpoint" }
+}
+
+priv fn remote_quack_host(uri: str) -> str {
+    if uri.starts_with("quack://") { uri[8..].clone() }
+    else if uri.starts_with("quack:") { uri[6..].clone() }
+    else { "" }
+}
+
+priv fn remote_clean(source: RemoteSource) -> RemoteSource {
+    let d = RemoteSource {
+        kind: source.kind.clone(), alias: source.alias.trim(), url: remote_location(source.url)
+        auth: source.auth.clone(), note: source.note.trim()
+    }
+    if d.kind == "quack" {
+        d.auth = "token"
+        d.disable_ssl = source.disable_ssl
+        return move d
+    }
+    if d.kind == "motherduck" {
+        d.auth = "token"
+        d.url = ""
+        return move d
+    }
+    if remote_needs_account(d.url) { d.azure_account = source.azure_account.trim() }
+    if !remote_cloud(d.url) { d.proxy = source.proxy.clone() }
+    if d.proxy != "direct" { d.proxy_url = remote_without_slash(source.proxy_url.trim()) }
+    if d.kind == "iceberg" {
+        d.endpoint_type = source.endpoint_type.clone()
+        d.warehouse = source.warehouse.trim()
+        d.url = remote_without_slash(d.url)
+        if d.endpoint_type != "rest" {
+            d.auth = "sigv4"
+            d.url = ""
+            d.proxy = "direct"
+            d.proxy_url = ""
+        }
+        if d.auth == "oauth2" { d.oauth_uri = source.oauth_uri.trim() }
+        if d.auth == "sigv4" && d.endpoint_type == "rest" { d.aws_service = source.aws_service.trim() }
+    }
+    if d.kind == "iceberg" || d.kind == "ducklake" { d.storage = source.storage.trim() }
+    if d.url.starts_with("s3://") { d.s3_endpoint = remote_without_slash(source.s3_endpoint.trim()) }
+    if d.auth == "sigv4" || d.url.starts_with("s3://") { d.aws_region = source.aws_region.trim() }
+    move d
+}
+
+priv fn remote_secure(url: str) -> bool {
+    !url.starts_with("http://") || remote_local(remote_authority(url))
+}
+
+priv fn remote_proxy_valid(url: str) -> bool {
+    url.is_empty() || (remote_url_valid(url, false, false) && remote_secure(url))
+}
+
+priv fn remote_validate(d: RemoteSource, input: RemoteInput) -> str {
+    if d.alias.is_empty() { return "Enter a database alias." }
+    if !remote_printable(d.alias) || remote_one(flowscope.lower(d.alias), ["temp", "system", "memory", "pondpilot", "data", "pond_result", "pond_snapshot", "pond_visible", "pond_inspection", "md_information_schema"]) {
+        return "Choose a different alias. This name is reserved or invalid."
+    }
+    if !remote_printable(d.note) { return "Use a single line for the description." }
+    if d.alias.contains("://") || d.alias.contains("?") || d.alias.contains("@") {
+        return "Use a database name without a URL or credentials."
+    }
+    if d.kind == "quack" {
+        let host = remote_quack_host(d.url)
+        if !remote_host_valid(host) { return "Use a Quack URI such as quack:localhost:9494." }
+        if d.disable_ssl && !remote_local(host) { return "Unencrypted Quack is limited to loopback servers." }
+    } else if d.kind == "iceberg" {
+        if d.warehouse.is_empty() || !remote_printable(d.warehouse) || d.warehouse.contains("@") ||
+            d.warehouse.contains("?") || d.warehouse.contains("#") { return "Enter a warehouse name without credentials." }
+        if d.endpoint_type == "rest" {
+            if !remote_url_valid(d.url, false, false) { return "Enter a REST URL without user info, a query or a fragment." }
+            if d.auth == "sigv4" && !remote_word(d.aws_service, false) { return "Enter the AWS signing service." }
+            if !remote_one(d.auth, ["none", "oauth2", "bearer", "sigv4"]) { return "Choose an authentication method." }
+        } else if d.endpoint_type == "S3_TABLES" {
+            let arn = d.warehouse.split(":")
+            if arn.len() < 6 || arn[0] != "arn" || arn[2] != "s3tables" || arn[3] != d.aws_region {
+                return "Enter an S3 Tables bucket ARN in the selected region."
+            }
+        } else if d.endpoint_type != "GLUE" { return "Choose an Iceberg endpoint type." }
+        if !d.oauth_uri.is_empty() && (!remote_url_valid(d.oauth_uri, false, true) || !remote_secure(d.oauth_uri)) {
+            return "Enter a secure OAuth token URL without embedded credentials."
+        }
+    } else if d.kind == "file" || d.kind == "ducklake" {
+        if remote_cloud(d.url) {
+            if remote_needs_account(d.url) && d.azure_account.is_empty() { return "Enter the Azure storage account name." }
+            if remote_cloud_target(d).is_empty() {
+                return if d.url.starts_with("gcs://") { "Use gcs://bucket/path without credentials or query parameters." }
+                    else { "Check the Azure account, container and blob path. Leave out credentials and query parameters." }
+            }
+        } else if !remote_url_valid(d.url, true, true) {
+            return "Use HTTPS, S3, GCS or Azure without user info, query strings or fragments."
+        }
+        if d.url.starts_with("s3://") {
+            let endpoint = remote_endpoint(d.s3_endpoint)
+            if !endpoint.is_empty() && (!remote_url_valid(endpoint, false, false) ||
+                endpoint != "https://${remote_authority(endpoint)}" && endpoint != "http://${remote_authority(endpoint)}") {
+                return "Use a host and optional port for your S3 endpoint."
+            }
+            if !remote_one(d.auth, ["none", "sigv4"]) { return "Choose anonymous or SigV4 for S3." }
+        } else if !remote_one(d.auth, ["none", "bearer"]) { return "Choose anonymous or bearer authentication." }
+    } else if d.kind != "motherduck" { return "Choose a connector." }
+    if !d.storage.is_empty() && !remote_url_valid(d.storage, true, false) {
+        return "Use an HTTP, HTTPS or S3 data directory without credentials."
+    }
+    if d.url.starts_with("s3://") || d.auth == "sigv4" {
+        if !remote_word(d.aws_region, false) { return "Enter an AWS region such as us-east-1." }
+    }
+    if d.proxy != "direct" {
+        if d.auth != "none" { return "Use a direct connection for authentication. Proxies receive public requests only." }
+        if !remote_one(d.proxy, ["auto", "manual"]) || d.proxy_url.is_empty() || !remote_proxy_valid(d.proxy_url) {
+            return "Use a trusted HTTPS proxy. HTTP is limited to loopback."
+        }
+    }
+    if !remote_secure(d.url) || !remote_secure(remote_endpoint(d.s3_endpoint)) || !remote_secure(d.storage) {
+        return "Use HTTPS. Only loopback may use HTTP."
+    }
+    if d.auth != "none" {
+        if (d.auth == "sigv4" || d.auth == "oauth2") && input.id.trim().is_empty() {
+            return if d.auth == "oauth2" { "Enter the client ID." } else { "Enter the access key ID." }
+        }
+        if input.secret.trim().is_empty() { return "Enter the session credentials." }
+        if !remote_printable(input.id) || !remote_printable(input.secret) || !remote_printable(input.session) {
+            return "Credentials cannot contain line breaks or control characters."
+        }
+    }
+    ""
+}
+
+priv fn remote_object_url(d: RemoteSource) -> str {
+    if !d.url.starts_with("s3://") { return d.url.clone() }
+    let bucket = remote_authority(d.url)
+    let path = d.url[5 + bucket.len()..]
+    if !d.s3_endpoint.is_empty() { return "${remote_endpoint(d.s3_endpoint)}/$bucket$path" }
+    if bucket.contains(".") { "https://s3.amazonaws.com/$bucket$path" }
+    else { "https://$bucket.s3.amazonaws.com$path" }
+}
+
+priv fn remote_target(d: RemoteSource, via_proxy: bool) -> str {
+    if remote_cloud(d.url) { return remote_cloud_target(d) }
+    if d.kind == "quack" {
+        let host = remote_quack_host(d.url)
+        let base = if d.disable_ssl || remote_local(host) { "http" } else { "https" }
+        let port = if host == "[::1]" || !host.contains(":") { ":9494" } else { "" }
+        return "$base://$host$port/quack"
+    }
+    if d.kind == "iceberg" && d.endpoint_type != "rest" {
+        let name = if d.endpoint_type == "GLUE" { "glue" } else { "s3tables" }
+        return "https://$name.${d.aws_region}.amazonaws.com/iceberg"
+    }
+    if !via_proxy || d.auth != "none" { return d.url.clone() }
+    let raw = remote_object_url(d)
+    let cut = raw.find("://") ?? 0
+    "${d.proxy_url}/proxy-path/${raw[..cut]}/${raw[cut + 3..]}"
+}
+
+priv fn remote_aws(d: RemoteSource, session: bool) -> str {
+    let args = "TYPE S3, REGION ${remote_literal(d.aws_region)}"
+    if d.auth == "sigv4" {
+        args.push(", KEY_ID $1, SECRET $2")
+        if session { args.push(", SESSION_TOKEN $3") }
+    }
+    if !d.s3_endpoint.is_empty() {
+        let endpoint = remote_endpoint(d.s3_endpoint)
+        args.push(", ENDPOINT ${remote_literal(remote_authority(endpoint))}, URL_STYLE 'path'")
+        args.push(if endpoint.starts_with("https:") { ", USE_SSL true" } else { ", USE_SSL false" })
+    }
+    move args
+}
+
+// Copy only the public source identity. The transport URL may include
+// proxy routing, and a restored workspace is untrusted until revalidated.
+priv fn remote_public_url(d: RemoteSource) -> str {
+    if d.kind == "motherduck" { return "" }
+    if d.kind == "quack" {
+        let host = remote_quack_host(d.url)
+        if !remote_host_valid(host) || (d.disable_ssl && !remote_local(host)) { return "" }
+        return "quack:$host"
+    }
+    let target = remote_target(d, false)
+    if !remote_url_valid(target, true, d.kind != "iceberg") || !remote_secure(target) { return "" }
+    move target
+}
+
+priv fn remote_reader(url: str) -> str {
+    let lower = flowscope.lower(url)
+    let path = std.text.strip_suffix(lower, ".gz") ?? lower.clone()
+    if path.ends_with(".parquet") || path.ends_with(".pq") { return "read_parquet" }
+    if path.ends_with(".csv") || path.ends_with(".tsv") { return "read_csv_auto" }
+    if path.ends_with(".json") || path.ends_with(".jsonl") || path.ends_with(".ndjson") { return "read_json_auto" }
+    ""
+}
+
+// Build only from a validated, normalized source. Sensitive values never
+// participate in SQL interpolation. The slot order matches remote_begin.
+priv fn remote_plan(d: RemoteSource, session: bool, via_proxy: bool) -> RemotePlan {
+    let name = "pond_remote_${d.alias}"
+    let alias = sql_name(d.alias)
+    let target = remote_target(d, via_proxy)
+    let url = remote_literal(target)
+    let plan = RemotePlan { kind: d.kind.clone(), target: target.clone() }
+    let secret = ""
+    if !d.storage.is_empty() { plan.storage = "${remote_without_slash(d.storage)}/" }
+    if d.kind == "motherduck" {
+        secret = "TYPE MOTHERDUCK, TOKEN $1"
+        plan.attach = "ATTACH 'md:'"
+    } else if d.kind == "quack" {
+        let uri = remote_literal("quack:${remote_quack_host(d.url)}")
+        secret = "TYPE QUACK, TOKEN $1, SCOPE $uri"
+        let options = if d.disable_ssl { " (DISABLE_SSL true)" } else { "" }
+        plan.attach = "ATTACH $uri AS $alias$options"
+    } else if d.kind == "iceberg" {
+        let options = if d.endpoint_type == "rest" { "URI $url" } else { "ENDPOINT_TYPE ${remote_literal(d.endpoint_type)}" }
+        if d.auth == "none" { options.push(", AUTHORIZATION_TYPE 'none'") }
+        if d.auth == "bearer" { secret = "TYPE ICEBERG, TOKEN $1" }
+        if d.auth == "oauth2" {
+            plan.oauth = if d.oauth_uri.is_empty() { "$target/v1/oauth/tokens" } else { d.oauth_uri.clone() }
+            secret = "TYPE ICEBERG, CLIENT_ID $1, CLIENT_SECRET $2, OAUTH2_SERVER_URI ${remote_literal(plan.oauth)}"
+        }
+        if d.auth == "sigv4" {
+            secret = remote_aws(d, session)
+            if plan.storage.starts_with("s3://") { secret.push(", SCOPE [$url, ${remote_literal(plan.storage)}]") }
+            else { secret.push(", SCOPE $url") }
+            if d.endpoint_type == "rest" {
+                options.push(", AUTHORIZATION_TYPE 'sigv4', SIGV4_SERVICE ${remote_literal(d.aws_service)}")
+                options.push(", SIGV4_REGION ${remote_literal(d.aws_region)}")
+            }
+        }
+        if !secret.is_empty() { options.push(", SECRET ${remote_literal(name)}") }
+        plan.attach = "ATTACH ${remote_literal(d.warehouse)} AS $alias (TYPE ICEBERG, $options, READ_ONLY)"
+    } else {
+        if d.kind == "ducklake" {
+            let settings = "READ_ONLY"
+            if plan.storage.is_empty() { plan.storage = "$target.files/" }
+            settings.push(", DATA_PATH ${remote_literal(plan.storage)}, OVERRIDE_DATA_PATH true")
+            plan.attach = "ATTACH ${remote_literal("ducklake:$target")} AS $alias ($settings)"
+        } else {
+            let reader = remote_reader(d.url)
+            if reader.is_empty() { plan.attach = "ATTACH $url AS $alias (READ_ONLY)" }
+            else {
+                plan.kind = "flat"
+                plan.attach = "CREATE VIEW $alias.main.data AS SELECT * FROM $reader($url)"
+            }
+        }
+        if target.starts_with("s3://") { secret = remote_aws(d, session) }
+        if d.auth == "bearer" || d.url.starts_with("azure://") {
+            secret = "TYPE HTTP"
+            if d.auth == "bearer" { secret.push(", BEARER_TOKEN $1") }
+            // Blob Storage needs a REST version supporting OAuth and large ranges.
+            if d.url.starts_with("azure://") { secret.push(", EXTRA_HTTP_HEADERS MAP {'x-ms-version': '2023-11-03'}") }
+        }
+        if !secret.is_empty() {
+            if !plan.storage.is_empty() && remote_authority(plan.storage) == remote_authority(target) &&
+                plan.storage.split(":")[0] == target.split(":")[0] {
+                secret.push(", SCOPE [$url, ${remote_literal(plan.storage)}]")
+            } else { secret.push(", SCOPE $url") }
+        }
+    }
+    if !secret.is_empty() {
+        // Keep the storage expected by the closed-source MotherDuck extension.
+        let place = if d.kind == "motherduck" { "" } else { " IN pondpilot" }
+        plan.create = "CREATE TEMPORARY SECRET ${sql_name(name)}$place ($secret)"
+    }
+    move plan
+}

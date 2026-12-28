@@ -1,0 +1,665 @@
+namespace pond
+
+@derive(Copy, Eq)
+priv struct EditorPosition { line: u64 = 0, part: u64 = 0 }
+
+priv struct EditorHit {
+    owner: ui.Id
+    caret: ui.Rect
+    m: EditorMetrics
+    current: Option<EditorPosition>
+    row: EditorPosition
+    pos: EditorPosition
+    scroll: EditorPosition
+    line: u64
+    offset: u64
+    gutter: bool
+    minimap: bool
+    capacity: u64
+    suggest_capacity: u64 = 1
+    tip: EditorTipRange = EditorTipRange {}
+    over_tip: bool = false
+    rows: u64
+    left: u64
+    up: Option<u64> = .None
+    down: Option<u64> = .None
+    desired: f32 = 0.0
+}
+
+priv enum EditorAction {
+    Tick, SyncCursor, Format, Close, Wrap, Minimap, Disable, PreviewFix, Selection, Case, Word, Regex, Preserve, Apply, DefaultRun, FocusReplacement
+    Command { command: EditorCommand }
+    Reference { action: EditorReferenceAction }
+    Go { back: bool }
+    Fix { all: bool }
+    Replace { all: bool }
+    Open { panel: EditorPanel }
+    Panel { panel: EditorPanel, owner: ui.Id }
+    Query { change: ui.FieldChange }
+    Picker { direction: EditorPickerMove }
+    PickerCaret { event: ui.InputEvent }
+    Background
+    OpenSymbol { index: u64 }
+    SearchEdit { replacement: bool, change: ui.FieldChange }
+    Recall { replacement: bool, back: bool }
+    Choose { index: u64 }
+    Input { event: ui.InputEvent, hit: EditorHit }
+    Resize { event: ui.DragEvent }
+    ResizeSuggestions { event: ui.DragEvent, width: f32, rows: u64, above: bool }
+    Cycle { back: bool, capacity: u64 }
+    Overload { back: bool }
+    Zoom { by: i64 }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+}
+
+priv fn editor_searching(t: Tab) -> bool { t.panel == .Find || t.panel == .Replace }
+
+priv fn editor_focus(t: Tab, mut cmds: ui.Cmds<Msg>) {
+    if t.owner == ui.Id.none() { return }
+    cmds.focus(t.owner.child("code"))
+    cmds.send(.Edit { action: .SyncCursor })
+}
+
+priv fn editor_focus_replace(mut t: Tab, mut cmds: ui.Cmds<Msg>) {
+    t.search.replace.select_all()
+    if t.owner != ui.Id.none() { cmds.focus(t.owner.child("replace").child("value")) }
+}
+
+priv fn editor_open(mut t: Tab, panel: EditorPanel, mut cmds: ui.Cmds<Msg>, reuse_find: bool = false) {
+    let searching = editor_searching(t)
+    editor_end_fixes(mut t)
+    t.panel = panel
+    t.message = ""
+    t.suggestions.clear()
+    editor_hide_tip(mut t)
+    t.quick = false
+    t.manual_empty = false
+    t.query.set("")
+    t.menu_index = 0
+    editor_picker_open(mut t)
+    if panel == .Issues {
+        let index = editor_issue_at(t, t.selection.caret) ?? t.issue
+        editor_show_issue(mut t, index)
+        return
+    }
+    if panel == .Actions || panel == .References || panel == .None { return }
+    if editor_searching(t) {
+        let replace = panel == .Replace && !searching
+        // Invoking Find with arguments from F1 supplies no overrides. Monaco
+        // seeds a selection only if the existing search term is empty.
+        let reuse = reuse_find && !editor_find_term(t.search).is_empty()
+        let seed = !searching && !reuse && editor_seed_search(mut t, panel == .Find, false)
+        find_editor_matches(mut t)
+        if replace && seed {
+            editor_focus_replace(mut t, mut cmds)
+            return
+        }
+        t.search.text.select_all()
+    }
+    if panel == .Rename {
+        if editor_refs(t, t.selection.caret, true).is_empty() {
+            t.message = "Place the cursor on a CTE name to rename it"
+            t.panel = .None
+            return
+        }
+    }
+    if t.owner != ui.Id.none() { cmds.focus(t.owner.child("find").child("query")) }
+}
+
+priv fn editor_next(mut t: Tab, back: bool) {
+    if t.panel == .References { editor_reference_next(mut t, back); return }
+    if t.panel == .QuickFix { editor_fix_next(mut t, back); return }
+    if t.panel is .Commands | .Outline {
+        editor_picker_move(mut t, if back { .Prev } else { .Next })
+        return
+    }
+    if t.panel == .Issues {
+        if t.issues.is_empty() { return }
+        let target = editor_problem_index(t, back, true) ?? (editor_problem_index(t, back, false) ?? 0)
+        editor_show_issue(mut t, target)
+    } else { find_match(mut t, back, false) }
+}
+
+priv fn editor_zoom(mut prefs: EditorPrefs, by: i64) {
+    prefs.font_size = if by == 0 { 14 } else { std.num.clamp(prefs.font_size.to_i64() + by, 8, 40).to_u64() }
+}
+
+priv fn editor_hotkey(key: ui.KeyIn, mods: ui.Mods) -> Option<EditorAction> {
+    if key is .F { n: 1 } { return .Some(.Open { panel: .Commands }) }
+    if key is .F { n: 7 } { return .Some(.Command { command: if mods.shift { .PrevOccurrence } else { .NextOccurrence } }) }
+    if key is .F { n: 4 } { return .Some(.Go { back: mods.shift }) }
+    if mods.shift && (mods.cmd || mods.ctrl || mods.opt) && !(mods.cmd && mods.opt) {
+        if key is .Up { return .Some(.Command { command: .AddAbove }) }
+        if key is .Down { return .Some(.Command { command: .AddBelow }) }
+    }
+    if mods.cmd || mods.ctrl {
+        if key is .F { n: 10 } && mods.shift { return .Some(.Command { command: .DefinitionPreview }) }
+        if key is .F { n: 2 } { return .Some(.Command { command: .ChangeAll }) }
+        if key is .F { n: 3 } { return .Some(.Command { command: if mods.shift { .FindPrevSelection } else { .FindNextSelection } }) }
+        // SQL supplies a definition provider but no implementation provider.
+        // Ctrl+F12 also belongs to Monaco's web definition fallback.
+        if key is .F { n: 12 } && !mods.shift && !mods.opt { return .Some(.Command { command: .Definition }) }
+        if key is .Backspace && mods.opt { return .Some(.Command { command: .RemoveBrackets }) }
+        if key is .Space && mods.shift { return .Some(.Command { command: .Signature }) }
+        if key is .Char { ch } {
+            return match ch {
+                'a' if mods.shift => .Some(.Command { command: .BlockComment })
+                '\\' if mods.shift => .Some(.Command { command: .MatchBracket })
+                'r' if mods.shift => .Some(.Command { command: .Refactor })
+                'f' if mods.shift => .Some(.Format)
+                'f' => .Some(.Open { panel: .Find })
+                'h' => .Some(.Open { panel: .Replace })
+                'g' => .Some(.Open { panel: .GoTo })
+                'o' if mods.shift => .Some(.Open { panel: .Outline })
+                '.' => .Some(.Command { command: .QuickFix })
+                '=' | '+' => .Some(.Zoom { by: 1 })
+                '-' => .Some(.Zoom { by: -1 })
+                '0' => .Some(.Zoom { by: 0 })
+                _ => .None
+            }
+        }
+        return .None
+    }
+    if mods.opt && mods.shift && key is .Char { ch: 'i' } { return .Some(.Command { command: .LineEnds }) }
+    if mods.opt && mods.shift && key is .Char { ch: '.' } { return .Some(.Command { command: .AutoFix }) }
+    if mods.opt && key is .Char { ch: 'z' } { return .Some(.Wrap) }
+    if mods.opt && mods.shift && key is .Char { ch: 'f' } { return .Some(.Format) }
+    match key {
+        .F { n: 2 } => .Some(.Open { panel: .Rename })
+        .F { n: 8 } => {
+            let command: EditorCommand = if mods.opt { if mods.shift { .PrevIssue } else { .NextIssue } }
+                else if mods.shift { .PrevIssueFiles } else { .NextIssueFiles }
+            .Some(.Command { command })
+        }
+        .F { n: 10 } if mods.shift => .Some(.Open { panel: .Actions })
+        _ => .None
+    }
+}
+
+priv fn editor_handle_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    // Ctrl+Alt+letter belongs to the workspace (folder, comparison, new
+    // script) or AltGr. Leave Ctrl+Alt+Backspace and other named keys alone.
+    if mods.opt && (mods.cmd || mods.ctrl) && key is .Char { .. } { return false }
+    if editor_hotkey(key, mods) is .Some(_) { return true }
+    if mods.cmd || mods.ctrl {
+        return match key {
+            .Char { ch } => ch is 'a' | 'v' | 'c' | 'x' | 'z' | 'y' | 'd' | 'l' | '/' | '[' | ']' | '\\'
+            .Left | .Right | .Home | .End | .Backspace | .Delete => true
+            .Up | .Down | .PageDown | .PageUp => true
+            _ => false
+        }
+    }
+    key is .Backspace | .Delete | .Left | .Right | .Up | .Down | .Home | .End | .Insert |
+        .Escape | .Enter | .Space | .Tab | .PageUp | .PageDown | .F { n: 12 } | .F { n: 3 }
+}
+
+priv fn editor_click(mut t: Tab, hit: EditorHit, button: ui.Button, clicks: u32, mods: ui.Mods) -> bool {
+    let at = hit.offset
+    editor_end_fixes(mut t)
+    if t.panel is .References | .GoTo | .Outline | .Commands { editor_dismiss(mut t) }
+    if button is .Right {
+        let sel = selected_span(t.selection)
+        if at < sel.start || at > sel.end {
+            t.extra.clear()
+            place(mut t, at, false)
+        }
+        t.suggestions.clear()
+        editor_hide_tip(mut t)
+        t.panel = .Actions
+        return false
+    }
+    if t.panel == .Actions { t.panel = .None }
+    if hit.minimap {
+        t.first = hit.scroll.line
+        t.part = 0
+        t.reveal = false
+        return true
+    }
+    if hit.gutter && editor_fold_end(t, hit.line) > hit.line {
+        editor_toggle_fold(mut t, hit.line)
+        return false
+    }
+    if mods.opt {
+        editor_add_caret(mut t, at)
+        return false
+    }
+    t.extra.clear()
+    if mods.cmd || mods.ctrl {
+        place(mut t, at, false)
+        editor_navigate(mut t, true)
+        return false
+    }
+    if clicks >= 3 || hit.gutter {
+        let end = if hit.line + 1 < t.starts.len() { t.starts[hit.line + 1] } else { t.doc.len() }
+        let start = t.starts[hit.line]
+        editor_select(mut t, start, end)
+        return true
+    }
+    if clicks == 2 {
+        let index = token_at(t, at)
+        if index < t.tokens.len() && at >= t.tokens[index].start {
+            let span = t.tokens[index].span()
+            editor_select(mut t, span.start, span.end)
+            return true
+        }
+    }
+    place(mut t, at, mods.shift)
+    true
+}
+
+priv fn editor_drag_scroll(mut t: Tab) {
+    let line = line_at(t, t.selection.caret)
+    let next = line
+    if t.drag_step > 0 {
+        let last = if t.hidden.contains(line) { editor_fold_end(t, line) } else { line }
+        if last + 1 < t.starts.len() { next = last + 1 }
+    } else if t.drag_step < 0 && line > 0 {
+        next = line - 1
+        if !t.hidden.is_empty() {
+            for fold in t.folds {
+                if t.hidden.contains(fold.line) && fold.line < next && next <= fold.last { next = fold.line }
+            }
+        }
+    }
+    if line == next {
+        if t.drag_step != 0 { place(mut t, if t.drag_step > 0 { t.doc.len() } else { 0 }, true) }
+        t.drag_step = 0
+        return
+    }
+    let step = t.drag_step
+    let offset = offset_at(t, next, t.drag_col)
+    place(mut t, offset, true)
+    t.drag_step = step
+}
+
+priv fn editor_input(mut s: State, move e: ui.InputEvent, hit: EditorHit, mut cmds: ui.Cmds<Msg>) needs { Duck, ui.WindowHost } {
+    let i = s.active
+    let mods = e.mods
+    s.tabs[i].owner = hit.owner
+    if editor_reflow(s.tabs[i], hit.m) {
+        s.tabs[i].rectangle = .None
+        s.tabs[i].end_affinity = false
+    }
+    s.tabs[i].metrics = .Some(hit.m)
+    s.tabs[i].rows = hit.rows
+    s.tabs[i].capacity = hit.capacity
+    // A picker paints a temporary viewport. Pointer motion and focus
+    // changes must leave the document's saved scroll position intact.
+    if s.tabs[i].picker.preview.is_none() || e.kind is .Down { .. } {
+        s.tabs[i].left = hit.left
+        s.tabs[i].first = hit.pos.line
+        s.tabs[i].part = hit.pos.part
+    } else if e.kind is .Move | .Wheel { .. } { return }
+    s.tabs[i].wrap = s.prefs.wrap
+    if e.kind is .Blur | .Key { .. } | .Down { .. } | .Text { .. } | .Composing { .. } { s.tabs[i].problem_move = .None }
+    if e.kind is .Blur {
+        s.tabs[i].match_word = false
+        s.focused = false
+        s.editor_cursor_pending = false
+        s.dragging = false
+        s.tabs[i].drag_step = 0
+        s.tabs[i].composition = ""
+        if s.tabs[i].suggestions.is_empty() { editor_hide_tip(mut s.tabs[i]) }
+        let _ = ui.WindowHost.set_ime_cursor(s.host, [ui.ImeCursor.inactive()])
+        return
+    }
+    if e.kind is .Focus | .Down { .. } { s.focused = true }
+    if e.kind is .Focus { s.editor_cursor_pending = true }
+    match move e.kind {
+        .Composing { text, caret } => {
+            s.tabs[i].compose_at = ui.doc.boundary(text, caret, .Before)
+            s.tabs[i].composition = move text
+            s.tabs[i].suggestions.clear()
+            editor_hide_tip(mut s.tabs[i])
+            s.tabs[i].quick = false
+        }
+        .Text { text } => if !text.is_empty() { editor_type(mut s.tabs[i], text, e.time_ns) }
+        .Key { key, .. } => {
+            s.tabs[i].message = ""
+            s.tabs[i].manual_empty = false
+            if !s.tabs[i].composition.is_empty() {
+                if key is .Escape { s.tabs[i].composition = "" }
+                return
+            }
+            if editor_tip_key(mut s.tabs[i], hit.tip, key, mods) { return }
+            if editor_searching(s.tabs[i]) && key is .Enter && mods.opt && !mods.shift {
+                if mods.ctrl || mods.cmd { editor_command(mut s, .Replace { all: true }, mut cmds) }
+                else { editor_command(mut s, .Command { command: .AllMatches }, mut cmds) }
+                return
+            }
+            if !s.tabs[i].suggestions.is_empty() && !mods.opt && !mods.shift && key is .Up | .Down | .PageUp | .PageDown {
+                editor_move_suggestion(mut s.tabs[i], key is .Up | .PageUp, key is .PageUp | .PageDown, hit.suggest_capacity)
+                return
+            }
+            if s.tabs[i].column_mode && mods.shift && !mods.opt && !mods.cmd && !mods.ctrl &&
+                key is .Left | .Right | .Up | .Down | .PageUp | .PageDown {
+                editor_column_key(mut s.tabs[i], key, hit, s.host)
+                return
+            }
+            if !mods.shift && ((mods.opt && !mods.cmd && !mods.ctrl && key is .PageDown | .PageUp) ||
+                ((mods.cmd || mods.ctrl) && !mods.opt && key is .Up | .Down)) {
+                editor_scroll_key(mut s.tabs[i], key, hit, s.host)
+                return
+            }
+            if editor_hotkey(key, mods) is .Some(action) {
+                editor_command(mut s, move action, mut cmds)
+                return
+            }
+            if !mods.opt && !mods.ctrl && !mods.cmd && key is .Up | .Down | .PageUp | .PageDown | .Home | .End {
+                editor_visual_move(mut s.tabs[i], key, mods.shift, hit, s.host)
+            } else { edit_key(mut s.tabs[i], key, mods, s.host) }
+        }
+        .Up { .. } | .Cancel => { s.dragging = false; s.tabs[i].drag_step = 0 }
+        .Leave => if !s.tabs[i].hint_open { s.tabs[i].hover = .None; s.tabs[i].hover_wait = 0 }
+        .Down { button, clicks } => if hit.over_tip {
+            s.tabs[i].hint_open = true
+            s.tabs[i].tip.focused = true
+        } else if !hit.gutter && !hit.minimap && !mods.cmd && !mods.ctrl && (button is .Middle ||
+            (button is .Left && clicks < 2 && ((mods.shift && mods.opt) || (s.tabs[i].column_mode && !mods.opt)))) {
+            editor_dismiss(mut s.tabs[i])
+            editor_column_pointer(mut s.tabs[i], hit, e.x, !mods.shift, s.host)
+            s.dragging = true
+        } else {
+            s.tabs[i].rectangle = .None
+            s.dragging = editor_click(mut s.tabs[i], hit, button, clicks, mods)
+        }
+        .Wheel { dx, dy, .. } => {
+            if hit.over_tip {
+                editor_tip_wheel(mut s.tabs[i].tip, hit.tip, dx, dy, mods.shift)
+                return
+            }
+            if mods.cmd || mods.ctrl {
+                editor_zoom(mut s.prefs, if dy > 0.0 { -1 } else { 1 })
+                return
+            }
+            if !s.prefs.wrap && (mods.shift || std.f32.abs(dx) > std.f32.abs(dy)) {
+                let delta = if mods.shift { dy } else { dx }
+                let step = if delta > 0.0 { 4 } else { -4 }
+                s.tabs[i].left = std.num.clamp(hit.left.to_i64() + step, 0, s.tabs[i].doc.len().to_i64()).to_u64()
+            } else {
+                s.tabs[i].first = hit.scroll.line
+                s.tabs[i].part = hit.scroll.part
+            }
+            s.tabs[i].reveal = false
+            if s.tabs[i].suggestions.is_empty() { editor_hide_tip(mut s.tabs[i]) }
+        }
+        .Move => if s.dragging {
+            if s.tabs[i].rectangle.is_some() {
+                editor_column_pointer(mut s.tabs[i], hit, e.x, false, s.host)
+                if e.y < 0.0 || e.y >= e.rect.h { s.tabs[i].drag_step = if e.y < 0.0 { -1 } else { 1 } }
+            } else if hit.minimap {
+                s.tabs[i].first = hit.scroll.line
+                s.tabs[i].part = 0
+                s.tabs[i].reveal = false
+            } else {
+                place(mut s.tabs[i], hit.offset, true)
+                if e.y < 0.0 || e.y >= e.rect.h {
+                    s.tabs[i].drag_col = column_at(s.tabs[i], hit.line, hit.offset)
+                    s.tabs[i].drag_step = if e.y < 0.0 { -1 } else { 1 }
+                }
+            }
+        } else if !s.tabs[i].hint_open && !hit.over_tip {
+            s.tabs[i].tip = EditorTipState {}
+            s.tabs[i].hover = .Some(hit.offset)
+            s.tabs[i].hover_wait = 2
+        }
+        _ => ()
+    }
+}
+
+priv fn editor_command(mut s: State, move action: EditorAction, mut cmds: ui.Cmds<Msg>) needs { Duck, ui.WindowHost } {
+    let i = s.active
+    match move action {
+        .Tick | .SyncCursor | .Input { .. } => ()
+        .Command { command } => editor_invoke(mut s, command, mut cmds)
+        .Reference { action: reference } => {
+            editor_reference_update(mut s.tabs[i], reference)
+            editor_focus(s.tabs[i], mut cmds)
+        }
+        .FocusReplacement => {
+            if s.tabs[i].panel == .Find { s.tabs[i].panel = .Replace }
+            editor_focus_replace(mut s.tabs[i], mut cmds)
+        }
+        .DefaultRun => s.prefs.run_current = !s.prefs.run_current
+        .Choose { index } => { accept(mut s.tabs[i], index); editor_focus(s.tabs[i], mut cmds) }
+        .Format => { format_editor(mut s.tabs[i]); editor_focus(s.tabs[i], mut cmds) }
+        .Open { panel } => editor_open(mut s.tabs[i], panel, mut cmds)
+        .Panel { panel, owner } => {
+            s.tabs[i].owner = owner
+            editor_open(mut s.tabs[i], panel, mut cmds)
+        }
+        .Close => { editor_dismiss(mut s.tabs[i]); editor_focus(s.tabs[i], mut cmds) }
+        .Wrap => { s.prefs.wrap = !s.prefs.wrap; s.tabs[i].reveal = true; s.tabs[i].part = 0 }
+        .Minimap => s.prefs.minimap = !s.prefs.minimap
+        .Zoom { by } => editor_zoom(mut s.prefs, by)
+        .Query { change } => {
+            if s.tabs[i].query.apply_change(change) is .Changed {
+                s.tabs[i].message = ""
+                editor_picker_filter(mut s.tabs[i])
+            }
+        }
+        .Picker { direction } => editor_picker_move(mut s.tabs[i], direction)
+        .PickerCaret { event } => editor_picker_caret(mut s.tabs[i], event, s.host)
+        .Background => if s.tabs[i].panel is .GoTo | .Outline { editor_picker_accept(mut s.tabs[i], true) }
+        .OpenSymbol { index } => if s.tabs[i].panel == .Outline && index < s.tabs[i].picker.visible.len() {
+            s.tabs[i].menu_index = index
+            editor_picker_preview(mut s.tabs[i])
+            editor_picker_accept(mut s.tabs[i], false)
+            editor_focus(s.tabs[i], mut cmds)
+        }
+        .SearchEdit { replacement, change } => {
+            let result = if replacement { s.tabs[i].search.replace.apply_change(change) }
+                else { s.tabs[i].search.text.apply_change(change) }
+            if result is .Changed {
+                s.tabs[i].message = ""
+                if !replacement {
+                    s.tabs[i].search.source = .None
+                    editor_find(mut s.tabs[i], true)
+                }
+            }
+        }
+        .Recall { replacement, back } => editor_search_history(mut s.tabs[i], replacement, back)
+        .Selection => {
+            s.tabs[i].search.in_selection = if s.tabs[i].search.in_selection is .Some(_) { .None } else { s.tabs[i].mark }
+            editor_find(mut s.tabs[i], true)
+        }
+        .Case => { s.tabs[i].search.exact = !s.tabs[i].search.exact; editor_find(mut s.tabs[i], true) }
+        .Word => { s.tabs[i].search.whole = !s.tabs[i].search.whole; editor_find(mut s.tabs[i], true) }
+        .Preserve => s.tabs[i].search.preserve = !s.tabs[i].search.preserve
+        .Regex => { s.tabs[i].search.pattern = !s.tabs[i].search.pattern; editor_find(mut s.tabs[i], true) }
+        .Go { back } => {
+            editor_next(mut s.tabs[i], back)
+            if s.tabs[i].panel is .QuickFix | .References { editor_focus(s.tabs[i], mut cmds) }
+            if s.tabs[i].panel is .Commands | .Outline && s.tabs[i].owner != ui.Id.none() {
+                cmds.focus(s.tabs[i].owner.child("find").child("query"))
+            }
+        }
+        .PreviewFix => if s.tabs[i].panel == .QuickFix {
+            s.tabs[i].fixes.preview = !s.tabs[i].fixes.preview
+            editor_focus(s.tabs[i], mut cmds)
+        }
+        .Apply => {
+            match s.tabs[i].panel {
+                .Commands => {
+                    let choice = s.tabs[i].menu_index
+                    if choice < s.tabs[i].picker.visible.len() {
+                        let item = s.tabs[i].picker.visible[choice]
+                        if s.tabs[i].picker.items[item].pick is .Command { command } {
+                            editor_invoke(mut s, command, mut cmds)
+                        }
+                    }
+                }
+                .GoTo | .Outline => editor_picker_accept(mut s.tabs[i], false)
+                .GoToMatch => { editor_go_to_match(mut s.tabs[i]); editor_focus(s.tabs[i], mut cmds) }
+                .Rename => editor_rename(mut s.tabs[i])
+                .Find | .Replace => find_match(mut s.tabs[i], false, false)
+                .References => editor_reference_open(mut s.tabs[i])
+                .Issues => editor_fix(mut s.tabs[i], false)
+                .QuickFix => {
+                    let item = s.tabs[i].fixes.index
+                    if item < s.tabs[i].fixes.items.len() {
+                        let choice = s.tabs[i].fixes.items[item]
+                        editor_use_fix(mut s.tabs[i], choice)
+                    }
+                }
+                _ => ()
+            }
+            if s.tabs[i].panel == .None { editor_focus(s.tabs[i], mut cmds) }
+        }
+        .Fix { all } => { editor_fix(mut s.tabs[i], all); editor_focus(s.tabs[i], mut cmds) }
+        .Disable => { editor_disable_rule(mut s); editor_focus(s.tabs[i], mut cmds) }
+        .Replace { all } => replace_matches(mut s.tabs[i], all)
+        .Key { key, mods } => {
+            editor_dismiss(mut s.tabs[i])
+            edit_key(mut s.tabs[i], key, mods, s.host)
+            editor_focus(s.tabs[i], mut cmds)
+        }
+        .Overload { back } => {
+            editor_cycle_overload(mut s.tabs[i], s.functions, back)
+            editor_focus(s.tabs[i], mut cmds)
+        }
+        .Cycle { back, capacity } => {
+            editor_move_suggestion(mut s.tabs[i], back, false, capacity)
+            editor_focus(s.tabs[i], mut cmds)
+        }
+        .ResizeSuggestions { event, width, rows, above } => {
+            match event.kind {
+                .Start => s.tabs[i].suggest_resize = .Some((s.tabs[i].suggest_width, s.tabs[i].suggest_rows, width, rows))
+                .Cancel => {
+                    if s.tabs[i].suggest_resize is .Some(previous) {
+                        s.tabs[i].suggest_width = previous.0
+                        s.tabs[i].suggest_rows = previous.1
+                    }
+                    s.tabs[i].suggest_resize = .None
+                }
+                .Move | .End => {
+                    let initial = s.tabs[i].suggest_resize ?? (width, rows, width, rows)
+                    let delta = if above { -event.dy } else { event.dy }
+                    s.tabs[i].suggest_width = std.num.clamp(initial.2 + event.dx, 190.0, 1100.0)
+                    s.tabs[i].suggest_rows = std.num.clamp(initial.3.to_f32() + delta / 25.0 + 0.5, 1.0, 24.0).to_u64()
+                    if event.kind is .End { s.tabs[i].suggest_resize = .None; editor_focus(s.tabs[i], mut cmds) }
+                }
+            }
+        }
+        .Resize { event } => {
+            match event.kind {
+                .Start => s.tabs[i].resize = .Some((s.prefs.lines, editor_rows(s, s.live_height)))
+                .Cancel => {
+                    if s.tabs[i].resize is .Some(start) { s.prefs.lines = start.0 }
+                    s.tabs[i].resize = .None
+                }
+                .Move | .End => {
+                    let .Some(start) = s.tabs[i].resize else { return }
+                    let lines = start.1.to_f32() + event.dy / editor_line_height(s.prefs)
+                    let target = std.num.clamp(lines + 0.5, 2.0, 120.0).to_u64()
+                    // A click or drag back to the initial position preserves a
+                    // larger saved preference in a height-constrained window.
+                    s.prefs.lines = if target >= start.1 && target <= start.0 { start.0 } else { target }
+                    if event.kind is .End { s.tabs[i].resize = .None }
+                }
+            }
+        }
+    }
+}
+
+priv fn editor_update(mut s: State, move action: EditorAction, mut cmds: ui.Cmds<Msg>) needs { Duck, ui.WindowHost, std.sys.Clock } {
+    let i = s.active
+    if i >= s.tabs.len() { return }
+    let rev = s.tabs[i].doc.rev()
+    let selection = s.tabs[i].selection
+    if action is .SyncCursor { s.editor_cursor_pending = true }
+    let sync = false
+    let query = s.tabs[i].search.text.rev
+    let replacement = s.tabs[i].search.replace.rev
+    let recall = action is .Recall { .. }
+    if s.tabs[i].search.history_at != 0 { editor_history_poll(mut s.tabs[i].search, std.sys.Clock.now()) }
+    if action is .Input { .. } {
+        let .Input { event, hit } = move action else { return }
+        sync = !(event.kind is .Move | .Leave) || s.dragging
+        if sync { s.tabs[i].ime_rect = hit.caret }
+        // Keyboard shortcuts and wheel zoom arrive as input, bypassing
+        // the top-level preference actions that normally schedule a save.
+        let size = s.prefs.font_size
+        let wrap = s.prefs.wrap
+        editor_input(mut s, move event, hit, mut cmds)
+        if size != s.prefs.font_size || wrap != s.prefs.wrap { s.dirty = true }
+    } else { editor_command(mut s, move action, mut cmds) }
+    if s.focused && !s.editor_cursor_pending && s.host != 0 &&
+        (sync || rev != s.tabs[i].doc.rev() || selection != s.tabs[i].selection) {
+        let ime = editor_ime(s.tabs[i], s.tabs[i].ime_rect)
+        let _ = ui.WindowHost.set_ime_cursor(s.host, [ime])
+    }
+    if query != s.tabs[i].search.text.rev || replacement != s.tabs[i].search.replace.rev {
+        s.tabs[i].search.history_at = if recall { 0 } else { std.sys.Clock.now() + 500000000 }
+    }
+    if rev != s.tabs[i].doc.rev() {
+        if editor_searching(s.tabs[i]) { find_editor_matches(mut s.tabs[i]) }
+        if s.tabs[i].panel is .References | .GoTo | .Outline { editor_dismiss(mut s.tabs[i]) }
+    }
+}
+
+test "editor reserves documented chords and passes application commands through" {
+    let ctrl = ui.Mods { cmd: true }
+    assert editor_handle_key(.Char { ch: 'f' }, ctrl)
+    let alt = ui.Mods { cmd: true, opt: true }
+    assert !editor_handle_key(.Char { ch: 'f' }, alt)
+    assert !editor_handle_key(.Char { ch: 'c' }, alt)
+    assert !editor_handle_key(.Char { ch: 'n' }, alt)
+    assert !editor_handle_key(.Char { ch: 'q' }, ui.Mods { opt: true })
+    assert editor_handle_key(.Backspace, alt)
+    assert editor_handle_key(.F { n: 2 }, ui.Mods {})
+    assert editor_handle_key(.F { n: 12 }, ctrl)
+    assert !editor_handle_key(.F { n: 12 }, ui.Mods { cmd: true, shift: true })
+    assert !editor_handle_key(.Enter, ctrl)
+    assert !editor_handle_key(.Enter, ui.Mods { cmd: true, shift: true })
+    assert !editor_handle_key(.Space, ctrl)
+    assert !editor_handle_key(.Char { ch: 'w' }, ctrl)
+}
+
+
+// Blood's document and FlowScope use UTF-8 byte offsets. Platform IMEs use
+// UTF-16 code units even on Linux. Use the line index for long scripts.
+priv fn editor_units(t: Tab, at: u64) -> u32 {
+    let line = line_at(t, at)
+    let base = t.starts[line]
+    if editor_ascii_line(t, line) { return t.utf16[line] + (at - base).to_u32() }
+    t.utf16[line] + ui.edit_utf16(t.doc.text(), base, line_end(t, line) - base, at - base)
+}
+
+// A field can deactivate the window IME after the editor receives focus,
+// even after a zero-delay command. Wait for the field's committed frame and
+// take the selection from the current document, including intervening edits.
+priv fn editor_frame_cursor(mut s: State, window: ui.Window) -> Option<ui.ImeCursor> {
+    if !s.editor_cursor_pending { return .None }
+    if !s.focused || s.active >= s.tabs.len() || s.tabs[s.active].meta.info.kind != "script" ||
+        !s.dialog.kind.is_empty() || s.settings.open {
+        s.editor_cursor_pending = false
+        return .None
+    }
+    if window.core.ime_cursor.active != 0 || window.core.ime_dirty || window.core.cancel_ime { return .None }
+    s.editor_cursor_pending = false
+    let t = s.tabs[s.active]
+    .Some(editor_ime(t, t.ime_rect))
+}
+
+priv fn editor_ime(t: Tab, rect: ui.Rect) -> ui.ImeCursor {
+    let a = editor_units(t, t.selection.anchor)
+    let b = if t.selection.caret == t.selection.anchor { a } else { editor_units(t, t.selection.caret) }
+    let cursor = ui.ImeCursor.at(rect, a, b)
+    // The Linux AT-SPI bridge reads POND_IME_ANCHOR_AT_END. Keep
+    // the sorted UTF-16 interval that the system IME expects.
+    if std.os.target_os() == 0 && b < a { cursor.pad = 1u32 }
+    cursor
+}
+
+test "IME coordinates convert byte selection ranges to UTF-16 across lines" {
+    let t = tab("", "é🦆\n名称 x")
+    assert t.utf16 == [0u32, 4u32]
+    editor_select(mut t, 13, 2)
+    let ime = editor_ime(t, ui.Rect.new(12.0, 15.0, 1.0, 20.0))
+    assert ime.sel_start == 1 && ime.sel_end == 6 && ime.active == 1
+    assert (ime.pad == 1u32) == (std.os.target_os() == 0)
+    editor_select(mut t, 2, 13)
+    let forward = editor_ime(t, ui.Rect.new(12.0, 15.0, 1.0, 20.0))
+    assert forward.sel_start == 1 && forward.sel_end == 6 && forward.pad == 0u32
+}

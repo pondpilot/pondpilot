@@ -1,0 +1,61 @@
+name: Native macOS installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build and test on Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify runner and install pinned build tools
+        run: |
+          set -euo pipefail
+          [[ $(uname -sm) == 'Darwin arm64' ]]
+          sw_vers
+          xcrun clang --version
+          xcrun --show-sdk-path
+          root="$RUNNER_TEMP/pondpilot"
+          mkdir -p "$root"/{bin,home,tmp}
+          export TMPDIR="$root/tmp"
+          source packaging/fetch.sh
+          fetch_checked https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-aarch64-apple-darwin.tar.gz \
+            6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d "$root/just.tar.gz"
+          fetch_checked https://github.com/astral-sh/uv/releases/download/0.13.5/uv-aarch64-apple-darwin.tar.gz \
+            743f85035a1996ecb350659e01cd9faea9709829be09b1b4b03c73eaf3c9cd73 "$root/uv.tar.gz"
+          tar -xzf "$root/just.tar.gz" -C "$root/bin" just
+          tar -xzf "$root/uv.tar.gz" --strip-components=1 -C "$root/bin" uv-aarch64-apple-darwin/uv
+          echo "$root/bin" >> "$GITHUB_PATH"
+          {
+            echo "HOME=$root/home"
+            echo "TMPDIR=$TMPDIR"
+            echo "POND_PACKAGE_CACHE=$root/packages"
+            echo "POND_ARCHIVE=$root/pondpilot-macos-arm64.zip"
+            echo "UV_CACHE_DIR=$root/uv-cache"
+          } >> "$GITHUB_ENV"
+
+      - name: Compile and test the native app and build the installer
+        run: |
+          just --version
+          uv --version
+          just --tempdir "$TMPDIR" package-macos "$POND_ARCHIVE"
+
+      - name: Test installation, launch, upgrade, rollback and removal
+        run: |
+          set -euo pipefail
+          bash tests/macos.sh "$POND_ARCHIVE" --allow-no-metal | tee "$RUNNER_TEMP/results.log"
+          tail -n 1 "$RUNNER_TEMP/results.log" >> "$GITHUB_STEP_SUMMARY"

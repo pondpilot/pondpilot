@@ -1,0 +1,201 @@
+namespace pond
+
+priv fn grid_field(p: Palette, width: f32, mut v: ui.View<Msg>) -> ui.FieldSpec {
+    ui.FieldSpec { w: .Fixed { pt: width }, h: .Fixed { pt: 28.0 },
+        style: v.style(input_style(p, true)) }
+}
+
+priv fn grid_button(p: Palette, selected: bool, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { pad: ui.Insets.xy(7.0, 6.0), ..button(p, selected) })
+}
+
+priv fn grid_filters(g: Grid, p: Palette, width: f32, mut v: ui.View<Msg>) {
+    let spec = grid_field(p, width, mut v)
+    v.field("filter", "Filter rows", g.filter, spec) { move text => .Grid { action: .Filter { text: move text } } }
+    v.on_key(.Enter, ui.Mods {}, .Grid { action: .Apply })
+    v.on_key(.Escape, ui.Mods {}, .Grid { action: .ResetFilter })
+    v.button_styled("apply", "Filter", grid_button(p, !g.applied.is_empty(), mut v), .Grid { action: .Apply })
+    if !g.filter.is_empty() || !g.applied.is_empty() {
+        v.button_styled("reset", "×", grid_button(p, false, mut v), .Grid { action: .ResetFilter })
+        v.describe(0, "Clear filter")
+    }
+}
+
+priv fn grid_progress(g: Grid) -> str {
+    let operation = match g.job {
+        "sort" => "Updating rows"
+        "page" => "Loading page"
+        "summary" => "Calculating"
+        _ => if g.streaming { "Reading rows" } else { "Running" }
+    }
+    if g.progress == 0 { "$operation…" } else { "$operation   ${g.progress / 10}%" }
+}
+
+priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>) {
+    let g = s.grid
+    let w = layout.width
+    let kind = grid_kind(s)
+    let action = grid_button(p, false, mut v)
+    let bright = grid_button(p, true, mut v)
+    let small = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
+    let narrow = layout.narrow
+    let ready = !g.headers.is_empty() && g.error.is_empty() && !g.stale && !g.busy
+    let controls = ui.Box { h: .Fixed { pt: layout.tools }, align: .Center, gap: 4.0,
+        pad: ui.Insets.xy(9.0, 0.0), style: v.style(background(p.surface)) }
+    v.row("resultTools", controls) { mut v =>
+        if w >= 570.0 || narrow || !ready {
+            v.text("title", "Results", v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
+        }
+        if g.busy {
+            v.text("progress", grid_progress(g), small)
+            stretch(mut v)
+            v.button_styled("cancel", "Cancel", bright, .Cancel)
+        } else if g.stale {
+            v.text("cached", "Saved preview", v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)))
+            stretch(mut v)
+            if kind != "comparison" {
+                v.button_styled("refresh", if kind == "file" { "Refresh" } else { "Run script" }, bright, .Run)
+            }
+        } else if ready {
+            if w >= 830.0 || (narrow && w > 440.0) { v.text("elapsed", "  ${g.elapsed} ms", small) }
+            stretch(mut v)
+            if !narrow { grid_filters(g, p, std.num.clamp(w - 520.0, 108.0, 208.0), mut v) }
+            if kind == "file" { v.button_styled("refresh", "Refresh", action, .Run) }
+            else if kind != "comparison" { v.button_styled("refresh", "Refresh", action, .Grid { action: .Refresh }) }
+            v.button_styled("chart", "Chart", action, .Chart { action: .Open })
+            if !narrow { v.button_styled("tableCopy", "Copy table", action, .Export { action: .CopyTable }) }
+            if w >= 570.0 || (narrow && w > 360.0) {
+                v.button_styled("csv", "CSV", action, .Export { action: .QuickCsv })
+                v.describe(0, "Quick CSV export")
+            }
+            v.button_styled("export", "Export…", bright, .Export { action: .Open })
+        }
+    }
+    if narrow {
+        v.row("filterTools", controls) { mut v =>
+            if ready {
+                grid_filters(g, p, std.num.clamp(w - 194.0, 70.0, 260.0), mut v)
+                stretch(mut v)
+                v.button_styled("tableCopy", "Copy table", action, .Export { action: .CopyTable })
+            }
+        }
+    }
+}
+
+priv fn grid_status(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
+    let g = s.grid
+    let small = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
+    v.row("gridStatus", ui.Box { h: .Fixed { pt: GRID_STATUS }, align: .Center,
+        pad: ui.Insets.xy(12.0, 0.0), gap: 10.0, style: v.style(background(p.surface)) }) { mut v =>
+        if !g.view.notice.is_empty() {
+            grid_label(mut v, "notice", g.view.notice, w - 24.0, 17.0, p.gold, grid_font(s.fonts, g.view.notice, 12.0, ui.FACE_MEDIUM), false)
+        } else if !g.selection.kind.is_empty() {
+            if g.summary.is_empty() || w > 700.0 {
+                v.text("selection", grid_selection_label(g.selection), v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM)))
+            }
+            if !g.summary.is_empty() && !g.view.summarize {
+                let labels = grid_clean(short(g.summary, 1024).replace("\n", "     "))
+                let width = if w > 700.0 { w - 184.0 } else { w - 24.0 }
+                grid_label(mut v, "summary", labels, width, 17.0, p.ink, grid_font(s.fonts, labels, 12.0, ui.FACE_MEDIUM), false)
+                v.on_click(.Grid { action: .Inspect })
+                v.describe(0, "Show full selection summary")
+            } else if grid_one_cell(g.selection) && w > 530.0 && !g.stale {
+                stretch(mut v)
+                let copy = if std.os.target_os() == 1 { "⌘ C" } else { "Ctrl+C" }
+                v.text("help", "Enter to inspect   ·   $copy to copy", small)
+            }
+        } else if g.stale {
+            let start = if grid_kind(s) == "script" { "Run the script" } else { "Refresh" }
+            v.text("hint", "$start to sort, filter, inspect or copy.", small)
+        } else if w >= 550.0 {
+            v.text("hint", "Click a heading for totals   ·   Shift extends a selection   ·   Shift + ↕ adds a sort column", small)
+        } else { v.text("hint", "Select a heading for totals", small) }
+    }
+}
+
+priv fn grid_footer(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>) {
+    let w = layout.width
+    let g = s.grid
+    let action = grid_button(p, false, mut v)
+    let small = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
+    let page = grid_page_number(g)
+    let multi = !g.stale && g.total > GRID_PAGE
+    let pan = grid_max_left(g, w) > 0
+    if layout.status { grid_status(s, p, w, mut v) }
+    v.row("pagination", ui.Box { h: .Fixed { pt: layout.foot }, align: .Center, gap: 4.0,
+        pad: ui.Insets.xy(8.0, 0.0), style: v.style(background(p.panel)) }) { mut v =>
+        if !layout.status && !g.summary.is_empty() && !g.view.summarize {
+            v.button_styled("summary", "Totals", action, .Grid { action: .Inspect })
+        } else if pan && (w >= 388.0 || !multi) {
+            v.button_styled("left", "←", action, .Grid { action: .Pan { right: false } })
+            v.describe(0, "Scroll columns left")
+            if w > 660.0 { v.text("columns", "${g.headers.len()} columns", small) }
+            v.button_styled("right", "→", action, .Grid { action: .Pan { right: true } })
+            v.describe(0, "Scroll columns right")
+        } else if w > 490.0 && !g.headers.is_empty() {
+            let unit = if g.headers.len() == 1 { "column" } else { "columns" }
+            v.text("columns", "${g.headers.len()} $unit", small)
+        }
+        stretch(mut v)
+        if multi && g.total > 500 && w >= 550.0 && !g.busy {
+            let spec = grid_field(p, 84.0, mut v)
+            v.field("jump", "Row #", g.page_input, spec) { move text => .Grid { action: .GoTo { text: move text } } }
+            v.on_key(.Enter, ui.Mods {}, .Grid { action: .Jump })
+            v.button_styled("go", "Go", action, .Grid { action: .Jump })
+        }
+        if multi {
+            let prev = if page > 0 { page - 1 } else { 0 }
+            if page > 0 && !g.streaming { v.button_styled("previous", "‹", action, .Grid { action: .Page { index: prev } }); v.describe(0, "Previous page") }
+            else { v.text("previous", "  ‹  ", small) }
+        }
+        v.text("rows", grid_count(g), v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM)))
+        if multi {
+            if grid_has_next(g) {
+                v.button_styled("next", "›", action, .Grid { action: .Page { index: page + 1 } })
+                v.describe(0, "Next page")
+            } else { v.text("next", "  ›  ", small) }
+        }
+    }
+}
+
+priv fn grid_message(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let g = s.grid
+    v.scroll("notice", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        v.col("message", ui.Box { pad: ui.Insets.all(18.0), gap: 12.0 }) { mut v =>
+            if !g.error.is_empty() {
+                let kind = grid_kind(s)
+                if kind != "comparison" {
+                    let label = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
+                    v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        if error_source_available(s) {
+                            v.button_styled("source", "Show in editor", grid_button(p, false, mut v), .ErrorSource)
+                        }
+                        v.button_styled("restart", if kind == "file" { "Retry" } else { "Run script" }, grid_button(p, true, mut v), .Run)
+                        if g.job == "query" { v.text("elapsed", "${g.elapsed} ms", label) }
+                    }
+                    if g.origin.offset > 0 {
+                        v.text("offset", "Selection offset ${g.origin.offset} bytes", label)
+                    }
+                }
+                v.text_box("error", g.error, .Fill, .Hug, v.style(ink(p.red, 13.0, text_face(s.fonts, g.error, ui.FACE_MONO))))
+            } else if g.busy {
+                v.text("loading", grid_progress(g), v.style(ink(p.accent, 14.0, ui.FACE_MEDIUM)))
+            } else {
+                let prompt = if grid_kind(s) == "comparison" { "Run the comparison to see its results." } else { "Run a query to see its results." }
+                v.text("start", prompt, v.style(ink(p.muted, 14.0, ui.FACE_REGULAR)))
+            }
+        }
+    }
+}
+
+priv fn results(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let layout = grid_layout(s, v.width(), v.height())
+    if !s.grid.view.detail { grid_tools(s, p, layout, mut v) }
+    let loading = s.grid.busy && !s.grid.streaming && s.grid.job == "query"
+    if loading || s.grid.headers.is_empty() || !s.grid.error.is_empty() { grid_message(s, p, mut v) }
+    else {
+        grid_table(s, p, layout.width, layout.body, mut v)
+        if !s.grid.view.detail { grid_footer(s, p, layout, mut v) }
+    }
+}

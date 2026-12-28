@@ -1,0 +1,41 @@
+namespace pond
+
+test "desktop import waits for approval and file hover does not reflow the editor" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "Scratch", "SELECT 42")
+        let root = ui.key("root")
+        let body = root.child("body")
+        let target = root.child("drop").child("target")
+        let before = source_scene(mut s)
+        assert before.rect_of(target).is_none()
+        s.file_drag = true
+        let during = source_scene(mut s)
+        assert during.rect_of(body) == before.rect_of(body)
+        let .Some(bounds) = during.rect_of(target) else { assert false; return }
+        assert bounds.w == s.live_width && bounds.h == s.live_height
+        assert during.a11y.node(target.child("message")).is_some()
+        let .Some(message) = during.rect_of(target.child("message")) else { assert false; return }
+        assert message.w > 0.0 && message.h > 0.0
+        assert message.x <= bounds.w / 2.0 && message.x + message.w >= bounds.w / 2.0
+        assert message.y <= bounds.h / 2.0 && message.y + message.h >= bounds.h / 2.0
+        desktop_tick(mut s)
+        assert !s.file_drag
+        file_update(mut s, .Wizard)
+        assert s.dialog.detail.is_empty() && s.dialog.error.is_empty()
+        let formats = root.child("dialog").child("center").child("panel").child("formats")
+        let scene = source_scene(mut s)
+        scene_test_click(mut scene, mut s, formats.child("check"))
+        assert s.dialog.detail.is_empty() && !s.dialog.error.is_empty()
+        s.dialog.error = CLIPBOARD_ACCESS
+        let blocked = source_scene(mut s)
+        scene_test_click(mut blocked, mut s, formats.child("check"))
+        assert s.dialog.error != CLIPBOARD_ACCESS && s.dialog.detail.is_empty()
+        s.dialog.detail = "id,name\n1,John"
+        s.dialog.error = ""
+        file_update(mut s, .Paste { format: "csv" })
+        assert s.dialog.kind == "clipboard" && s.dialog.detail == "id,name\n1,John"
+        close_dialog(mut s)
+        assert s.dialog.detail.is_empty() && s.sources.is_empty()
+    }
+}

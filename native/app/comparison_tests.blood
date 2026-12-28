@@ -1,0 +1,385 @@
+namespace pond
+
+priv fn comparison_fixture() -> ComparisonConfig {
+    let id = flowscope.ColumnSchema { name: "id", data_type: .Some("BIGINT") }
+    let name = flowscope.ColumnSchema { name: "name", data_type: .Some("VARCHAR") }
+    let score = flowscope.ColumnSchema { name: "score", data_type: .Some("BIGINT") }
+    ComparisonConfig {
+        left: "\"memory\".\"main\".\"source_a\"", right: "\"memory\".\"main\".\"source_b\""
+        columns_a: [id.clone(), name.clone(), score.clone(), flowscope.ColumnSchema { name: "legacy", data_type: .Some("VARCHAR") }]
+        columns_b: [id.clone(), name.clone(), score.clone(), flowscope.ColumnSchema { name: "current", data_type: .Some("VARCHAR") }]
+        keys: ["id"]
+    }
+}
+
+test "comparison maps the selected files, recognizes ID and preserves the saved inputs" {
+    let expected = comparison_fixture()
+    let c = ComparisonConfig { left: expected.left.clone(), right: expected.right.clone() }
+    comparison_defaults(mut c, [
+        CatalogTable { qualified: expected.left.clone(), catalog: "memory", schema: "main", name: "source_a", kind: "TABLE", columns: expected.columns_a.clone() }
+        CatalogTable { qualified: expected.right.clone(), catalog: "memory", schema: "main", name: "source_b", kind: "TABLE", columns: expected.columns_b.clone() }
+    ])
+    assert c == expected
+    assert comparison_label(c, false) == "memory.main.source_a"
+    let f = comparison_fields(c)
+    assert f.problem.is_empty() && f.keys.len() == 1 && f.values.len() == 2
+    assert f.only_a == ["legacy"] && f.only_b == ["current"]
+    assert f.common == 3 && f.mismatched == 0
+    assert comparison_algorithm(c, f) == "join"
+    c.count_b = .Some(1000001)
+    assert comparison_algorithm(c, f) == "hash-bucket"
+    assert comparison_sample_size(c) == 10000
+    c.count_b = .Some(50000)
+    assert comparison_sample_size(c) == 1000
+    c.count_b = .Some(10000100)
+    assert comparison_sample_size(c) == 100000
+    c.algorithm = "sampling"
+    c.coerce = true
+    c.mappings = [ComparisonMapping { a: "legacy", b: "current" }]
+    c.excluded = ["score"]
+    c.common_filter = "id <= 3"
+    c.summary = ComparisonSummary { available: true, algorithm: "sampling", modified: 3 }
+    let saved = std.json.encode(c)
+    assert std.json.decode<ComparisonConfig>(saved)? == c
+    assert comparison_total(c.summary) == 3
+}
+
+test "comparison uses the configured order of mapped compound keys" {
+    let c = comparison_fixture()
+    c.keys = ["legacy", "id"]
+    c.mappings = [ComparisonMapping { a: "legacy", b: "current" }]
+    let f = comparison_fields(c)
+    assert f.problem.is_empty() && f.keys.len() == 2 && f.values.len() == 2
+    assert f.keys[0].a == "legacy" && f.keys[0].b == "current" && f.keys[1].a == "id"
+    c.keys = ["id", "id"]
+    assert !comparison_fields(c).problem.is_empty()
+}
+
+priv const CMP_FIXTURE_SQL: str = "CREATE TABLE memory.main.source_a AS SELECT * FROM (VALUES (1::BIGINT,'Alice',10::BIGINT,'alpha'), (2,'Bob',20,'beta'), (3,'Carol',30,'gamma'), (4,'Dan',40,'delta')) t(id, name, score, legacy); CREATE TABLE memory.main.source_b AS SELECT * FROM (VALUES (1::BIGINT,'Alice',10::BIGINT,'one'), (2,'Bobby',20,'two'), (3,'Carol',35,'three'), (5,'Eve',50,'five')) t(id, name, score, current);"
+
+priv fn cmp_query(sql: str) -> str needs { Duck, std.sys.Clock } {
+    let g = Grid {}
+    defer Duck.close(g.id)
+    run_query(mut g, "", sql)
+    assert g.busy
+    Duck.wait(g.id)
+    poll(mut g)
+    if !g.error.is_empty() { dbg(g.error.clone()) }
+    assert g.error.is_empty()
+    let lines: Vec<str> = []
+    for row in g.rows {
+        let cells: Vec<str> = []
+        for value in row { cells.push(value.clone().unwrap_or("NULL")) }
+        lines.push(std.text.join(cells, "|"))
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn cmp_direct(c: ComparisonConfig) -> str {
+    let f = comparison_fields(c)
+    let sql = cmp_diff_sql(c, f, cmp_project(c, f, false), cmp_project(c, f, true))
+    "$sql ORDER BY ${cmp_key_list(f)}"
+}
+
+test "comparison validates filters separately from a complete query and quotes both sources" {
+    assert cmp_sql_problem("id <= 3 AND name <> 'O''Neil; DROP'", false).is_empty()
+    assert cmp_sql_problem("id = 1); DROP TABLE source_b; --", false) != ""
+    assert cmp_sql_problem("id = 1 UNION SELECT 2", false) != ""
+    assert cmp_sql_problem("id = 1 /* hi */", false) != ""
+    assert cmp_sql_problem("id IN (SELECT 1)", false) != ""
+    assert cmp_sql_problem("SELECT * FROM source_a; DROP TABLE source_b;", true) != ""
+    assert cmp_sql_problem("SELECT nextval('s')", true) != ""
+    assert cmp_sql_problem("WITH a AS (SELECT 'hi;' greeting) SELECT * FROM a;", true).is_empty()
+    let c = comparison_fixture()
+    c.query_a = true
+    c.left = "select 'O''Neil' as name, 123 as id"
+    c.common_filter = "name = 'O''Neil'"
+    assert cmp_source_problem(c, [], true).contains("B")
+    assert cmp_ident("odd\"name") == "\"odd\"\"name\""
+    provide { std.sys.Host, Duck } {
+        assert cmp_query("select name from ${cmp_source(c, false, true)}") == "O'Neil"
+    }
+}
+
+test "comparison executes full outer joins, filters and unchanged mode on the reference rows" {
+    provide { std.sys.Host, Duck } {
+        let c = comparison_fixture()
+        let out = cmp_query("$CMP_FIXTURE_SQL ${cmp_direct(c)}")
+        assert out.lines().len() == 4
+        assert out.contains("Bobby") && out.contains("Dan") && out.contains("Eve")
+        assert out.contains("Modified") && out.contains("Removed") && out.contains("Added")
+        c.common_filter = "id <= 3"
+        let filtered = cmp_query("$CMP_FIXTURE_SQL ${cmp_direct(c)}")
+        assert filtered.lines().len() == 2 && !filtered.contains("Added") && !filtered.contains("Removed")
+        c.differences = false
+        c.separate = true
+        let all = cmp_query("$CMP_FIXTURE_SQL ${cmp_direct(c)}")
+        assert all.lines().len() == 5 && all.contains("Unchanged")
+        assert cmp_query("$CMP_FIXTURE_SQL ${cmp_count_sql(c)}") == "4|4"
+        let a = cmp_query("$CMP_FIXTURE_SQL ${cmp_schema_sql(c, true, false, 2)}")
+        let b = cmp_query("$CMP_FIXTURE_SQL ${cmp_schema_sql(c, true, true, 0)}")
+        assert a.lines().len() == 2 && a.starts_with("A|score|") && a.contains("A|legacy|")
+        assert b.lines().len() == 4 && b.starts_with("B|id|") && b.contains("B|current|")
+    }
+}
+
+test "comparison sampled SELECT checks matching A keys and omits additions" {
+    provide { std.sys.Host, Duck } {
+        let c = comparison_fixture()
+        let f = comparison_fields(c)
+        c.algorithm = "join"
+        let joined = cmp_query("$CMP_FIXTURE_SQL ${cmp_preview_sql(c, f)}")
+        assert joined.lines().len() == 4 && joined.contains("added|5|")
+        c.algorithm = "sampling"
+        let sampled = cmp_query("$CMP_FIXTURE_SQL ${cmp_preview_sql(c, f)}")
+        assert sampled.lines().len() == 3 && sampled.contains("removed|4|") && !sampled.contains("added")
+        c.separate = true
+        c.filter_a = "id <= 3"
+        c.filter_b = "name <> 'Bobby'"
+        let limited = cmp_query("$CMP_FIXTURE_SQL ${cmp_preview_sql(c, f)}")
+        assert limited.lines().len() == 2 && limited.contains("removed|2|")
+    }
+}
+
+test "comparison partitions skew adaptively, materializes once and filters the result" {
+    let buckets = cmp_buckets([ComparisonBucket { bucket: 7, a: 850000, b: 42000 },
+        ComparisonBucket { bucket: 0, a: 1000, b: 30000 }, ComparisonBucket { bucket: 2, a: 10, b: 20000 }])
+    assert buckets.len() == 2 && buckets[0].modulus == CMP_HASH_BINS && buckets[0].a == 850000
+    assert buckets[1].a == 1010 && buckets[1].b == 50000
+    let c = comparison_fixture()
+    let f = comparison_fields(c)
+    let stage = cmp_hash_stage(c, f, 100)
+    let rows = cmp_temp(100, "rows")
+    let sql = "$CMP_FIXTURE_SQL $stage;"
+    for i in 0..4 {
+        let bucket = ComparisonBucket { modulus: 4, bucket: i }
+        sql.push("${cmp_bucket_sql(c, f, 100, bucket, i == 0)};")
+    }
+    sql.push(cmp_drop(100, true))
+    let d = ComparisonDisplay { filters: ["", "", "bOB"] }
+    provide { std.sys.Host, Duck } {
+        assert cmp_query("$sql ${cmp_summary_sql(f, 100)}") == "1|1|2|0|1|1"
+        assert cmp_query("$sql ${cmp_display_sql(f, d, rows)}") == "Modified|2|Bob|Bobby|Modified|20|20|Unchanged"
+        let cleanup = "${cmp_drop(100, false)} SELECT count(*) FROM duckdb_tables() WHERE starts_with(table_name, '__pondpilot_comparison_')"
+        assert cmp_query("$sql $cleanup") == "0"
+    }
+}
+
+test "comparison uses true presence flags, NULL-safe values and pairwise duplicate joins" {
+    let c = comparison_fixture()
+    c.query_a = true
+    c.query_b = true
+    c.left = "SELECT * FROM (VALUES (NULL, 'left', NULL), (1, 'ok', NULL), (2, 'same', 3), (2, 'other', 4)) t(id,name,score)"
+    c.right = "SELECT * FROM (VALUES (NULL, 'right', NULL), (1, 'ok', NULL), (2, 'same', 3), (2, 'third', 5)) t(id,name,score)"
+    c.differences = false
+    provide { std.sys.Host, Duck } {
+        let out = cmp_query("SELECT row_status, count(*) FROM (${cmp_direct(c)}) GROUP BY 1 ORDER BY 1")
+        assert out == "Added|1\nModified|3\nRemoved|1\nUnchanged|2"
+    }
+}
+
+test "comparison strict and coerced modes preserve original values and invalid conversions" {
+    let c = comparison_fixture()
+    c.columns_b[0].name = "ref"
+    c.columns_b[0].data_type = .Some("VARCHAR")
+    c.columns_b[2].data_type = .Some("VARCHAR")
+    c.mappings = [ComparisonMapping { a: "id", b: "ref" }]
+    c.excluded = ["name"]
+    c.query_a = true
+    c.query_b = true
+    c.left = "SELECT * FROM (VALUES (1, 10), (2, NULL), (3, 20)) t(id,score)"
+    c.right = "SELECT * FROM (VALUES ('001','10'), ('2','invalid'), ('3','20.2')) t(ref,score)"
+    c.differences = false
+    provide { std.sys.Host, Duck } {
+        let strict = cmp_query(cmp_direct(c))
+        assert strict.lines().len() == 6 && !strict.contains("Modified")
+        c.coerce = true
+        let out = cmp_query(cmp_direct(c))
+        assert out.lines().len() == 3 && out.contains("1|10|10|false|Unchanged")
+        assert out.contains("invalid|true|Modified") && out.contains("20.2|true|Modified")
+    }
+}
+
+test "comparison stages retain the old summary on interruption and clear temporary runs" {
+    provide { std.sys.Host, Duck } {
+        let c = comparison_fixture()
+        c.summary = ComparisonSummary { available: true, modified: 12 }
+        let st = ComparisonState { live: 106, phase: .Bucket, running: true, run_id: 108, work: c.clone() }
+        let sql = cmp_advance(mut c, mut st, Grid { error: "Interrupted!" })
+        assert st.phase is .Display && st.error == "Interrupted!"
+        assert sql.contains("DROP TABLE IF EXISTS temp.main.\"__pondpilot_comparison_108_rows\"")
+        assert sql.contains("FROM temp.main.\"__pondpilot_comparison_106_rows\"")
+        assert !sql.contains("DROP TABLE IF EXISTS temp.main.\"__pondpilot_comparison_106_rows\"")
+        assert cmp_advance(mut c, mut st, Grid {}).is_empty() && st.phase is .Idle
+        assert c.summary.modified == 12
+        let restored = std.json.decode<ComparisonConfig>(std.json.encode(c))?
+        let idle = ComparisonState {}
+        assert restored.summary.available && idle.live == 0
+        assert cmp_advance(mut c, mut idle, Grid {}).is_empty()
+    }
+}
+
+test "comparison reducer respects confirmations, user keys, key mapping and exclusions" {
+    provide { std.sys.Host, Duck } {
+        let c = comparison_fixture()
+        c.query_a = true
+        c.query_b = true
+        c.left = "SELECT * FROM source_a"
+        c.right = "SELECT * FROM source_b"
+        let st = ComparisonState {}
+        assert cmp_reduce(mut c, mut st, [], .Run).is_empty() && st.confirm == "run"
+        assert cmp_reduce(mut c, mut st, [], .Dismiss).is_empty() && st.confirm.is_empty()
+        assert cmp_reduce(mut c, mut st, [], .Key { name: "id" }).is_empty()
+        assert c.keys.is_empty() && c.manual_keys
+        assert cmp_reduce(mut c, mut st, [], .Run).is_empty() && !st.error.is_empty()
+        let _ = cmp_reduce(mut c, mut st, [], .Detect)
+        let _ = cmp_reduce(mut c, mut st, [], .Key { name: "legacy" })
+        assert st.pane == "mapping" && c.keys == ["id", "legacy"]
+        let _ = cmp_reduce(mut c, mut st, [], .Target { name: "current" })
+        let _ = cmp_reduce(mut c, mut st, [], .Exclude { name: "name" })
+        let f = comparison_fields(c)
+        assert f.keys.len() == 2 && f.keys[1].b == "current" && f.values.len() == 1
+        let _ = cmp_reduce(mut c, mut st, [], .Input { field: "common", text: "score >= 10" })
+        let _ = cmp_reduce(mut c, mut st, [], .Separate)
+        let _ = cmp_reduce(mut c, mut st, [], .Input { field: "filter_b", text: "score >= 12" })
+        assert c.common_filter == "score >= 10" && cmp_filter(c, false).is_empty() && cmp_filter(c, true) == "score >= 12"
+        assert cmp_reduce(mut c, mut st, [], .Run).contains("DESCRIBE") && st.phase is .Schema
+    }
+}
+
+test "comparison report describes samples and escapes untrusted source, header and row text" {
+    provide { std.sys.Host, Duck } {
+        let s = State { tabs: [tab("", "")] }
+        let c = comparison_fixture()
+        c.common_filter = "name <> 'x<y'"
+        c.summary = ComparisonSummary { available: true, algorithm: "sampling", sample: 3, modified: 1, changes: [1, 0] }
+        s.tabs[0].meta.info.comparison = move c
+        s.tabs[0].meta.info.name = "<script>report</script>"
+        s.grid = Grid { headers: ["Status", "A · <name>"], total: 1, stale: true,
+            rows: [[.Some("Modified"), .Some("<img src=x onerror=alert(1)>")]] }
+        let html = comparison_report_html(s)
+        assert html.contains("Sampled preview") && html.contains("Saved snapshot")
+        assert html.contains("&lt;script&gt;report") && html.contains("&lt;name&gt;")
+        assert html.contains("&#39;x&lt;y&#39;") && html.contains("&lt;img src=x")
+        assert !html.contains("<img") && !html.contains("<script>")
+        assert html.contains("Column Differences") && html.contains("100.0%")
+    }
+}
+
+priv fn cmp_test_draw(s: State, mut v: ui.View<Msg>) {
+    comparison_view(s, palette(s.light), mut v)
+}
+
+test "comparison UI exposes configuration, confirmations and restored summary without starting SQL" {
+    let s = State { tabs: [tab("", "")], sidebar: 0.0 }
+    let c = comparison_fixture()
+    s.tables = [
+        CatalogTable { qualified: c.left.clone(), catalog: "memory", schema: "main", name: "source_a", kind: "VIEW", columns: c.columns_a.clone() }
+        CatalogTable { qualified: c.right.clone(), catalog: "memory", schema: "main", name: "source_b", kind: "VIEW", columns: c.columns_b.clone() }
+    ]
+    let root = ui.key("comparison")
+    let run = root.child("actions").child("run")
+    let form = root.child("form").child("settings")
+    let widths: Vec<f32> = [540.0, 1024.0]
+    for width in widths {
+        let scene = ui.Scene.open<Msg>(512, width, 730.0)
+        let shell = ui.FakeShell {}
+        s.tabs[0].meta.info.comparison = ComparisonConfig { left: c.left.clone(), right: c.right.clone() }
+        s.tabs[0].meta.compare = ComparisonState {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
+        assert shell.presented == 1 && shell.hits > 6
+        assert scene.rect_of(form.child("schema").child("label")).is_some()
+        assert scene.control(run).is_some()
+        let .Some(button_rect) = scene.rect_of(run) else { assert false; return }
+        assert button_rect.x >= 0.0 && button_rect.x + button_rect.w <= width + 1.0
+        s.tabs[0].meta.compare.confirm = "run"
+        let confirm = ui.Scene.open<Msg>(128, width, 730.0)
+        let _ = confirm.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
+        assert confirm.control(root.child("confirm").child("actions").child("confirm")).is_some()
+        s.tabs[0].meta.compare = ComparisonState {}
+        s.tabs[0].meta.info.comparison.summary = ComparisonSummary { available: true, algorithm: "join", modified: 2 }
+        let restored = ui.Scene.open<Msg>(128, width, 730.0)
+        let _ = restored.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
+        assert restored.rect_of(root.child("summary").child("title")).is_some()
+        assert restored.rect_of(form).is_none()
+        assert restored.control(root.child("summary").child("refresh")).is_some()
+        assert !s.grid.busy && s.grid.id == 0 && comparison_height(s) == 201.0
+    }
+}
+
+test "comparison controls keep the grid height, result filters and progress actions reachable" {
+    let s = State { tabs: [tab("", "")], sidebar: 0.0 }
+    let root = ui.key("comparison")
+    let widths: Vec<f32> = [304.0, 396.0, 540.0, 1024.0]
+    for width in widths {
+        let shell = ui.FakeShell {}
+        let c = comparison_fixture()
+        c.differences = false
+        c.summary = ComparisonSummary { available: true, algorithm: "join", modified: 2, unchanged: 1, added: 1, removed: 1 }
+        s.tabs[0].meta.info.kind = "comparison"
+        s.tabs[0].meta.info.comparison = move c
+        s.tabs[0].meta.compare = ComparisonState { live: 2 }
+        s.grid = Grid { headers: ["Status"], types: ["VARCHAR"], widths: [120], rows: [[.Some("Modified")]], total: 1 }
+        for flag in [false, true] {
+            s.light = flag
+            s.tabs[0].meta.info.comparison.summary.partial = flag
+            s.tabs[0].meta.compare.error = if flag { "Refresh cancelled" } else { "" }
+            let scene = ui.Scene.open<Msg>(1024, width, 730.0)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
+            let .Some(grid_rect) = scene.rect_of(root.child("grid")) else { assert false; return }
+            assert grid_rect.y == comparison_height(s) && grid_rect.h == 730.0 - comparison_height(s)
+            for id in [root.child("summary").child("clear"), root.child("summarySources").child("sourceB"),
+                root.child("statuses").child("status3"), root.child("resultActions").child("report")] {
+                let .Some(bounds) = scene.rect_of(id) else { assert false; return }
+                assert bounds.x >= 0.0 && bounds.w > 0.0 && bounds.x + bounds.w <= width + 1.0
+                assert scene.control(id).is_some()
+            }
+            if width > 600.0 { assert scene.rect_of(root.child("summary").child("breakdown")).is_some() }
+        }
+        s.tabs[0].meta.compare.pane = "columns"
+        let fields = ui.Scene.open<Msg>(512, width, 730.0)
+        let _ = fields.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
+        assert fields.control(root.child("columnSettings").child("header").child("apply")).is_some()
+        s.tabs[0].meta.compare = ComparisonState { phase: .Bucket, pending: ComparisonSummary { buckets: 6, completed: 2 } }
+        let progress = ui.Scene.open<Msg>(128, width, 730.0)
+        let _ = progress.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
+        let buttons = root.child("progress").child("buttons")
+        assert progress.control(buttons.child("cancel")).is_some() && progress.control(buttons.child("early")).is_some()
+    }
+}
+
+test "comparison styles distinguish rows and actual changed values in both palettes" {
+    let s = State { tabs: [tab("", "")] }
+    s.tabs[0].meta.info.comparison.summary.available = true
+    s.grid = Grid { headers: ["Status", "A · n", "B · n", "Δ · n"],
+        rows: [[.Some("Modified"), .Some("3"), .Some("3"), .Some("Unchanged")]], total: 1 }
+    s.tabs[0].meta.info.kind = "script"
+    assert !cmp_formatted(s) && cmp_grid_band_height(s) == 0.0
+    s.tabs[0].meta.info.kind = "comparison"
+    assert cmp_formatted(s) && cmp_grid_band_height(s) == 30.0
+    s.tabs[0].meta.compare.live = 8
+    assert cmp_grid_band_height(s) == 60.0
+    s.grid.stale = true
+    assert cmp_grid_band_height(s) == 30.0
+    for light in [true, false] {
+        let p = palette(light)
+        let added = cmp_row_bg(.Added, p, light)
+        let removed = cmp_row_bg(.Removed, p, light)
+        let modified = cmp_row_bg(.Modified, p, light)
+        let unchanged = cmp_row_bg(.Unchanged, p, light)
+        assert added != removed && removed != modified && added != modified
+        assert unchanged != added && unchanged != modified && unchanged != removed
+        assert added != p.surface && removed != p.surface && modified != p.surface
+        assert cmp_cell_bg(.Added, .Added, p, light) != added
+        assert cmp_cell_bg(.Removed, .Removed, p, light) != removed
+        assert cmp_cell_bg(.Modified, .Modified, p, light) != modified
+        assert cmp_cell_bg(.Added, .Absent, p, light) == added
+        assert cmp_cell_bg(.Removed, .Absent, p, light) == removed
+        assert cmp_cell_bg(.Modified, cmp_value_mark(s.grid, 0, 1), p, light) == modified
+        assert cmp_cell_bg(.Modified, .None, p, light) == modified
+    }
+    s.grid.rows = [[.Some("Added"), .None, .Some("3")]]
+    assert cmp_value_mark(s.grid, 0, 1) is .None && cmp_rate(cmp_page_stats(s.grid, 3)) == "0%"
+    s.grid.rows.clear()
+    assert cmp_value_mark(s.grid, 0, 1) is .None && cmp_rate(cmp_page_stats(s.grid, 3)) == "0%"
+}

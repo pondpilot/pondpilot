@@ -1,0 +1,305 @@
+namespace pond
+
+@derive(std.Json, Eq, Copy)
+priv enum ChartType { Bar, Horizontal, Stacked, Line, Area, Scatter, Pie }
+
+@derive(std.Json, Eq, Copy)
+priv enum ChartAggregation { Sum, Average, Count, Min, Max, None }
+
+@derive(std.Json, Eq, Copy)
+priv enum ChartSort { Default, XAsc, XDesc, YAsc, YDesc }
+
+@derive(std.Json, Eq, Copy)
+priv enum ChartScheme { Default, Blue, Green, Orange, Purple, Monochrome }
+
+// Only the user's choices belong in the tab snapshot. Results, in-flight reads,
+// hover state and window geometry always belong to the current view.
+@derive(std.Json, Eq)
+priv struct ChartConfig {
+    kind: ChartType = .Bar
+    x: str = ""
+    y: str = ""
+    group_by: str = ""
+    aggregation: ChartAggregation = .Sum
+    sort: ChartSort = .Default
+    title: str = ""
+    x_label: str = ""
+    y_label: str = ""
+    scheme: ChartScheme = .Default
+    additional_y: Vec<str> = []
+    configured: bool = false
+}
+
+priv const CHART_ROW_LIMIT: u64 = 1000
+priv const CHART_POINT_LIMIT: u64 = 10000
+priv const CHART_EXTRA_LIMIT: u64 = 4
+priv const CHART_SCHEMA: str = "SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM temp.main.pond_visible)"
+
+@derive(Copy, Eq)
+priv enum ChartKind { Time, Category, Number, Other }
+
+priv struct ChartColumn {
+    name: str
+    kind: ChartKind
+}
+
+priv fn chart_column_kind(sql_type: str) -> ChartKind {
+    let t = std.text.ascii_upper_str(sql_type)
+    if t.ends_with("]") { return .Other }
+    if t == "DATE" || t == "TIME" || t == "TIMETZ" || t == "TIME WITH TIME ZONE"
+        || t == "TIME_NS" || t.starts_with("TIMESTAMP") { return .Time }
+    if t == "BOOLEAN" || t == "VARCHAR" || t == "TEXT" || t == "STRING"
+        || t == "CHAR" || t.starts_with("ENUM(") { return .Category }
+    if t == "INTEGER" || t == "UINTEGER" || t == "INT" || t == "FLOAT" || t == "REAL"
+        || t == "DOUBLE" || t == "BIGNUM" || t == "DECIMAL" || t.starts_with("DECIMAL(")
+        || t == "TINYINT" || t == "UTINYINT" || t == "SMALLINT" || t == "USMALLINT"
+        || t == "BIGINT" || t == "UBIGINT" || t == "HUGEINT" || t == "UHUGEINT" { return .Number }
+    .Other
+}
+
+priv fn chart_kind_of(cols: Vec<ChartColumn>, name: str) -> ChartKind {
+    for col in cols { if col.name == name { return col.kind } }
+    .Other
+}
+
+priv fn chart_first(cols: Vec<ChartColumn>, kind: ChartKind, exclude: str) -> str {
+    for col in cols {
+        if col.kind == kind && col.name != exclude { return col.name.clone() }
+    }
+    ""
+}
+
+priv fn chart_validate(mut c: ChartConfig, cols: Vec<ChartColumn>) {
+    let fresh = !c.configured
+    if (fresh && c.x.is_empty()) || (!c.x.is_empty() && chart_kind_of(cols, c.x) == .Other) {
+        c.x = chart_first(cols, .Time, "")
+        if c.x.is_empty() { c.x = chart_first(cols, .Category, "") }
+        if c.x.is_empty() { c.x = chart_first(cols, .Number, "") }
+    }
+    if (fresh && c.y.is_empty()) || (!c.y.is_empty() && chart_kind_of(cols, c.y) != .Number) {
+        c.y = chart_first(cols, .Number, c.x)
+    }
+    if fresh && c.group_by.is_empty() && !c.x.is_empty() && !c.y.is_empty() {
+        c.group_by = chart_first(cols, .Category, c.x)
+    }
+    let valid: Vec<str> = []
+    for y in c.additional_y {
+        if valid.len() == CHART_EXTRA_LIMIT { break }
+        if y != c.y && !valid.contains(y) && chart_kind_of(cols, y) == .Number {
+            valid.push(y.clone())
+        }
+    }
+    c.additional_y = move valid
+    if !c.additional_y.is_empty() || chart_kind_of(cols, c.group_by) != .Category {
+        c.group_by = ""
+    }
+    // Do not remember an empty schema as an explicit selection.
+    if !c.y.is_empty() { c.configured = true }
+}
+
+priv fn chart_comparing(c: ChartConfig) -> bool {
+    c.kind != .Pie && !c.additional_y.is_empty()
+}
+
+priv fn chart_grouped(c: ChartConfig) -> bool {
+    c.kind != .Pie && !chart_comparing(c) && !c.group_by.is_empty()
+}
+
+priv fn chart_metrics(c: ChartConfig) -> Vec<str> {
+    let names: Vec<str> = [c.y.clone()]
+    if chart_comparing(c) {
+        for name in c.additional_y { names.push(name.clone()) }
+    }
+    move names
+}
+
+priv fn chart_aggregate(agg: ChartAggregation, col: str) -> str {
+    match agg {
+        .Sum => "SUM($col)"
+        .Average => "AVG($col)"
+        .Count => "COUNT($col)"
+        .Min => "MIN($col)"
+        .Max => "MAX($col)"
+        .None => col.clone()
+    }
+}
+
+// All metrics come from one scan. Order the shared X axis by the primary Y
+// metric when requested. Keep source order for ties and for the default sort.
+// Only the outer projection is stringified. LIMIT is after GROUP BY and ORDER BY,
+// with one extra row so the controller can reject results over the point
+// budget before materializing chart marks. Matches the web adapter's first
+// 1,000 sorted rows for the preview, and records any clipping for the UI.
+priv fn chart_sql(c: ChartConfig) -> str {
+    let grouped = chart_grouped(c)
+    let axes = chart_metrics(c)
+    let source = "${sql_name(c.x)} AS cx"
+    let projection = "cx AS x"
+    if grouped {
+        source.push(", ${sql_name(c.group_by)} AS cg")
+        projection.push(", cg AS grp")
+    }
+    for i in 0..axes.len() {
+        source.push(", ${sql_name(axes[i])} AS cy$i")
+        projection.push(", ${chart_aggregate(c.aggregation, "cy$i")} AS y$i")
+    }
+    let group = if c.aggregation == .None { "" } else if grouped { " GROUP BY cx, cg" } else { " GROUP BY cx" }
+    let ordinal = if c.aggregation == .None { "ord" } else { "MIN(ord)" }
+    // NULL-only categories have no marks. They must not exhaust the
+    // preview or point budget ahead of later finite rows. COUNT(NULL)
+    // deliberately remains a visible zero.
+    let present = ""
+    if c.aggregation != .Count {
+        present = if c.aggregation == .None { " AND (" } else { " HAVING (" }
+        for i in 0..axes.len() {
+            if i > 0 { present.push(" OR ") }
+            present.push(if c.aggregation == .None { "cy$i IS NOT NULL" } else { "y$i IS NOT NULL" })
+        }
+        present.push(")")
+    }
+    let sort = match c.sort {
+        .Default => ""
+        .XAsc => "x ASC, "
+        .XDesc => "x DESC, "
+        .YAsc => "y0 ASC, "
+        .YDesc => "y0 DESC, "
+    }
+    "SELECT COLUMNS(*)::VARCHAR FROM (SELECT $projection FROM (SELECT $source, row_number() OVER () AS ord FROM temp.main.pond_visible) AS src WHERE cx IS NOT NULL$group$present ORDER BY $sort$ordinal LIMIT ${CHART_POINT_LIMIT / axes.len() + 1}) AS points"
+}
+
+// Sparse series avoid allocating the X × group product on high-cardinality
+// data. Each point refers to an index in the common, ordered X domain.
+priv struct ChartPoint {
+    index: u64
+    value: f64
+    raw: str
+}
+
+priv struct ChartSeries {
+    name: str
+    points: Vec<ChartPoint> = []
+}
+
+priv struct ChartData {
+    keys: Vec<str> = []
+    series: Vec<ChartSeries> = []
+    count: u64 = 0
+    truncated: bool = false
+    skipped: u64 = 0
+}
+
+priv fn chart_read_schema(id: u64) -> Vec<ChartColumn> needs { Duck } {
+    let cols: Vec<ChartColumn> = []
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    if Duck.count(id, 11) != 2 { return [] }
+    for i in 0..Duck.count(id, 12) {
+        let .Some(name) = read_value(id, 12, i, 0, mut buf) else { continue }
+        let sql_type = read_value(id, 12, i, 1, mut buf) ?? ""
+        let kind = chart_column_kind(sql_type)
+        if kind != .Other { cols.push(ChartColumn { name: move name, kind }) }
+    }
+    move cols
+}
+
+priv fn chart_read_data(id: u64, c: ChartConfig) -> ChartData needs { Duck } {
+    let rows = Duck.count(id, 12)
+    let data = ChartData { truncated: rows > CHART_ROW_LIMIT }
+    let metrics = chart_metrics(c)
+    let grouped = chart_grouped(c)
+    let first: u64 = if grouped { 2 } else { 1 }
+    if Duck.count(id, 11) != metrics.len() + first { return move data }
+    if !grouped {
+        for name in metrics { data.series.push(ChartSeries { name: name.clone() }) }
+    }
+    let categories: Map<str, u64> = Map.new()
+    let groups: Map<Option<str>, u64> = Map.new()
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    for row in 0..std.num.min(rows, CHART_ROW_LIMIT) {
+        let .Some(key) = read_value(id, 12, row, 0, mut buf) else { continue }
+        let index = data.keys.len()
+        if grouped && c.aggregation != .None { index = categories.lookup(key) ?? index }
+        for i in 0..metrics.len() {
+            let .Some(raw) = read_value(id, 12, row, i + first, mut buf) else { continue }
+            let value = std.num.parse_f64(raw) ?? std.f64.NAN
+            if !std.f64.is_finite(value) { data.skipped += 1; continue }
+            if index == data.keys.len() {
+                if grouped && c.aggregation != .None { categories.insert(key.clone(), index) }
+                data.keys.push(key.clone())
+            }
+            let series = i
+            if grouped {
+                let group = read_value(id, 12, row, 1, mut buf)
+                series = groups.lookup(group) ?? data.series.len()
+                if series == data.series.len() {
+                    let name = group.clone().unwrap_or("(NULL)")
+                    if name.is_empty() { name = "(empty)" }
+                    data.series.push(ChartSeries { name: move name })
+                    groups.insert(move group, series)
+                }
+            }
+            data.series[series].points.push(ChartPoint { index, value, raw: move raw })
+            data.count += 1
+        }
+    }
+    if grouped {
+        // Y sorting can interleave rows belonging to different groups. Draw
+        // each line in X order, while leaving absent categories as real gaps.
+        for series in mut data.series {
+            series.points.sort_by { a, b => if a.index < b.index { .Less } else if a.index > b.index { .Greater } else { .Equal } }
+        }
+    }
+    move data
+}
+
+// The web chart shows at most ten slices. With more than ten categories,
+// only the nine largest shares of at least two percent stand on their own.
+priv fn chart_pie(mut d: ChartData, sort: ChartSort) -> str {
+    if d.series.is_empty() || d.count == 0 { return "" }
+    let total: f64 = 0.0
+    for point in d.series[0].points {
+        if point.value < 0.0 { return "Pie charts need non-negative values. Try a bar chart." }
+        total += point.value
+    }
+    if !std.f64.is_finite(total) { return "The pie total is too large to plot." }
+    if total == 0.0 { return "Pie charts need at least one positive value." }
+    let points = std.mem.take(mut d.series[0].points)
+    points.sort_by { a, b =>
+        if a.value > b.value { .Less } else if a.value < b.value { .Greater } else { .Equal }
+    }
+    let other: f64 = 0.0
+    for i in 0..points.len() {
+        let point = points[i]
+        if points.len() > 10 && (i >= 9 || point.value / total < 0.02) {
+            other += point.value
+        } else {
+            d.series[0].points.push(point.clone())
+        }
+    }
+    if other > 0.0 {
+        d.series[0].points.push(ChartPoint { index: d.keys.len(), value: other, raw: "$other" })
+        d.keys.push("Other")
+    }
+    if sort == .XAsc || sort == .XDesc {
+        // SQL has already ordered the native X values. Restore that order
+        // after bucketing the smallest slices, with Other at the end.
+        d.series[0].points.sort_by { a, b =>
+            if a.index == b.index { .Equal }
+            else if a.index < b.index { .Less }
+            else { .Greater }
+        }
+    } else if sort == .YAsc || sort == .YDesc {
+        d.series[0].points.sort_by { a, b =>
+            if a.value == b.value { .Equal }
+            else if (a.value < b.value) == (sort == .YAsc) { .Less }
+            else { .Greater }
+        }
+    }
+    let keys: Vec<str> = []
+    for point in mut d.series[0].points {
+        keys.push(d.keys[point.index].clone())
+        point.index = keys.len() - 1
+    }
+    d.keys = move keys
+    d.count = d.keys.len()
+    ""
+}

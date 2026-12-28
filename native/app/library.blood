@@ -1,0 +1,688 @@
+namespace pond
+
+priv struct Dialog {
+    attachment: AttachmentReview = AttachmentReview {}
+    spotlight: SpotlightState = SpotlightState {}
+    kind: str = ""
+    value: str = ""
+    detail: str = ""
+    note: str = ""
+    key: str = ""
+    error: str = ""
+    choice: u64 = 0
+    owner: u64 = 0
+    flag: bool = false
+}
+
+priv struct HistoryDate {
+    group: str
+    time: str
+    size: ScriptSize
+}
+
+priv const HISTORY_CHUNK: u64 = 200
+
+priv struct History {
+    open: bool = false
+    owner: u64 = 0
+    dates: Vec<HistoryDate> = []
+    index: u64 = 0
+    selected: bool = true
+    comparing: bool = false
+    other: Option<u64> = .None
+    diff: HistoryDiff = HistoryDiff {}
+    first: u64 = 0
+    change: u64 = 0
+}
+
+priv struct Explorer {
+    filter: str = ""
+    files: str = ""
+    excluded_types: Vec<str> = []
+    expanded: Vec<str> = []
+    collapsed: Vec<str> = []
+    selected: Vec<str> = []
+    scripts: Vec<u64> = []
+    anchor: u64 = 0
+    show_types: bool = false
+    layout: ExplorerLayout = ExplorerLayout {}
+    drag_split: u64 = 0
+    find_queries: bool = false
+    query_filter: str = ""
+}
+
+@derive(Copy)
+priv enum LibraryAction {
+    Import, ImportLink, Export, ExportAll, Share, Duplicate, Delete, Rename, History, Restore, NameVersion, DeleteVersion, SelectAll, Unselect
+    SaveVersion, ClearVersions, CompareVersions
+    PinScript { id: u64 }
+    HistoryPage { next: bool }
+    HistoryChange { next: bool }
+    Recall { index: u64 }
+    Version { index: u64 }
+    VersionCopy { index: u64 }
+    Select { id: u64, mods: ui.Mods }
+}
+
+priv fn show_dialog(mut s: State, kind: str) {
+    s.dialog = Dialog { kind: kind.clone() }
+    s.focused = false
+    s.dragging = false
+}
+
+priv fn close_dialog(mut s: State) { s.dialog = Dialog {} }
+
+priv fn finish_edit(mut s: State) needs { std.sys.Clock } {
+    let i = s.active
+    if i < s.tabs.len() { s.tabs[i].problem_move = .None }
+    if i < s.tabs.len() && s.tabs[i].meta.changed && s.tabs[i].meta.info.kind == "script" {
+        user_version(mut s.tabs[i], "close")
+        s.dirty = true
+    }
+}
+
+priv fn switch_to(mut s: State, index: u64) needs { Duck, std.sys.Clock } {
+    if index >= s.tabs.len() { return }
+    if index != s.active { finish_edit(mut s) }
+    if s.dialog.kind is "version-name" | "version-clear" | "version-delete" | "restore" { close_dialog(mut s) }
+    activate(mut s, index)
+    s.tabs[index].meta.info.recent = std.time.wall_ns()
+    record_source_visit(mut s)
+    s.history = History {}
+    select_active_item(mut s)
+    if !catalog_busy(s) { preview_if_needed(mut s) }
+}
+
+// Restoring a workspace selects the active item without recording a visit,
+// scheduling a preview or preventing the user from clearing the selection.
+priv fn select_active_item(mut s: State) {
+    s.tree.selected.clear()
+    s.tree.scripts.clear()
+    let info = s.tabs[s.active].meta.info
+    s.tree.anchor = 0
+    if info.kind == "script" || info.kind == "comparison" {
+        s.tree.scripts.push(info.id)
+        s.tree.anchor = info.id
+    }
+    if info.kind == "file" {
+        if !info.object.is_empty() { s.tree.selected.push(info.object.clone()) }
+        else { s.tree.selected.push(info.binding.clone()) }
+    }
+}
+
+priv fn navigate_tab(mut s: State, move t: Tab) needs { Duck, std.sys.Clock } {
+    let guide = s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide"
+    finish_edit(mut s)
+    push_tab(mut s, move t)
+    if guide { close_tab(mut s, 0, true) }
+    let i = s.active
+    switch_to(mut s, i)
+    close_dialog(mut s)
+}
+
+priv fn new_script(mut s: State, name: str, sql: str) needs { Duck, std.sys.Clock } {
+    let old = s.active
+    let path = s.tabs[old].path.clone()
+    let t = document_tab(mut s, path, sql, name)
+    t.meta.info.line_endings = script_endings(sql)
+    t.meta.info.binding = s.tabs[old].meta.info.binding.clone()
+    t.meta.info.defaults = s.tabs[old].meta.info.defaults.clone()
+    t.meta.pending_restore = true
+    navigate_tab(mut s, move t)
+}
+
+priv fn import_script(mut s: State, item: SharedScript) needs { Duck, std.sys.Clock } {
+    if item.content.contains("\0") { s.status = "SQL files cannot contain NUL characters"; return }
+    let t = document_tab(mut s, "", item.content, item.name)
+    t.meta.info.line_endings = script_endings(item.content)
+    navigate_tab(mut s, move t)
+    s.status = "Imported ${s.tabs[s.active].meta.info.name}.sql"
+}
+
+priv fn import_path(mut s: State, path: str, reveal: bool) needs { Duck, std.sys.Fs, std.sys.Clock } {
+    if path.is_empty() { return }
+    if path.contains("/shared-script/") && (path.starts_with("https://") || path.starts_with("http://")) {
+        if script_from_link(path) is .Some(script) { import_script(mut s, script) }
+        else { s.status = "This shared script link is invalid or incomplete" }
+        return
+    }
+    let canonical = std.sys.Fs.resolve(path) ?? path.clone()
+    let stat = std.sys.Fs.stat(canonical) catch {
+        std.sys.IoError { .. } => {
+            // Keep recovery guidance visible even when the full path only fits in the details.
+            let name = short(filename(path), 48)
+            s.status = "Cannot read $name. Check the path and permissions.\n$path"
+            return
+        }
+    }
+    if stat.kind is .Dir { add_folder(mut s, canonical); return }
+    if !(stat.kind is .File) { s.status = "Choose a regular file or a folder"; return }
+    match extension(canonical) {
+        "sql" => {
+            let text = std.sys.Fs.read_text(canonical) catch {
+                std.sys.IoError { .. } => { s.status = "Could not read this SQL file"; return }
+                std.Malformed {} => { s.status = "SQL files must contain valid UTF-8"; return }
+            }
+            let _ = s.script_inputs.insert(canonical.clone())
+            import_script(mut s, SharedScript { name: stem(canonical), content: script_without_bom(text) })
+        }
+        "zip" => {
+            if stat.len > 268435456 { s.status = "Query archive exceeds the 256 MiB import limit"; return }
+            let bytes = std.sys.Fs.read(canonical) ?? []
+            let items = load_zip(bytes) ?? []
+            if items.is_empty() { s.status = "Invalid archive or no SQL files found"; return }
+            let _ = s.script_inputs.insert(canonical.clone())
+            for item in items { import_script(mut s, item) }
+            s.status = "Imported ${items.len()} scripts"
+        }
+        _ => {
+            if !supported_file(canonical) { s.status = "Unsupported file type   ${filename(canonical)}"; return }
+            if canonical == "${s.folder}/pondpilot.db" { s.status = "The workspace database is already attached"; return }
+            queue_source(mut s, canonical, "", reveal, "")
+        }
+    }
+}
+
+priv fn all_scripts(s: State, selected: bool) -> Vec<SharedScript> {
+    let scripts: Vec<SharedScript> = []
+    for t in s.tabs {
+        if t.meta.info.kind != "script" || (selected && !s.tree.scripts.contains(t.meta.info.id)) { continue }
+        scripts.push(SharedScript { name: t.meta.info.name.clone(), content: external_sql(t.doc.to_str(), t.meta.info.line_endings) })
+    }
+    for item in s.closed {
+        if item.info.kind != "script" || (selected && !s.tree.scripts.contains(item.info.id)) { continue }
+        scripts.push(SharedScript { name: item.info.name.clone(), content: external_sql(item.sql, item.info.line_endings) })
+    }
+    move scripts
+}
+
+priv fn history_dates(versions: [Version]) -> Vec<HistoryDate> needs { std.sys.Clock } {
+    let now = std.time.Timestamp { ns: std.time.wall_ns() }
+    let today = std.time.days_from_civil((std.time.local(now) ?? std.time.utc(now)).date)
+    let dates: Vec<HistoryDate> = []
+    for version in versions {
+        let stamp = std.time.Timestamp { ns: version.time }
+        let date = std.time.local(stamp) ?? std.time.utc(stamp)
+        let day = std.time.days_from_civil(date.date)
+        let group = if day == today { "Today" } else if day == today - 1 { "Yesterday" }
+            else { std.time.format_civil(date, "%b %d, %Y") }
+        dates.push(HistoryDate { group: move group, time: std.time.format_civil(date, "%H:%M:%S"), size: version_size(version) })
+    }
+    move dates
+}
+
+priv fn valid_history(s: State) -> bool {
+    let info = s.tabs[s.active].meta.info
+    s.history.open && s.history.owner == info.id && s.history.selected && s.history.index < info.versions.len()
+}
+
+priv fn history_pair(history: History, versions: [Version]) -> (u64, Option<u64>) {
+    let i = history.index
+    if history.other is .Some(j) && j < versions.len() {
+        if versions[j].time < versions[i].time || (versions[j].time == versions[i].time && j < i) {
+            return (j, .Some(i))
+        }
+        return (i, .Some(j))
+    }
+    (i, .None)
+}
+
+priv fn refresh_diff(mut s: State) {
+    s.history.first = 0
+    s.history.change = 0
+    if !valid_history(s) { s.history.diff = HistoryDiff {}; return }
+    let t = s.tabs[s.active]
+    let versions = t.meta.info.versions
+    let (i, right) = history_pair(s.history, versions)
+    if right is .Some(j) {
+        s.history.diff = version_diff(versions[i].content, versions[j].content)
+    } else {
+        s.history.diff = version_diff(versions[i].content, t.doc.to_str())
+    }
+}
+
+priv fn history_at(mut s: State, index: u64) needs { std.sys.Clock } {
+    let info = s.tabs[s.active].meta.info
+    if index >= info.versions.len() { s.history = History {}; return }
+    s.history = History { open: true, owner: info.id, index, dates: history_dates(info.versions) }
+    refresh_diff(mut s)
+}
+
+priv fn select_version(mut s: State, index: u64) {
+    let info = s.tabs[s.active].meta.info
+    if !s.history.open || s.history.owner != info.id || index >= info.versions.len() { return }
+    if !s.history.comparing || !s.history.selected {
+        s.history.selected = true
+        s.history.index = index
+        s.history.other = .None
+    } else if index == s.history.index {
+        if s.history.other is .Some(other) { s.history.index = other }
+        else { s.history.selected = false }
+        s.history.other = .None
+    } else if s.history.other == .Some(index) { s.history.other = .None }
+    else { s.history.other = .Some(index) }
+    refresh_diff(mut s)
+}
+
+priv fn show_history_change(mut h: History, next: bool) {
+    let count = h.diff.changes.len()
+    if count == 0 { return }
+    if h.change == 0 { h.change = if next { 1 } else { count } }
+    else if next { h.change = h.change % count + 1 }
+    else { h.change = if h.change == 1 { count } else { h.change - 1 } }
+    h.first = h.diff.changes[h.change - 1].saturating_sub(3)
+}
+
+priv fn user_version(mut t: Tab, kind: str) needs { std.sys.Clock } {
+    let sql = t.doc.to_str()
+    t.meta.local_only = remote_sensitive_sql(sql)
+    t.meta.changed = false
+    if t.meta.local_only || t.meta.info.withheld { return }
+    let n = t.meta.info.versions.len()
+    let saved = remember(mut t.meta.info.versions, kind, sql, std.time.wall_ns())
+    // The working text can be durable while the one-second history debounce
+    // suppresses a snapshot. A tab switch, close or quit must still take it.
+    if !saved && kind == "auto" && n != 0 && t.meta.info.versions[n - 1].content != sql {
+        t.meta.changed = true
+    }
+}
+
+priv struct ScriptItem {
+    id: u64
+    name: str
+    kind: str
+    recent: i64
+    tab: Option<u64>
+    sort_key: str
+}
+
+priv fn script_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+// Numeric comparison operates on runs of digits, including names too long
+// for a machine integer. Shift-select must use the same order as the tree.
+priv fn script_order(a: str, b: str) -> std.Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        if script_digit(a.byte(i)) && script_digit(b.byte(j)) {
+            while i < a.len() && a.byte(i) == 48 { i += 1 }
+            while j < b.len() && b.byte(j) == 48 { j += 1 }
+            let left = i
+            let right = j
+            while i < a.len() && script_digit(a.byte(i)) { i += 1 }
+            while j < b.len() && script_digit(b.byte(j)) { j += 1 }
+            if i - left != j - right { return (i - left).cmp(j - right) }
+            for n in 0..i - left {
+                if a.byte(left + n) != b.byte(right + n) { return a.byte(left + n).cmp(b.byte(right + n)) }
+            }
+            continue
+        }
+        if a.byte(i) != b.byte(j) { return a.byte(i).cmp(b.byte(j)) }
+        i += 1
+        j += 1
+    }
+    (a.len() - i).cmp(b.len() - j)
+}
+
+priv fn script_entry(mut list: Vec<ScriptItem>, info: TabInfo, needle: str, tab: Option<u64>) {
+    if !(info.kind is "script" | "comparison") { return }
+    let key = std.text.lower(info.name)
+    if !key.contains(needle) && (info.kind != "script" || !needle.contains(".") || !"$key.sql".contains(needle)) { return }
+    list.push(ScriptItem { id: info.id, name: info.name.clone(), kind: info.kind.clone(), recent: info.recent,
+        tab, sort_key: move key })
+}
+
+priv fn script_items(s: State, filter: str) -> Vec<ScriptItem> {
+    let list: Vec<ScriptItem> = []
+    let needle = std.text.lower(filter.trim())
+    for i in 0..s.tabs.len() { script_entry(mut list, s.tabs[i].meta.info, needle, .Some(i)) }
+    for entry in s.closed { script_entry(mut list, entry.info, needle, .None) }
+    list.sort_by { a, b => script_order(a.sort_key, b.sort_key).then(a.id.cmp(b.id)) }
+    move list
+}
+
+priv fn visit_script(mut s: State, id: u64) needs { Duck, std.sys.Clock } {
+    open_script(mut s, id, false)
+}
+
+priv fn open_script(mut s: State, id: u64, preview: bool) needs { Duck, std.sys.Clock } {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].meta.info.id == id { switch_to(mut s, i); return }
+    }
+    for i in 0..s.closed.len() {
+        if s.closed[i].info.id != id { continue }
+        let .Some(item) = s.closed.try_remove(i) else { return }
+        let t = restore_tab(item)
+        t.meta.info.preview = preview
+        if preview { reveal_preview(mut s, move t) }
+        else { navigate_tab(mut s, move t) }
+        return
+    }
+}
+
+priv fn select_script(mut s: State, id: u64, mods: ui.Mods) needs { Duck, std.sys.Clock } {
+    s.tree.selected.clear()
+    if mods.shift && s.tree.anchor != 0 {
+        let list = script_items(s, s.tree.query_filter)
+        let a = list.len()
+        let b = list.len()
+        for i in 0..list.len() {
+            if list[i].id == s.tree.anchor { a = i }
+            if list[i].id == id { b = i }
+        }
+        if a < list.len() && b < list.len() {
+            if !mods.cmd { s.tree.scripts.clear() }
+            for i in std.num.min(a, b)..std.num.max(a, b) + 1 {
+                if !s.tree.scripts.contains(list[i].id) { s.tree.scripts.push(list[i].id) }
+            }
+            return
+        }
+    }
+    s.tree.anchor = id
+    if mods.cmd {
+        for i in 0..s.tree.scripts.len() {
+            if s.tree.scripts[i] == id { let _ = s.tree.scripts.try_remove(i); return }
+        }
+        s.tree.scripts.push(id)
+        return
+    }
+    open_script(mut s, id, true)
+}
+
+priv fn delete_selected(mut s: State) needs { Duck, std.sys.Clock } {
+    let ids = s.tree.scripts.clone()
+    let i = s.closed.len()
+    while i > 0 {
+        i -= 1
+        if ids.contains(s.closed[i].info.id) { let _ = s.closed.try_remove(i) }
+    }
+    i = s.tabs.len()
+    while i > 0 {
+        i -= 1
+        if ids.contains(s.tabs[i].meta.info.id) && (s.tabs[i].meta.info.kind is "script" | "comparison") {
+            if i == s.active && s.grid.busy { Duck.cancel(s.grid.id) }
+            if s.tabs[i].meta.parked.busy { Duck.cancel(s.tabs[i].meta.parked.id) }
+            close_tab(mut s, i, true)
+        }
+    }
+    let i = s.active
+    switch_to(mut s, i)
+    s.dirty = true
+}
+
+priv fn replace_by_version(mut s: State) needs { std.sys.Clock } {
+    let i = s.active
+    let j = s.history.index
+    if !valid_history(s) { return }
+    let sql = s.tabs[i].meta.info.versions[j].content.clone()
+    if remote_sensitive_sql(sql) { s.status = "Version contains private connection details"; return }
+    user_version(mut s.tabs[i], "before restore")
+    let n = s.tabs[i].doc.len()
+    if sql != s.tabs[i].doc.text() {
+        editor_replace(mut s.tabs[i], flowscope.Span { start: 0, end: n }, sql)
+        place(mut s.tabs[i], 0, false)
+    }
+    s.tabs[i].meta.info.preview = false
+    s.tabs[i].meta.info.withheld = false
+    user_version(mut s.tabs[i], "restored")
+    s.history = History {}
+    s.dirty = true
+    s.status = "Version restored"
+}
+
+priv fn script_name_error(s: State, name: str) -> str {
+    if name.trim().is_empty() { return "Enter a name." }
+    if name != name.trim() { return "Remove leading or trailing spaces." }
+    if script_size(name).characters > 100 { return "Use at most 100 characters." }
+    if used_name(s, name, s.tabs[s.active].meta.info.id) { return "That name is already taken." }
+    for c in name.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '(' || c == ')' || c == '-' || c == '_' || c == ' ' { continue }
+        return "Use letters A–Z, digits, spaces, underscores, dashes and parentheses."
+    }
+    ""
+}
+
+priv fn version_form(mut s: State, create: bool) {
+    let i = s.active
+    if s.tabs[i].meta.info.kind != "script" { return }
+    if create {
+        if remote_sensitive_sql(s.tabs[i].doc.text()) || s.tabs[i].meta.info.withheld {
+            s.status = "Edit this query to remove connection details before saving a version."
+            return
+        }
+    } else if !valid_history(s) { return }
+    show_dialog(mut s, "version-name")
+    s.dialog.flag = create
+    s.dialog.owner = s.tabs[i].meta.info.id
+    let versions = s.tabs[i].meta.info.versions
+    if versions.is_empty() { return }
+    let j = if create { versions.len() - 1 } else { s.history.index }
+    if create && versions[j].content != s.tabs[i].doc.text() { return }
+    s.dialog.value = versions[j].name.clone()
+    s.dialog.detail = versions[j].description.clone()
+}
+
+priv fn save_version_name(mut s: State) -> bool needs { std.sys.Clock } {
+    let i = s.active
+    let name = s.dialog.value.trim()
+    let description = s.dialog.detail.trim()
+    if name.is_empty() { s.dialog.error = "Enter a version name."; return false }
+    if remote_sensitive_sql(name) || remote_sensitive_sql(description) {
+        s.dialog.error = "Remove connection details from the version name and description."
+        return false
+    }
+    if s.dialog.flag {
+        if remote_sensitive_sql(s.tabs[i].doc.text()) || s.tabs[i].meta.info.withheld {
+            s.dialog.error = "This query contains connection details and stays in this session."
+            return false
+        }
+        user_version(mut s.tabs[i], "named")
+    } else if !valid_history(s) { return false }
+    let j = if s.dialog.flag { s.tabs[i].meta.info.versions.len() - 1 } else { s.history.index }
+    s.tabs[i].meta.info.versions[j].name = name.clone()
+    s.tabs[i].meta.info.versions[j].description = move description
+    s.tabs[i].meta.info.versions[j].kind = "named"
+    s.tabs[i].meta.info.preview = false
+    if s.dialog.flag && s.history.open { history_at(mut s, j) }
+    s.status = "Saved version “$name”"
+    true
+}
+
+priv fn library_confirm(mut s: State) needs { Duck, std.sys.Clock, ui.WindowHost } {
+    let i = s.active
+    let j = s.history.index
+    let value = s.dialog.value.trim()
+    if (s.dialog.kind is "version-name" | "version-clear" | "version-delete" | "restore") &&
+        s.dialog.owner != s.tabs[i].meta.info.id { close_dialog(mut s); return }
+    match s.dialog.kind {
+        "rename" => {
+            let name = s.dialog.value
+            s.dialog.error = script_name_error(s, name)
+            if !s.dialog.error.is_empty() { return }
+            s.tabs[i].meta.info.name = name.clone()
+            s.tabs[i].meta.info.preview = false
+        }
+        "delete" => delete_selected(mut s)
+        "version-name" => if !save_version_name(mut s) { return }
+        "version-clear" => {
+            if !s.history.open || s.history.owner != s.tabs[i].meta.info.id { close_dialog(mut s); return }
+            s.tabs[i].meta.info.versions.clear()
+            s.tabs[i].meta.changed = false
+            s.history = History {}
+            s.status = "Version history cleared"
+        }
+        "version-delete" => {
+            if !valid_history(s) { close_dialog(mut s); return }
+            let _ = s.tabs[i].meta.info.versions.try_remove(j)
+            let n = s.tabs[i].meta.info.versions.len()
+            history_at(mut s, if n == 0 { 0 } else { std.num.min(n - 1, j) })
+            s.status = "Version deleted"
+        }
+        "restore" => replace_by_version(mut s)
+        "share" => {
+            if !ui.engine.host_clipboard_write(s.host, s.dialog.value) {
+                s.dialog.error = "The clipboard could not accept this link."
+                return
+            }
+            s.status = "Copied share link"
+        }
+        "shared" => {
+            let .Some(item) = script_from_link(value) else { s.dialog.error = "Enter a valid PondPilot script link."; return }
+            import_script(mut s, item)
+        }
+        _ => return
+    }
+    s.dirty = true
+    close_dialog(mut s)
+}
+
+priv fn library_update(mut s: State, move action: LibraryAction)
+    needs { Duck, std.sys.Clock, ui.WindowHost } {
+    let i = s.active
+    let name = s.tabs[i].meta.info.name.clone()
+    let kind = s.tabs[i].meta.info.kind.clone()
+    close_dialog(mut s)
+    let selected = action is .Export
+    match move action {
+        .Select { id, mods } => select_script(mut s, id, mods)
+        .PinScript { id } => {
+            visit_script(mut s, id)
+            if s.tabs[s.active].meta.info.id == id { s.tabs[s.active].meta.info.preview = false; s.dirty = true }
+        }
+        .SelectAll => {
+            s.tree.selected.clear()
+            s.tree.scripts.clear()
+            let list = script_items(s, s.tree.query_filter)
+            s.tree.anchor = if list.is_empty() { 0 } else { list[0].id }
+            for item in list { s.tree.scripts.push(item.id) }
+        }
+        .Unselect => {
+            s.tree.selected.clear()
+            s.tree.scripts.clear()
+            s.tree.anchor = 0
+        }
+        .Recall { index } => {
+            if index < s.closed.len() { let id = s.closed[index].info.id; visit_script(mut s, id) }
+        }
+        .Import => choose_input(mut s, "script")
+        .ImportLink => {
+            show_dialog(mut s, "shared")
+            if ui.engine.host_clipboard_read(s.host) is .Some(text) && text.contains("/shared-script/") {
+                s.dialog.value = move text
+            }
+        }
+        .Export | .ExportAll => {
+            if selected && s.tree.scripts.is_empty() && kind == "script" { s.tree.scripts.push(s.tabs[i].meta.info.id) }
+            let scripts = all_scripts(s, selected)
+            if scripts.is_empty() { s.status = "No queries to export"; return }
+            for script in scripts {
+                if remote_sensitive_sql(script.content) { s.status = "Remove connection secrets from ${script.name} before export."; return }
+            }
+            if selected && scripts.len() == 1 && s.tree.scripts.len() == 1 {
+                write_export(mut s, script_filename(scripts[0].name), std.bytes.of_str(scripts[0].content))
+            } else {
+                let archive = scripts_zip(scripts) ?? []
+                if archive.is_empty() { s.status = "Could not create query archive"; return }
+                write_export(mut s, "queries.zip", move archive)
+            }
+        }
+        .Share => {
+            if kind != "script" { return }
+            if remote_sensitive_sql(s.tabs[i].doc.text()) { s.status = "Remove connection secrets before sharing."; return }
+            let item = SharedScript { name: name.clone(), content: external_sql(s.tabs[i].doc.to_str(), s.tabs[i].meta.info.line_endings) }
+            let link = script_link(item)
+            if link.is_empty() { s.status = "Query is too large for a share link. Export a SQL file instead."; return }
+            show_dialog(mut s, "share")
+            s.dialog.value = move link
+        }
+        .Duplicate => {
+            if kind == "comparison" {
+                let t = tab("", "")
+                t.meta.info = s.tabs[i].meta.info.clone()
+                t.meta.info.id = s.next_id
+                s.next_id += 1
+                t.meta.info.name = script_name(s, name)
+                t.meta.info.preview = false
+                navigate_tab(mut s, move t)
+            } else {
+                let sql = external_sql(s.tabs[i].doc.to_str(), s.tabs[i].meta.info.line_endings)
+                new_script(mut s, name, sql)
+            }
+        }
+        .Rename => { show_dialog(mut s, "rename"); s.dialog.value = name.clone() }
+        .Delete => {
+            if s.tree.scripts.is_empty() && (kind == "script" || kind == "comparison") { s.tree.scripts.push(s.tabs[i].meta.info.id) }
+            if !s.tree.scripts.is_empty() { show_dialog(mut s, "delete") }
+        }
+        .History => {
+            if s.history.open { s.history = History {}; return }
+            if kind != "script" { return }
+            finish_edit(mut s)
+            let n = s.tabs[i].meta.info.versions.len()
+            if n == 0 {
+                s.history = History { open: true, owner: s.tabs[i].meta.info.id, selected: false }
+                return
+            }
+            history_at(mut s, n - 1)
+        }
+        .Version { index } => select_version(mut s, index)
+        .VersionCopy { index } => {
+            if valid_history(s) && index < s.tabs[i].meta.info.versions.len() {
+                let sql = external_sql(s.tabs[i].meta.info.versions[index].content, s.tabs[i].meta.info.line_endings)
+                new_script(mut s, name, sql)
+            }
+        }
+        .SaveVersion => version_form(mut s, true)
+        .NameVersion => version_form(mut s, false)
+        .CompareVersions => {
+            if !s.history.open || s.tabs[i].meta.info.versions.len() < 2 { return }
+            s.history.comparing = !s.history.comparing
+            s.history.other = .None
+            if !s.history.comparing && !s.history.selected { s.history.selected = true }
+            refresh_diff(mut s)
+        }
+        .HistoryPage { next } => {
+            if next {
+                if s.history.first + HISTORY_CHUNK < s.history.diff.rows.len() { s.history.first += HISTORY_CHUNK }
+            } else { s.history.first = s.history.first.saturating_sub(HISTORY_CHUNK) }
+            s.history.change = 0
+        }
+        .HistoryChange { next } => show_history_change(mut s.history, next)
+        .Restore => if valid_history(s) {
+            show_dialog(mut s, "restore")
+            s.dialog.owner = s.tabs[i].meta.info.id
+        }
+        .DeleteVersion => if valid_history(s) {
+            show_dialog(mut s, "version-delete")
+            s.dialog.owner = s.tabs[i].meta.info.id
+        }
+        .ClearVersions => if s.history.open && !s.tabs[i].meta.info.versions.is_empty() {
+            show_dialog(mut s, "version-clear")
+            s.dialog.owner = s.tabs[i].meta.info.id
+        }
+    }
+}
+
+test "library persists closed scripts, selects across both lists and restores a version without running it" {
+    provide { Duck, std.sys.Host } {
+        let s = restore("", "")
+        for n in 0..3 { new_script(mut s, "", "select $n") }
+        assert s.tabs[2].meta.info.name == "query_2"
+        let first = s.tabs[0].meta.info.id
+        let last = s.tabs[2].meta.info.id
+        close_tab(mut s, 1, false)
+        select_script(mut s, first, ui.Mods {})
+        select_script(mut s, last, ui.Mods { shift: true })
+        assert s.tree.scripts.len() == 3 && all_scripts(s, true).len() == 3
+        visit_script(mut s, last)
+        user_version(mut s.tabs[1], "manual")
+        insert(mut s.tabs[1], "; drop table sample")
+        history_at(mut s, 0)
+        replace_by_version(mut s)
+        assert s.tabs[1].doc.text() == "select 2" && s.tabs[1].meta.info.versions.len() == 3
+        assert s.db == 0 && s.grid.id == 0
+        delete_selected(mut s)
+        assert s.tabs.len() == 1 && s.closed.len() == 1 && all_scripts(s, false).len() == 2
+    }
+}

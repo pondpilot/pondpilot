@@ -1,0 +1,600 @@
+namespace pond
+
+priv struct SourceJob {
+    kind: str = ""
+    source: LocalSource = LocalSource { path: "", alias: "" }
+    old: str = ""
+    reveal: bool = false
+    batch_limit: u64 = 128
+    stamp: SourceStamp = SourceStamp {}
+    renames: Map<str, str> = Map.new()
+}
+
+priv struct Catalog {
+    opening: bool = false
+    open_error: str = ""
+    damaged_wal: Option<SourceStamp> = .None
+    recovering: bool = false
+    backup: str = ""
+    checkpoint_at: u64 = 0
+    changes: u64 = 0
+    refresh_views: bool = false
+    current: SourceJob = SourceJob {}
+    next: SourceJob = SourceJob {}
+    show: str = ""
+    queue: Vec<SourceJob> = []
+    batch: Vec<SourceJob> = []
+    errors: Map<str, str> = Map.new()
+    registered: Map<str, str> = Map.new()
+    stamps: Map<str, SourceStamp> = Map.new()
+    skipped_inputs: Map<str, SourceStamp> = Map.new()
+    exclusions: Vec<SourceExclusion> = []
+    discovering: Vec<str> = []
+    scan: FolderScan = FolderScan {}
+    background: bool = false
+    ticket: u64 = 0
+    watch_folder: u64 = 0
+    watched: u64 = 0
+    failure: str = ""
+    import_error: str = ""
+    skipped_sheets: Vec<str> = []
+}
+
+priv fn catalog_busy(s: State) -> bool {
+    if !s.catalog.open_error.is_empty() { return false }
+    s.catalog.opening || !s.catalog.current.kind.is_empty() || !s.catalog.queue.is_empty() || !s.catalog.discovering.is_empty()
+}
+
+// A returned tab can still have a read-only attachment selected. Queue
+// checkpoints on the catalog worker and always name the managed database.
+// Arm once per burst so the final edit is persisted even if input stops.
+priv fn schedule_checkpoint(mut s: State) needs { std.sys.Clock } {
+    if s.folder.is_empty() || s.db == 0 { return }
+    if s.catalog.changes == 0 { s.catalog.checkpoint_at = std.sys.Clock.now() + 5000000000 }
+    s.catalog.changes += 1
+}
+
+priv fn checkpoint_if_due(mut s: State, now: u64) needs { std.sys.Fs } {
+    if s.catalog.changes == 0 || (s.catalog.changes < 100 && now < s.catalog.checkpoint_at) ||
+        s.db == 0 || s.folder.is_empty() || has_jobs(s) || catalog_busy(s) || s.remote.busy ||
+        s.exporting.job != 0 || !s.picker.kind.is_empty() || s.exporting.open { return }
+    s.catalog.changes = 0
+    let wal = std.sys.Fs.lstat("${s.folder}/pondpilot.db.wal") catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) {
+                // A transient stat error must not disarm the last write in a
+                // quiet workspace or retry on every heartbeat.
+                s.catalog.changes = 1
+                s.catalog.checkpoint_at = now + 5000000000
+                s.status = "Could not check the workspace database log. Check folder permissions."
+            }
+            return
+        }
+    }
+    if wal.kind is .File && wal.len > 0 { s.catalog.queue.push(SourceJob { kind: "auto-checkpoint" }) }
+}
+
+priv fn extension(path: str) -> str { std.text.lower(std.path.extension(path) ?? "") }
+
+priv fn is_database(path: str) -> bool {
+    let ext = extension(path)
+    ext == "duckdb" || ext == "db"
+}
+
+priv fn supported_file(path: str) -> bool {
+    match extension(path) {
+        "csv" | "tsv" | "json" | "parquet" | "xlsx" | "duckdb" | "db" |
+        "dta" | "sas7bdat" | "sav" | "por" | "xpt" | "zsav" => true
+        _ => false
+    }
+}
+
+priv fn skip_folder(name: str) -> bool {
+    match std.text.lower(name) {
+        ".git" | ".svn" | ".hg" | "node_modules" | ".venv" | ".env" | ".idea" |
+        ".vscode" | ".settings" | ".project" | ".cache" | "__pycache__" => true
+        _ => false
+    }
+}
+
+priv fn source_index(s: State, alias: str) -> Option<u64> {
+    for i in 0..s.sources.len() { if same_name(s.sources[i].alias, alias) { return .Some(i) } }
+    .None
+}
+
+priv fn committed_aliases(s: State) -> Set<str> {
+    let names = Set.new<str>()
+    for reserved in ["memory", "pondpilot", "temp", "system", "pond_result", "pond_visible", "pond_snapshot", "pond_inspection"] {
+        let _ = names.insert(reserved.clone())
+    }
+    for source in s.sources {
+        let _ = names.insert(std.text.lower(source.alias))
+        if worksheet(source) { let _ = names.insert(std.text.lower(workbook_name(source))) }
+    }
+    for schema in s.schemas { let _ = names.insert(std.text.lower(schema.catalog)) }
+    for t in s.tables {
+        let _ = names.insert(std.text.lower(t.catalog))
+        if t.catalog == "pondpilot" && t.schema == "main" { let _ = names.insert(std.text.lower(t.name)) }
+    }
+    move names
+}
+
+priv fn reserve_job(mut names: Set<str>, job: SourceJob) {
+    let _ = names.insert(std.text.lower(job.source.alias))
+    if !job.source.workbook.is_empty() { let _ = names.insert(std.text.lower(job.source.workbook)) }
+    for key in job.renames.keys_view() {
+        if job.renames.lookup(key) is .Some(alias) { let _ = names.insert(std.text.lower(alias)) }
+    }
+}
+
+priv fn reserved_aliases(s: State) -> Set<str> {
+    let names = committed_aliases(s)
+    reserve_job(mut names, s.catalog.current)
+    for job in s.catalog.batch { reserve_job(mut names, job) }
+    for job in s.catalog.queue { reserve_job(mut names, job) }
+    move names
+}
+
+priv fn alias_used(s: State, alias: str) -> bool {
+    let name = std.text.lower(alias)
+    name.starts_with("__pondpilot_detach_") || reserved_aliases(s).contains(name)
+}
+
+priv fn available_alias(names: Set<str>, path: str) -> str {
+    available_name(names, stem(path), is_database(path))
+}
+
+priv fn available_name(names: Set<str>, label: str, database: bool = false) -> str {
+    let base = label.trim()
+    if base.is_empty() { base = "source" }
+    if std.text.lower(base).starts_with("__pondpilot_detach_") { base = "source_$base" }
+    let value = base.clone()
+    let i: u64 = 0
+    while names.contains(std.text.lower(value)) || (database && same_name(value, "data")) {
+        i += 1
+        value = "${base}_$i"
+    }
+    move value
+}
+
+priv fn unique_alias(s: State, path: str) -> str { available_alias(reserved_aliases(s), path) }
+
+// A workbook can produce several names unknown when the picker queued the
+// other files. Only automatic, uncommitted names may move to a free suffix.
+priv fn resolve_pending_aliases(mut s: State) {
+    if !(s.catalog.queue.any { job => job.kind == "register" }) { return }
+    let names = committed_aliases(s)
+    for job in s.catalog.queue {
+        if job.kind != "register" { reserve_job(mut names, job) }
+    }
+    for job in mut s.catalog.queue {
+        if job.kind != "register" || names.insert(std.text.lower(job.source.alias)) { continue }
+        job.source.alias = available_alias(names, job.source.path)
+        if extension(job.source.path) == "xlsx" { job.source.workbook = job.source.alias.clone() }
+        let _ = names.insert(std.text.lower(job.source.alias))
+    }
+}
+
+priv fn selected_source(s: State, path: str) -> Option<u64> {
+    for i in 0..s.sources.len() { if same_source_path(s.sources[i].path, path) { return .Some(i) } }
+    .None
+}
+
+priv fn queue_source(mut s: State, path: str, folder: str, reveal: bool, sheet: str) {
+    let names = Set.new<str>()
+    queue_candidate(mut s, picker_path(path), picker_path(folder), reveal, sheet, mut names)
+}
+
+priv fn queue_candidate(mut s: State, path: str, folder: str, reveal: bool, sheet: str, mut names: Set<str>) {
+    if path.is_empty() || (!folder.is_empty() && excluded_source(s, path, "")) { return }
+    if selected_source(s, path) is .Some(index) {
+        if reveal { s.catalog.queue.push(SourceJob { kind: "show", source: s.sources[index].clone(), reveal: true }) }
+        return
+    }
+    if same_source_path(s.catalog.current.source.path, path) { return }
+    for job in s.catalog.batch { if same_source_path(job.source.path, path) { return } }
+    for job in s.catalog.queue { if same_source_path(job.source.path, path) { return } }
+    if names.is_empty() { names = reserved_aliases(s) }
+    let alias = available_alias(names, path)
+    let _ = names.insert(std.text.lower(alias))
+    let source = LocalSource { path: path.clone(), alias: move alias, sheet: sheet.clone(), folder: folder.clone() }
+    if extension(path) == "xlsx" { source.workbook = source.alias.clone() }
+    s.catalog.queue.push(SourceJob { kind: "register", source: move source, reveal })
+}
+
+priv fn editor_schema(s: State, model: Option<u64> = .None) -> Vec<flowscope.SchemaTable> {
+    let tables: Vec<flowscope.SchemaTable> = []
+    // The saved result can belong to a previous binding. Resolve the same
+    // registered source DuckDB will use, including before the first run.
+    let i = model ?? s.active
+    if i < s.tabs.len() && s.catalog.registered.lookup(s.tabs[i].meta.info.binding) is .Some(qualified) &&
+        !qualified.is_empty() && table_index(s, qualified) is .Some(index) {
+        tables.push(flowscope.SchemaTable { name: "data", columns: s.tables[index].columns.clone() })
+    }
+    for t in s.tables {
+        tables.push(flowscope.SchemaTable { name: t.name.clone(), catalog: .Some(t.catalog.clone()),
+            schema: .Some(t.schema.clone()), columns: t.columns.clone() })
+    }
+    move tables
+}
+
+priv fn start_source(id: u64, job: SourceJob) -> bool needs { Duck } fails { std.Malformed } {
+    if job.kind is "checkpoint" | "auto-checkpoint" { return catalog_query(id, "CHECKPOINT pondpilot", 1)? }
+    if job.kind == "materialize" {
+        let sql = "CREATE TABLE pondpilot.main.${sql_name(job.old)} AS SELECT * FROM pondpilot.main.${sql_name(job.source.alias)}"
+        return catalog_query(id, sql, 1)?
+    }
+    provide { std.mem.Arena } {
+        if job.kind == "describe" { return Duck.describe(id) }
+        let alias = std.ffi.CStr.from_str(job.source.alias)?
+        if book_removal(job.kind) { return Duck.remove_workbook(id, alias) }
+        if job.kind is "remove" | "missing" | "unpaste" { return Duck.remove(id, alias) }
+        let path = std.ffi.CStr.from_str(job.source.path)?
+        let sheet = std.ffi.CStr.from_str(job.source.sheet)?
+        if job.kind == "replace" {
+            return Duck.replace(id, std.ffi.CStr.from_str(job.old)?, path, alias, sheet)
+        }
+        Duck.register(id, path, alias, sheet)
+    }
+}
+
+priv fn metadata(id: u64, kind: u32, row: u64, col: u64, mut buf: Vec<u8>) -> str needs { Duck } {
+    read_value(id, kind, row, col, mut buf) ?? ""
+}
+
+priv fn rebuild_catalog(mut s: State) needs { Duck } {
+    let id = s.db
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    let positions = Map.new<str, u64>()
+    let paths = Map.new<str, str>()
+    let attached = Map.new<str, str>()
+    let known = Map.new<str, u64>()
+    let folders = Map.new<str, str>()
+    for i in 0..s.sources.len() { known.insert(std.text.lower(s.sources[i].alias), i) }
+    for job in s.catalog.batch { folders.insert(picker_key(job.source.path), job.source.folder.clone()) }
+    folders.insert(picker_key(s.catalog.current.source.path), s.catalog.current.source.folder.clone())
+    s.tables.clear()
+    s.relations.clear()
+    s.schemas.clear()
+    s.catalog.registered.clear()
+    for row in 0..Duck.count(id, 8) {
+        let alias = metadata(id, 8, row, 0, mut buf)
+        let path = picker_path(metadata(id, 8, row, 1, mut buf))
+        let sheet = metadata(id, 8, row, 2, mut buf)
+        let qualified = metadata(id, 8, row, 3, mut buf)
+        if is_database(path) { attached.insert(alias.clone(), path.clone()) }
+        paths.insert(qualified.clone(), path.clone())
+        s.catalog.registered.insert(alias.clone(), move qualified)
+        if known.lookup(std.text.lower(alias)) is .Some(index) {
+            s.sources[index].path = move path
+            s.sources[index].sheet = move sheet
+        } else {
+            let folder = folders.get(picker_key(path)) ?? ""
+            s.sources.push(LocalSource { alias: move alias, path: move path, sheet: move sheet, folder: move folder })
+        }
+    }
+    for row in 0..Duck.count(id, 4) {
+        let qualified = metadata(id, 4, row, 0, mut buf)
+        let catalog = metadata(id, 4, row, 1, mut buf)
+        let path = paths.get(qualified) ?? (attached.get(catalog) ?? "")
+        positions.insert(qualified.clone(), s.tables.len())
+        s.tables.push(CatalogTable { qualified: move qualified, catalog: move catalog, path: move path,
+            schema: metadata(id, 4, row, 2, mut buf), name: metadata(id, 4, row, 3, mut buf), kind: metadata(id, 4, row, 4, mut buf) })
+    }
+    for row in 0..Duck.count(id, 9) {
+        let qualified = metadata(id, 9, row, 0, mut buf)
+        let .Some(i) = positions.lookup(qualified) else { continue }
+        let name = metadata(id, 9, row, 1, mut buf)
+        let data_type = metadata(id, 9, row, 2, mut buf)
+        let primary = metadata(id, 9, row, 3, mut buf) == "true"
+        if metadata(id, 9, row, 4, mut buf) == "true" { s.tables[i].not_null.push(name.clone()) }
+        if metadata(id, 9, row, 5, mut buf) == "true" { s.tables[i].unique.push(name.clone()) }
+        s.tables[i].columns.push(flowscope.ColumnSchema { name: move name, data_type: .Some(move data_type), is_primary_key: .Some(primary) })
+    }
+    for row in 0..Duck.count(id, 10) {
+        let relation = Relation { source: metadata(id, 10, row, 0, mut buf), column: metadata(id, 10, row, 1, mut buf),
+            target: metadata(id, 10, row, 2, mut buf), referenced: metadata(id, 10, row, 3, mut buf) }
+        if positions.lookup(relation.source) is .Some(index) {
+            for c in mut s.tables[index].columns {
+                if c.name == relation.column {
+                    c.foreign_key = .Some(flowscope.ForeignKeyRef { table: relation.target.clone(), column: relation.referenced.clone() })
+                }
+            }
+        }
+        s.relations.push(move relation)
+    }
+    for row in 0..Duck.count(id, 13) {
+        s.schemas.push(SessionDefaults { catalog: metadata(id, 13, row, 0, mut buf), schema: metadata(id, 13, row, 1, mut buf) })
+    }
+}
+
+priv fn focus_source_tab(mut s: State, i: u64) needs { Duck, std.sys.Clock } {
+    if (i == s.active && s.grid.stale) || (i != s.active && s.tabs[i].meta.parked.stale) {
+        s.tabs[i].meta.pending_preview = true
+    }
+    switch_to(mut s, i)
+}
+
+priv fn open_source_tab(mut s: State, source: LocalSource) needs { Duck, std.sys.Clock } {
+    if is_database(source.path) {
+        let key = "catalog:${source.alias}"
+        if !s.tree.expanded.contains(key) { s.tree.expanded.push(key.clone()) }
+        let qualified = source_table(s, source.alias)
+        if !qualified.is_empty() { open_object(mut s, qualified, false) }
+        else { s.status = "Database attached. No tables found." }
+        return
+    }
+    let qualified = s.catalog.registered.get(source.alias) ?? ""
+    for i in 0..s.tabs.len() {
+        let info = s.tabs[i].meta.info
+        if info.kind == "file" && ((info.binding == source.alias && info.object.is_empty()) ||
+            (!qualified.is_empty() && info.object == qualified)) {
+            focus_source_tab(mut s, i)
+            s.tree.selected = [source.alias.clone()]
+            return
+        }
+    }
+    let t = document_tab(mut s, source.path, DEFAULT_SQL, source.alias)
+    t.meta.info.kind = "file"
+    t.meta.info.name = source.alias.clone()
+    t.meta.info.binding = source.alias.clone()
+    t.meta.info.preview = true
+    t.meta.pending_preview = true
+    reveal_preview(mut s, move t)
+}
+
+priv fn bind_registered(mut s: State, source: LocalSource, old: str) {
+    for t in mut s.tabs {
+        let rename = !old.is_empty() && t.meta.info.binding == old
+        if rename || (t.meta.info.object.is_empty() && t.meta.info.binding.is_empty() && same_source_path(t.path, source.path)) {
+            t.meta.info.binding = source.alias.clone()
+            t.path = source.path.clone()
+            if t.meta.info.kind == "file" && t.meta.info.object.is_empty() {
+                t.meta.info.name = source.alias.clone()
+                t.meta.pending_preview = true
+            }
+        }
+    }
+    for entry in mut s.closed {
+        if !old.is_empty() && entry.info.binding == old { entry.info.binding = source.alias.clone(); entry.path = source.path.clone() }
+    }
+}
+
+priv fn collect_skipped_sheets(mut s: State) needs { Duck } {
+    let count = Duck.count(s.db, 15)
+    if count == 0 { return }
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    for row in 0..count {
+        let path = metadata(s.db, 15, row, 0, mut buf)
+        let sheet = metadata(s.db, 15, row, 1, mut buf)
+        s.catalog.skipped_sheets.push("${filename(path)} · $sheet")
+    }
+}
+
+priv fn finish_source(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    let job = s.catalog.current.clone()
+    let error = duck_error(s.db)
+    if job.kind is "checkpoint" | "auto-checkpoint" {
+        if !error.is_empty() {
+            s.status = short(error, 120)
+            schedule_checkpoint(mut s)
+        } else {
+            if job.kind == "checkpoint" { s.status = "Workspace database checkpointed" }
+            if s.settings.open && s.settings.section == .Storage { s.settings.database_size = settings_storage(s.folder) }
+        }
+        return
+    }
+    // A checkpoint only flushes the WAL. Preserve the editor's current
+    // suggestions and diagnostics, including any in-flight analysis. Carry
+    // a real catalog change through a trailing checkpoint in the same queue.
+    s.catalog.refresh_views = true
+    if error.is_empty() && job.kind != "describe" { schedule_checkpoint(mut s) }
+    if error.is_empty() && job.kind is "batch" | "restore" | "register" | "workbook" | "replace" { collect_skipped_sheets(mut s) }
+    if job.kind == "batch" { finish_batch(mut s, error); return }
+    let source = job.source.clone()
+    if job.kind == "paste" || job.kind == "materialize" || job.kind == "unpaste" {
+        finish_paste(mut s, job, error)
+        return
+    }
+    if job.kind == "drop-object" {
+        if error.is_empty() { finish_drop(mut s, job.old) }
+        else {
+            source_failure(mut s, job, error)
+            s.refresh_catalog = true
+        }
+        return
+    }
+    if !error.is_empty() { source_failure(mut s, job, error); return }
+    if book_removal(job.kind) {
+        finish_book_removal(mut s, job)
+        rebuild_catalog(mut s)
+        return
+    }
+    if job.kind == "missing" {
+        rebuild_catalog(mut s)
+        mark_missing(mut s, source)
+        return
+    }
+    if job.kind == "workbook" {
+        reconcile_workbook(mut s, job)
+        return
+    }
+    if job.kind != "describe" { s.catalog.failure = "" }
+    let prior = if !job.old.is_empty() && source_index(s, job.old) is .Some(n) { s.sources[n].clone() } else { source.clone() }
+    // Replacing a flat source with a workbook may publish several real
+    // sheet aliases instead of the old flat name. Bind to its first sheet.
+    let sheets = !job.old.is_empty() && extension(source.path) == "xlsx" && source.sheet.is_empty()
+    if job.kind == "remove" || job.kind == "replace" || (job.kind == "restore" && !job.old.is_empty()) {
+        let old = if job.kind == "remove" { source.alias.clone() } else { job.old.clone() }
+        if job.kind == "remove" {
+            remove_unbound(mut s, old, true)
+            s.status = "Removed $old from this workspace"
+        } else if source_index(s, old) is .Some(index) {
+            if sheets { let _ = s.sources.try_remove(index) }
+            else { s.sources[index] = source.clone() }
+            if !same_source_path(prior.path, source.path) { leave_source_path(mut s, prior, job.stamp) }
+            let _ = s.catalog.errors.remove(old)
+            let _ = s.catalog.stamps.remove(old)
+        }
+    }
+    rebuild_catalog(mut s)
+    if sheets && selected_source(s, source.path) is .Some(first) {
+        s.sources[first].recent = prior.recent
+        s.sources[first].workbook = source.alias.clone()
+        source = s.sources[first].clone()
+    }
+    if !job.old.is_empty() { follow_file(mut s, prior, source) }
+    if job.kind == "describe" && !s.catalog.show.is_empty() {
+        let qualified = std.mem.replace(mut s.catalog.show, "")
+        open_object(mut s, qualified, true)
+        // Activating the new tab clears the previous tab's status. Publish
+        // the clipboard notice once the table is visible in the catalog.
+        if table_index(s, qualified) is .Some(n) {
+            s.status = clipboard_created(s.tables[n].name)
+        }
+    }
+    if job.kind != "remove" && job.kind != "describe" {
+        allow_source(mut s, source.path, job.stamp)
+        let stamp = job.stamp
+        let open = LocalSource { path: "", alias: "" }
+        for i in 0..s.sources.len() {
+            if !same_source_path(s.sources[i].path, source.path) { continue }
+            if !source.workbook.is_empty() { s.sources[i].workbook = source.workbook.clone() }
+            let actual = s.sources[i].clone()
+            if !s.catalog.registered.contains(actual.alias) { continue }
+            if open.alias.is_empty() || actual.alias == source.alias { open = actual.clone() }
+            observe_source(mut s.catalog, mut s.sources[i], stamp)
+            bind_registered(mut s, actual, if actual.alias == source.alias { job.old } else { "" })
+        }
+        if job.reveal && !open.alias.is_empty() { open_source_tab(mut s, open) }
+        if !open.alias.is_empty() { s.status = "Ready   ${open.alias}" }
+    }
+    s.dirty = true
+}
+
+priv fn step_catalog(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    if s.db == 0 { return }
+    if !s.catalog.current.kind.is_empty() {
+        if !Duck.ready(s.db) { return }
+        finish_source(mut s)
+        s.catalog.current = SourceJob {}
+        resolve_pending_aliases(mut s)
+    }
+    if !s.catalog.next.kind.is_empty() {
+        let next = s.catalog.next.clone()
+        s.catalog.next = SourceJob {}
+        if start_source(s.db, next) ?? false {
+            s.catalog.current = move next
+            return
+        }
+        finish_paste(mut s, next, "Could not complete clipboard import")
+    }
+    if s.catalog.queue.is_empty() && !s.catalog.discovering.is_empty() {
+        discover_folders(mut s, IMPORT_BUDGET)
+        if s.catalog.queue.is_empty() && !s.catalog.discovering.is_empty() { return }
+    }
+    if s.refresh_catalog && s.catalog.queue.is_empty() {
+        s.refresh_catalog = false
+        schedule_checkpoint(mut s)
+        s.catalog.queue.push(SourceJob { kind: "describe" })
+    }
+    while !s.catalog.queue.is_empty() {
+        if begin_batch(mut s) { return }
+        let .Some(job) = s.catalog.queue.try_remove(0) else { break }
+        if book_removal(job.kind) {
+            // Only use an alias still bound to this exact path. Earlier queued
+            // actions may have renamed or relinked the original sheet.
+            let live = for source in s.sources {
+                if same_source_path(source.path, job.source.path) && s.catalog.registered.contains(source.alias) {
+                    job.source = source.clone()
+                    break true
+                }
+            } else { false }
+            if !live { finish_book_removal(mut s, job); continue }
+        }
+        if job.kind == "forget" {
+            for source in s.sources {
+                if source.folder != job.old { continue }
+                if worksheet(source) { queue_book_removal(mut s.catalog, source, "remove-book") }
+                else { s.catalog.queue.push(SourceJob { kind: "remove", source: source.clone() }) }
+            }
+            s.catalog.queue.push(SourceJob { kind: "forgotten", old: job.old.clone() })
+            continue
+        }
+        if job.kind == "forgotten" { forget_if_empty(mut s, job.old); continue }
+        if job.kind == "remove" && !s.catalog.registered.contains(job.source.alias) {
+            remove_unbound(mut s, job.source.alias, true)
+            continue
+        }
+        if job.kind == "show" { open_source_tab(mut s, job.source); continue }
+        if job.kind is "restore" | "register" | "replace" | "workbook" {
+            job.stamp = file_stamp(job.source.path)
+            if job.stamp.file.is_none() {
+                source_failure(mut s, job, "File unavailable. Check its location and permissions or relink it.")
+                continue
+            }
+        }
+        let hints = job.kind == "workbook" || (job.kind == "register" && extension(job.source.path) == "xlsx")
+        let started = if hints { start_workbook(s, job) ?? false } else { start_source(s.db, job) ?? false }
+        if started {
+            s.catalog.current = move job
+            return
+        }
+        if hints { Duck.clear_batch(s.db) }
+        if job.kind is "checkpoint" | "auto-checkpoint" {
+            s.status = "Could not start the workspace checkpoint. Will retry."
+            schedule_checkpoint(mut s)
+            continue
+        }
+        s.status = "Could not start the source operation"
+        if job.kind == "paste" { finish_paste(mut s, job, "Could not start clipboard import") }
+    }
+    preview_if_needed(mut s)
+    if s.grid.busy { return }
+    if !s.catalog.skipped_sheets.is_empty() {
+        let skipped = std.text.join(s.catalog.skipped_sheets, ", ")
+        s.catalog.skipped_sheets.clear()
+        if s.catalog.import_error.is_empty() { s.status = "Skipped empty sheets   $skipped" }
+        else { s.catalog.import_error.push("\nSkipped empty sheets   $skipped") }
+    }
+    // A successful file or its automatic preview must not mask a failure
+    // elsewhere in the same selection.
+    if !s.catalog.import_error.is_empty() {
+        s.catalog.failure = std.mem.replace(mut s.catalog.import_error, "")
+        s.status = s.catalog.failure.clone()
+    }
+}
+
+priv fn start_catalog(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    let file = if s.folder.is_empty() { "" } else { "${s.folder}/pondpilot.db" }
+    s.db = open_database(file, s.motherduck)
+    if s.db == 0 { s.status = duck_error(0); return }
+    prepare_catalog(mut s)
+    step_catalog(mut s)
+}
+
+priv fn prepare_catalog(mut s: State) needs { Duck } {
+    queue_restored_sources(mut s)
+    // Legacy tabs stored a pathname and had no source identity.
+    for i in 0..s.tabs.len() {
+        let path = s.tabs[i].path.clone()
+        if !path.is_empty() && !excluded_source(s, path, "") &&
+            s.tabs[i].meta.info.binding.is_empty() && s.tabs[i].meta.info.object.is_empty() {
+            queue_source(mut s, path, "", false, "")
+        }
+    }
+}
+
+test "folder import filters ignored directories and unsupported files and disambiguates names" {
+    provide { std.sys.MemFs } {
+        let s = State {}
+        for path in ["data/seattle", "data/portland", "data/.git"] { std.sys.Fs.make_dir_all(path)? }
+        for path in ["data/seattle/orders.csv", "data/portland/orders.csv", "data/.git/hidden.csv", "data/notes.txt"] {
+            std.sys.write_text(path, "x\n1")?
+        }
+        add_folder(mut s, "data")
+        assert s.catalog.queue.len() == 2
+        assert s.catalog.queue[0].source.alias == "orders" && s.catalog.queue[1].source.alias == "orders_1"
+        assert s.catalog.queue[1].source.path == "data/seattle/orders.csv"
+    }
+}

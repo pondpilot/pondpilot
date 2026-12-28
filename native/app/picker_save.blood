@@ -1,0 +1,118 @@
+namespace pond
+
+priv fn picker_path(path: str) -> str {
+    if std.os.target() is .Windows { path.replace("\\", "/") } else { path.clone() }
+}
+
+priv fn picker_key(path: str) -> str {
+    if std.os.target() is .Windows { std.text.lower(picker_path(path)) } else { path.clone() }
+}
+
+// DuckDB checks the identities of registered files. Scripts, archives and
+// pending or failed registrations may never reach that registry.
+priv fn picker_same_input(path: str, target: str, existing: Option<std.sys.Stat>) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    if picker_key(path) == target { return true }
+    let .Some(file) = existing else { return false }
+    if file.nlink == 1 && std.os.target() is .Linux { return false }
+    let .Some(id) = file.file_id() else { return false }
+    let input = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    input.file_id() == .Some(id)
+}
+
+priv fn picker_input(s: State, target: str, existing: Option<std.sys.Stat>) -> bool needs { std.sys.Fs } {
+    for path in s.script_inputs.items_view() {
+        if picker_same_input(path, target, existing) { return true }
+    }
+    for source in s.sources {
+        if picker_same_input(source.path, target, existing) { return true }
+    }
+    for job in s.catalog.queue {
+        if picker_same_input(job.source.path, target, existing) { return true }
+    }
+    for job in s.catalog.batch {
+        if picker_same_input(job.source.path, target, existing) { return true }
+    }
+    picker_same_input(s.catalog.current.source.path, target, existing)
+}
+
+priv fn picker_destination(s: State, path: str) -> str needs { Duck, std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let leaf = std.path.file_name_in(flavor, path) ?? ""
+    if !std.path.is_abs_in(flavor, path) || leaf.trim().is_empty() || !path.ends_with(leaf) || path.contains("\0") {
+        return "Enter a full destination path including the file name."
+    }
+    let parent = std.path.parent_in(flavor, path) ?? ""
+    let folder = std.sys.Fs.resolve(parent) ?? ""
+    let dir = std.sys.Fs.stat(folder) catch { std.sys.IoError { .. } => return "Choose an existing destination folder." }
+    if !(dir.kind is .Dir) { return "Choose an existing destination folder." }
+    if !s.folder.is_empty() {
+        let workspace = picker_key(std.sys.Fs.resolve(s.folder) ?? s.folder.clone())
+        let destination = picker_key(folder)
+        if destination == workspace || destination.starts_with("$workspace/") {
+            return "Choose a destination outside PondPilot's private workspace."
+        }
+    }
+    let existing = try std.sys.Fs.lstat(path)
+    if existing is .Err(std.sys.IoError { kind, .. }) && !(kind is .NotFound) { return "Cannot inspect the destination." }
+    if existing is .Ok(info) && !(info.kind is .File) { return "Choose a regular file, not a link or folder." }
+    let target = std.path.join_in(flavor, folder, leaf)
+    let id = if s.db != 0 { s.db } else { s.grid.id }
+    if picker_input(s, picker_key(target), existing.ok()) || (id != 0 && protected_path(id, target)) {
+        return "Choose a destination outside the workspace and its input files."
+    }
+    ""
+}
+
+// Never replace a file that appeared while the new bytes were being written.
+// Recheck an existing destination against the version the user approved.
+priv fn picker_write(path: str, bytes: [u8], original: Option<std.sys.Stat>) -> bool needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, 384) catch { std.sys.IoError { .. } => return false }
+    file.write_all(bytes) catch {
+        std.sys.IoError { .. } => { std.sys.AtomicFile.abort(move file); return false }
+    }
+    let (temp, fd) = std.sys.AtomicFile.into_parts(move file)
+    let renamed = false
+    defer { if !renamed { let _ = try std.sys.Fs.remove_os(temp) } }
+    let flushed = try std.sys.Fs.sync(fd, .Stable)
+    let closed = try std.sys.Fs.close(move fd)
+    if flushed.is_err() || closed.is_err() { return false }
+    let target = std.path.OsPath.from_str(path)
+    if original is .Some(before) {
+        let current = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+        if current != before { return false }
+        std.sys.Fs.rename_os(temp, target) catch { std.sys.IoError { .. } => return false }
+        renamed = true
+    } else {
+        std.sys.Fs.link_os(temp, target) catch { std.sys.IoError { .. } => return false }
+    }
+    let folder = std.path.parent_in(std.path.host_flavor(), path) ?? "."
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder)) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn picker_document(mut s: State, path: str, approved: bool) needs { Duck, std.sys.Fs } {
+    let error = picker_destination(s, path)
+    if !error.is_empty() {
+        s.picker.manual = true
+        s.picker.error = move error
+        s.picker.replace = .None
+        return
+    }
+    let original = (try std.sys.Fs.lstat(path)).ok()
+    if original.is_some() && !approved && s.picker.replace != original {
+        s.picker.replace = original
+        s.picker.error = ""
+        return
+    }
+    if !picker_write(path, s.picker.content, original) {
+        s.picker.manual = true
+        s.picker.replace = .None
+        s.picker.error = "Could not confirm the save. Check the destination and try again."
+        return
+    }
+    let file = std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone()
+    if s.picker.action is .Write { chart } && chart { s.chart.notice = "PNG saved" }
+    else { s.status = "Saved $file" }
+    s.picker = Picker {}
+}

@@ -1,0 +1,386 @@
+namespace pond
+
+priv fn blocked_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.col("blocked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: v.style(background(p.panel)) }) { mut v =>
+        duck_logo(mut v, p, 1.2)
+        v.text("title", "PondPilot is already open", v.style(ink(p.ink, 23.0, ui.FACE_SEMIBOLD)))
+        v.describe_heading()
+        help_line(mut v, p, "details", "Taking over saves the other window’s work and pauses it here.")
+        if !s.status.is_empty() { help_line(mut v, p, "progress", s.status) }
+        v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.button_styled("quit", "Close this window", v.style(button(p, false)), .Quit)
+            v.button_styled("take", "Take over", v.style(primary(p)), .Takeover)
+        }
+    }
+}
+
+priv fn dialog_input(s: State, p: Palette, mut v: ui.View<Msg>, label: str, detail: bool) {
+    let spec = line_field(p, mut v)
+    let key = if detail { "detail" } else { "value" }
+    v.field(key, label, if detail { s.dialog.detail } else { s.dialog.value }, spec) { move text =>
+        .DialogText { text: move text, detail }
+    }
+    if s.dialog.kind != "defaults" && s.dialog.kind != "bind" { v.on_key(.Enter, ui.Mods {}, .Confirm) }
+}
+
+priv fn dialog_actions(mut v: ui.View<Msg>, p: Palette, label: str, destructive: bool, saving: bool = false) {
+    let style = if destructive {
+        ui.Style { bg: .Some(rgb(0xb6284b)), hover_bg: .Some(rgb(0xc93854)), ..primary(p) }
+    } else { primary(p) }
+    v.row("actions", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center }) { mut v =>
+        stretch(mut v)
+        v.button_styled("cancel", "Cancel", v.style(button(p, false)), .Dismiss)
+        if saving { disabled_button(mut v, p, "confirm", "Saving…", style, .Confirm) }
+        else { v.button_styled("confirm", label, v.style(style), .Confirm) }
+    }
+}
+
+priv fn menu_row(p: Palette, mut v: ui.View<Msg>, key: str, label: str, hint: str, selected: bool, move msg: Msg) {
+    let h = if v.height() < 660.0 { 30.0 } else { 34.0 }
+    action_row(p, mut v, key, label, hint, selected, move msg, h)
+}
+
+priv fn script_menu(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let count = s.tree.scripts.len()
+    let info = s.tabs[s.active].meta.info
+    let script = info.kind == "script"
+    if s.dialog.kind == "tab" {
+        dialog_title(mut v, p, short(info.name, 50))
+        if info.preview { menu_row(p, mut v, "pin", "Keep tab open", "Double click", false, .Tab { action: .Pin }) }
+        if script || info.kind == "comparison" {
+            menu_row(p, mut v, "rename", "Rename", "", false, .Library { action: .Rename })
+            menu_row(p, mut v, "duplicate", "Duplicate", "", false, .Library { action: .Duplicate })
+        }
+        if script { menu_row(p, mut v, "more", "Query actions", "›", false, .Show { kind: "script" }) }
+        if info.kind == "file" {
+            let key = if info.object.is_empty() { info.binding.clone() } else { info.object.clone() }
+            menu_row(p, mut v, "source", "Source actions", "›", false, .Files { action: .Menu { key: move key } })
+        }
+        rule(mut v, "separator", p)
+        menu_row(p, mut v, "close", "Close tab", "Ctrl W", false, .Close)
+        menu_row(p, mut v, "others", "Close all but active tab", "", false, .Tab { action: .CloseOthers })
+        menu_row(p, mut v, "left", "Close tabs to the left", "", false, .Tab { action: .CloseLeft })
+        menu_row(p, mut v, "right", "Close tabs to the right", "", false, .Tab { action: .CloseRight })
+        menu_row(p, mut v, "all", "Close all tabs", "", false, .Tab { action: .CloseAll })
+        if !s.closed.is_empty() { menu_row(p, mut v, "recent", "Reopen last closed query", "Ctrl Shift T", false, .Tab { action: .Reopen }) }
+        return
+    }
+    dialog_title(mut v, p, if count > 1 { "$count selected" } else { short(info.name, 50) })
+    if count <= 1 {
+        menu_row(p, mut v, "copy", "Copy name", "", false, file_msg(.Copy { text: if script { "${info.name}.sql" } else { info.name.clone() } }))
+        menu_row(p, mut v, "rename", "Rename", "", false, .Library { action: .Rename })
+        menu_row(p, mut v, "duplicate", "Duplicate", "", false, .Library { action: .Duplicate })
+        if script {
+            menu_row(p, mut v, "saveVersion", "Save version", "", false, .Library { action: .SaveVersion })
+            let versions = if info.versions.len() == 1 { "1 version" } else { "${info.versions.len()} versions" }
+            menu_row(p, mut v, "history", "Version history", versions, false, .Library { action: .History })
+            menu_row(p, mut v, "share", "Share link", "", false, .Library { action: .Share })
+            menu_row(p, mut v, "format", "Format query", "Alt Shift F", false, .Edit { action: .Format })
+        }
+    }
+    if count > 1 || script {
+        menu_row(p, mut v, "export", if count > 1 { "Export selected queries" } else { "Export query" },
+            if count > 1 { ".zip" } else { ".sql" }, false, .Library { action: .Export })
+    }
+    menu_row(p, mut v, "all", "Export all queries", ".zip", false, .Library { action: .ExportAll })
+    menu_row(p, mut v, "import", "Import queries", "Ctrl I", false, .Library { action: .Import })
+    rule(mut v, "line", p)
+    menu_row(p, mut v, "delete", "Delete", "", false, .Library { action: .Delete })
+}
+
+priv fn wizard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    dialog_title(mut v, p, "Add data")
+    help_line(mut v, p, "hint", "Open files read-only or connect a remote catalog.")
+    action_row(p, mut v, "file", "Choose files or databases", "Ctrl F", true, file_msg(.Open))
+    action_row(p, mut v, "folder", "Choose a folder", "Ctrl Alt F", false, file_msg(.Folder))
+    action_row(p, mut v, "remote", "Connect to remote data", "Ctrl Alt D", false, .Remote { action: .Open })
+    action_row(p, mut v, "path", "Open by path", "", false, file_msg(.Path))
+    action_row(p, mut v, "sample", "Try sample sales data", "36 rows", false, file_msg(.Sample))
+    rule(mut v, "line", p)
+    let label = if s.dialog.detail.is_empty() { "Import from clipboard" } else { "Data detected on your clipboard" }
+    help_line(mut v, p, "clipboard", label)
+    v.row("formats", ui.Box { h: .Fixed { pt: 34.0 }, gap: 7.0, align: .Center }) { mut v =>
+        if s.dialog.detail.is_empty() {
+            let action = if s.dialog.error == CLIPBOARD_ACCESS { "Try again" } else { "Check clipboard" }
+            v.button_styled("check", action, v.style(button(p, true)), file_msg(.CheckClipboard))
+        }
+        for format in ["csv", "tsv", "json"] {
+            v.button_styled(format, "Paste ${std.text.upper(format)}", v.style(button(p, false)), file_msg(.Paste { format: format.clone() }))
+        }
+    }
+    rule(mut v, "second", p)
+    action_row(p, mut v, "script", "Import SQL files or query archive", "Ctrl I", false, .Library { action: .Import })
+    action_row(p, mut v, "link", "Open a shared query link", "", false, .Library { action: .ImportLink })
+}
+
+priv fn choices_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let db = s.dialog.kind == "defaults"
+    let info = s.tabs[s.active].meta.info
+    dialog_title(mut v, p, if db { "Database and schema" } else { "Source for the data alias" })
+    if db && s.tabs[s.active].meta.transient {
+        v.text("transient", "Session reset", v.style(ink(p.gold, 13.0, ui.FACE_MEDIUM)))
+        v.text_box("temporary", "Temporary tables, variables and other session settings expire when a session ends. PondPilot restores the database, schema and search path without running your script.", .Fill, .Hug, v.style(ink(p.ink, 13.0, ui.FACE_REGULAR)))
+    }
+    help_line(mut v, p, "scope", "Changes apply to this query tab only.")
+    dialog_input(s, p, mut v, "Search by name", false)
+    let q = std.text.lower(s.dialog.value.trim())
+    if db {
+        for i in 0..s.schemas.len() {
+            let item = s.schemas[i]
+            let name = "${item.catalog}.${item.schema}"
+            if !match_filter(name, q) { continue }
+            let current = if info.defaults.catalog.is_empty() { name == "pondpilot.main" }
+                else { info.defaults.catalog == item.catalog && info.defaults.schema == item.schema }
+            action_row(p, mut v, "schema$i", name, if current { "Current" } else { "" }, current, file_msg(.Default { index: i }))
+        }
+    } else {
+        action_row(p, mut v, "none", "No source", "", info.binding.is_empty(), file_msg(.Bind { key: "" }))
+        for item in s.sources {
+            if !s.catalog.registered.contains(item.alias) || !match_filter(item.alias, q) { continue }
+            action_row(p, mut v, item.alias, item.alias, file_badge(item.path), item.alias == info.binding, file_msg(.Bind { key: item.alias.clone() }))
+        }
+    }
+}
+
+priv fn source_menu(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let key = s.dialog.key
+    if workbook_menu(s, p, mut v, key) { return }
+    let table = source_table(s, key)
+    let name = if table_index(s, table) is .Some(n) { s.tables[n].name.clone() }
+        else if s.folders.contains(key) { filename(key) } else { key.clone() }
+    if s.dialog.kind == "multiple" {
+        let objects: Vec<str> = []
+        for selected in s.tree.selected {
+            let q = source_table(s, selected)
+            if !q.is_empty() { objects.push(move q) }
+        }
+        dialog_title(mut v, p, "${s.tree.selected.len()} selected")
+        menu_row(p, mut v, "schema", "View schema", "", false, file_msg(.SelectedSchema))
+        if objects.len() == s.tree.selected.len() && !objects.is_empty() {
+            if objects.len() == 2 { menu_row(p, mut v, "compare", "Compare selected sources", "", false, .NewComparison) }
+            menu_row(p, mut v, "copy", "Copy qualified names", "", false, file_msg(.Copy { text: std.text.join(objects, ", ") }))
+        }
+        let count = removal_count(s)
+        if count > 0 {
+            menu_row(p, mut v, "remove", "Remove selected local sources", "$count of ${s.tree.selected.len()}", false, file_msg(.RemoveSelected))
+        }
+        menu_row(p, mut v, "reset", "Clear selection", "Esc", false, .Library { action: .Unselect })
+        return
+    }
+    dialog_title(mut v, p, short(name, 62))
+    if s.folders.contains(key) {
+        help_line(mut v, p, "path", short(key, 92))
+        menu_row(p, mut v, "refresh", "Refresh folder", "", false, file_msg(.RefreshFolder { path: key.clone() }))
+        menu_row(p, mut v, "schema", "View schema", "", false, .NewSchema { scope: key.clone(), objects: [] })
+        menu_row(p, mut v, "forget", "Remove folder from workspace", "", false, file_msg(.ForgetFolder { path: key.clone() }))
+        return
+    }
+    let local = source_index(s, key)
+    if local is .Some(i) {
+        let source = s.sources[i]
+        help_line(mut v, p, "path", short(source.path, 104))
+        if extension(source.path) == "xlsx" { help_line(mut v, p, "sheet", "Sheet   ${source.sheet}") }
+    }
+    if !table.is_empty() {
+        menu_row(p, mut v, "open", "Open in tab", "", false, .OpenTable { qualified: table.clone() })
+        menu_row(p, mut v, "query", "Create query from source", "", false, file_msg(.Query { key: key.clone() }))
+        let identifier = sql_name(name)
+        menu_row(p, mut v, "copyName", "Copy name", short(identifier, 37), false, file_msg(.Copy { text: move identifier }))
+        menu_row(p, mut v, "copy", "Copy qualified name", short(table, 37), false, file_msg(.Copy { text: table.clone() }))
+        menu_row(p, mut v, "columns", "Toggle columns", "Alt click", false, file_msg(.Expand { key: key.clone() }))
+        menu_row(p, mut v, "schema", "View schema", "", false, .NewSchema { scope: table.clone(), objects: [] })
+        let kind = drop_type(s, table)
+        if local.is_none() && !kind.is_empty() {
+            menu_row(p, mut v, "drop", "Drop $kind…", "", false, file_msg(.Drop { key: table.clone() }))
+        }
+        if s.tabs[s.active].meta.info.kind == "comparison" {
+            menu_row(p, mut v, "a", "Set as Source A", "", false, .Compare { action: .Source { right: false, qualified: table.clone() } })
+            menu_row(p, mut v, "b", "Set as Source B", "", false, .Compare { action: .Source { right: true, qualified: table.clone() } })
+        } else {
+            menu_row(p, mut v, "compare", "Add to Comparison", "", false, file_msg(.AddComparison { key: key.clone() }))
+        }
+        let source_format = if local is .Some(i) { extension(s.sources[i].path) } else { "" }
+        v.row("convert", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 2.0 }) { mut v =>
+            v.text("label", "Convert to", v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
+            for format in ["csv", "tsv", "xlsx", "parquet", "md", "xml", "sql"] {
+                if format == source_format { continue }
+                v.button_styled(format, std.text.upper(format), v.style(compact(p, false)), .Convert { qualified: table.clone(), format: format.clone() })
+            }
+        }
+    } else if local.is_none() {
+        menu_row(p, mut v, "schema", "View database schema", "", false, .NewSchema { scope: key.clone(), objects: [] })
+        menu_row(p, mut v, "copy", "Copy database name", "", false, file_msg(.Copy { text: sql_name(key) }))
+    }
+    if local is .Some(i) {
+        let source = s.sources[i]
+        rule(mut v, "sep", p)
+        if is_database(source.path) {
+            menu_row(p, mut v, "diagram", "View database schema", "", false, .NewSchema { scope: key.clone(), objects: [] })
+            menu_row(p, mut v, "database", "Copy database name", "", false, file_msg(.Copy { text: sql_name(key) }))
+        }
+        menu_row(p, mut v, "rename", "Rename alias", "", false, file_msg(.Rename { key: key.clone() }))
+        menu_row(p, mut v, "relink", "Relink or replace file", "", false, file_msg(.Relink { key: key.clone() }))
+        menu_row(p, mut v, "refresh", "Reload file and schema", "", false, file_msg(.Retry { key: key.clone(), option: "" }))
+        if extension(source.path) is "csv" | "tsv" {
+            v.row("repair", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                for option in ["auto", "csv:header", "csv:noheader", "csv:auto:ignore_errors"] {
+                    let label = match option {
+                        "auto" => "Detect"
+                        "csv:header" => "Use headers"
+                        "csv:noheader" => "No headers"
+                        _ => "Skip invalid rows"
+                    }
+                    v.button_styled(option, label, v.style(compact(p, option == source.sheet)),
+                        file_msg(.Retry { key: key.clone(), option: option.clone() }))
+                }
+            }
+        }
+        if removable_source(s, key) {
+            menu_row(p, mut v, "remove", "Remove from workspace", "", false, file_msg(.Remove { key: key.clone() }))
+        }
+    }
+}
+
+priv fn clipboard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    dialog_title(mut v, p, "Import ${std.text.upper(s.dialog.key)} from clipboard")
+    help_line(mut v, p, "instructions", "Create a table in pondpilot.main using the clipboard contents below.")
+    dialog_input(s, p, mut v, "Table name", false)
+    if s.dialog.key != "json" {
+        v.button_styled("headers", if s.dialog.flag { "☑  First row contains headers" } else { "☐  First row contains headers" },
+            v.style(button(p, s.dialog.flag)), .Toggle)
+    }
+    v.scroll("preview", ui.Box { h: .Fixed { pt: 164.0 }, style: v.style(background(p.panel)) }) { mut v =>
+        v.col("data", ui.Box { pad: ui.Insets.all(10.0), gap: 3.0 }) { mut v =>
+            let lines = short(s.dialog.detail, 16384).lines()
+            for i in 0..std.num.min(100, lines.len()) {
+                v.text("row$i", short(lines[i], 260), v.style(ink(p.ink, 13.0, text_face(s.fonts, lines[i], ui.FACE_MONO))))
+            }
+        }
+    }
+    help_line(mut v, p, "count", "Preview of ${s.dialog.detail.len()} bytes. Import uses the complete text.")
+    dialog_actions(mut v, p, "Import", false)
+}
+
+priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
+    match s.dialog.kind {
+        "tab" | "script" => script_menu(s, p, mut v)
+        "wizard" => wizard_view(s, p, mut v)
+        "attach" => attachment_dialog(s, p, mut v)
+        "clipboard" => clipboard_view(s, p, mut v)
+        "multiple" | "source" => source_menu(s, p, mut v)
+        "schema-menu" => {
+            dialog_title(mut v, p, short(s.dialog.key, 62))
+            menu_row(p, mut v, "name", "Copy schema name", "", false, file_msg(.Copy { text: s.dialog.value.clone() }))
+            menu_row(p, mut v, "full", "Copy qualified schema name", "", false, file_msg(.Copy { text: s.dialog.key.clone() }))
+            menu_row(p, mut v, "diagram", "View schema", "", false, .NewSchema { scope: s.dialog.key.clone(), objects: [] })
+        }
+        "drop-object" => {
+            let kind = s.dialog.value
+            dialog_title(mut v, p, "Drop $kind?")
+            help_line(mut v, p, "description", "This permanently deletes the $kind from the workspace database. Queries that use it may stop working.")
+            help_line(mut v, p, "subject", s.dialog.key)
+            dialog_actions(mut v, p, "Drop $kind", true, only_auto_checkpoint(s.catalog))
+        }
+        "defaults" | "bind" => choices_view(s, p, mut v)
+        "onboarding" => {
+            duck_logo(mut v, p, 1.2)
+            v.text("title", "Welcome to PondPilot", v.style(ink(p.ink, 27.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
+            help_line(mut v, p, "intro", "Explore data and run SQL locally with DuckDB.")
+            inset(mut v, "space", 4.0)
+            for item in ["Open local files, drop a folder or connect a remote database.",
+                "Join sources in a query. Each tab has its own session.",
+                "Use Ctrl K to find commands, queries and data."] {
+                v.text(item, item, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+            }
+            inset(mut v, "gap", 4.0)
+            rule(mut v, "line", p)
+            help_line(mut v, p, "storage", "Queries and previews are saved locally. Original files stay read-only.")
+            help_line(mut v, p, "auth", "Remote connections require sign-in again after restart.")
+            v.row("actions", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 10.0 }) { mut v =>
+                v.button_styled("guide", "Documentation ↗", v.style(button(p, false)), .Settings { action: .Docs })
+                stretch(mut v)
+                v.button_styled("continue", "Get started", v.style(primary(p)), .Confirm)
+            }
+        }
+        "alias" | "rename" | "shared" | "version-name" | "path" => {
+            let title = match s.dialog.kind {
+                "alias" => "Rename alias"
+                "rename" => "Rename query or comparison"
+                "shared" => "Open shared query"
+                "version-name" => if s.dialog.flag { "Save named version" } else { "Name this version" }
+                _ => "Open by path"
+            }
+            dialog_title(mut v, p, title)
+            if s.dialog.kind == "shared" { help_line(mut v, p, "privacy", "Review imported SQL before running it.") }
+            if s.dialog.kind == "alias" { help_line(mut v, p, "rename", "The data alias follows the source. Existing SQL text stays unchanged.") }
+            let field = match s.dialog.kind {
+                "shared" => "Paste a PondPilot link"
+                "path" => "File or folder path"
+                _ => "Name"
+            }
+            dialog_input(s, p, mut v, field, false)
+            if s.dialog.kind == "version-name" { dialog_input(s, p, mut v, "Description", true) }
+            dialog_actions(mut v, p, if s.dialog.kind is "path" | "shared" { "Open" } else { "Save" }, false)
+        }
+        "share" => {
+            dialog_title(mut v, p, "Share query")
+            help_line(mut v, p, "name", short(s.tabs[s.active].meta.info.name, 64))
+            v.text("privacy", "Anyone with the link can read this SQL.", v.style(ink(p.ink, 15.0, ui.FACE_MEDIUM)))
+            help_line(mut v, p, "details", "The link includes the query text and name. Your files stay on this device.")
+            help_line(mut v, p, "warn", "Check for sensitive values before sharing.")
+            v.text("url", short(s.dialog.value, 67), v.style(ink(p.accent, 12.0, ui.FACE_MONO)))
+            dialog_actions(mut v, p, "Copy link", false)
+        }
+        "notice" => {
+            dialog_title(mut v, p, "Workspace status")
+            let note = if !s.catalog.failure.is_empty() && s.dialog.note == short(s.catalog.failure, 130) { s.catalog.failure.clone() } else { s.dialog.note.clone() }
+            v.text_box("message", note, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+            action_row(p, mut v, "copy", "Copy details", "", false, file_msg(.Copy { text: note.clone() }))
+        }
+        _ => {
+            let (title, detail, accept) = match s.dialog.kind {
+                "delete" => ("Delete selected queries and comparisons?", "Their saved versions will also be deleted.", "Delete")
+                "restore" => ("Restore this version?", if remote_sensitive_sql(s.tabs[s.active].doc.text()) {
+                    "The current text contains private connection details. It will not be saved in history."
+                } else { "The working copy is saved in history before replacement." }, "Restore")
+                "version-clear" => ("Clear version history?", "All saved versions of this query will be deleted. Your working copy will be unchanged.", "Clear all")
+                "version-delete" => ("Delete this version?", "The working copy will be unchanged.", "Delete version")
+                "discard" => ("Your changes could not be saved", "Cancel to export your queries, or close without saving.", "Discard and close")
+                "forget" => ("Remove this folder?", "Files within the folder will be disconnected. Original files stay on disk.", "Remove folder")
+                "remove" | "remove-selected" => ("Remove selected sources?", "Your original files stay on disk. Queries that use them will need relinking.", "Remove")
+                "clear-db" => ("Clear the PondPilot database?", "Managed tables and views will be deleted. Saved queries and original files stay intact.", "Clear database")
+                "recover-wal" => ("Recover the last database checkpoint?", "Changes made after the checkpoint may be missing. PondPilot will keep the original database and damaged log together in a recovery folder before reopening.", "Recover checkpoint")
+                "clear-app" => ("Clear all PondPilot data?", "This deletes local queries, history, settings and managed tables. Original files stay intact.", "Clear app data")
+                _ => ("Confirm", "Apply this change to your workspace.", "Continue")
+            }
+            dialog_title(mut v, p, title)
+            help_line(mut v, p, "description", detail)
+            if s.dialog.kind == "remove-selected" {
+                help_line(mut v, p, "eligible", "Removing ${removal_count(s)} of ${s.tree.selected.len()} selected sources.")
+            }
+            if !s.dialog.key.is_empty() { help_line(mut v, p, "subject", short(s.dialog.key, 70)) }
+            dialog_actions(mut v, p, accept, s.dialog.kind != "restore")
+        }
+    }
+}
+
+priv fn dialog_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.dialog.kind == "spotlight" { spotlight_view(s, p, mut v); return }
+    let menu = s.dialog.kind is "script" | "tab" | "multiple" | "source" | "schema-menu"
+    let compact = (menu || s.dialog.kind == "wizard") && v.height() < 660.0
+    let inset = if compact { 8.0 } else { std.num.clamp((v.height() - 570.0) * 0.36, 16.0, 160.0) }
+    v.scroll("dialog", ui.Box { h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
+        v.row("center", ui.Box { pad: ui.Insets.xy(24.0, inset), justify: .Center }) { mut v =>
+            v.col("panel", ui.Box { max_w: if menu { 524.0 } else { 630.0 }, pad: ui.Insets.xy(if menu { 16.0 } else { 24.0 }, if compact { 10.0 } else { 22.0 }),
+                gap: if compact { 2.0 } else if menu { 4.0 } else { 10.0 },
+                style: v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 12.0 }) }) { mut v =>
+                v.describe_dialog()
+                dialog_content(s, p, mut v)
+                if !s.dialog.error.is_empty() {
+                    v.text("error", short(s.dialog.error, 2000), v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
+                }
+            }
+        }
+    }
+}

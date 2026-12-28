@@ -1,0 +1,101 @@
+--- a/shell_mac.m
++++ b/shell_mac.m
+@@ -38,11 +38,12 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+-#include "ui_abi.h"
++#include "../mac/ui_abi.h"
+ #include "../ui_host_table.h"
+ #include "../ui_shell_core.h"
+ #include "../ui_ime.h"
+ #include "../ui_inbox.h"
++#include "host.inc"
+ 
+ #define INBOX_CAP 256
+ #define BENCH_MAX 512
+@@ -1420,6 +1421,15 @@
+ }
+ 
+ @implementation UiMetalView
++- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
++    return pond_drag_operation(info);
++}
++- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
++    return pond_drag_operation(info);
++}
++- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
++    return pond_drag_operation(info) == NSDragOperationCopy && pond_accept_drag(info.draggingPasteboard);
++}
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
+@@ -1942,6 +1952,17 @@
+ @end
+ 
+ @implementation UiAppDelegate
++- (void)application:(NSApplication *)app openFiles:(NSArray<NSString *> *)paths {
++    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:paths.count];
++    for (NSString *path in paths) {
++        if (!path.isAbsolutePath) {
++            [app replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
++            return;
++        }
++        [urls addObject:[NSURL fileURLWithPath:path]];
++    }
++    [app replyToOpenOrPrint:pond_enqueue(urls) ? NSApplicationDelegateReplySuccess : NSApplicationDelegateReplyFailure];
++}
+ - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+     (void)sender;
+     // shell_mac.m pumps AppKit with nextEventMatchingMask: rather than [NSApp run], so returning
+@@ -2614,6 +2635,7 @@
+         // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
+         UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
+         mv.shellHandle = handle;
++        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+         mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
+         mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
+         mv.wantsLayer = YES;
+@@ -2884,18 +2906,17 @@
+     }
+     bool waited = false;
+     if (!ui_shell_core_is_closing(&s->core) && s->inbox_head == s->inbox_tail && !s->fd_overflow && !s->quit_pending) {
+-        if (s->max_frames > 0) {
+-            bool done = s->script_step >= s->max_frames;
+-            if (!done) s->script_step++;
+-            uint64_t quit_ts = done ? shell_now_ns(s) : 0uLL;
++        // A finite offscreen run must still honor the runner's timer deadlines.
++        // Otherwise it can quit before the first asynchronous source poll.
++        if (s->max_frames > 0 && s->script_step++ >= s->max_frames) {
++            uint64_t quit_ts = shell_now_ns(s);
+             s->wake_pending = false;
+             pthread_mutex_unlock(&s->mu);
+             end_shell_borrow(s);
+-            if (!done) return 0u;
+             ev_buf[0] = (HostEvent){ .kind = 10u, .t_ns = quit_ts };
+             return 1u;
+         }
+         if (wait_ms > 0 && !s->wake_pending) {
+             uint64_t cap_ms = wait_ms > 2000u ? 2000u : wait_ms;
+             struct timespec rel = { .tv_sec = (time_t)(cap_ms / 1000u), .tv_nsec = (long)((cap_ms % 1000u) * 1000000u) };
+             (void)pthread_cond_timedwait_relative_np(&s->cv, &s->mu, &rel);
+--- a/a11y_mac.m
++++ b/a11y_mac.m
+@@ -11,7 +11,7 @@
+ #include <stdatomic.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include "ui_abi.h"
++#include "../mac/ui_abi.h"
+ 
+ typedef struct {
+     int32_t x;
+@@ -122,6 +122,8 @@
+ }
+ 
+ - (NSAccessibilityRole)accessibilityRole {
++    // Bit 6 is PondPilot's DESKTOP_MULTILINE (app/desktop_access.blood).
++    if (self.roleRaw == UI_A11Y_ROLE_TEXT_FIELD && (self.flagsRaw & 64u)) return NSAccessibilityTextAreaRole;
+     return ns_role_for(self.roleRaw);
+ }
+ 

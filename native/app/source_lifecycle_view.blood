@@ -1,0 +1,116 @@
+namespace pond
+
+priv struct ExplorerFile {
+    index: u64
+    label: str
+    sort: str
+    dirs: Vec<str> = []
+    sheets: Vec<u64> = []
+}
+
+priv fn source_label(alias: str, path: str) -> str {
+    let original = stem(path)
+    if alias == original { alias.clone() } else { "$alias ($original)" }
+}
+
+// Group by physical workbook path, never by alias or stem. Filtering can
+// retain just one matching sheet without turning it into a standalone file.
+priv fn explorer_files(s: State, search: str) -> Vec<ExplorerFile> {
+    let rows: Vec<ExplorerFile> = []
+    let books = Map.new<str, u64>()
+    for i in 0..s.sources.len() {
+        let item = s.sources[i]
+        if is_database(item.path) && !s.catalog.errors.contains(item.alias) { continue }
+        if !visible_source(s, item, search) { continue }
+        let sheet = worksheet(item)
+        if sheet && books.lookup(picker_key(item.path)) is .Some(row) { rows[row].sheets.push(i); continue }
+        let alias = if sheet { workbook_name(item) } else { item.alias.clone() }
+        let label = source_label(alias, item.path)
+        let row = ExplorerFile { index: i, sort: std.text.lower(label), label: move label }
+        if !item.folder.is_empty() {
+            let parent = picker_path(std.path.parent(item.path) ?? "")
+            let root = picker_path(item.folder)
+            let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+            let rest = std.text.strip_prefix(parent, prefix) ?? ""
+            if !rest.is_empty() { row.dirs = rest.split("/") }
+        }
+        if sheet {
+            books.insert(picker_key(item.path), rows.len())
+            row.sheets.push(i)
+        }
+        rows.push(move row)
+    }
+    for row in mut rows {
+        row.sheets.sort_by { a, b =>
+            std.text.lower(s.sources[a].sheet).cmp(std.text.lower(s.sources[b].sheet)).then(a.cmp(b))
+        }
+    }
+    rows.sort_by { a, b =>
+        for i in 0..std.num.min(a.dirs.len(), b.dirs.len()) {
+            if a.dirs[i] != b.dirs[i] { return a.dirs[i].cmp(b.dirs[i]) }
+        }
+        b.dirs.len().cmp(a.dirs.len()).then(a.sort.cmp(b.sort)).then(a.index.cmp(b.index))
+    }
+    move rows
+}
+
+priv fn explorer_file(s: State, p: Palette, mut v: ui.View<Msg>, row: ExplorerFile,
+    lookup: Map<str, u64>, indent: f32, searching: bool) {
+    let item = s.sources[row.index]
+    if row.sheets.is_empty() {
+        let name = s.catalog.registered.get(item.alias) ?? ""
+        tree_object(s, p, mut v, item.alias, row.label, file_badge(item.path), lookup.lookup(name), indent)
+        return
+    }
+    let key = "workbook:${item.path}"
+    let expanded = searching || s.tree.expanded.contains(key)
+    let arrow = if expanded { "⌄" } else { "›" }
+    let limit = std.num.max(5.0, (s.sidebar - 94.0 - indent) / 7.1).to_u64()
+    v.col(key, ui.Box { pad: ui.Insets { left: indent } }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0 }) { mut v =>
+            v.button_box("toggle", "$arrow  ${short(row.label, limit)}", .Fill, .Fixed { pt: 28.0 },
+                tree_label(s, p, row.label, false, mut v), file_msg(.Expand { key: key.clone() }))
+            v.describe(if expanded { ui.EXPANDED } else { 0 }, "Workbook ${row.label}")
+            tree_keys(mut v)
+            v.text("kind", "XLS", v.style(ink(p.green, 10.5, ui.FACE_SEMIBOLD)))
+            v.button_styled("menu", "…", v.style(compact(p, false)), file_msg(.Menu { key: item.path.clone() }))
+            v.describe(0, "Workbook actions for ${row.label}")
+        }
+        if expanded {
+            for index in row.sheets {
+                let source = s.sources[index]
+                let qualified = s.catalog.registered.get(source.alias) ?? ""
+                tree_object(s, p, mut v, source.alias, source.sheet, "XLS", lookup.lookup(qualified), 12.0)
+            }
+        }
+    }
+}
+
+// A flattened sorted list avoids recursive rendering for deep folders. Emit
+// each ancestor once and stop at the first collapsed directory on its path.
+priv fn folder_files(s: State, p: Palette, mut v: ui.View<Msg>, root: str, rows: Vec<ExplorerFile>,
+    lookup: Map<str, u64>, searching: bool) {
+    let seen = Set.new<str>()
+    for row in rows {
+        if s.sources[row.index].folder != root { continue }
+        let dir = root.clone()
+        let indent = 10.0
+        let visible = for part in row.dirs {
+            dir = picker_path(std.path.join(dir, part))
+            let key = "directory:$dir"
+            let open = searching || s.tree.expanded.contains(key)
+            if seen.insert(key.clone()) {
+                let mark = if open { "⌄" } else { "›" }
+                v.row(key, ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, pad: ui.Insets { left: indent } }) { mut v =>
+                    v.button_box("toggle", "$mark   ${short(part, 22)}", .Fill, .Fixed { pt: 26.0 },
+                        tree_label(s, p, part, false, mut v), file_msg(.Expand { key: key.clone() }))
+                    v.describe(if open { ui.EXPANDED } else { 0 }, "Folder $part")
+                    tree_keys(mut v)
+                }
+            }
+            if !open { break false }
+            indent = std.num.min(indent + 12.0, 54.0)
+        } else { true }
+        if visible { explorer_file(s, p, mut v, row, lookup, indent, searching) }
+    }
+}

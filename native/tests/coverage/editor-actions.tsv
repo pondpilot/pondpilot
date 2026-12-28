@@ -1,0 +1,198 @@
+command	group	expected
+acceptAlternativeSelectedSuggestion	completion	Alternate acceptance replaces the full order_x token with order_month and retains no trailing r_x
+acceptSelectedCodeAction	fix	The focused fix applies once, dismisses the menu and updates diagnostics
+acceptSelectedSuggestion	completion	Normal acceptance replaces the entire order_x token with order_month, including the suffix after the caret
+actions.find	find	Find opens focused with the active match and occurrence count visible
+actions.findWithSelection	find	The selected identifier seeds the search text without modifying the source
+cancelSelection	move	The active selection collapses to its caret without deleting the range
+closeFindWidget	find	Find closes and the last active match remains in view with editor focus
+closeMarkersNavigation	lint	The diagnostic panel closes and the original document regains focus
+closeParameterHints	signature	The signature closes with the caret still in the active argument
+closeReferenceSearch	reference	The reference panel closes without moving to the merely highlighted entry
+cursorBottom	move	The caret lands after the last document character
+cursorBottomSelect	move	The selection extends from the original anchor to the end of the document
+cursorColumnSelectDown	column	The rectangular selection grows one visible line downward at a stable column
+cursorColumnSelectLeft	column	Every active line extends its rectangle by one column to the left
+cursorColumnSelectPageDown	column	The rectangle grows down by a viewport page with intermediate lines included
+cursorColumnSelectPageUp	column	The rectangle grows up by a viewport page with intermediate lines included
+cursorColumnSelectRight	column	Every active line extends its rectangle by one column to the right
+cursorColumnSelectUp	column	The rectangular selection grows one visible line upward at a stable column
+cursorDown	move	The caret advances one visual line, preserving its preferred horizontal position
+cursorDownSelect	move	The original anchor stays fixed while the active end moves down one visual line
+cursorEnd	move	The caret reaches the visual line end including wrapped and unwrapped cases
+cursorEndSelect	move	The selection extends to the current line end without selecting the next line
+cursorHome	move	The caret visits indentation and logical start on successive presses
+cursorHomeSelect	move	The selection reaches first non-whitespace or line start on successive presses
+cursorLeft	move	The caret crosses exactly one grapheme to the left without splitting Unicode
+cursorLeftSelect	move	The selection extends left by one grapheme at the active end
+cursorPageDown	move	The next viewport page is in view with preferred caret column retained
+cursorPageDownSelect	move	The selection extends down by a page without moving its initial anchor
+cursorPageUp	move	The previous viewport page is in view with preferred caret column retained
+cursorPageUpSelect	move	The selection extends up by a page without moving its initial anchor
+cursorRight	move	The caret crosses exactly one grapheme to the right without splitting Unicode
+cursorRightSelect	move	The selection extends right by one grapheme at the active end
+cursorTop	move	The caret lands before the first document character
+cursorTopSelect	move	The selection extends from the initial anchor to the start of the document
+cursorUp	move	The caret moves up one visual line, preserving its preferred horizontal position
+cursorUpSelect	move	The active end moves up one visual line with the initial anchor fixed
+deleteLeft	edit	The preceding grapheme or selected span is removed exactly once
+deleteRight	edit	The following grapheme or selected span is removed exactly once
+diffEditor.exitCompareMove	diff	The version viewer disables moved-code comparison. With no modal open Escape exits history and restores the unmodified working copy
+editor.action.accessibleDiffViewer.next	diff	The next changed block is focused and announced with original and replacement text
+editor.action.accessibleDiffViewer.prev	diff	The preceding block is focused and announced, including the first boundary
+editor.action.addCommentLine	edit	Each selected nonempty SQL line receives the line-comment prefix
+editor.action.addCursorsToBottom	multi	One caret is created on every applicable line down to the document end
+editor.action.addCursorsToTop	multi	One caret is created on every applicable line up to the document start
+editor.action.addSelectionToNextFindMatch	multi	The next unoccupied occurrence joins the existing selections in document order
+editor.action.addSelectionToPreviousFindMatch	multi	The previous unoccupied occurrence joins all existing selections
+editor.action.autoFix	fix	The preferred applicable fix is applied, or the matching choice is presented for ambiguity
+editor.action.blockComment	edit	The selected SQL is enclosed in a block comment and the inverse removes only that wrapper
+editor.action.changeAll	multi	All matching occurrences are selected for linked replacement, including off-screen matches
+editor.action.clipboardCopyWithSyntaxHighlightingAction	clipboard	A rich-text recipient gets highlighted markup while a plain-text recipient gets the exact selected SQL
+editor.action.commentLine	edit	A second toggle restores the original prefixes, indentation and line endings
+editor.action.decreaseHoverVerbosityLevel	hover	The SQL provider offers no decrease action. Its function syntax and documentation stay intact and closing the hover returns to the same caret
+editor.action.fixAll	fix	All applicable fixes run together without altering unrelated rules or duplicating changes
+editor.action.focusNextCursor	multi	Primary focus advances to the next caret while every selection remains
+editor.action.focusPreviousCursor	multi	Primary focus returns to the previous caret while every selection remains
+editor.action.goToBottomHover	hover	The last line of the hover is visible without moving the SQL caret
+editor.action.goToImplementation	reference	The matching implementation opens or the web provider's unavailable state is reproduced
+editor.action.goToMatchFindAction	find	An entered match number reveals exactly that occurrence and out-of-range input does not move the selection
+editor.action.goToReferences	reference	The reference list contains only matching bound references and identifies their document positions
+editor.action.goToTopHover	hover	The first line of the hover is visible without moving the SQL caret
+editor.action.increaseHoverVerbosityLevel	hover	The SQL provider offers no increase action. Its function syntax and documentation stay intact and closing the hover returns to the same caret
+editor.action.insertCursorAbove	multi	An additional caret appears on the preceding logical line at the corresponding column while the original remains primary
+editor.action.insertCursorAtEndOfEachLineSelected	multi	Each selected logical line receives one caret at its own end, including differing lengths
+editor.action.insertCursorBelow	multi	An additional caret appears on the following logical line at the corresponding column while the original remains primary
+editor.action.jumpToBracket	pair	The caret reaches the nested matching bracket, ignoring literal and commented brackets
+editor.action.marker.next	lint	The next issue in this query receives focus with the correct range, severity and message
+editor.action.marker.nextInFiles	lint	Navigation advances through issues in the available document models with the owning script visible
+editor.action.marker.prev	lint	The previous issue in this query receives focus with the correct range, severity and message
+editor.action.marker.prevInFiles	lint	Navigation moves backwards through available models and reveals the owning script
+editor.action.moveSelectionToNextFindMatch	multi	The last selected match moves forward, keeping the earlier selections and total count
+editor.action.moveSelectionToPreviousFindMatch	multi	The last selected match moves backward, keeping the earlier selections and total count
+editor.action.nextMatchFindAction	find	The following occurrence is selected and the last match wraps to the first
+editor.action.nextSelectionMatchFindAction	find	The following match of the selected SQL text is revealed without rewriting it
+editor.action.organizeImports	fix	Only provider-supplied import actions apply, unsupported SQL actions remain unavailable
+editor.action.pageDownHover	hover	The hover advances one page and the underlying editor stays stationary
+editor.action.pageUpHover	hover	The hover retreats one page and the underlying editor stays stationary
+editor.action.peekDefinition	reference	The correctly scoped definition is previewed inline while retaining the origin
+editor.action.peekImplementation	reference	Only matching implementations are previewed when offered by the reference provider
+editor.action.previousMatchFindAction	find	The preceding occurrence is selected and the first match wraps to the last
+editor.action.previousSelectionMatchFindAction	find	The preceding match of the selected SQL text is revealed without rewriting it
+editor.action.quickFix	lint	The applicable code-action list appears at the issue without applying an unselected edit
+editor.action.refactor	fix	The selection offers only supported refactors, with preview or a reviewable unavailable state
+editor.action.removeBrackets	edit	Only the surrounding matched pair is removed, keeping the enclosed text and nested pairs
+editor.action.removeCommentLine	edit	An existing line-comment prefix is removed without damaging indentation or string literals
+editor.action.replaceAll	replace	All and only scoped matches are replaced together, preserving capture substitutions and line endings
+editor.action.replaceOne	replace	The current match alone changes and the next match becomes active
+editor.action.resetSuggestSize	suggest	The dragged suggestion panel returns to its default size and stays attached to the caret
+editor.action.revealDefinition	reference	The caret reaches the bound definition, never a shadowing identifier or equal text in a literal
+editor.action.revealDefinitionAside	reference	The scoped definition opens alongside the origin when the reference supports that target
+editor.action.scrollDownHover	hover	The hover advances one line and the editor scroll position is unchanged
+editor.action.scrollLeftHover	hover	The clipped left edge of hover contents moves into view independently of the editor
+editor.action.scrollRightHover	hover	The clipped right edge of hover contents moves into view independently of the editor
+editor.action.scrollUpHover	hover	The hover retreats one line and the editor scroll position is unchanged
+editor.action.selectAll	move	Only the whole active SQL document is selected, including folded and off-screen text
+editor.action.selectAllMatches	find	Every match in the search scope is selected, with no duplicate or omitted ranges
+editor.action.selectHighlights	multi	Each matching highlighted word is selected exactly once including wrapped lines
+editor.action.selectToBracket	pair	The selection reaches the actual matching bracket and preserves the source-side anchor
+editor.action.showContextMenu	move	The contextual menu opens at the focused selection and Escape returns focus there
+editor.action.showDefinitionPreviewHover	reference	The definition preview points to the bound CTE without changing the active document
+editor.action.showHover	hover	A readable hover appears at the function with the same accessible contents as the pointer path
+editor.action.sourceAction	lint	Only applicable source-level actions appear and cancellation leaves the query untouched
+editor.action.startFindReplaceAction	find	Find and Replace opens with the current search text, replacement field and correct focus
+editor.action.triggerParameterHints	signature	The signature appears for the active overload and highlights the current argument
+editor.action.triggerSuggest	suggest	The suggestion list contains context-valid entries and keeps focus in SQL
+editor.action.wordHighlight.next	occurrence	The collapsed caret moves to the next exact whole-word start, includes the quoted occurrence and wraps from the last to the first
+editor.action.wordHighlight.prev	occurrence	The collapsed caret moves to the preceding exact whole-word start and wraps from the first to the quoted occurrence
+editor.action.wordHighlight.trigger	occurrence	Whole-word highlights include the matching quoted text and exclude substrings and other case variants. The caret, selection and SQL stay unchanged
+editor.actions.findWithArgs	find	The supplied search text, case, whole-word and regex settings take effect together
+editor.cancelOperation	lint	The outstanding editor operation is cancelled and no stale action or result is applied
+editor.createFoldingRangeFromSelection	fold	Exactly the selected multiline range folds and can be reopened independently
+editor.fold	fold	Only the region enclosing the caret collapses, revealing a usable expansion control
+editor.foldAll	fold	Every foldable region collapses while its header remains reachable
+editor.foldAllBlockComments	fold	Only multiline block comments collapse and bracket ranges remain expanded
+editor.foldAllExcept	fold	The selected region stays open and the unrelated regions collapse
+editor.foldAllMarkerRegions	fold	Only explicitly marked regions collapse, leaving ordinary code blocks unchanged
+editor.foldLevel1	fold	Level-one headers collapse without creating unrelated deeper or manual folds
+editor.foldLevel2	fold	Only level-two regions collapse while the first level stays open
+editor.foldLevel3	fold	Only level-three regions collapse while the two parent levels stay open
+editor.foldLevel4	fold	Only level-four regions collapse while all three parent levels stay open
+editor.foldLevel5	fold	Only level-five regions collapse while all four parent levels stay open
+editor.foldLevel6	fold	Only level-six regions collapse while all five parent levels stay open
+editor.foldLevel7	fold	Only level-seven regions collapse while all six parent levels stay open
+editor.foldRecursively	fold	The caret region and its nested children collapse without hiding unrelated siblings
+editor.gotoNextFold	fold	The caret reaches the next region header without toggling its fold state
+editor.gotoNextSymbolFromResult	reference	Multiple references open in a peek without arming a symbol iterator. After choosing a reference F12 resolves its bound definition
+editor.gotoNextSymbolFromResult.cancel	reference	After a multi-result peek closes Escape collapses the selected reference. F12 resolves its definition without cycling through stale results
+editor.gotoParentFold	fold	The enclosing parent's header is focused, keeping sibling fold state unchanged
+editor.gotoPreviousFold	fold	The preceding region header is focused without toggling its state
+editor.removeManualFoldingRanges	fold	Manual folds are removed while provider-generated folds remain available
+editor.toggleFold	fold	Two invocations restore the original visibility of the focused region
+editor.toggleFoldRecursively	fold	The focused region and nested child folds change together and restore on the reverse action
+editor.unfold	fold	The selected region opens without automatically expanding independent child regions
+editor.unfoldAll	fold	All hidden lines and nested regions become reachable and the document is unchanged
+editor.unfoldAllExcept	fold	Unrelated collapsed regions open while selected folded ranges stay closed
+editor.unfoldAllMarkerRegions	fold	Only explicit region markers expand and unrelated code folds remain closed
+editor.unfoldRecursively	fold	The selected region and all descendants expand while other branches stay collapsed
+focusSuggestion	suggest	The default SQL settings already focus the first matching suggestion. The unfocused-list binding stays inactive and no edit is accepted
+goToNextReference	reference	The next reference is focused and the preview scrolls to that exact token
+goToPreviousReference	reference	The preceding reference is focused and the preview scrolls to that exact token
+hideCodeActionWidget	lint	The action menu disappears and pending changes are not applied
+hideSuggestWidget	suggest	The suggestion menu closes, returning the unchanged prefix and caret
+history.showNext	find	The next saved search term is recalled without replacing editor text
+history.showPrevious	find	The previous saved search term is recalled without replacing editor text
+insertBestCompletion	completion	The best matching completion replaces the partial token once
+insertNextSuggestion	completion	The next alternative replaces the previous completion instead of concatenating both
+insertPrevSuggestion	completion	The preceding alternative replaces the current completion at the same span
+jumpToNextSnippetPlaceholder	snippet	The SQL provider leaves snippet mode off. Tab inserts ordinary indentation without selecting or rewriting a placeholder.
+jumpToPrevSnippetPlaceholder	snippet	The SQL provider leaves snippet mode off. Shift+Tab outdents the line without selecting or rewriting a placeholder.
+leaveEditorMessage	lint	The visible message is dismissed without cancelling an unrelated operation
+leaveSnippet	snippet	Escape leaves the literal SQL completion intact with no placeholder selection. The next Tab follows ordinary editor rules.
+openReferenceToSide	reference	The selected reference opens beside the originating editor when the reference permits it
+outdent	edit	Each selected line loses one indentation unit without changing text before the selection
+pondpilot.acceptSuggestionOrIndent	completion	A focused suggestion is accepted once, with the list hidden the same key inserts indentation
+pondpilot.complete	suggest	Manual completion presents matching SQL keywords, catalog names and aliases without opening Spotlight
+pondpilot.format	format	The active SQL formats with the pinned DuckDB dialect and a second invocation changes nothing
+pondpilot.runAll	run	With no selection both statements run and the final value is 22
+pondpilot.runCurrent	run	With the caret in the first statement only 11 is shown, selecting the second statement yields 22
+pondpilot.zoomIn	font	Only the editor font grows by the configured step and the shaped caret still hits the same text
+pondpilot.zoomOut	font	Only the editor font shrinks by the configured step and the lower bound is honored
+previewSelectedCodeAction	lint	A preview presents exact proposed edits with no document mutation before confirmation
+quickInput.acceptInBackground	quick	The highlighted choice opens in the background while the picker retains focus
+quickInput.first	quick	The first selectable entry is highlighted with its group heading still visible
+quickInput.last	quick	The last selectable entry is highlighted and scrolled into view
+quickInput.next	quick	Highlight moves to the next selectable entry, skipping separators
+quickInput.nextSeparator	quick	Highlight moves forward to the next group boundary
+quickInput.nextSeparatorWithQuickAccessFallback	quick	Highlight reaches the next group or follows the reference fallback at the last boundary
+quickInput.pageNext	quick	Highlight moves ahead by a visible page and remains on a selectable row
+quickInput.pagePrevious	quick	Highlight moves back by a visible page and remains on a selectable row
+quickInput.previous	quick	Highlight moves to the previous selectable entry, skipping separators
+quickInput.previousSeparator	quick	Highlight moves backward to the previous group boundary
+quickInput.previousSeparatorWithQuickAccessFallback	quick	Highlight reaches the preceding group or follows the reference fallback at the first boundary
+redo	edit	The last undone group is replayed once with its insertion points restored
+removeSecondaryCursors	multi	Secondary selections disappear, preserving the primary caret and its original range
+revealReference	reference	The highlighted reference opens at its bound location and preserves the originating query
+scrollLineDown	move	The viewport advances one visual line without selecting or deleting text
+scrollLineUp	move	The viewport retreats one visual line without selecting or deleting text
+scrollPageDown	move	The viewport advances one visible page and stops cleanly at the last line
+scrollPageUp	move	The viewport retreats one visible page and stops cleanly at the first line
+selectNextCodeAction	lint	The next selectable fix is highlighted and no fix is applied yet
+selectNextPageSuggestion	suggest	The selection advances by a page and its details and accessible name follow it
+selectNextSuggestion	suggest	The next suggestion is highlighted without insertion and the details follow the selected item
+selectPrevCodeAction	lint	The previous selectable fix is highlighted without applying any edits
+selectPrevPageSuggestion	suggest	The selection retreats by a page and the highlighted entry remains visible
+selectPrevSuggestion	suggest	The preceding suggestion is highlighted and the typed prefix is unchanged
+showNextParameterHint	signature	The SQL provider returns one signature, so parameterHintsMultipleSignatures stays false. Down moves the caret and Alt+Down cannot select another overload
+showPrevParameterHint	signature	The SQL provider returns one signature, so parameterHintsMultipleSignatures stays false. Up moves the caret and Alt+Up cannot select another overload
+tab	edit	One indentation unit is inserted or the selected lines indent, following editor settings
+toggleExplainMode	suggest	Additional completion explanation toggles for the focused entry, without commenting SQL
+toggleFindCaseSensitive	find	Case variants are included then excluded consistently in the count and highlighted ranges
+toggleFindInSelection	find	Only matches in the selected range are counted until the toggle is cleared
+toggleFindRegex	find	Pattern matches and literal matches alternate correctly and an invalid pattern displays an error
+toggleFindWholeWord	find	Only complete words match until toggled off, excluding the prefix inside sales_total
+togglePeekWidgetFocus	reference	Focus switches between reference tree and preview and returns on the next key
+togglePreserveCase	replace	A case-varied replacement preserves the original case patterns when enabled and uses the literal replacement when disabled
+toggleSuggestionDetails	suggest	The highlighted suggestion's detail pane opens and closes with the list still visible
+toggleSuggestionFocus	suggest	Keyboard focus switches between the list and its details, leaving the document unchanged
+undo	edit	The last grouped edit is reversed exactly once, restoring selection and insertion points

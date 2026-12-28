@@ -1,0 +1,26 @@
+[
+  {
+    "label": "CASE WHEN ... THEN ... END",
+    "insertText": "CASE WHEN ... THEN ... END"
+  },
+  {
+    "label": "CAST(expr AS type)",
+    "insertText": "CAST(expr AS type)"
+  },
+  {
+    "label": "COALESCE(expr, ...)",
+    "insertText": "COALESCE(expr, ...)"
+  },
+  {
+    "label": "COUNT(*)",
+    "insertText": "COUNT(*)"
+  },
+  {
+    "label": "FILTER (WHERE ...)",
+    "insertText": "FILTER (WHERE ...)"
+  },
+  {
+    "label": "OVER (PARTITION BY ...)",
+    "insertText": "OVER (PARTITION BY ...)"
+  }
+]

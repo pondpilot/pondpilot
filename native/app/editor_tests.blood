@@ -1,0 +1,1250 @@
+namespace pond
+
+test "SQL edits respect UTF-8 boundaries and undo" {
+    let t = tab("", "🦆\nSELECT 1")
+    assert t.starts == [0, 5]
+    assert offset_at(t, 0, 1) == 4
+    assert column_at(t, 0, 4) == 1
+    assert neighbor(t, true) == 4
+    place(mut t, 4, true)
+    insert(mut t, "abc")
+    assert t.doc.text() == "abc\nSELECT 1"
+    edit(mut t, .Undo)
+    assert t.doc.text() == "🦆\nSELECT 1"
+}
+
+test "scrolling a long SQL line uses the same columns for painting and hit testing" {
+    let t = tab("", "SELECT 'café', 42")
+    let end = t.doc.len()
+    place(mut t, end, false)
+    let v = ui.View.new<Msg>(32, 900.0, 600.0)
+    let frame = editor_frame(t, editor_test_metrics(false, 40.0, 1), mut v)
+    assert offset_at(t, 0, frame.left + 5) == end
+    assert editor_nearest(frame.lines[0], 24.0) == end - 2
+    assert editor_nearest(frame.lines[0], frame.caret.x - frame.m.gutter) == end
+}
+
+test "FlowScope replaces a partial keyword" {
+    let t = tab("", "SELECT * FR")
+    place(mut t, 11, false)
+    complete(mut t, [])
+    accept(mut t, 0)
+    assert t.doc.text() == "SELECT * FROM"
+}
+
+test "current statement prefers selection and respects semicolons in strings and comments" {
+    let t = tab("", " -- start\nSELECT ';🦆'; /* ; */ \nSELECT 2;")
+    assert editor_query(mut t, true, false) == "SELECT ';🦆'"
+    let end = t.doc.len()
+    place(mut t, end, false)
+    assert editor_query(mut t, true, false) == "SELECT 2"
+    editor_select(mut t, end - 2, end - 1)
+    assert editor_query(mut t, true, false) == "2"
+    assert editor_query(mut t, false, false) == t.doc.text()
+}
+
+test "linked selections replace atomically and undo once" {
+    let t = tab("", "select 🦆, 🦆")
+    editor_select(mut t, 7, 11)
+    t.extra.push(ui.doc.Selection { anchor: 13, caret: 17 })
+    insert(mut t, "id")
+    assert t.doc.text() == "select id, id"
+    insert(mut t, "x")
+    assert t.doc.text() == "select idx, idx"
+    edit(mut t, .Undo)
+    assert t.doc.text() == "select id, id"
+    edit(mut t, .Undo)
+    assert t.doc.text() == "select 🦆, 🦆"
+}
+
+priv fn editor_test_metrics(wrap: bool, width: f32, rows: u64) -> EditorMetrics {
+    EditorMetrics { size: 14.0, face: ui.FACE_MONO, fonts: EditorFonts {}, line: 22.0, gutter: 48.0,
+        space: 8.0, width, map: 0.0, rows, capacity: (width / 8.0).to_u64(), wrap }
+}
+
+test "visible layout shares shaped stops with wrapped caret, hit tests and selection" {
+    let v = ui.View.new<Msg>(32, 900.0, 600.0)
+    let t = tab("", "abcdefghij\nxyz\n123\n456")
+    place(mut t, 7, false)
+    let m = editor_test_metrics(true, 40.0, 3)
+    let frame = editor_frame(t, m, mut v)
+    assert frame.lines.len() == 3
+    assert frame.lines[0].last == 5 && frame.lines[1].pos.part == 5 && frame.lines[2].pos.line == 1
+    assert frame.caret.x == 64.0 && frame.caret.y == 22.0
+    assert frame.up == .Some(2) && frame.down == .Some(13)
+    let event = ui.InputEvent { kind: .Move, x: 64.1, y: 24.0, rect: ui.Rect.new(50.0, 10.0, 88.0, 66.0), mods: ui.Mods {}, time_ns: 1 }
+    let hit = editor_hit(frame, ui.Id.root(), t.starts.len(), event)
+    assert hit.offset == t.selection.caret && hit.line == 0 && !hit.gutter
+    assert hit.caret.x == 114.0 && hit.caret.y == 32.0
+    let emoji = tab("", "é á🦆")
+    let other = editor_frame(emoji, m, mut v)
+    for row in other.lines {
+        for off in row.offsets { assert ui.doc.boundary(emoji.doc.text(), off, .Before) == off }
+    }
+}
+
+test "IME preedit and cancellation do not splice text or affect undo" {
+    provide { ui.WindowHost, std.sys.Host, Duck } {
+        let s = State {}
+        s.tabs.push(tab("", "SELECT x"))
+        editor_select(mut s.tabs[0], 7, 8)
+        let v = ui.View.new<Msg>(32, 900.0, 600.0)
+        let frame = editor_frame(s.tabs[0], editor_test_metrics(true, 160.0, 2), mut v)
+        let cmds = ui.Cmds.new<Msg>()
+        let e = ui.InputEvent { kind: .Composing { text: "か", caret: 3 }, x: 0.0, y: 0.0,
+            rect: ui.Rect.new(0.0, 0.0, 200.0, 44.0), mods: ui.Mods {}, time_ns: 1 }
+        let hit = editor_hit(frame, ui.Id.root(), s.tabs[0].starts.len(), e)
+        editor_input(mut s, e.clone(), hit, mut cmds)
+        assert s.tabs[0].composition == "か" && s.tabs[0].doc.text() == "SELECT x" && s.tabs[0].doc.undo_len() == 0
+        e.kind = .Composing { text: "", caret: 0 }
+        editor_input(mut s, e.clone(), hit, mut cmds)
+        assert s.tabs[0].composition == "" && s.tabs[0].doc.text() == "SELECT x"
+        e.kind = .Composing { text: "か", caret: 3 }
+        editor_input(mut s, e.clone(), hit, mut cmds)
+        e.kind = .Text { text: "仮" }
+        editor_input(mut s, move e, hit, mut cmds)
+        assert s.tabs[0].doc.text() == "SELECT 仮" && s.tabs[0].doc.undo_len() == 1
+        edit(mut s.tabs[0], .Undo)
+        assert s.tabs[0].doc.text() == "SELECT x" && selected(s.tabs[0]) == "x"
+    }
+}
+
+test "multiple selections keep their primary cursor on movement, undo and redo" {
+    let t = tab("", "A1\nB2")
+    place(mut t, 0, false)
+    t.extra.push(ui.doc.Selection { anchor: 3, caret: 3 })
+    editor_move(mut t, .Right, ui.Mods { shift: true })
+    assert selected(t) == "A" && t.extra[0].anchor == 3 && t.extra[0].caret == 4
+    insert(mut t, "word")
+    assert t.doc.text() == "word1\nword2" && t.selection.caret == 4 && t.extra[0].caret == 10
+    edit(mut t, .Undo)
+    assert t.doc.text() == "A1\nB2" && t.selection.anchor == 0 && t.extra[0].caret == 4
+    edit(mut t, .Redo)
+    assert t.doc.text() == "word1\nword2" && t.selection.caret == 4 && t.extra[0].caret == 10
+}
+
+test "nested pairs are distinct from accepting opening bracket after a function" {
+    let t = tab("", "")
+    editor_type(mut t, "(", 1)
+    editor_type(mut t, "(", 2)
+    assert t.doc.text() == "(())" && t.selection.caret == 2
+    let f = tab("", "select abs")
+    place(mut f, 10, false)
+    complete(mut f, [])
+    accept(mut f, 0)
+    editor_type(mut f, "(", 3)
+    assert f.doc.text() == "select abs()"
+}
+
+test "editor commands cover block comments, manual folds and selected line cursors" {
+    let t = tab("", "SELECT one,\n       two\nFROM data")
+    editor_select(mut t, 7, 10)
+    editor_block_comment(mut t)
+    assert t.doc.text().starts_with("SELECT /* one */,")
+    editor_block_comment(mut t)
+    assert t.doc.text().starts_with("SELECT one,")
+    editor_select(mut t, 0, t.doc.len())
+    editor_caret_command(mut t, .LineEnds)
+    assert t.extra.len() == 2
+    editor_select(mut t, 0, t.doc.len())
+    editor_comments(mut t, true)
+    assert t.doc.text().starts_with("-- SELECT one,\n       -- two")
+    editor_comments(mut t, false)
+    assert t.doc.text() == "SELECT one,\n       two\nFROM data"
+    editor_folding(mut t, .ManualFold)
+    assert t.hidden == [0]
+    editor_folding(mut t, .RemoveManual)
+    assert t.hidden.is_empty()
+    assert editor_command_items("manual").len() == 1
+}
+
+test "region folds, word occurrence navigation and bracket actions" {
+    let t = tab("", "-- #region\nSELECT (x + x) FROM data;\n-- #endregion")
+    editor_folding(mut t, .FoldRegions)
+    assert t.hidden == [0]
+    editor_folding(mut t, .UnfoldRegions)
+    assert t.hidden.is_empty()
+    editor_select(mut t, 19, 20)
+    editor_selection_match(mut t, false)
+    assert selected(t) == "x" && t.selection.caret == 24
+    editor_brackets(mut t, .SelectBracket)
+    assert selected(t) == "x + x"
+    editor_brackets(mut t, .RemoveBrackets)
+    assert t.doc.text().contains("SELECT x + x FROM data")
+}
+
+test "editor height keeps a grid row visible at minimum window size" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = std.text.repeat("SELECT 1;\n", 32)
+        let s = State { tabs: [tab("", sql)], live_width: 850.0, live_height: 550.0, sidebar: 246.0 }
+        assert editor_rows(s, 550.0) == 5
+        assert editor_rows(s, 820.0) == 8
+        s.prefs.lines = 50
+        assert editor_rows(s, 240.0) == 1
+        run_query(mut s.grid, "", "SELECT i FROM range(50) t(i)")
+        defer Duck.close(s.grid.id)
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 50
+        let workspace = ui.key("root").child("body").child("workspace")
+        let editor = editor_id().child("code")
+        let grid = workspace.child("grid")
+        let data = grid.child("data").child("viewport").child("rows")
+        let panels: Vec<EditorPanel> = [.None, .Find, .Replace, .Actions, .Issues, .QuickFix, .Commands, .References, .Outline]
+        let sh = ui.Window.headless(.Dark)
+        for sidebar in [265.0f32, 246.0, 206.0] {
+            s.sidebar = sidebar
+            s.prefs.font_size = 14
+            for panel in panels {
+                s.tabs[0].panel = panel
+                let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+                scene.prefer(.Instant)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+                let rows = editor_rows(s, s.live_height)
+                let layout = grid_layout(s, s.live_width, s.live_height)
+                let .Some(code) = scene.rect_of(editor) else { assert false; return }
+                let .Some(run) = scene.rect_of(editor_id().child("actions").child("run")) else { assert false; return }
+                let .Some(tools) = scene.rect_of(workspace.child("resultTools")) else { assert false; return }
+                let .Some(table) = scene.rect_of(grid) else { assert false; return }
+                let .Some(head) = scene.rect_of(data.child("head")) else { assert false; return }
+                let .Some(first) = scene.rect_of(data.index(0)) else { assert false; return }
+                let .Some(footer) = scene.rect_of(workspace.child("pagination")) else { assert false; return }
+                assert rows == match panel { .None => 5, .Find => 4, .Commands | .References | .Outline => 1, _ => 2 }
+                assert code.h == rows.to_f32() * editor_line_height(s.prefs) && code.y + code.h <= run.y
+                assert run.y + run.h <= tools.y && tools.y + tools.h <= table.y
+                assert table.h == layout.body && layout.status
+                assert head.y == table.y && head.h == GRID_HEADER
+                assert first.y == head.y + head.h && first.h == GRID_ROW
+                assert first.y + first.h + GRID_BAR <= table.y + table.h
+                assert table.y + table.h <= footer.y && footer.y + footer.h <= s.live_height - 30.0
+                if panel != .None { continue }
+                assert grid_visible(layout.body) >= 2 && scene.rect_of(data.index(1)).is_some()
+                let x = code.x + 76.0
+                let y = code.y + code.h - editor_line_height(s.prefs) * 0.5
+                scene_test_input(mut scene, mut s, .Down { x, y })
+                scene_test_input(mut scene, mut s, .Up { x, y })
+                assert scene.focused() == editor && line_at(s.tabs[0], s.tabs[0].selection.caret) == rows - 1
+                let gx = first.x + 105.0
+                let gy = first.y + GRID_ROW * 0.5
+                scene_test_input(mut scene, mut s, .Down { x: gx, y: gy })
+                scene_test_input(mut scene, mut s, .Up { x: gx, y: gy })
+                assert scene.focused() == grid && s.grid.active && grid_one_cell(s.grid.selection)
+                scene_test_input(mut scene, mut s, .Key { key: .Down })
+                assert s.grid.selection.row == 1 && s.grid.selection.col == 0
+                grid_clear(mut s.grid)
+                s.grid.top = 0
+                place(mut s.tabs[0], 0, false)
+            }
+            s.prefs.font_size = 40
+            let layout = grid_layout(s, s.live_width, s.live_height)
+            assert !layout.status && layout.body >= GRID_HEADER + GRID_BAR + GRID_ROW
+            assert editor_rows(s, s.live_height) == 1
+        }
+        s.live_width = 1260.0
+        s.tabs[0].panel = .None
+        s.prefs.font_size = 14
+        assert editor_rows(s, 820.0) == 16 && s.prefs.lines == 50
+    }
+}
+
+test "undo restores insertion points after pair deletion, overwrite and multiple cursors" {
+    let pair = tab("", "abs()")
+    place(mut pair, 4, false)
+    editor_delete(mut pair, false, false)
+    assert pair.doc.text() == "abs"
+    edit(mut pair, .Undo)
+    assert pair.selection.anchor == 4 && pair.selection.caret == 4
+    let t = tab("", "abc\nabc")
+    place(mut t, 2, false)
+    editor_add_caret(mut t, 6)
+    editor_delete(mut t, false, false)
+    assert t.doc.text() == "ac\nac"
+    edit(mut t, .Undo)
+    assert t.selection.anchor == 6 && t.selection.caret == 6
+    assert t.extra[0].anchor == 2 && t.extra[0].caret == 2
+    editor_delete(mut t, false, true)
+    assert t.doc.text() == "c\nc"
+    let over = tab("", "🦆")
+    over.overwrite = true
+    editor_type(mut over, "x", 1)
+    assert over.doc.text() == "x"
+    edit(mut over, .Undo)
+    assert over.selection.anchor == 0 && over.selection.caret == 0
+}
+
+test "pasting one line per cursor preserves primary selection and merges overlaps" {
+    let t = tab("", "a\nb\nc")
+    place(mut t, 1, false)
+    editor_add_caret(mut t, 5)
+    editor_add_caret(mut t, 3)
+    insert(mut t, "1\r\n2\r\n3")
+    assert t.doc.text() == "a1\nb2\nc3" && t.selection.caret == 5 && t.extra.len() == 2
+    let overlap = tab("", "abcdef")
+    editor_select(mut overlap, 1, 5)
+    overlap.extra.push(ui.doc.Selection { anchor: 0, caret: 3 })
+    insert(mut overlap, "x")
+    assert overlap.doc.text() == "xf" && overlap.selection.caret == 1 && overlap.extra.is_empty()
+}
+
+test "linked backspace updates CTE references and stops at identifier bounds" {
+    let sql = "WITH items AS (SELECT 1 AS n) SELECT items.n FROM items"
+    let t = tab("", sql)
+    let report = analyze_sql(EditorJob { ticket: 1, sql: sql.clone() })
+    t.nodes = move report.nodes
+    place(mut t, 10, false)
+    editor_delete(mut t, false, false)
+    assert t.doc.text() == "WITH item AS (SELECT 1 AS n) SELECT item.n FROM item"
+    assert t.linked && t.selection.caret == 9
+    editor_delete(mut t, true, false)
+    assert t.doc.text() == "WITH itemAS (SELECT 1 AS n) SELECT item.n FROM item"
+    assert !t.linked
+}
+
+test "execution span gives the engine an original document line for excerpts" {
+    let t = tab("", "select 1;\n\n-- comment\n  select\n  2;\n")
+    place(mut t, t.doc.len(), false)
+    assert line_at(t, editor_query_span(t, true).start) == 3
+    assert editor_query_span(t, false).start == 0
+    editor_select(mut t, t.doc.len() - 2, t.doc.len() - 3)
+    assert line_at(t, editor_query_span(t, true).start) == 4
+    assert editor_query(mut t, true, false) == "2"
+}
+test "far jumps across giant wrapped rows and one-row wheel scrolling" {
+    let long = "abcdefghij"
+    for _ in 0..16 { long.push(long.clone()) }
+    let t = tab("", "$long\nselect 2\nselect 3")
+    place(mut t, long.len() + 4, false)
+    let v = ui.View.new<Msg>(32, 900.0, 600.0)
+    let frame = editor_frame(t, editor_test_metrics(true, 80.0, 3), mut v)
+    assert frame.lines.len() == 3
+    assert frame.lines[0].pos.part == long.len() - 20
+    assert frame.lines[2].pos.line == 1 && frame.caret.x == 72.0
+    let one = editor_frame(t, editor_test_metrics(true, 80.0, 1), mut v)
+    let e = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: 3.0, precise: false },
+        x: 45.0, y: 10.0, rect: ui.Rect.new(0.0, 0.0, 128.0, 22.0), mods: ui.Mods {}, time_ns: 1 }
+    let hit = editor_hit(one, ui.Id.root(), 3, e)
+    assert hit.scroll.line == 2
+}
+
+test "dragging past the viewport scrolls the selection through folded logical lines" {
+    let t = tab("", "x;\nselect\n  1;\nxyz\nlast")
+    editor_toggle_fold(mut t, 1)
+    assert t.hidden == [1]
+    place(mut t, 1, false)
+    t.drag_col = 1
+    t.drag_step = 1
+    editor_drag_scroll(mut t)
+    assert line_at(t, t.selection.caret) == 1
+    editor_drag_scroll(mut t)
+    assert line_at(t, t.selection.caret) == 3
+    assert t.selection.anchor == 1 && t.drag_step == 1
+    editor_drag_scroll(mut t)
+    editor_drag_scroll(mut t)
+    assert t.selection.caret == t.doc.len() && t.drag_step == 0
+    t.drag_step = -1
+    editor_drag_scroll(mut t)
+    editor_drag_scroll(mut t)
+    assert line_at(t, t.selection.caret) == 1
+}
+test "find commands keep the primary fixed and wrap the newest selection both ways" {
+    let t = tab("", "name, name, name, name")
+    editor_select(mut t, 6, 10)
+    editor_match_command(mut t, true, true)
+    assert t.selection.caret == 10 && t.extra.len() == 1 && t.extra[0].caret == 4
+    editor_match_command(mut t, true, false)
+    assert t.selection.caret == 10 && t.extra.len() == 1 && t.extra[0].caret == 22
+    editor_match_command(mut t, true, true)
+    assert t.selection.caret == 10 && t.extra.len() == 2 && t.extra[1].caret == 16
+    insert(mut t, "x")
+    assert t.doc.text() == "name, x, x, x"
+    t.search.text.set("x")
+    find_editor_matches(mut t)
+    t.query.set("-2")
+    editor_go_to_match(mut t)
+    assert t.selection.caret == 10 && selected(t) == "x"
+    t.query.set("0")
+    editor_go_to_match(mut t)
+    assert !t.message.is_empty()
+}
+
+test "command list includes search, problem and clipboard actions by name" {
+    assert editor_command_items("syntax highlighting")[0].command == .RichCopy
+    assert editor_command_items("trigger suggest")[0].command == .Suggest
+    assert editor_command_items("previous problem")[0].command == .PrevIssue
+    assert editor_command_items("go to match")[0].command == .GoToMatch
+}
+test "compact suggestions keep a usable caret and resize drags use total distance" {
+    assert editor_compact_suggestions(1, 22.0)
+    assert editor_compact_suggestions(2, 22.0)
+    assert !editor_compact_suggestions(8, 22.0)
+    provide { ui.WindowHost, std.sys.Host, Duck } {
+        let s = State { tabs: [tab("", "sel")] }
+        let cmds = ui.Cmds.new<Msg>()
+        let e = ui.DragEvent { kind: .Start, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 0.0,
+            rect: ui.Rect.new(0.0, 0.0, 300.0, 6.0) }
+        editor_command(mut s, .ResizeSuggestions { event: e, width: 300.0, rows: 5, above: false }, mut cmds)
+        e.kind = .Move
+        e.dx = -50.0
+        e.dy = -25.0
+        editor_command(mut s, .ResizeSuggestions { event: e, width: 300.0, rows: 5, above: false }, mut cmds)
+        assert s.tabs[0].suggest_width == 250.0 && s.tabs[0].suggest_rows == 4
+        e.dx = -60.0
+        e.dy = -50.0
+        editor_command(mut s, .ResizeSuggestions { event: e, width: 250.0, rows: 4, above: false }, mut cmds)
+        assert s.tabs[0].suggest_width == 240.0 && s.tabs[0].suggest_rows == 3
+        e.kind = .Cancel
+        editor_command(mut s, .ResizeSuggestions { event: e, width: 240.0, rows: 3, above: false }, mut cmds)
+        assert s.tabs[0].suggest_width == 360.0 && s.tabs[0].suggest_rows == 8
+    }
+}
+
+test "editor grip starts at the visible row count and restores the saved preference on cancel" {
+    provide { ui.WindowHost, std.sys.Host, Duck } {
+        let s = State { tabs: [tab("", "")], live_width: 850.0, live_height: 550.0, sidebar: 246.0 }
+        let cmds = ui.Cmds.new<Msg>()
+        let e = ui.DragEvent { kind: .Start, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 0.0,
+            rect: ui.Rect.new(250.0, 309.0, 600.0, EDITOR_GRIP) }
+        assert s.prefs.lines == 8 && editor_rows(s, s.live_height) == 5
+        editor_command(mut s, .Resize { event: e }, mut cmds)
+        e.kind = .Move
+        e.dy = -22.0
+        editor_command(mut s, .Resize { event: e }, mut cmds)
+        assert editor_rows(s, s.live_height) == 4
+        e.dy = -44.0
+        editor_command(mut s, .Resize { event: e }, mut cmds)
+        assert editor_rows(s, s.live_height) == 3
+        e.kind = .Cancel
+        editor_command(mut s, .Resize { event: e }, mut cmds)
+        assert s.prefs.lines == 8 && s.tabs[0].resize.is_none()
+        e.kind = .Start
+        e.dy = 0.0
+        editor_command(mut s, .Resize { event: e }, mut cmds)
+        e.kind = .End
+        editor_command(mut s, .Resize { event: e }, mut cmds)
+        assert s.prefs.lines == 8 && s.tabs[0].resize.is_none()
+    }
+}
+
+test "editor recall bounds unique terms and preserves unsubmitted text while navigating" {
+    let terms = EditorTerms {}
+    assert editor_recall(mut terms, "", true) == ""
+    for i in 0..102 { editor_remember(mut terms, "query $i") }
+    assert terms.values.len() == 100 && terms.values[0] == "query 2"
+    editor_remember(mut terms, "")
+    editor_remember(mut terms, "query 4")
+    assert terms.values.len() == 100 && terms.values[99] == "query 4" && terms.values[2] == "query 5"
+    assert editor_recall(mut terms, "", true) == "query 4"
+    assert editor_recall(mut terms, "query 4", true) == "query 101"
+    editor_remember(mut terms, "query 101")
+    assert terms.values[99] == "query 4"
+    assert editor_recall(mut terms, "new", true) == "query 4"
+    assert editor_recall(mut terms, "query 4", false) == "new"
+    assert editor_recall(mut terms, "new", false) == ""
+    assert editor_recall(mut terms, "", false) == ""
+    terms.cursor = 0
+    assert editor_recall(mut terms, "query 3", true) == "query 3"
+}
+
+test "editor recall seeds words and escapes selected regex punctuation without losing multiline SQL" {
+    let t = tab("", "SELECT -12.34, '東京_2', a.b\n\tFROM data;\nSELECT -12.34, '東京_2', a.b\n\tFROM data;")
+    for (at, expected) in [(2u64, "SELECT"), (10, "-12.34"), (17, "東京_2")] {
+        place(mut t, at, false)
+        assert editor_find_word(t) == expected
+    }
+    let begin = t.doc.text().find_from("a.b", 0) ?? 0
+    editor_select(mut t, begin, begin + 3)
+    t.search.pattern = true
+    assert editor_seed_search(mut t, true, false)
+    assert editor_find_term(t.search) == r"a\.b"
+    find_editor_matches(mut t)
+    assert t.search.matches.len() == 2
+    editor_select(mut t, begin, begin + 14)
+    t.search.pattern = false
+    assert !editor_seed_search(mut t, true, false)
+    let cmds = ui.Cmds.new<Msg>()
+    editor_find_selection(mut t, mut cmds)
+    assert editor_find_term(t.search) == "a.b\n\tFROM data" && t.search.matches.len() == 2
+    t.search.history_at = 500000000
+    editor_history_poll(mut t.search, 500000000)
+    editor_set_find(mut t.search, "data")
+    editor_search_history(mut t, false, true)
+    assert editor_find_term(t.search) == "a.b\n\tFROM data" && t.search.matches.len() == 2
+}
+
+test "editor recall navigates find and replacement inputs independently without changing SQL" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "SELECT apple, berry, apple"
+        let s = State { tabs: [tab("", sql)], live_width: 1260.0, live_height: 820.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let editor = editor_id().child("code")
+        let query = editor_id().child("find").child("query")
+        let replacement = editor_id().child("replace").child("value")
+        let cmd = ui.Mods { cmd: true }
+        let alt = ui.Mods { opt: true }
+        let shift = ui.Mods { shift: true }
+        scene_test_click(mut scene, mut s, editor)
+        scene_test_input(mut scene, mut s, .Key { key: .Home, mods: cmd })
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'f' }, mods: cmd })
+        assert scene.focused() == query && s.tabs[0].search.text.selected() == "SELECT"
+        scene_test_input(mut scene, mut s, .Commit { text: "app" })
+        let first = s.tabs[0].search.history_at
+        assert first >= 500000000
+        editor_history_poll(mut s.tabs[0].search, first - 1)
+        assert s.tabs[0].search.queries.values.is_empty() && editor_pending(s)
+        scene_test_input(mut scene, mut s, .Commit { text: "le" })
+        let deadline = s.tabs[0].search.history_at
+        editor_history_poll(mut s.tabs[0].search, deadline)
+        assert s.tabs[0].search.queries.values == ["apple"] && selected(s.tabs[0]) == "apple"
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert current_match(s.tabs[0]) == .Some(1)
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 3 }, mods: shift })
+        assert current_match(s.tabs[0]) == .Some(0)
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'a' }, mods: cmd })
+        scene_test_input(mut scene, mut s, .Commit { text: "berry" })
+        scene_test_input(mut scene, mut s, .Key { key: .Up })
+        assert scene.focused() == query && s.tabs[0].search.text.value == "apple"
+        scene_test_input(mut scene, mut s, .Key { key: .Down, mods: alt })
+        assert s.tabs[0].search.text.value == "berry" && selected(s.tabs[0]) == "berry"
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'h' }, mods: cmd })
+        assert scene.focused() == replacement
+        scene_test_input(mut scene, mut s, .Commit { text: "first" })
+        // Simulate a delayed timer. The next field event must still commit
+        // the preceding term before applying the new field contents.
+        s.tabs[0].search.history_at = 1
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'a' }, mods: cmd })
+        scene_test_input(mut scene, mut s, .Commit { text: "second" })
+        scene_test_input(mut scene, mut s, .Key { key: .Up, mods: alt })
+        assert scene.focused() == replacement && s.tabs[0].search.replace.value == "first"
+        scene_test_input(mut scene, mut s, .Key { key: .Down })
+        assert s.tabs[0].search.replace.value == "second" && s.tabs[0].search.text.value == "berry"
+        scene_test_input(mut scene, mut s, .Key { key: .Tab, mods: shift })
+        assert scene.focused() == query && s.tabs[0].search.text.selected() == "berry"
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert scene.focused() == editor && s.tabs[0].doc.text() == sql
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'h' }, mods: cmd })
+        assert scene.focused() == replacement && s.tabs[0].search.replace.selected() == "second"
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert s.tabs[0].doc.text() == "SELECT apple, second, apple"
+    }
+}
+
+
+test "registered cross-catalog join reports lint severity independently of query errors" {
+    let sql = "SELECT b.region, b.units * p.multiplier + f.amount AS total FROM pondpilot.main.baseline b JOIN rates.main.prices p USING (id) JOIN service.main.fees f USING (id) ORDER BY b.id"
+    let tables: Vec<flowscope.SchemaTable> = []
+    for (catalog, name, fields) in [("pondpilot", "baseline", "id,region,units"), ("rates", "prices", "id,multiplier"), ("service", "fees", "id,amount")] {
+        let columns: Vec<flowscope.ColumnSchema> = []
+        for field in fields.split(",") {
+            let kind = if field == "region" { "VARCHAR" } else { "BIGINT" }
+            columns.push(flowscope.ColumnSchema { name: field.clone(), data_type: .Some(kind) })
+        }
+        tables.push(flowscope.SchemaTable { name: name.clone(), schema: .Some("main"),
+            catalog: .Some(catalog.clone()), columns: move columns })
+    }
+    let report = analyze_sql(EditorJob { ticket: 1, sql, schema: move tables, disabled: ["LINT_AM_004"] })
+    let (label, _) = editor_issue_summary(report.issues, palette(false))
+    assert label == "7 warnings · 4 info"
+    let (clean, _) = editor_issue_summary([], palette(true))
+    assert clean == "No problems"
+}
+
+
+test "suggestion pages follow the measured popup, resized rows and compact strip" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { tabs: [tab("", "SELECT a"), tab("", "SELECT 2")], live_width: 1260.0, live_height: 820.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let editor = editor_id().child("code")
+        scene_test_click(mut scene, mut s, editor)
+        scene_test_input(mut scene, mut s, .Key { key: .End })
+        let cmd = ui.Mods { cmd: true }
+        scene_test_input(mut scene, mut s, .Key { key: .Space, mods: cmd })
+        assert s.tabs[0].suggestions.len() > 12
+        let list = editor.child("popover").child("suggestions")
+        let .Some(popup) = scene.rect_of(list) else { assert false; return }
+        let rows = ((popup.h - 8.0) / 25.0).to_u64()
+        assert rows == 5
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown })
+        assert s.tabs[0].choice == rows - 1 && s.tabs[0].suggest_first == 0
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown, mods: cmd })
+        assert s.active == 0 && s.tabs[0].choice == rows * 2 - 1 && s.tabs[0].suggest_first == rows
+        assert scene.rect_of(list.child("option9")).is_some() && scene.rect_of(list.child("option4")).is_none()
+        scene_test_input(mut scene, mut s, .Key { key: .Up })
+        assert s.tabs[0].choice == 8 && s.tabs[0].suggest_first == 5
+        scene_test_input(mut scene, mut s, .Key { key: .PageUp, mods: cmd })
+        assert s.active == 0 && s.tabs[0].choice == 5
+        scene_test_input(mut scene, mut s, .Key { key: .PageUp })
+        assert s.tabs[0].choice == 0 && s.tabs[0].suggest_first == 0
+        s.tabs[0].suggest_rows = 2
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown })
+        assert s.tabs[0].choice == 1 && scene.rect_of(list.child("option2")).is_none()
+        s.prefs.lines = 2
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown })
+        assert scene.rect_of(list).is_none() && s.tabs[0].choice == 2
+        assert scene.focused() == editor && s.tabs[0].doc.text() == "SELECT a"
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown, mods: cmd })
+        assert s.active == 1
+    }
+}
+
+test "completion consumes suffixes on normal and alternate acceptance and preserves an existing call" {
+    provide { ui.WindowHost } {
+        for shift in [false, true] {
+            for key in [ui.KeyIn.Tab, .Enter] {
+                let sql = "SELECT '🦆'; SELECT d.order_x FROM data d"
+                let t = tab("", sql)
+                let at = sql.find_from("r_x", 0) ?? 0
+                place(mut t, at, false)
+                complete(mut t, [flowscope.ColumnSchema { name: "order_month" }])
+                assert t.completion_end == at + 3
+                edit_key(mut t, key, ui.Mods { shift }, 0)
+                assert t.doc.text() == "SELECT '🦆'; SELECT d.order_month FROM data d"
+                assert t.selection.caret == at + 7 && t.suggestions.is_empty()
+                edit(mut t, .Undo)
+                assert t.doc.text() == sql && t.selection.caret == at
+            }
+        }
+        let t = tab("", "SELECT abcd(x)")
+        place(mut t, 9, false)
+        complete_schema(mut t, [], [SqlFunction { name: "abs", parameters: "x", description: "Absolute value" }], false)
+        accept(mut t, 0)
+        assert t.doc.text() == "SELECT abs(x)" && t.selection.caret == 11
+    }
+}
+
+
+test "editor hover keeps qualification, joins and filters in their statement" {
+    let first = "SELECT o.id FROM orders AS o LEFT JOIN rates AS r ON o.id = r.id WHERE o.region=2"
+    let sql = "$first; SELECT o.id FROM orders AS o JOIN rates AS r ON r.id = o.refs WHERE r.id < 3;"
+    let s = State { tabs: [tab("", sql)] }
+    s.tabs[0].ticket = 9
+    editor_deliver(mut s, analyze_sql(EditorJob { ticket: 9, sql: sql.clone() }))
+    let rates = sql.find_from("rates", 0) ?? 0
+    let orders = sql.find_from("orders", 0) ?? 0
+    let next = sql.find_from("rates", first.len()) ?? 0
+    let later = sql.find_from("orders", first.len()) ?? 0
+    let a = editor_hover(s, rates)
+    let b = editor_hover(s, next)
+    assert a.contains("LEFT JOIN ON o.id = r.id") && !a.contains("r.id < 3")
+    assert b.contains("INNER JOIN ON r.id = o.refs") && b.contains("WHERE r.id < 3")
+    assert editor_hover(s, orders).contains("WHERE o.region = 2")
+    assert !editor_hover(s, later).contains("o.region = 2")
+    insert(mut s.tabs[0], " ")
+    assert s.tabs[0].joins.is_empty() && s.tabs[0].nodes.is_empty()
+}
+
+
+test "suggestion details, explanation and focus are independent of the query and popup" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "SELECT ab"
+        let info = SqlFunction { name: "abs", parameters: "[x]", example: "abs(-17.4)",
+            description: std.text.repeat("A function with a long description. ", 36) }
+        let cmd = ui.Mods { cmd: true }
+        let both = ui.Mods { cmd: true, opt: true }
+        for width in [850.0f32, 1260.0] {
+            let s = State { tabs: [tab("", sql)], live_width: width, live_height: 550.0,
+                sidebar: 246.0, functions: [info.clone()] }
+            let scene = ui.Scene.open<Msg>(4096, width, s.live_height)
+            scene.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+            let editor = editor_id().child("code")
+            let list = editor.child("popover").child("suggestions")
+            let tip = editor.child("hintAt").child("hint")
+            scene_test_click(mut scene, mut s, editor)
+            scene_test_input(mut scene, mut s, .Key { key: .End })
+            // The web editor overrides Ctrl+I. It must never fall through
+            // to Import while the code pane has focus, even with no popup.
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'i' }, mods: cmd })
+            assert scene.focused() == editor && s.picker.kind.is_empty() && s.dialog.kind.is_empty()
+            assert s.tabs[0].suggestions.is_empty() && s.tabs[0].doc.text() == sql && s.tabs[0].selection.caret == sql.len()
+            scene_test_input(mut scene, mut s, .Key { key: .Space, mods: cmd })
+            assert scene.rect_of(list).is_some() && scene.rect_of(tip).is_none()
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'i' }, mods: cmd })
+            let .Some(a) = scene.rect_of(list) else { assert false; return }
+            let .Some(b) = scene.rect_of(tip) else { assert false; return }
+            let .Some(r) = scene.rect_of(editor) else { assert false; return }
+            assert a.right() <= b.x || b.right() <= a.x
+            assert b.x >= r.x && b.y >= r.y && b.right() <= r.right() && b.bottom() <= r.bottom()
+            assert editor_detail_text(s).contains("abs(-17.4)") && s.picker.kind.is_empty()
+            scene_test_input(mut scene, mut s, .Key { key: .Space, mods: both })
+            scene_test_input(mut scene, mut s, .Key { key: .PageDown })
+            assert s.tabs[0].tip.focused && s.tabs[0].tip.top >= 2 && s.tabs[0].choice == 0
+            scene_test_input(mut scene, mut s, .Key { key: .PageUp })
+            assert s.tabs[0].tip.top == 0 && s.tabs[0].choice == 0
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch: '/' }, mods: cmd })
+            assert editor_detail_text(s).contains("Score") && editor_detail_text(s).contains("Prefix  ab")
+            scene_test_input(mut scene, mut s, .Key { key: .Space, mods: both })
+            assert !s.tabs[0].tip.focused
+            scene_test_input(mut scene, mut s, .Key { key: .Down })
+            assert s.tabs[0].choice == 1 && editor_detail_text(s).contains("Rank  2/")
+            scene_test_input(mut scene, mut s, .Key { key: .Space, mods: cmd })
+            assert scene.rect_of(list).is_some() && scene.rect_of(tip).is_none()
+            scene_test_input(mut scene, mut s, .Key { key: .Escape })
+            assert scene.focused() == editor && s.tabs[0].doc.text() == sql
+        }
+    }
+}
+
+test "keyboard and wheel scrolling in a definition preview preserves the SQL selection" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let long = std.text.repeat("🦆x", 96)
+        let body = std.text.repeat("  UNION ALL SELECT 2\n", 20)
+        let sql = "WITH words AS (\n  SELECT '$long' AS txt\n$body)\nSELECT * FROM words"
+        let s = State { tabs: [tab("", sql)], live_width: 850.0, live_height: 550.0, sidebar: 246.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let editor = editor_id().child("code")
+        scene_test_click(mut scene, mut s, editor)
+        let cmd = ui.Mods { cmd: true }
+        scene_test_input(mut scene, mut s, .Key { key: .End, mods: cmd })
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { cmd: true, shift: true } })
+        let .Some(card) = scene.rect_of(editor.child("hintAt").child("hint")) else { assert false; return }
+        let line = s.tabs[0].first
+        let caret = s.tabs[0].selection.caret
+        assert s.tabs[0].tip.focused && s.tabs[0].preview
+        scene_test_input(mut scene, mut s, .Key { key: .Down })
+        assert s.tabs[0].tip.top == 1
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.tabs[0].tip.left == 4
+        scene_test_input(mut scene, mut s, .Key { key: .Left })
+        assert s.tabs[0].tip.left == 0
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown })
+        assert s.tabs[0].tip.top > 1
+        scene_test_input(mut scene, mut s, .Key { key: .Down, mods: cmd })
+        assert s.tabs[0].tip.top > 12
+        scene_test_input(mut scene, mut s, .Key { key: .Home })
+        assert s.tabs[0].tip.top == 0
+        scene_test_input(mut scene, mut s, .Wheel { x: card.x + 6.0, y: card.y + 6.0, dx: 0.0, dy: 20.0 })
+        assert s.tabs[0].tip.top == 1
+        assert s.tabs[0].first == line && s.tabs[0].selection.caret == caret && s.tabs[0].doc.text() == sql
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.tabs[0].hint_open && scene.rect_of(editor.child("hintAt").child("hint")).is_none()
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { cmd: true, shift: true } })
+        assert s.tabs[0].hint_open
+        let .Some(code) = scene.rect_of(editor) else { assert false; return }
+        scene_test_input(mut scene, mut s, .Wheel { x: code.x + 2.0, y: code.y + 2.0, dx: 0.0, dy: -20.0 })
+        assert !s.tabs[0].hint_open && !s.tabs[0].preview && s.tabs[0].hover.is_none()
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { cmd: true, shift: true } })
+        assert s.tabs[0].hint_open
+        scene_test_click(mut scene, mut s, editor_id().child("actions").child("more"))
+        assert !s.tabs[0].hint_open && !s.tabs[0].preview && s.tabs[0].hover.is_none()
+    }
+}
+
+
+test "editor Escape and Cancel interrupt chart work without discarding the chart mode" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "SELECT (i % 3)::VARCHAR AS label, i AS n FROM range(10) t(i)"
+        let s = State { tabs: [tab("", sql)], live_width: 1260.0, live_height: 820.0 }
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, SAMPLE, sql)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let cancel = editor_id().child("actions").child("cancel")
+        for keyboard in [true, false] {
+            chart_update(mut s, .Open)
+            assert s.chart.busy
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+            assert scene.rect_of(cancel).is_some()
+            let .Some(action) = scene.a11y.node(cancel) else { assert false; return }
+            let bytes = scene.a11y.curr.name_bytes()
+            let start = action.label_at.to_u64()
+            let hint = action.value_at.to_u64()
+            assert std.text.from_utf8_slice(bytes[start..start + action.label_len.to_u64()])? == "Cancel"
+            assert std.text.from_utf8_slice(bytes[hint..hint + action.value_len.to_u64()])? == "Alt+Q"
+            if keyboard {
+                scene_test_click(mut scene, mut s, editor_id().child("code"))
+                assert scene.focused() == editor_id().child("code")
+                scene_test_input(mut scene, mut s, .Key { key: .Escape })
+            } else { scene_test_click(mut scene, mut s, cancel) }
+            assert s.chart.job == .Cancel && s.tabs[0].meta.info.chart_mode
+            Duck.wait(s.grid.id)
+            chart_update(mut s, .Poll)
+            assert !s.chart.busy && s.chart.open && s.chart.error == "Chart cancelled."
+            assert s.tabs[0].doc.text() == sql && s.grid.rows.len() == 10
+        }
+    }
+}
+
+test "focused editor routes Ctrl Alt F to Add Folder and Ctrl F to SQL Find" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { tabs: [tab("", "SELECT 42")], live_width: 1240.0, live_height: 820.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let code = editor_id().child("code")
+        scene_test_click(mut scene, mut s, code)
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        assert s.tabs[0].panel == .Find && s.picker.kind.is_empty()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert scene.focused() == code && s.tabs[0].panel == .None
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, opt: true } })
+        assert s.picker.kind == "folder" && s.tabs[0].panel == .None && s.tabs[0].doc.text() == "SELECT 42"
+    }
+}
+
+test "the stable SQL editor retains keyboard and IME focus when the active script changes" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = State { live_width: 1260.0, live_height: 820.0 }
+        let a = document_tab(mut s, "", "SELECT 1", "first")
+        let b = document_tab(mut s, "", "SELECT '🦆';\nSELECT 'é'", "second")
+        s.tabs.push(move a)
+        s.tabs.push(move b)
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let editor = editor_id().child("code")
+        scene_test_click(mut scene, mut s, editor)
+        assert s.focused && scene.focused() == editor
+        let ctrl = ui.Mods { cmd: true }
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown, mods: ctrl })
+        assert s.active == 1 && scene.focused() == editor
+        assert s.focused
+        scene_test_input(mut scene, mut s, .Key { key: .End, mods: ctrl })
+        scene_test_input(mut scene, mut s, .Key { key: .Home, mods: ui.Mods { shift: true } })
+        assert s.focused && s.tabs[1].selection.caret == s.tabs[1].starts[1]
+        let ime = editor_ime(s.tabs[1], ui.Rect.zero())
+        assert ime.active == 1 && ime.sel_start == 13 && ime.sel_end == 23
+        scene_test_input(mut scene, mut s, .Key { key: .PageUp, mods: ctrl })
+        assert s.active == 0 && s.focused && scene.focused() == editor
+    }
+}
+
+test "SQL signature highlights the active parameter of nested calls and clamps excess arguments" {
+    let functions: Vec<SqlFunction> = [SqlFunction {
+        name: "substr", parameters: "[string, start, length]", description: "Substring"
+    }]
+    let cases: Vec<(str, str)> = [
+        ("SELECT substr(", "string"),
+        ("SELECT substr(lower(name), ", "start"),
+        ("SELECT substr(lower(name), greatest(2, 4), ", "length"),
+        ("SELECT substr(name, 2, 3, ", "length"),
+        ("SELECT substr('🦆,x', ", "start"),
+        ("SELECT substr([1,2,3], ", "start")
+    ]
+    let v = ui.View.new<Msg>(48, 900.0, 600.0)
+    for pair in cases {
+        let t = tab("", pair.0)
+        let hint = editor_signature_info(t, functions, t.doc.len())
+        let .Some(span) = hint.active else { assert false; return }
+        assert hint.text[span.start..span.end] == pair.1
+        let lines = editor_tip_rows(hint.text, 132.0, false, EditorFonts {}, mut v)
+        let .Some(mark) = editor_argument_row(lines, hint.active) else { assert false; return }
+        assert lines[mark.row][mark.start..mark.end] == pair.1
+    }
+    let no_args = editor_call_hint(SqlFunction { name: "pi", parameters: "[]", description: "Circle constant" }, 0)
+    assert no_args.active.is_none() && no_args.text.starts_with("pi()")
+}
+
+test "single SQL signature leaves Up and Down available and Escape closes hints in place" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let first = "SELECT substr(lower(name), "
+        let s = State { tabs: [tab("", "$first\n    123456789012345678901234567890)")], live_width: 1260.0, live_height: 820.0 }
+        s.functions = [SqlFunction { name: "substr", parameters: "[string, start, length]", description: "Substring" }]
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let code = editor_id().child("code")
+        let mark = code.child("hintAt").child("hint").child("content").child("line0").child("argument").child("ink")
+        scene_test_click(mut scene, mut s, code)
+        place(mut s.tabs[0], first.len(), false)
+        scene_test_input(mut scene, mut s, .Key { key: .Space, mods: ui.Mods { cmd: true, shift: true } })
+        assert s.tabs[0].signature && scene.rect_of(mark).is_some()
+        scene_test_input(mut scene, mut s, .Key { key: .Down })
+        assert line_at(s.tabs[0], s.tabs[0].selection.caret) == 1
+        scene_test_input(mut scene, mut s, .Key { key: .Up })
+        assert s.tabs[0].selection.caret == first.len() && scene.rect_of(mark).is_some()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.tabs[0].signature && s.tabs[0].selection.caret == first.len() && scene.rect_of(mark).is_none()
+    }
+}
+
+test "far jumps and scrolling share wrap breaks on short final rows, tabs and graphemes" {
+    let v = ui.View.new<Msg>(32, 900.0, 600.0)
+    let m = editor_test_metrics(true, 80.0, 3)
+    let line = ""
+    for _ in 0..20 { line.push("0123456789") }
+    let t = tab("", "${line}abc")
+    place(mut t, t.doc.len(), false)
+    let end = editor_frame(t, m, mut v)
+    assert end.lines[0].pos.part == 180 && end.lines[2].pos.part == 200
+    assert end.caret.x == 72.0 && end.up == .Some(193)
+    assert end.before.part == 170
+    place(mut t, 200, false)
+    t.end_affinity = true
+    let boundary = editor_frame(t, m, mut v)
+    assert boundary.lines[2].pos.part == 190 && boundary.caret.x == 128.0
+    assert boundary.lines[0].pos.part == 170 && boundary.before.part == 160
+    t.part = 170
+    t.reveal = false
+    t.metrics = .Some(m)
+    let resized = editor_frame(t, editor_test_metrics(true, 64.0, 3), mut v)
+    assert resized.lines[0].pos.part == 168 && resized.before.part == 160
+
+    for text in ["\t\t${line}abc", "é${line}é🦆\txy"] {
+        let mixed = tab("", text)
+        let top = EditorPosition {}
+        let expected: Vec<u64> = []
+        loop {
+            expected.push(top.part)
+            let row = editor_visual_line(mixed, top, 0, m, mut v)
+            let .Some(next) = editor_next_position(mixed, row) else { break }
+            top = next
+        }
+        place(mut mixed, mixed.doc.len(), false)
+        let tail = editor_frame(mixed, m, mut v)
+        let first = expected.len() - m.rows
+        assert tail.before.part == expected[first - 1]
+        for i in 0..m.rows { assert tail.lines[i].pos.part == expected[first + i] }
+        assert tail.lines[m.rows - 1].last == mixed.doc.len()
+    }
+}
+
+test "ASCII column index tracks unterminated tails through structural and word edits" {
+    let t = tab("", "🦆\nselect a")
+    assert !editor_ascii_line(t, 0) && editor_ascii_line(t, 1)
+    place(mut t, t.doc.len(), false)
+    insert(mut t, "b")
+    assert editor_ascii_line(t, 1) && column_at(t, 1, t.doc.len()) == 9
+    assert offset_at(t, 1, 40) == t.doc.len() && editor_units(t, t.doc.len()) == 12
+    t.query.set("2:40")
+    assert editor_goto_target(t) == .Some(flowscope.Span { start: t.doc.len(), end: t.doc.len() })
+    insert(mut t, "é🦆")
+    assert !editor_ascii_line(t, 1) && column_at(t, 1, t.doc.len()) == 11
+    assert offset_at(t, 1, 10) == t.doc.len() - 4 && editor_units(t, t.doc.len()) == 16
+    edit(mut t, .Undo)
+    assert editor_ascii_line(t, 1) && column_at(t, 1, t.doc.len()) == 9
+    insert(mut t, "\n")
+    assert editor_ascii_line(t, 1) && editor_ascii_line(t, 2) && offset_at(t, 2, 9) == t.doc.len()
+}
+
+test "F7 and Shift F7 move a collapsed caret to exact textual highlights without changing Find" {
+    let sql = "WITH item AS (SELECT 1 AS n)\nSELECT item.n FROM item WHERE 'item' <> ''; -- item_count ITEM"
+    let t = tab("", sql)
+    let cmds = ui.Cmds.new<Msg>()
+    t.search.text.set("other")
+    t.search.whole = true
+    place(mut t, 37, false)
+    editor_document_command(mut t, .Highlight, mut cmds)
+    assert t.selection.caret == 37 && t.selection.anchor == 37
+    let .Some(word) = editor_symbol_word(t) else { assert false; return }
+    let from: u64 = 0
+    for at in [5u64, 36, 48, 60] {
+        let .Some(hit) = editor_symbol_hit(sql, word, from, sql.len()) else { assert false; return }
+        assert hit.start == at && hit.end == at + 4
+        from = hit.end
+    }
+    assert editor_symbol_hit(sql, word, from, sql.len()).is_none()
+    for (back, at) in [(false, 48u64), (false, 60), (false, 5), (true, 60), (true, 48)] {
+        let .Some(.Command { command }) = editor_hotkey(.F { n: 7 }, ui.Mods { shift: back }) else { assert false; return }
+        editor_document_command(mut t, command, mut cmds)
+        assert t.selection.caret == at && t.selection.anchor == at && t.extra.is_empty()
+    }
+    assert t.search.text.value == "other" && t.search.whole && t.search.matches.is_empty()
+    let .Some(.Command { command }) = editor_hotkey(.F { n: 3 }, ui.Mods { ctrl: true }) else { assert false; return }
+    editor_document_command(mut t, command, mut cmds)
+    assert t.selection.anchor == 48 && t.selection.caret == 52 && selected(t) == "item"
+    assert t.panel == .Find && t.search.text.value == "item" && current_match(t) == .Some(2)
+    editor_document_command(mut t, command, mut cmds)
+    assert t.selection.anchor == 60 && t.selection.caret == 64 && selected(t) == "item"
+    editor_select(mut t, 35, 50)
+    editor_document_command(mut t, .Highlight, mut cmds)
+    editor_symbol_jump(mut t, false)
+    assert t.selection.anchor == 35 && t.selection.caret == 50
+    assert t.doc.text() == sql && t.undo.is_empty() && t.redo.is_empty()
+}
+
+test "symbol highlighting includes exact UTF-8 words in comments and preserves grapheme boundaries" {
+    let t = tab("", "SELECT é🦆, é🦆_2, xé🦆; -- é🦆")
+    place(mut t, 7, false)
+    editor_symbol_jump(mut t, false)
+    assert t.selection.caret == t.doc.len() - 6 && t.selection.caret == t.selection.anchor
+    editor_symbol_jump(mut t, false)
+    assert t.selection.caret == 7
+    place(mut t, 0, false)
+    editor_symbol_jump(mut t, true)
+    assert t.selection.caret == 0 && t.selection.anchor == 0
+}
+
+test "Trigger symbol highlight paints whole words in quoted SQL and F7 changes the caret only" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "item\n'item'\nitem_count ITEM\n-- item"
+        let s = State { tabs: [tab("", sql)], live_width: 1180.0, live_height: 800.0, sidebar: 265.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let code = editor_id().child("code")
+        let rows = code.child("document").child("lines")
+        scene_test_click(mut scene, mut s, code)
+        place(mut s.tabs[0], 2, false)
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 1 } })
+        scene_test_input(mut scene, mut s, .Commit { text: "trigger symbol highlight" })
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert scene.focused() == code && s.tabs[0].selection.caret == 2 && s.tabs[0].selection.anchor == 2
+        assert scene.rect_of(rows.index(0).child("word0").child("ink")).is_some()
+        assert scene.rect_of(rows.index(1).child("word6").child("ink")).is_some()
+        assert scene.rect_of(rows.index(2).child("word12").child("ink")).is_none()
+        assert scene.rect_of(rows.index(2).child("word23").child("ink")).is_none()
+        assert scene.rect_of(rows.index(3).child("word31").child("ink")).is_some()
+        for at in [6u64, 31, 0] {
+            scene_test_input(mut scene, mut s, .Key { key: .F { n: 7 } })
+            assert s.tabs[0].selection.caret == at && s.tabs[0].selection.anchor == at
+        }
+        assert s.tabs[0].doc.text() == sql && s.tabs[0].undo.is_empty()
+    }
+}
+
+test "keyboard wrap, keyboard zoom and wheel zoom schedule a save without moving the caret" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { tabs: [tab("", "SELECT 42")], live_width: 1180.0, live_height: 800.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        scene_test_click(mut scene, mut s, editor_id().child("code"))
+        let origin = s.tabs[0].selection
+        s.dirty = false
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { opt: true } })
+        assert s.dirty && !s.prefs.wrap && s.tabs[0].selection == origin
+        s.dirty = false
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: '-' }, mods: ui.Mods { cmd: true } })
+        assert s.dirty && s.prefs.font_size == 13 && s.tabs[0].selection == origin
+        s.dirty = false
+        let input = ui.InputEvent { kind: .Wheel { dx: 0.0, dy: -1.0, precise: false }, x: 60.0, y: 10.0,
+            rect: ui.Rect.new(0.0, 0.0, 240.0, 80.0), mods: ui.Mods { ctrl: true }, time_ns: 1 }
+        let v = ui.View.new<Msg>(32, 900.0, 600.0)
+        let frame = editor_frame(s.tabs[0], editor_test_metrics(false, 180.0, 3), mut v)
+        let hit = editor_hit(frame, ui.Id.root(), 1, input)
+        let cmds = ui.Cmds.new<Msg>()
+        editor_update(mut s, .Input { event: move input, hit }, mut cmds)
+        assert s.dirty && s.prefs.font_size == 14 && s.tabs[0].selection == origin
+        assert s.tabs[0].doc.text() == "SELECT 42" && s.tabs[0].undo.is_empty()
+    }
+}
+
+test "Ctrl F3 takes the configured find options, exposes counts and wraps both ways" {
+    let sql = "sales, SALES, Sales, sales_total.\nsales, region, month.\nsales."
+    let t = tab("", sql)
+    let cmds = ui.Cmds.new<Msg>()
+    editor_select(mut t, 0, 5)
+    editor_document_command(mut t, .FindNextSelection, mut cmds)
+    assert t.panel == .Find && t.search.matches.len() == 6 && current_match(t) == .Some(1)
+    assert t.selection.anchor == 7 && selected(t) == "SALES"
+    editor_document_command(mut t, .FindNextSelection, mut cmds)
+    assert current_match(t) == .Some(2) && t.selection.anchor == 14 && selected(t) == "Sales"
+    editor_select(mut t, 0, 5)
+    editor_document_command(mut t, .FindPrevSelection, mut cmds)
+    assert current_match(t) == .Some(5) && t.selection.anchor == 56
+    t.search.exact = true
+    editor_select(mut t, 0, 5)
+    editor_document_command(mut t, .FindNextSelection, mut cmds)
+    assert t.search.matches.len() == 4 && current_match(t) == .Some(1) && t.selection.anchor == 21
+    t.search.whole = true
+    editor_select(mut t, 0, 5)
+    editor_document_command(mut t, .FindNextSelection, mut cmds)
+    assert t.search.matches.len() == 3 && current_match(t) == .Some(1) && t.selection.anchor == 34
+    assert t.undo.is_empty() && t.doc.text() == sql
+}
+
+test "focus rotates cursor insertion order and Escape retains the current primary" {
+    provide { ui.WindowHost } {
+        let sql = "SELECT sales FROM a;\nSELECT sales, tax FROM b;\nSELECT 4 FROM c;\nSELECT sales FROM incoming;"
+        let t = tab("", sql)
+        editor_select(mut t, 28, 33)
+        let primary = t.selection
+        let cmds = ui.Cmds.new<Msg>()
+        edit_key(mut t, .Char { ch: 'd' }, ui.Mods { cmd: true }, 0)
+        assert t.selection == primary && t.extra.len() == 1 && t.extra[0].anchor == 71
+        editor_document_command(mut t, .MatchAfter, mut cmds)
+        assert t.selection == primary && t.extra.len() == 1 && t.extra[0].anchor == 7
+        editor_document_command(mut t, .MatchBefore, mut cmds)
+        assert t.selection == primary && t.extra.len() == 1 && t.extra[0].anchor == 71
+        editor_document_command(mut t, .AddNext, mut cmds)
+        assert t.selection == primary && t.extra.len() == 2 && t.extra[1].anchor == 7
+        editor_caret_command(mut t, .NextCaret)
+        assert t.selection.anchor == 71 && t.extra[0].anchor == 7 && t.extra[1] == primary
+        editor_caret_command(mut t, .PrevCaret)
+        assert t.selection == primary && t.extra[0].anchor == 71 && t.extra[1].anchor == 7
+        editor_caret_command(mut t, .PrevCaret)
+        assert t.selection.anchor == 7 && t.extra[0] == primary && t.extra[1].anchor == 71
+        editor_caret_command(mut t, .NextCaret)
+        edit_key(mut t, .Escape, ui.Mods {}, 0)
+        assert t.selection == primary && t.extra.is_empty()
+        editor_document_command(mut t, .ChangeAll, mut cmds)
+        assert t.selection == primary && t.extra.len() == 2 && t.extra[0].anchor == 7 && t.extra[1].anchor == 71
+        insert(mut t, "id")
+        assert t.doc.text() == sql.replace("sales", "id") && t.selection.caret == 27
+        edit(mut t, .Undo)
+        assert t.doc.text() == sql && t.selection == primary && t.extra.len() == 2
+    }
+}
+
+test "Ctrl D begins with an exact word or inherits Find options for an explicit selection" {
+    let sql = "sales, SALES, Sales, sales_total.\nsales, region, month.\nsales."
+    let t = tab("", sql)
+    place(mut t, 2, false)
+    editor_multi(mut t, false)
+    assert selected(t) == "sales" && t.extra.is_empty() && t.match_word
+    editor_multi(mut t, false)
+    assert t.extra.len() == 1 && t.extra[0].anchor == 34
+    editor_multi(mut t, true)
+    assert t.extra.len() == 2 && t.extra[1].anchor == 56 && !t.search.exact && !t.search.whole
+    editor_select(mut t, 0, 5)
+    editor_multi(mut t, false)
+    assert t.extra.len() == 1 && t.extra[0].anchor == 7 && !t.match_word
+    editor_multi(mut t, true)
+    assert t.extra.len() == 5 && t.extra[0].anchor == 7 && t.extra[2].anchor == 21
+    editor_select(mut t, 0, 5)
+    t.search.exact = true
+    editor_multi(mut t, true)
+    assert t.extra.len() == 3 && t.extra[0].anchor == 21
+    editor_select(mut t, 34, 39)
+    t.search.pattern = true
+    t.search.text.set("sa.es")
+    t.search.in_selection = .Some(flowscope.Span { start: 20, end: 40 })
+    t.panel = .Find
+    find_editor_matches(mut t)
+    editor_match_selections(mut t)
+    assert t.selection.anchor == 34 && t.extra.len() == 1 && t.extra[0].anchor == 21
+}
+
+test "adding cursors to line ends uses the actual last selection endpoint" {
+    let t = tab("", "abc\nde\nfghi\njklm")
+    editor_select(mut t, 1, 9)
+    editor_caret_command(mut t, .LineEnds)
+    assert t.selection.caret == 3 && t.extra.len() == 2 && t.extra[0].caret == 6 && t.extra[1].caret == 9
+    editor_select(mut t, 1, 7)
+    editor_caret_command(mut t, .LineEnds)
+    assert t.selection.caret == 3 && t.extra.len() == 1 && t.extra[0].caret == 6
+    editor_select(mut t, 8, 10)
+    editor_caret_command(mut t, .AddTop)
+    assert t.selection.anchor == 8 && t.selection.caret == 10
+    assert t.extra.len() == 2 && t.extra[0].anchor == 5 && t.extra[0].caret == 6
+    assert t.extra[1].anchor == 1 && t.extra[1].caret == 3
+}
+
+
+test "Alt Enter keeps Find visible, then Escape leaves all scoped selections active" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "sales, SALES, Sales, sales_total.\nsales, region, month.\nsales."
+        let s = State { tabs: [tab("", sql)], live_width: 1170.0, live_height: 760.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let code = editor_id().child("code")
+        scene_test_click(mut scene, mut s, code)
+        editor_select(mut s.tabs[0], 0, 54)
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        scene_test_input(mut scene, mut s, .Commit { text: "sales" })
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'l' }, mods: ui.Mods { opt: true } })
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 3 } })
+        assert current_match(s.tabs[0]) == .Some(1) && s.tabs[0].search.matches.len() == 5
+        scene_test_input(mut scene, mut s, .Key { key: .Enter, mods: ui.Mods { opt: true } })
+        assert scene.focused() == code && s.tabs[0].panel == .Find
+        assert s.tabs[0].selection.anchor == 7 && s.tabs[0].extra.len() == 4 && s.tabs[0].extra[0].anchor == 0
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.tabs[0].panel == .None && s.tabs[0].search.in_selection.is_none()
+        assert s.tabs[0].selection.anchor == 7 && s.tabs[0].extra.len() == 4
+        scene_test_input(mut scene, mut s, .Commit { text: "~" })
+        assert s.tabs[0].doc.text() == "~, ~, ~, ~_total.\n~, region, month.\nsales."
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+        assert s.tabs[0].doc.text() == sql && s.tabs[0].selection.anchor == 7 && s.tabs[0].extra.len() == 4
+    }
+}
+
+
+test "unwrapping a long last line fills the final page without moving the selection" {
+    let v = ui.View.new<Msg>(32, 900.0, 600.0)
+    let tail = std.text.repeat("0123456789", 20)
+    let t = tab("", "one\ntwo\nthree\nfour\n${tail}abc")
+    let wrapped = editor_test_metrics(true, 80.0, 3)
+    let wide = editor_test_metrics(false, 80.0, 3)
+    place(mut t, t.doc.len(), false)
+    let before = editor_frame(t, wrapped, mut v)
+    assert before.lines[0].pos.line == 4 && before.lines[0].pos.part == 180
+    t.metrics = .Some(wrapped)
+    t.first = before.lines[0].pos.line
+    t.part = 0
+    let after = editor_frame(t, wide, mut v)
+    assert after.lines.len() == 3 && after.lines[0].pos.line == 2 && after.lines[2].pos.line == 4
+    assert after.before.line == 1 && after.after.line == 4 && after.left == 193
+    assert after.caret.x == 128.0 && after.caret.y == 44.0
+    assert t.selection.caret == t.doc.len() && t.selection.anchor == t.selection.caret
+    t.left = after.left - 4
+    t.reveal = false
+    let panned = editor_frame(t, wide, mut v)
+    let e = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: 80.0, y: 56.0,
+        rect: ui.Rect.new(0.0, 0.0, 128.0, 66.0), mods: ui.Mods {}, time_ns: 1 }
+    let hit = editor_hit(panned, ui.Id.root(), t.starts.len(), e)
+    assert hit.pos.line == 2 && hit.line == 4 && hit.offset == t.starts[4] + 193
+    let shorter = tab("", "one\n${tail}abc\nend")
+    place(mut shorter, shorter.doc.len(), false)
+    shorter.first = 2
+    let resized = editor_frame(shorter, wrapped, mut v)
+    assert resized.lines.len() == 3 && resized.lines[0].pos.part == 190 && resized.lines[1].pos.part == 200
+    assert resized.lines[2].pos.line == 2 && resized.caret.y == 44.0
+}
+
+
+test "multi-cursor paste maps lines in document order and focus still rotates in creation order" {
+    let s = State { tabs: [tab("", "id id id")], focused: true }
+    editor_select(mut s.tabs[0], 3, 5)
+    editor_multi(mut s.tabs[0], false)
+    editor_multi(mut s.tabs[0], false)
+    s.tabs[0].issues = [editor_test_issue(3, 5, "warning")]
+    assert editor_hint(s, EditorSignature {}) == "3 selections"
+    s.tabs[0].message = EDITOR_CLIPBOARD_BLOCKED
+    assert editor_hint(s, EditorSignature {}) == EDITOR_CLIPBOARD_BLOCKED
+    insert(mut s.tabs[0], "x\nyy\nzzz")
+    assert s.tabs[0].doc.text() == "x yy zzz" && s.tabs[0].selection.caret == 4
+    editor_caret_command(mut s.tabs[0], .NextCaret)
+    assert s.tabs[0].selection.caret == 8 && s.tabs[0].extra[0].caret == 1
+    editor_caret_command(mut s.tabs[0], .NextCaret)
+    assert s.tabs[0].selection.caret == 1 && s.tabs[0].extra[0].caret == 4
+    edit(mut s.tabs[0], .Undo)
+    assert s.tabs[0].doc.text() == "id id id" && s.tabs[0].selection.caret == 5
+    assert s.tabs[0].extra[0].caret == 8 && s.tabs[0].extra[1].caret == 2
+    let touching = tab("", "abcd")
+    place(mut touching, 2, false)
+    touching.extra.push(ui.doc.Selection { anchor: 0, caret: 2 })
+    insert(mut touching, "x")
+    assert touching.doc.text() == "xcd" && touching.selection.caret == 1 && touching.extra.is_empty()
+}
+
+test "Alt Enter keeps a reversed exact hit and document order unlike Ctrl Shift L" {
+    let t = tab("", "a,a,a,a")
+    let cmds = ui.Cmds.new<Msg>()
+    t.panel = .Find
+    editor_set_find(mut t.search, "a")
+    find_editor_matches(mut t)
+    editor_select(mut t, 5, 4)
+    editor_document_command(mut t, .AllMatches, mut cmds)
+    assert t.selection.anchor == 5 && t.selection.caret == 4 && t.extra.len() == 3
+    assert t.extra[0].anchor == 0 && t.extra[1].anchor == 2 && t.extra[2].anchor == 6
+    editor_select(mut t, 4, 6)
+    editor_document_command(mut t, .AllMatches, mut cmds)
+    assert t.selection.anchor == 0 && t.selection.caret == 1 && t.extra.len() == 3
+    assert t.extra[0].anchor == 2 && t.extra[1].anchor == 4 && t.extra[2].anchor == 6
+    editor_select(mut t, 5, 4)
+    editor_multi(mut t, true)
+    assert t.selection.anchor == 4 && t.selection.caret == 5 && t.extra.len() == 3
+    assert t.extra[0].anchor == 2 && t.extra[1].anchor == 0 && t.extra[2].anchor == 6
+}

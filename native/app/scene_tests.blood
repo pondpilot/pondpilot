@@ -1,0 +1,35 @@
+namespace pond
+
+priv fn scene_test_draw(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+// Access.speak replaces every non-ASCII byte. Verify the actual UTF-8 label.
+priv fn scene_test_label(w: ui.Scene<Msg>, id: ui.Id) -> str {
+    let .Some(node) = w.a11y.node(id) else { return "" }
+    let at = node.label_at.to_u64()
+    std.text.from_utf8_slice(w.a11y.curr.name_bytes()[at..at + node.label_len.to_u64()]) ?? ""
+}
+
+priv fn scene_test_dispatch(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
+    needs { Duck, ui.WindowHost, Exporter, RemoteDriver, std.sys.Clock } {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Process.Test } {
+        update(mut s, move msg, mut cmds)
+    }
+    move cmds
+}
+
+priv fn scene_test_input(mut scene: ui.Scene<Msg>, mut s: State, ev: ui.Input)
+    needs { Duck, ui.WindowHost, Exporter, RemoteDriver, std.sys.Clock } {
+    scene.input_with(mut s, ev, scene_test_draw, scene_test_dispatch)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+}
+
+priv fn scene_test_click(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id)
+    needs { Duck, ui.WindowHost, Exporter, RemoteDriver, std.sys.Clock } {
+    let .Some(r) = scene.rect_of(id) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    scene_test_input(mut scene, mut s, .Down { x, y })
+    scene_test_input(mut scene, mut s, .Up { x, y })
+}
+

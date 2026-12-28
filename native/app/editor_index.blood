@@ -1,0 +1,166 @@
+namespace pond
+
+priv fn editor_statement_index(t: Tab, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = t.statements.len()
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if t.statements[mid].start <= at { low = mid } else { high = mid }
+    }
+    low
+}
+
+priv fn editor_simple_word(value: str) -> bool {
+    if value.is_empty() || (value.byte(0) >= '0' && value.byte(0) <= '9') { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b != '_' && !std.text.is_ascii_alnum(b) { return false }
+    }
+    true
+}
+
+priv fn editor_word_boundary(b: u8) -> bool {
+    b is ' ' | '\r' | '\n' | '\t' | '(' | ')' | ',' | ';' | '+' | '-' | '*' | '/' | '=' | '<' | '>'
+}
+
+priv fn editor_append_word(mut t: Tab, at: u64) -> bool {
+    if t.tokens.is_empty() { return false }
+    let last = t.tokens[t.tokens.len() - 1]
+    if last.text != ";" || last.depth != 0 || last.end > at { return false }
+    let sql = t.doc.text()
+    let value = sql[at..sql.len()]
+    if value.trim().is_empty() {
+        for i in 0..value.len() {
+            if !(value.byte(i) is ' ' | '\t' | '\r') { return false }
+        }
+        return true
+    }
+    // The statement splitter accepts some non-DuckDB syntax while editing.
+    // Confirm it also saw the final semicolon as a separator.
+    let previous = t.statements[t.statements.len() - 1]
+    if previous.end > last.start || !sql[previous.end..last.start].trim().is_empty() { return false }
+    if !editor_simple_word(value) { return false }
+    let next = flowscope.lex_with_comments(value, "duckdb")
+    if next.len() != 1 || next[0].kind != "word" { return false }
+    let token = next.pop() catch { NotFound {} => return false }
+    token.start += at
+    token.end += at
+    t.statements.push(token.span())
+    t.tokens.push(move token)
+    true
+}
+
+// During ordinary typing the lexer state outside an identifier cannot change:
+// replacement stays in a single ASCII word with the same token class. Shift
+// following byte and UTF-16 offsets in place without rebuilding strings,
+// folds or statement boundaries. Structural edits use the full lexer.
+priv fn editor_incremental_index(mut t: Tab, delta: ui.doc.EditDelta) -> bool {
+    if t.statements.is_empty() || t.tokens.is_empty() { return false }
+    let at = delta.at
+    let add = delta.inserted_len
+    let remove = delta.deleted_len
+    if remove == 0 && at + add == t.doc.len() && editor_append_word(mut t, at) { return true }
+    let index = token_at(t, at)
+    if remove == 0 && index > 0 && t.tokens[index - 1].end == at && t.tokens[index - 1].kind == "word" {
+        index -= 1
+    }
+    if index >= t.tokens.len() { return false }
+    let word = t.tokens[index]
+    if word.kind != "word" || at < word.start || at + remove > word.end || !editor_simple_word(word.text) { return false }
+    let start = word.start
+    let end = word.end + add - remove
+    let old_end = word.end
+    let sql = t.doc.text()
+    let text = sql[start..end]
+    if !editor_simple_word(text) { return false }
+    // Prefix literals (E'...', X'...') and adjacent parameters can consume a
+    // formerly separate token. Avoid the local path at these boundaries.
+    if start > 0 && !editor_word_boundary(sql.byte(start - 1)) { return false }
+    if end < sql.len() && !editor_word_boundary(sql.byte(end)) { return false }
+    let statement = editor_statement_index(t, start)
+    if t.statements[statement].start > start || t.statements[statement].end < old_end { return false }
+    let line = line_at(t, at)
+    let value = text.clone()
+    let upper = flowscope.upper(value)
+    t.tokens[index].text = move value
+    t.tokens[index].upper = move upper
+    t.tokens[index].end = end
+    if add == remove { return true }
+    for i in index + 1..t.tokens.len() {
+        t.tokens[i].start = t.tokens[i].start + add - remove
+        t.tokens[i].end = t.tokens[i].end + add - remove
+    }
+    t.statements[statement].end = t.statements[statement].end + add - remove
+    for i in statement + 1..t.statements.len() {
+        t.statements[i].start = t.statements[i].start + add - remove
+        t.statements[i].end = t.statements[i].end + add - remove
+    }
+    for i in line + 1..t.starts.len() {
+        t.starts[i] = t.starts[i] + add - remove
+        t.utf16[i] = t.utf16[i] + add.to_u32() - remove.to_u32()
+    }
+    if line == t.first && start < t.starts[line] + t.part { t.part = 0 }
+    true
+}
+
+priv fn editor_assert_indexes(t: Tab) {
+    let fresh = tab("", t.doc.text())
+    assert t.tokens == fresh.tokens
+    assert t.starts == fresh.starts
+    assert t.utf16 == fresh.utf16
+    assert t.statements == fresh.statements
+    assert t.folds.len() == fresh.folds.len()
+    for i in 0..t.folds.len() {
+        assert t.folds[i].line == fresh.folds[i].line && t.folds[i].last == fresh.folds[i].last
+    }
+}
+
+test "incremental edits equal a fresh FlowScope index including trivia and UTF-16" {
+    let t = tab("", "select reg from d;\n-- café🦆\nselect (1 +\n 2) as n;\n")
+    place(mut t, 10, false)
+    editor_type(mut t, "i", 1)
+    editor_type(mut t, "o", 2)
+    editor_type(mut t, "n", 3)
+    editor_assert_indexes(t)
+    editor_delete(mut t, false, false)
+    editor_assert_indexes(t)
+    editor_select(mut t, 7, 12)
+    insert(mut t, "city")
+    editor_assert_indexes(t)
+    place(mut t, t.doc.len(), false)
+    insert(mut t, " ")
+    editor_assert_indexes(t)
+    insert(mut t, "s")
+    editor_assert_indexes(t)
+    insert(mut t, "elect")
+    editor_assert_indexes(t)
+    insert(mut t, " '🦆';")
+    editor_assert_indexes(t)
+    for _ in 0..7 { edit(mut t, .Undo); editor_assert_indexes(t) }
+    for _ in 0..7 { edit(mut t, .Redo); editor_assert_indexes(t) }
+}
+test "incremental indexing falls back at ambiguous SQL token boundaries" {
+    for sql in [
+        "select e'abc', q'abc', x'abc', u&'str', 25e2, 3x, 9foo, t.id, a._id, .id from t;",
+        "select $$a, @b, :name, ?s, $$1, col, _c;\nselect -- tag\nαβ, café, '🦆';",
+        "-- heading\nselect\n a /* b */ + c, d as e, [aa;bb] from t;\n",
+        "select 1; # comment;", "select [broken;", "select 1; select (u;"
+    ] {
+        let at: u64 = 0
+        loop {
+            let end = if at < sql.len() { std.text.next_grapheme(sql, at) } else { at }
+            for value in ["e", "_", "3", "", "u", " ", "\n"] {
+                let t = tab("", sql)
+                place(mut t, at, false)
+                insert(mut t, value)
+                editor_assert_indexes(t)
+                let u = tab("", sql)
+                editor_select(mut u, at, end)
+                insert(mut u, value)
+                editor_assert_indexes(u)
+            }
+            if at == sql.len() { break }
+            at = end
+        }
+    }
+}

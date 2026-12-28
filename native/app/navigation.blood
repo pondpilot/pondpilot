@@ -1,0 +1,184 @@
+namespace pond
+
+@derive(Copy)
+priv enum TabAction {
+    CloseAll, CloseOthers, CloseLeft, CloseRight, Previous, Next, MoveLeft, MoveRight, Reopen, Sidebar, Pin, Start
+    Menu { index: u64 }
+    Close { index: u64 }
+    Move { index: u64, event: ui.DragEvent, width: f32 }
+    Focus { index: u64, permanent: bool }
+    Resize { event: ui.DragEvent }
+    AdjustWidth { delta: f32 }
+    Scroll { by: i64 }
+}
+
+priv fn close_at(mut s: State, index: u64) needs { Duck, std.sys.Clock } {
+    if index >= s.tabs.len() { return }
+    if s.tabs[index].meta.changed && s.tabs[index].meta.info.kind == "script" {
+        user_version(mut s.tabs[index], "close")
+    }
+    if s.grid.busy && index == s.active { Duck.cancel(s.grid.id) }
+    if s.tabs[index].meta.parked.busy { Duck.cancel(s.tabs[index].meta.parked.id) }
+    close_tab(mut s, index, false)
+}
+
+priv fn tab_slots(s: State, width: f32) -> u64 {
+    std.num.max(1.0, (width - s.sidebar - 161.0) / 138.0).to_u64()
+}
+
+priv fn ensure_visible(mut s: State) {
+    let slots = tab_slots(s, s.live_width)
+    if s.active < s.tab_start { s.tab_start = s.active }
+    if s.active >= s.tab_start + slots { s.tab_start = s.active + 1 - slots }
+    if s.tabs.len() <= slots { s.tab_start = 0 }
+    else { s.tab_start = std.num.min(s.tab_start, s.tabs.len() - slots) }
+}
+
+priv fn drag_tab(mut s: State, index: u64, event: ui.DragEvent, width: f32) {
+    if index >= s.tabs.len() { return }
+    if event.kind is .Start {
+        s.tab_drag_id = s.tabs[index].meta.info.id
+        s.move_tab = index
+    }
+    if event.kind is .Cancel { s.tab_drag_id = 0; return }
+    if s.tab_drag_id == 0 { return }
+    let shift = (event.dx / width + if event.dx < 0.0 { -0.5 } else { 0.5 }).to_i64()
+    let to = std.num.clamp(index.to_i64() + shift, 0, s.tabs.len().to_i64() - 1).to_u64()
+    s.move_tab = to
+    if event.kind is .End {
+        s.tab_drag_id = 0
+        reorder(mut s, index, to)
+        s.tabs[to].meta.info.preview = false
+    }
+}
+
+priv fn tab_update(mut s: State, move action: TabAction) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    let n = s.tabs.len()
+    close_dialog(mut s)
+    match action {
+        .Menu { index } => {
+            if index >= n { return }
+            switch_to(mut s, index)
+            show_dialog(mut s, "tab")
+        }
+        .Resize { event } => {
+            if event.kind is .Start { s.side_drag = s.sidebar }
+            let max = std.num.clamp(s.live_width - 585.0, 200.0, 400.0)
+            s.sidebar = if event.kind is .Cancel { explorer_width(s) } else { std.num.clamp(s.side_drag + event.dx, 200.0, max) }
+            if event.kind is .End && s.sidebar != s.side_drag { s.side_last = s.sidebar; s.dirty = true }
+        }
+        .AdjustWidth { delta } => {
+            if s.sidebar <= EXPLORER_RAIL { return }
+            let max = std.num.clamp(s.live_width - 585.0, 200.0, 400.0)
+            let width = std.num.clamp(s.sidebar + delta, 200.0, max)
+            if width == s.sidebar { return }
+            s.sidebar = width
+            s.side_last = width
+            s.dirty = true
+        }
+        .Sidebar => toggle_explorer(mut s)
+        .Next => switch_to(mut s, (i + 1) % n)
+        .Previous => switch_to(mut s, (i + n - 1) % n)
+        .MoveLeft | .MoveRight => {
+            if action is .MoveLeft && i == 0 || action is .MoveRight && i + 1 == n { return }
+            s.tabs[i].meta.info.preview = false
+            reorder(mut s, i, if action is .MoveLeft { i - 1 } else { i + 1 })
+        }
+        .Pin => { s.tabs[i].meta.info.preview = false; s.dirty = true }
+        .Focus { index, permanent } => {
+            if index >= n { return }
+            switch_to(mut s, index)
+            if permanent { s.tabs[index].meta.info.preview = false }
+        }
+        .Move { index, event, width } => drag_tab(mut s, index, event, width)
+        .Scroll { by } => {
+            let slots = tab_slots(s, s.live_width)
+            if n > slots { s.tab_start = std.num.clamp(s.tab_start.to_i64() + by, 0, (n - slots).to_i64()).to_u64() }
+            return
+        }
+        .Reopen => {
+            if s.closed.is_empty() { s.status = "There are no recently closed queries"; return }
+            let id = s.closed[s.closed.len() - 1].info.id
+            visit_script(mut s, id)
+        }
+        .Start => {
+            for j in 0..n { if s.tabs[j].meta.info.kind == "guide" { switch_to(mut s, j); return } }
+            let t = document_tab(mut s, "", "", "Start")
+            t.meta.info.kind = "guide"
+            navigate_tab(mut s, move t)
+        }
+        .Close { index } => {
+            close_at(mut s, index)
+            let next = s.active
+            switch_to(mut s, next)
+        }
+        .CloseOthers | .CloseLeft | .CloseRight | .CloseAll => {
+            let j = n
+            while j > 0 {
+                j -= 1
+                if action is .CloseLeft && j >= i { continue }
+                if action is .CloseRight && j <= i { continue }
+                if action is .CloseOthers && j == i { continue }
+                close_at(mut s, j)
+            }
+            let next = s.active
+            switch_to(mut s, next)
+        }
+    }
+    ensure_visible(mut s)
+}
+
+priv fn editor_id() -> ui.Id {
+    ui.Id.root().child("root").child("body").child("workspace").child("sql-editor")
+}
+
+priv fn focus_script(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.tabs[s.active].meta.info.kind != "script" || s.history.open || s.settings.open || s.remote.open || s.exporting.open || (s.chart.open && !chart_with_editor(s, s.live_height)) || !s.dialog.kind.is_empty() { return }
+    let owner = editor_id()
+    s.tabs[s.active].owner = owner
+    // All scripts share one focusable scene node. Switching the backing
+    // document does not cause a new Focus event when it already has focus.
+    s.focused = true
+    cmds.focus(owner.child("code"))
+    if s.host != 0 { cmds.send(.Edit { action: .SyncCursor }) }
+}
+
+priv fn navigate_finish(mut s: State, mut cmds: ui.Cmds<Msg>, previous: u64, dialog: str) {
+    if s.tabs[s.active].meta.info.id != previous {
+        ensure_visible(mut s)
+        focus_script(mut s, mut cmds)
+    }
+    if s.dialog.kind == dialog { return }
+    match s.dialog.kind {
+        "attach" => cmds.focus(ui.key("root").child("dialog").child("center").child("panel").child("actions").child("cancel"))
+        "spotlight" | "rename" | "version-name" | "alias" | "clipboard" | "path" | "shared" | "defaults" | "bind" =>
+            cmds.focus(ui.Id.root().child("root").child("dialog").child("center").child("panel").child("value"))
+        "" => if dialog == "spotlight" { spotlight_resume(mut s, mut cmds) }
+            else if s.settings.open { settings_resume(dialog, mut cmds) } else { focus_script(mut s, mut cmds) }
+        _ => cmds.focus(ui.Id.none())
+    }
+}
+
+test "preview is replaced, pinning survives and tab close variants preserve the library" {
+    provide { Duck, std.sys.Host } {
+        let s = restore("", "")
+        for i in 0..3 {
+            let item = document_tab(mut s, "", "", "sample$i")
+            item.meta.info.kind = "file"
+            item.meta.info.preview = true
+            reveal_preview(mut s, move item)
+            if i == 1 { tab_update(mut s, .Pin) }
+        }
+        assert s.tabs.len() == 2 && s.tabs[0].meta.info.name == "sample1"
+        for i in 0..3 { new_script(mut s, "query", "select $i") }
+        switch_to(mut s, 3)
+        tab_update(mut s, .CloseOthers)
+        assert s.tabs.len() == 1 && s.closed.len() == 2
+        assert s.tabs[0].doc.text() == "select 1"
+        tab_update(mut s, .CloseAll)
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide"
+        tab_update(mut s, .Reopen)
+        assert s.tabs.len() == 1 && s.tabs[0].doc.text() == "select 1"
+    }
+}

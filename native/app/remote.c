@@ -1,0 +1,673 @@
+#include "remote.h"
+#include "duck.h"
+#include "duck_bridge.h"
+
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <sched.h>
+#endif
+
+typedef enum { ACTIVE, INTERRUPTING, CANCELLED, FINISHING, DONE } Phase;
+
+typedef struct {
+    char **items;
+    size_t count, capacity;
+} Names;
+
+// The connection is never a tab connection. ATTACH is visible across the
+// workspace, while a connector's prepared statements and current schema are not.
+typedef struct {
+    uint64_t id;
+    duckdb_connection conn;
+    char *kind, *alias, *target, *storage, *oauth, *create, *attach, *params[3];
+    Names catalogs, grants;
+    bool secret, attached, running;
+    enum { TEST, CONNECT, REFRESH, DISCONNECT } op;
+    // Once finishing starts, neither cancellation nor an interrupt can
+    // invalidate a mandatory DETACH, DROP SECRET or permission update.
+    _Atomic Phase phase;
+    PondRemoteStatus status;
+#ifdef _WIN32
+    HANDLE thread;
+#else
+    pthread_t thread;
+#endif
+} Remote;
+
+static Remote *remote(uint64_t handle) { return (Remote *)(uintptr_t)handle; }
+
+static bool cancelled(const Remote *r) {
+    int phase = atomic_load(&r->phase);
+    return phase == INTERRUPTING || phase == CANCELLED;
+}
+
+static char *format(const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    const int len = vsnprintf(NULL, 0, fmt, args);
+    va_end(args);
+    if (len < 0) return NULL;
+    char *s = malloc((size_t)len + 1);
+    if (!s) return NULL;
+    va_start(args, fmt);
+    vsnprintf(s, (size_t)len + 1, fmt, args);
+    va_end(args);
+    return s;
+}
+
+static char *quoted(const char *name, char delim) {
+    char *out = malloc(2 * strlen(name) + 3);
+    if (!out) return NULL;
+    char *p = out;
+    *p++ = delim;
+    while (*name) {
+        if (*name == delim) *p++ = delim;
+        *p++ = *name++;
+    }
+    *p++ = delim;
+    *p = 0;
+    return out;
+}
+
+static void clear_params(Remote *r) {
+    for (size_t i = 0; i < 3; i++) {
+        char *s = r->params[i];
+        if (s) {
+            volatile char *p = s;
+            for (size_t n = strlen(s); n; n--) *p++ = 0;
+            free(s);
+            r->params[i] = NULL;
+        }
+    }
+}
+
+static void clear_names(Names *list) {
+    for (size_t i = 0; i < list->count; i++) free(list->items[i]);
+    free(list->items);
+    *list = (Names){0};
+}
+
+static bool contains(const Names *list, const char *name) {
+    for (size_t i = 0; i < list->count; i++)
+        if (!strcmp(list->items[i], name)) return true;
+    return false;
+}
+
+static bool append(Names *list, const char *name) {
+    if (list->count == list->capacity) {
+        const size_t cap = list->capacity ? list->capacity * 2 : 8;
+        char **next = realloc(list->items, cap * sizeof(char *));
+        if (!next) return false;
+        list->capacity = cap;
+        list->items = next;
+    }
+    char *copy = strdup(name);
+    if (!copy) return false;
+    list->items[list->count++] = copy;
+    return true;
+}
+
+static bool grant(Remote *r, const char *url) {
+    if (!url || !*url) return false;
+    if (contains(&r->grants, url)) return true;
+    if (!append(&r->grants, url)) return false;
+    if (pond_remote_grant(r->id, url, true)) return true;
+    free(r->grants.items[--r->grants.count]);
+    return false;
+}
+
+static bool revoke(Remote *r) {
+    size_t retained = 0;
+    for (size_t i = 0; i < r->grants.count; i++) {
+        char *url = r->grants.items[i];
+        if (pond_remote_grant(r->id, url, false)) free(url);
+        else r->grants.items[retained++] = url;
+    }
+    r->grants.count = retained;
+    return retained == 0;
+}
+
+static bool kind(const Remote *r, const char *name) { return !strcmp(r->kind, name); }
+
+// Only these classifications cross the FFI. DuckDB diagnostics may contain
+// SQL excerpts, Authorization headers, reflected credentials or signed URLs.
+static PondRemoteStatus classify(const char *s) {
+    if (!s) return REMOTE_FAILED;
+    if (strstr(s, "HTTP 401") || strstr(s, "HTTP 403") || strstr(s, "AccessDenied") ||
+        strstr(s, "Unauthorized") || strstr(s, "Forbidden") || strstr(s, "Invalid token") ||
+        strstr(s, "Authentication") || strstr(s, "authentication failed"))
+        return REMOTE_AUTH;
+    if (strstr(s, "certificate") || strstr(s, "SSL") || strstr(s, "TLS"))
+        return REMOTE_CERTIFICATE;
+    if (strstr(s, "timed out") || strstr(s, "Timeout") || strstr(s, "timeout"))
+        return REMOTE_TIMEOUT;
+    if (strstr(s, "already exists") || strstr(s, "already attached") ||
+        strstr(s, "already in use") || strstr(s, "Unique file handle conflict"))
+        return REMOTE_CONFLICT;
+    if (strstr(s, "Permission Error") || strstr(s, "disabled by configuration"))
+        return REMOTE_DENIED;
+    if (strstr(s, "HTTP 404") || strstr(s, "database does not exist") ||
+        strstr(s, "not a valid") || strstr(s, "not a DuckDB") ||
+        strstr(s, "Invalid database")) return REMOTE_FORMAT;
+    if (strstr(s, "HTTP Error") || strstr(s, "connect") || strstr(s, "CORS") ||
+        strstr(s, "resolve host") || strstr(s, "Failed to send")) return REMOTE_NETWORK;
+    return REMOTE_FAILED;
+}
+
+static bool prefix(const char *s, const char *start) {
+    return !strncmp(s, start, strlen(start));
+}
+
+// A catalog can name data files, but it cannot authorize new hosts,
+// directories, queries, or traversal. Each discovered file receives a distinct
+// grant within the storage root reviewed by the user.
+static bool safe_path(const char *path) {
+    if (strpbrk(path, "\\\"#\r\n\t*") || strstr(path, "..")) return false;
+    for (const char *p = path; *p; p++) {
+        if (*p != '%') continue;
+        if (!p[1] || !p[2]) return false;
+        if (p[1] == '2' && (p[2] == 'E' || p[2] == 'e' || p[2] == '5')) return false;
+        if (p[1] == '5' && (p[2] == 'C' || p[2] == 'c')) return false;
+        if (p[1] == '0') return false;
+    }
+    return true;
+}
+
+static bool data_path(Remote *r, const char *path) {
+    size_t len = strlen(r->storage);
+    return len && r->storage[len - 1] == '/' && prefix(path, r->storage) &&
+        path[len] && !strchr(path, '?') && safe_path(path);
+}
+
+// The Iceberg REST config response determines the catalog prefix, namespaces,
+// table names and page tokens. Only retry a genuine DuckDB permission refusal
+// from our own metadata queries, for one exact path in the reviewed scope.
+// Never parse an arbitrary server's error body as a grant request.
+static bool iceberg_grant(Remote *r, duckdb_result *result, PondRemoteStatus *code) {
+    static const char lead[] = "Permission Error: Cannot access ";
+    static const char tail[] = "\" - file system operations are disabled by configuration";
+    const char *msg = duckdb_result_error(result);
+    if (duckdb_result_error_type(result) != DUCKDB_ERROR_PERMISSION || !msg || !prefix(msg, lead))
+        return false;
+    const char *start = msg + sizeof(lead) - 1;
+    if (prefix(start, "file ")) start += 5;
+    if (*start++ != '"') return false;
+    const char *end = strchr(start, '"');
+    if (!end || !prefix(end, tail)) return false;
+    const char next = end[sizeof(tail) - 1];
+    if (next && next != '\n') return false;
+    char *url = strndup(start, (size_t)(end - start));
+    if (!url) return false;
+    bool allowed = prefix(url, r->target) && prefix(url + strlen(r->target), "/v1/") && safe_path(url);
+    allowed = allowed || data_path(r, url);
+    if (!allowed) *code = REMOTE_STORAGE;
+    bool added = allowed && !contains(&r->grants, url) && grant(r, url);
+    free(url);
+    return added;
+}
+
+static PondRemoteStatus run(Remote *r, const char *sql, duckdb_result *out) {
+    if (!sql) return REMOTE_FAILED;
+    while (!cancelled(r)) {
+        duckdb_result result = {0};
+        int http_status = 0;
+        duckdb_state status = kind(r, "iceberg") && r->op == REFRESH && *r->oauth
+            ? pond_iceberg_query(r->conn, r->target, sql, &result, &http_status)
+            : duckdb_query(r->conn, sql, &result);
+        if (http_status) {
+            duckdb_destroy_result(&result);
+            return http_status == 404 ? REMOTE_FORMAT : REMOTE_AUTH;
+        }
+        if (status == DuckDBSuccess) {
+            if (out) *out = result;
+            else duckdb_destroy_result(&result);
+            return REMOTE_OK;
+        }
+        PondRemoteStatus code = classify(duckdb_result_error(&result));
+        const bool retry = kind(r, "iceberg") && iceberg_grant(r, &result, &code);
+        duckdb_destroy_result(&result);
+        if (!retry) return code;
+    }
+    return REMOTE_CANCELLED;
+}
+
+static PondRemoteStatus create_secret(Remote *r) {
+    if (!*r->create) return REMOTE_OK;
+    duckdb_prepared_statement stmt = NULL;
+    duckdb_result result = {0};
+    PondRemoteStatus code = REMOTE_FAILED;
+    if (duckdb_prepare(r->conn, r->create, &stmt) != DuckDBSuccess) {
+        code = classify(duckdb_prepare_error(stmt));
+        goto done;
+    }
+    idx_t count = duckdb_nparams(stmt);
+    if (count > 3) goto done;
+    for (idx_t i = 0; i < count; i++)
+        if (duckdb_bind_varchar(stmt, i + 1, r->params[i]) != DuckDBSuccess) goto done;
+    if (cancelled(r)) goto done;
+    code = duckdb_execute_prepared(stmt, &result) == DuckDBSuccess
+        ? REMOTE_OK : classify(duckdb_result_error(&result));
+    // An interrupted statement can store the secret without a rollback. Drop
+    // it during cleanup unless another connection already owns the name.
+    r->secret = code != REMOTE_CONFLICT;
+done:
+    duckdb_destroy_result(&result);
+    duckdb_destroy_prepare(&stmt);
+    return code;
+}
+
+static char *text_at(duckdb_data_chunk chunk, idx_t col, idx_t row) {
+    duckdb_vector v = duckdb_data_chunk_get_vector(chunk, col);
+    uint64_t *validity = duckdb_vector_get_validity(v);
+    if (validity && !duckdb_validity_row_is_valid(validity, row)) return NULL;
+    duckdb_string_t *values = duckdb_vector_get_data(v);
+    uint32_t n = duckdb_string_t_length(values[row]);
+    const char *data = duckdb_string_t_data(&values[row]);
+    if (memchr(data, 0, n)) return NULL;
+    return strndup(data, n);
+}
+
+static PondRemoteStatus read_names(Remote *r, const char *sql, Names *names) {
+    duckdb_result result;
+    PondRemoteStatus code = run(r, sql, &result);
+    if (code != REMOTE_OK) return code;
+    duckdb_data_chunk chunk;
+    while (code == REMOTE_OK && (chunk = duckdb_fetch_chunk(result))) {
+        for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); row++) {
+            char *name = text_at(chunk, 0, row);
+            if (!name || !append(names, name)) code = REMOTE_FAILED;
+            free(name);
+            if (code != REMOTE_OK) break;
+        }
+        duckdb_destroy_data_chunk(&chunk);
+    }
+    if (code == REMOTE_OK && duckdb_result_error(&result)) code = classify(duckdb_result_error(&result));
+    duckdb_destroy_result(&result);
+    return code;
+}
+
+static const char md_list[] =
+    "SELECT database_name FROM duckdb_databases() WHERE type = 'motherduck' ORDER BY database_name";
+
+static PondRemoteStatus motherduck(Remote *r) {
+    Names available = {0};
+    PondRemoteStatus code = read_names(r,
+        "SELECT name FROM md_information_schema.databases WHERE name <> 'md_information_schema'",
+        &available);
+    // Some accounts can use the default database but cannot list the others.
+    if (code == REMOTE_OK) {
+        for (size_t i = 0; i < available.count && !cancelled(r); i++) {
+            const char *name = available.items[i];
+            if (!*name || strpbrk(name, "?#\\/")) continue;
+            char *uri = format("md:%s", name);
+            char *q = uri ? quoted(uri, '\'') : NULL;
+            char *sql = q ? format("ATTACH IF NOT EXISTS %s", q) : NULL;
+            run(r, sql, NULL);
+            free(sql);
+            free(q);
+            free(uri);
+        }
+    }
+    clear_names(&available);
+    Names attached = {0};
+    code = read_names(r, md_list, &attached);
+    if (code == REMOTE_OK && attached.count) {
+        clear_names(&r->catalogs);
+        r->catalogs = attached;
+        return REMOTE_OK;
+    }
+    clear_names(&attached);
+    return code == REMOTE_OK ? REMOTE_FAILED : code;
+}
+
+static char *lake_files_sql(const char *catalog, const char *schema, const char *name) {
+    char *s = quoted(schema, '\''), *t = quoted(name, '\'');
+    char *sql = s && t ? format("SELECT unnest([data_file, delete_file]) AS f FROM "
+        "ducklake_list_files(%s, %s, schema => %s)", catalog, t, s) : NULL;
+    free(s);
+    free(t);
+    return sql;
+}
+
+static char *iceberg_files_sql(const char *catalog, const char *schema, const char *name) {
+    char *db = quoted(catalog, '"'), *s = quoted(schema, '"'), *t = quoted(name, '"');
+    char *table = db && s && t ? format("%s.%s.%s", db, s, t) : NULL;
+    char *literal = table ? quoted(table, '\'') : NULL;
+    char *sql = literal ? format("SELECT file_path FROM iceberg_files(%s)", literal) : NULL;
+    free(db);
+    free(s);
+    free(t);
+    free(table);
+    free(literal);
+    return sql;
+}
+
+static PondRemoteStatus storage_files(Remote *r, const char *catalog, const char *schema, const char *name) {
+    char *sql = kind(r, "iceberg") ? iceberg_files_sql(r->alias, schema, name)
+                                  : lake_files_sql(catalog, schema, name);
+    duckdb_result files;
+    PondRemoteStatus code = run(r, sql, &files);
+    free(sql);
+    if (code != REMOTE_OK) return code;
+    duckdb_data_chunk chunk;
+    while (code == REMOTE_OK && (chunk = duckdb_fetch_chunk(files))) {
+        for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); row++) {
+            char *file = text_at(chunk, 0, row);
+            if (!file) continue; // A DuckLake delete file is optional.
+            if (!data_path(r, file) || !grant(r, file)) code = REMOTE_STORAGE;
+            free(file);
+            if (code != REMOTE_OK) break;
+        }
+        duckdb_destroy_data_chunk(&chunk);
+    }
+    if (code == REMOTE_OK && duckdb_result_error(&files)) code = classify(duckdb_result_error(&files));
+    duckdb_destroy_result(&files);
+    return code;
+}
+
+static PondRemoteStatus discover(Remote *r) {
+    if (kind(r, "motherduck")) return motherduck(r);
+    char *catalog = quoted(r->alias, '\'');
+    if (!catalog) return REMOTE_FAILED;
+    char *sql = format("SELECT database_name FROM duckdb_databases() WHERE database_name = %s", catalog);
+    Names found = {0};
+    PondRemoteStatus code = read_names(r, sql, &found);
+    free(sql);
+    if (code == REMOTE_OK && found.count != 1) code = REMOTE_FAILED;
+    clear_names(&found);
+    if (code != REMOTE_OK || !(kind(r, "iceberg") || kind(r, "ducklake"))) {
+        free(catalog);
+        return code;
+    }
+    sql = format("SELECT table_schema, table_name FROM information_schema.tables "
+                 "WHERE table_catalog = %s AND table_type = 'BASE TABLE'", catalog);
+    duckdb_result tables;
+    code = run(r, sql, &tables);
+    free(sql);
+    if (code == REMOTE_OK) {
+        duckdb_data_chunk chunk;
+        while (code == REMOTE_OK && (chunk = duckdb_fetch_chunk(tables))) {
+            for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); row++) {
+                char *s = text_at(chunk, 0, row), *t = text_at(chunk, 1, row);
+                if (!s || !t) code = REMOTE_FAILED;
+                else if (*r->storage) code = storage_files(r, catalog, s, t);
+                free(s);
+                free(t);
+                if (code != REMOTE_OK) break;
+            }
+            duckdb_destroy_data_chunk(&chunk);
+        }
+        if (code == REMOTE_OK && duckdb_result_error(&tables)) code = classify(duckdb_result_error(&tables));
+        duckdb_destroy_result(&tables);
+    }
+    if (code == REMOTE_OK && kind(r, "iceberg")) {
+        sql = format("SELECT count(*) FROM information_schema.columns WHERE table_catalog = %s", catalog);
+        code = run(r, sql, NULL);
+        free(sql);
+    }
+    free(catalog);
+    return code;
+}
+
+// Cleanup must run even after cancellation. Never detach an existing catalog
+// on failed ATTACH, or drop a secret that this handle did not create.
+static bool cleanup_sql(Remote *r, const char *fmt, const char *name) {
+    char *q = quoted(name, '"');
+    char *sql = q ? format(fmt, q) : NULL;
+    bool ok = sql && duckdb_query(r->conn, sql, NULL) == DuckDBSuccess;
+    free(sql);
+    free(q);
+    return ok;
+}
+
+static bool cleanup(Remote *r) {
+    if (r->attached) {
+        if (kind(r, "motherduck")) {
+            Names names = {0};
+            if (read_names(r, md_list, &names) == REMOTE_OK) {
+                clear_names(&r->catalogs);
+                r->catalogs = names;
+            } else {
+                clear_names(&names);
+                if (!r->catalogs.count) return false;
+            }
+        }
+        while (r->catalogs.count) {
+            const char *name = r->catalogs.items[r->catalogs.count - 1];
+            if (!cleanup_sql(r, "DETACH DATABASE IF EXISTS %s", name)) return false;
+            free(r->catalogs.items[--r->catalogs.count]);
+        }
+        r->attached = false;
+    }
+    if (r->secret) {
+        char *name = format("pond_remote_%s", r->alias);
+        bool dropped = name && cleanup_sql(r, "DROP TEMPORARY SECRET IF EXISTS %s", name);
+        free(name);
+        if (!dropped) return false;
+        r->secret = false;
+    }
+    return revoke(r);
+}
+
+static bool grant_source(Remote *r) {
+    if (*r->oauth && !grant(r, r->oauth)) return false;
+    if (!kind(r, "iceberg") && !grant(r, r->target)) return false;
+    if (kind(r, "file") || kind(r, "ducklake")) {
+        char *wal = format("%s.wal", r->target);
+        bool ok = grant(r, wal);
+        free(wal);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static PondRemoteStatus attach_source(Remote *r) {
+    if (kind(r, "flat")) {
+        char *q = quoted(r->alias, '"');
+        char *sql = q ? format("ATTACH ':memory:' AS %s", q) : NULL;
+        PondRemoteStatus code = run(r, sql, NULL);
+        free(sql);
+        free(q);
+        if (code != REMOTE_OK) return code;
+        r->attached = true;
+    }
+    PondRemoteStatus code = run(r, r->attach, NULL);
+    if (code != REMOTE_OK) return code;
+    r->attached = true;
+    return discover(r);
+}
+
+// File catalogs describe a local snapshot. Reopen them and rebuild the
+// exact path grants. An OAuth Iceberg catalog owns the live renewal state.
+// Reattaching it would reuse the original expired token from its secret.
+static PondRemoteStatus refresh_source(Remote *r, bool *replacing) {
+    if (kind(r, "motherduck")) return discover(r);
+    if (cancelled(r)) return REMOTE_CANCELLED;
+    if (!*r->oauth) {
+        if (!cleanup_sql(r, "DETACH DATABASE %s", r->alias)) return REMOTE_CONFLICT;
+        r->attached = false;
+    }
+    *replacing = true;
+    if (!revoke(r)) return REMOTE_CLEANUP;
+    if (!grant_source(r)) return REMOTE_DENIED;
+    return r->attached ? discover(r) : attach_source(r);
+}
+
+static PondRemoteStatus connect_source(Remote *r) {
+    if (!pond_remote_load(r->id, "httpfs")) return REMOTE_HTTPFS;
+    // Iceberg data reads also decode the snapshot and manifest files. Fail
+    // before sending authorization if this install cannot read the data.
+    if (kind(r, "iceberg") && *r->storage && !pond_remote_load(r->id, "avro")) return REMOTE_AVRO;
+    if (kind(r, "motherduck")) {
+        if (!pond_remote_load(r->id, "motherduck")) return REMOTE_MOTHERDUCK;
+        Names existing = {0};
+        PondRemoteStatus code = read_names(r, md_list, &existing);
+        if (code == REMOTE_OK && existing.count) code = REMOTE_CONFLICT;
+        clear_names(&existing);
+        if (code != REMOTE_OK) return code;
+    } else {
+        if (!kind(r, "file") && !kind(r, "flat") && !pond_remote_load(r->id, r->kind)) return REMOTE_EXTENSION;
+        if (!grant_source(r)) return REMOTE_DENIED;
+        if (!append(&r->catalogs, r->alias)) return REMOTE_FAILED;
+    }
+    PondRemoteStatus code = create_secret(r);
+    clear_params(r);
+    if (code != REMOTE_OK) return code;
+    return attach_source(r);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI work(void *arg) {
+#else
+static void *work(void *arg) {
+#endif
+    Remote *r = arg;
+    PondRemoteStatus code = REMOTE_OK;
+    if (r->op == DISCONNECT) {
+        if (!cleanup(r)) code = REMOTE_CLEANUP;
+    } else {
+        bool replacing = false;
+        code = r->op == REFRESH ? refresh_source(r, &replacing) : connect_source(r);
+        clear_params(r);
+        Phase expected = ACTIVE;
+        if (!atomic_compare_exchange_strong(&r->phase, &expected, FINISHING)) {
+            // The UI has already requested cancellation. Wait only for the
+            // non-blocking duckdb_interrupt call itself to return.
+            while (atomic_load(&r->phase) == INTERRUPTING) {
+#ifdef _WIN32
+                SwitchToThread();
+#else
+                sched_yield();
+#endif
+            }
+            atomic_store(&r->phase, FINISHING);
+            code = REMOTE_CANCELLED;
+        }
+        if (r->op == TEST || (code != REMOTE_OK && (r->op == CONNECT || replacing))) {
+            if (!cleanup(r)) code = REMOTE_CLEANUP;
+        }
+    }
+    r->status = code;
+    atomic_store(&r->phase, DONE);
+    return 0;
+}
+
+static bool launch(Remote *r) {
+    atomic_store(&r->phase, r->op == DISCONNECT ? FINISHING : ACTIVE);
+#ifdef _WIN32
+    r->thread = CreateThread(NULL, 0, work, r, 0, NULL);
+    if (!r->thread) return false;
+#else
+    if (pthread_create(&r->thread, NULL, work, r)) return false;
+#endif
+    r->running = true;
+    return true;
+}
+
+static void join(Remote *r) {
+    if (!r->running) return;
+#ifdef _WIN32
+    WaitForSingleObject(r->thread, INFINITE);
+    CloseHandle(r->thread);
+#else
+    pthread_join(r->thread, NULL);
+#endif
+    r->running = false;
+}
+
+uint64_t pond_remote_begin(uint64_t anchor, bool test, const char *kind_name, const char *alias,
+                           const char *target, const char *storage, const char *oauth,
+                           const char *create_secret_sql, const char *attach,
+                           const char *first, const char *second, const char *third) {
+    Remote *r = calloc(1, sizeof(*r));
+    if (!r) return 0;
+    r->id = pond_session(anchor);
+    r->conn = r->id ? pond_result_conn(r->id) : NULL;
+    r->op = test ? TEST : CONNECT;
+    r->kind = strdup(kind_name);
+    r->alias = strdup(alias);
+    r->target = strdup(target);
+    r->storage = strdup(storage);
+    r->oauth = strdup(oauth);
+    r->create = strdup(create_secret_sql);
+    r->attach = strdup(attach);
+    r->params[0] = strdup(first);
+    r->params[1] = strdup(second);
+    r->params[2] = strdup(third);
+    uint64_t handle = (uint64_t)(uintptr_t)r;
+    if (!r->conn || !r->kind || !r->alias || !r->target || !r->storage || !r->oauth || !r->create ||
+        !r->attach || !r->params[0] || !r->params[1] || !r->params[2] || !launch(r)) {
+        pond_remote_close(handle);
+        return 0;
+    }
+    return handle;
+}
+
+bool pond_remote_again(uint64_t handle, bool disconnect) {
+    Remote *r = remote(handle);
+    if (!pond_remote_live(handle) || (!disconnect && !r->attached)) return false;
+    r->op = disconnect ? DISCONNECT : REFRESH;
+    return launch(r);
+}
+
+uint32_t pond_remote_poll(uint64_t handle) {
+    Remote *r = remote(handle);
+    if (!r) return REMOTE_FAILED;
+    if (atomic_load(&r->phase) != DONE) return REMOTE_BUSY;
+    join(r);
+    return r->status;
+}
+
+void pond_remote_cancel(uint64_t handle) {
+    Remote *r = remote(handle);
+    Phase expected = ACTIVE;
+    if (r && r->running && atomic_compare_exchange_strong(&r->phase, &expected, INTERRUPTING)) {
+        duckdb_interrupt(r->conn);
+        atomic_store(&r->phase, CANCELLED);
+    }
+}
+
+void pond_remote_close(uint64_t handle) {
+    Remote *r = remote(handle);
+    if (!r) return;
+    pond_remote_cancel(handle);
+    join(r);
+    atomic_store(&r->phase, FINISHING);
+    if (r->conn) cleanup(r);
+    if (r->id) pond_close(r->id);
+    clear_params(r);
+    clear_names(&r->catalogs);
+    clear_names(&r->grants);
+    free(r->kind);
+    free(r->alias);
+    free(r->target);
+    free(r->storage);
+    free(r->oauth);
+    free(r->create);
+    free(r->attach);
+    free(r);
+}
+
+bool pond_remote_live(uint64_t handle) {
+    Remote *r = remote(handle);
+    return r && !r->running && (r->attached || r->secret || r->grants.count);
+}
+
+uint64_t pond_remote_catalogs(uint64_t handle) {
+    return pond_remote_live(handle) ? remote(handle)->catalogs.count : 0;
+}
+
+int64_t pond_remote_catalog(uint64_t handle, uint64_t row, char *dst, size_t cap) {
+    if (row >= pond_remote_catalogs(handle)) return -1;
+    const char *name = remote(handle)->catalogs.items[row];
+    size_t len = strlen(name);
+    if (cap >= len) memcpy(dst, name, len);
+    return (int64_t)len;
+}

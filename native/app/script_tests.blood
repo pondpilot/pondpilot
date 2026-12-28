@@ -1,0 +1,399 @@
+namespace pond
+
+test "script history preserves every distinct manual save, counts UTF-16, and throttles only typing" {
+    let versions: Vec<Version> = []
+    assert remember(mut versions, "manual", "鴨🦆\n", 1)
+    assert versions[0].lines == 2 && versions[0].characters == 4
+    assert !remember(mut versions, "auto", "two", 1000000000)
+    assert remember(mut versions, "auto", "two", 1000000001)
+    assert !remember(mut versions, "auto", "three", 1000000002)
+    assert remember(mut versions, "close", "three", 1000000002)
+    assert versions[2].kind == "auto"
+    assert !remember(mut versions, "run", "three", 1000000003)
+    for i in 0..500 { assert remember(mut versions, "manual", "select $i;", 1000000004 + i.to_i64()) }
+    assert versions.len() == 503 && versions[0].content == "鴨🦆\n"
+    let old = std.json.decode<Version>(r#"{"kind":"manual","content":"a\n","time":12}"#)?
+    assert version_size(old).lines == 2 && version_size(old).characters == 2
+    assert version_size(versions[1]).lines == 1 && script_size("").lines == 1
+}
+
+test "script history aligns inserted, replaced, removed and final empty lines, including jumps past 200" {
+    let same = version_diff("", "")
+    assert same.rows.len() == 1 && same.rows[0].left == 1 && same.rows[0].right == 1 && same.changes.is_empty()
+    let d = version_diff("start\nx\ny\nmiddle\nend", "start\n🦆\nmiddle\nz\nend\n")
+    assert d.changes.len() == 3 && d.added == 3 && d.removed == 2
+    assert d.rows.len() == 7 && d.rows[0].left == 1 && d.rows[0].right == 1 && !d.rows[0].changed
+    assert d.rows[1].left == 2 && d.rows[1].right == 2 && d.rows[1].changed
+    assert d.rows[2].left == 3 && d.rows[2].right == 0
+    assert d.rows[3].left == 4 && d.rows[3].right == 3 && !d.rows[3].changed
+    assert d.rows[4].left == 0 && d.rows[4].right == 4
+    assert d.rows[6].left == 0 && d.rows[6].right == 6 && d.right[5].is_empty()
+    let pad = std.text.repeat("same\n", 600)
+    let h = History { diff: version_diff("A\n${pad}B", "C\n${pad}D") }
+    assert h.diff.rows.len() == 602 && h.diff.changes.len() == 2
+    show_history_change(mut h, false)
+    assert h.change == 2 && h.first == 598
+    show_history_change(mut h, true)
+    assert h.change == 1 && h.first == 0
+}
+
+test "script history allows naming, validation, comparison, undo, deleting and clearing with a preserved working copy" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = restore("", "")
+        new_script(mut s, "versioned", "select 1;")
+        library_update(mut s, .SaveVersion)
+        assert s.dialog.flag && s.dialog.kind == "version-name"
+        s.dialog.value = "  "
+        library_confirm(mut s)
+        assert !s.dialog.error.is_empty() && s.tabs[0].meta.info.versions.is_empty()
+        s.dialog.value = "  First 🦆  "
+        s.dialog.detail = "  Version note  "
+        library_confirm(mut s)
+        assert s.dialog.kind.is_empty() && s.tabs[0].meta.info.versions.len() == 1
+        assert s.tabs[0].meta.info.versions[0].kind == "named"
+        assert s.tabs[0].meta.info.versions[0].name == "First 🦆"
+        assert s.tabs[0].meta.info.versions[0].description == "Version note"
+        library_update(mut s, .SaveVersion)
+        assert s.dialog.value == "First 🦆" && s.dialog.detail == "Version note"
+        s.dialog.value = "Revised"
+        s.dialog.detail = ""
+        library_confirm(mut s)
+        assert s.tabs[0].meta.info.versions.len() == 1 && s.tabs[0].meta.info.versions[0].description.is_empty()
+        place(mut s.tabs[0], 9, false)
+        insert(mut s.tabs[0], "\nselect '한글';")
+        user_version(mut s.tabs[0], "manual")
+        library_update(mut s, .History)
+        assert s.history.open && s.history.index == 1 && s.history.dates[0].group == "Today"
+        library_update(mut s, .CompareVersions)
+        library_update(mut s, .Version { index: 0 })
+        assert s.history.other == .Some(0)
+        assert s.history.diff.left == ["select 1;"] && s.history.diff.right == ["select 1;", "select '한글';"]
+        library_update(mut s, .Version { index: 1 })
+        assert s.history.index == 0 && s.history.other.is_none()
+        library_update(mut s, .Version { index: 0 })
+        assert !s.history.selected
+        library_update(mut s, .Version { index: 0 })
+        library_update(mut s, .CompareVersions)
+        library_update(mut s, .NameVersion)
+        assert !s.dialog.flag && s.dialog.value == "Revised"
+        s.dialog.value = "Final name"
+        library_confirm(mut s)
+        assert s.tabs[0].meta.info.versions[0].name == "Final name"
+        place(mut s.tabs[0], 2, false)
+        library_update(mut s, .Restore)
+        assert s.dialog.kind == "restore"
+        library_confirm(mut s)
+        assert !s.history.open && s.tabs[0].doc.text() == "select 1;" && s.tabs[0].selection.caret == 0
+        assert s.grid.id == 0 && !s.grid.busy && s.tabs[0].meta.info.versions.len() == 3
+        edit(mut s.tabs[0], .Undo)
+        assert s.tabs[0].doc.text() == "select 1;\nselect '한글';" && s.tabs[0].selection.caret == 2
+        library_update(mut s, .History)
+        library_update(mut s, .DeleteVersion)
+        library_confirm(mut s)
+        assert s.history.open && s.history.index == 1 && s.tabs[0].meta.info.versions.len() == 2
+        library_update(mut s, .ClearVersions)
+        assert s.dialog.kind == "version-clear" && s.tabs[0].meta.info.versions.len() == 2
+        library_confirm(mut s)
+        assert !s.history.open && s.tabs[0].meta.info.versions.is_empty()
+        assert s.tabs[0].doc.text() == "select 1;\nselect '한글';"
+    }
+}
+
+test "script history preserves a throttled final edit on switch, close, preview replacement and restart" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pond-script-${std.time.wall_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let s = restore(folder, "")
+        new_script(mut s, "first", "select 1;")
+        user_version(mut s.tabs[0], "manual")
+        insert(mut s.tabs[0], "-- first\n")
+        document_changed(mut s)
+        assert flush(mut s) && s.tabs[0].meta.changed
+        let first = s.tabs[0].meta.info.id
+        new_script(mut s, "second", "select 2;")
+        assert s.tabs[0].meta.info.versions.len() == 2 && !s.tabs[0].meta.changed
+        let second = s.tabs[1].meta.info.id
+        user_version(mut s.tabs[1], "manual")
+        insert(mut s.tabs[1], "-- second\n")
+        document_changed(mut s)
+        assert flush(mut s)
+        tab_update(mut s, .Close { index: 1 })
+        assert s.closed[0].info.versions.len() == 2
+        library_update(mut s, .History)
+        library_update(mut s, .CompareVersions)
+        library_update(mut s, .Version { index: 0 })
+        assert s.history.open && s.history.other == .Some(0)
+        tab_update(mut s, .Close { index: 0 })
+        assert !s.history.open && s.closed.len() == 2
+        select_script(mut s, first, ui.Mods {})
+        assert s.tabs[0].meta.info.preview
+        select_script(mut s, second, ui.Mods {})
+        assert s.tabs.len() == 1 && s.closed.len() == 1 && s.closed[0].info.id == first
+        library_update(mut s, .PinScript { id: second })
+        select_script(mut s, first, ui.Mods {})
+        assert s.tabs.len() == 2 && !s.tabs[0].meta.info.preview && s.tabs[1].meta.info.preview
+        library_update(mut s, .History)
+        library_update(mut s, .ClearVersions)
+        switch_to(mut s, 0)
+        library_confirm(mut s)
+        assert !s.history.open && s.dialog.kind.is_empty() && s.tabs[0].meta.info.versions.len() == 2
+        assert flush(mut s)
+        let reopened = restore(folder, "")
+        assert reopened.tabs[0].doc.text() == "-- second\nselect 2;"
+        assert reopened.tabs[1].doc.text() == "-- first\nselect 1;"
+        assert reopened.tabs[1].meta.info.versions[1].content == reopened.tabs[1].doc.text()
+    }
+}
+
+test "script naming and explorer selection use both lists, numeric order and comparison IDs" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = restore("", "")
+        for name in ["Q 10", "q 2", "Q 1", "other"] { new_script(mut s, name, "SELECT '$name';") }
+        let comparison = s.tabs[2].meta.info.id
+        s.tabs[2].meta.info.kind = "comparison"
+        let first = s.tabs[0].meta.info.id
+        let second = s.tabs[1].meta.info.id
+        let other = s.tabs[3].meta.info.id
+        tab_update(mut s, .Close { index: 1 })
+        assert script_items(s, "q ")[0].id == comparison
+        assert script_items(s, "q ")[1].id == second
+        assert script_items(s, "q ")[2].id == first
+        assert script_items(s, ".SQL").len() == 3
+        assert script_order("a0002", "a00021") is .Less
+        assert script_order("q99999999999999999999999", "q100000000000000000000000") is .Less
+        assert script_order("q0", "q00") is .Equal
+        assert script_name(s, "Q 1") == "Q 1_1"
+        assert script_name(s, "q 2") == "q 2_1"
+        for name in ["", " ", " bad", "bad ", "name.sql", "x/y", "q 1", "Q 2", "Q 10", std.text.repeat("a", 101)] {
+            assert !script_name_error(s, name).is_empty()
+        }
+        library_update(mut s, .Rename)
+        s.dialog.value = "New Name_1 (copy)-2"
+        library_confirm(mut s)
+        assert s.tabs[s.active].meta.info.name == "New Name_1 (copy)-2"
+        s.tree.query_filter = "q "
+        select_script(mut s, first, ui.Mods {})
+        select_script(mut s, comparison, ui.Mods { shift: true })
+        assert s.tree.scripts.len() == 3 && s.tree.scripts.contains(second)
+        assert all_scripts(s, true).len() == 2
+        library_update(mut s, .Export)
+        assert s.picker.name == "queries.zip" && load_zip(s.picker.content)?.len() == 2
+        picker_cancel(mut s)
+        select_script(mut s, second, ui.Mods { cmd: true })
+        assert s.tree.scripts.len() == 2 && !s.tree.scripts.contains(second)
+        assert s.tabs[s.active].meta.info.id == first && s.closed.len() == 1
+        library_update(mut s, .SelectAll)
+        assert s.tree.scripts.len() == 3 && !s.tree.scripts.contains(other)
+        library_update(mut s, .Unselect)
+        assert s.tree.scripts.is_empty() && s.tree.anchor == 0
+        library_update(mut s, .SelectAll)
+        library_update(mut s, .Delete)
+        assert s.tabs.len() == 3 && s.closed.len() == 1
+        library_confirm(mut s)
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.id == other && s.closed.is_empty()
+    }
+}
+
+test "script imports, duplicates, previews, share links and archives preserve UTF-8 and line endings after restart" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pond-script-files-${std.time.wall_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        assert private_folder(folder)
+        let sql = "SELECT 'Duck 🦆';\r\n-- 한국어\nSELECT '鴨';\r\n"
+        let windows = "SELECT 1;\r\nSELECT 2;\r\n"
+        let bom: Vec<u8> = [239, 187, 191]
+        let prefix = std.text.from_utf8(bom)?
+        std.sys.write_text("$folder/name.sql.SQL", "$prefix$sql")?
+        std.sys.write_text("$folder/line.sql", windows)?
+        let s = restore(folder, "")
+        import_path(mut s, "$folder/name.sql.SQL", true)
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.name == "name.sql"
+        assert s.tabs[0].doc.text() == sql.replace("\r\n", "\n")
+        import_path(mut s, "$folder/line.sql", true)
+        assert s.tabs[1].meta.info.line_endings == "crlf"
+        library_update(mut s, .Duplicate)
+        assert s.tabs[2].meta.info.name == "line_1"
+        library_update(mut s, .Share)
+        let link = s.dialog.value.clone()
+        assert script_from_link(link) is .Some(script) && script.content == windows
+        library_update(mut s, .ImportLink)
+        s.dialog.value = link.clone()
+        library_confirm(mut s)
+        assert s.tabs.len() == 4 && s.tabs[3].meta.info.name == "line_1_1"
+        tab_update(mut s, .Close { index: 0 })
+        assert flush(mut s)
+        let reopened = restore(folder, "")
+        let exported = all_scripts(reopened, false)
+        assert exported.len() == 4 && exported[3].content == sql
+        for i in 0..3 { assert exported[i].content == windows }
+        let bytes = scripts_zip(exported)?
+        assert durable_write("$folder/web.zip", bytes)
+        let other = restore("", "")
+        import_path(mut other, "$folder/web.zip", true)
+        let after = all_scripts(other, false)
+        assert after.len() == exported.len()
+        for i in 0..after.len() { assert after[i].content == exported[i].content && after[i].name == exported[i].name }
+        assert other.db == 0 && other.grid.id == 0 && !other.grid.busy
+        assert std.sys.Fs.read_text("$folder/name.sql.SQL")? == "$prefix$sql"
+    }
+}
+
+test "script malformed archives, SQL, links and control characters are rejected without changing the library" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pond-script-malformed-${std.time.wall_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        assert private_folder(folder)
+        let s = restore(folder, "")
+        new_script(mut s, "original", "SELECT 42;")
+        let corrupt: Vec<u8> = [255, 0]
+        assert durable_write("$folder/bad.sql", corrupt)
+        import_path(mut s, "$folder/bad.sql", true)
+        assert s.status.contains("UTF-8")
+        std.sys.write_text("$folder/nul.sql", "SELECT 1;\0SELECT 2;")?
+        import_path(mut s, "$folder/nul.sql", true)
+        assert s.status.contains("NUL")
+        let archive = zip.Archive.new()
+        archive.put("../../folder/valid.Sql", "SELECT 22;", .Stored)?
+        archive.put("README.sql.txt", "not a query", .Stored)?
+        assert load_zip(archive.to_bytes())?[0].name == "valid"
+        archive.put("bad.sql", corrupt, .Stored)?
+        assert durable_write("$folder/mixed.zip", archive.to_bytes())
+        import_path(mut s, "$folder/mixed.zip", true)
+        assert s.status.contains("Invalid archive")
+        let valid = script_link(SharedScript { name: "query", content: "SELECT 1;" })
+        for url in ["", "x", "$valid/", "${valid}#", "$valid?x=1", "${valid}===", "${valid}%", "blah$valid",
+            valid.replace("https://", "file://"), valid.replace("app.pondpilot.io", ""), valid.replace("://", "://bad host/")] {
+            assert script_from_link(url) is .None
+        }
+        for body in ["", "[]", "null", "{}", r#"{"name":"x"}"#, r#"{"name":"  ","content":"sql"}"#,
+            r#"{"name":"x","content":1}"#, r#"{"name":false,"content":"x"}"#, r#"{"name":"x","content":"sql\u0000bad"}"#] {
+            let encoded = std.enc.base64_str(std.compress.gzip.compress(body), .UrlNoPad)
+            assert script_from_link("/shared-script/$encoded") is .None
+        }
+        show_dialog(mut s, "shared")
+        s.dialog.value = "${valid}==="
+        library_confirm(mut s)
+        assert !s.dialog.error.is_empty() && s.tabs.len() == 1 && s.tabs[0].doc.text() == "SELECT 42;"
+    }
+}
+
+test "script history refuses to share or name private text and only the last safe version survives" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = restore("", "")
+        new_script(mut s, "safe", "SELECT 1;")
+        user_version(mut s.tabs[0], "manual")
+        insert(mut s.tabs[0], "SET motherduck_token='fake-private-value'; ")
+        document_changed(mut s)
+        user_version(mut s.tabs[0], "auto")
+        assert s.tabs[0].meta.local_only && s.tabs[0].meta.info.versions.len() == 1
+        library_update(mut s, .SaveVersion)
+        assert s.dialog.kind.is_empty()
+        library_update(mut s, .Share)
+        assert s.dialog.kind.is_empty() && s.status.contains("secrets")
+        library_update(mut s, .ExportAll)
+        assert s.status.contains("secrets")
+        let snap = snapshot(s)
+        assert !std.json.encode(snap).contains("fake-private") && snap.tabs[0].info.withheld && snap.tabs[0].sql == "SELECT 1;"
+        let reopened = State {}
+        restore_saved(mut reopened, move snap)
+        assert reopened.tabs[0].meta.info.withheld
+        library_update(mut reopened, .History)
+        library_update(mut reopened, .NameVersion)
+        reopened.dialog.value = "safe name"
+        reopened.dialog.detail = "SET motherduck_token='fake-private-note';"
+        library_confirm(mut reopened)
+        assert !reopened.dialog.error.is_empty() && !std.json.encode(snapshot(reopened)).contains("fake-private")
+        library_update(mut reopened, .Restore)
+        library_confirm(mut reopened)
+        assert !reopened.tabs[0].meta.info.withheld && !reopened.tabs[0].meta.local_only
+    }
+}
+
+@derive(std.Json)
+priv struct ScriptFixture {
+    name: str
+    content: str
+    link: str
+    legacy: str
+    filename: str
+}
+
+// scripts-web.mjs generates this input with the web helpers and opens the
+// resulting native output with the web decoder, File API and JSZip.
+test "script web interoperability" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let folder = std.sys.Env.var("POND_SCRIPT_FIXTURES") ?? ""
+        if folder.is_empty() {
+            let sample = SharedScript { name: "🦆 Duck", content: "SELECT 1;\r\n-- 鴨\n" }
+            let originals = [sample.clone()]
+            let items = load_zip(scripts_zip(originals)?)?
+            assert items.len() == 1 && script_from_link(script_link(items[0])) is .Some(item) &&
+                item.content == sample.content && item.name == sample.name
+            return
+        }
+        let web = std.json.decode<Vec<ScriptFixture>>(std.sys.Fs.read_text("$folder/web.json")?)?
+        let s = restore("", "")
+        import_path(mut s, "$folder/web.zip", true)
+        let archive = all_scripts(s, false)
+        assert archive.len() == web.len()
+        let output: Vec<str> = []
+        for i in 0..web.len() {
+            let fixture = web[i]
+            assert fixture.filename == script_filename(fixture.name)
+            assert archive[i].content == fixture.content && archive[i].name == fixture.name
+            let one = restore("", "")
+            import_path(mut one, "$folder/${fixture.filename}", true)
+            assert one.tabs.len() == 1 && one.tabs[0].meta.info.name == fixture.name
+            assert all_scripts(one, false)[0].content == fixture.content
+            for url in [fixture.link.clone(), fixture.legacy.clone()] {
+                let from_link = restore("", "")
+                import_path(mut from_link, url, true)
+                assert from_link.tabs.len() == 1 && from_link.tabs[0].meta.info.name == fixture.name
+                assert all_scripts(from_link, false)[0].content == fixture.content
+                assert from_link.db == 0 && from_link.grid.id == 0 && !from_link.grid.busy
+            }
+            library_update(mut one, .Share)
+            assert one.dialog.kind == "share" && !one.dialog.value.is_empty()
+            output.push(one.dialog.value.clone())
+            library_update(mut one, .Export)
+            assert one.picker.name == fixture.filename && one.picker.kind == "save"
+            picker_document(mut one, "$folder/${fixture.filename}", true)
+            assert !one.picker.error.is_empty() && one.picker.manual
+            picker_document(mut one, "$folder/native-${fixture.filename}", true)
+            assert one.picker.kind.is_empty()
+        }
+        library_update(mut s, .ExportAll)
+        assert s.picker.name == "queries.zip" && s.picker.kind == "save"
+        picker_document(mut s, "$folder/web.zip", true)
+        assert !s.picker.error.is_empty() && s.picker.manual
+        picker_document(mut s, "$folder/native.zip", true)
+        assert s.picker.kind.is_empty()
+        std.sys.write_text("$folder/native.json", std.json.encode(output))?
+    }
+}
+
+test "empty version history only creates a first version after explicitly saving one" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = restore("", "")
+        new_script(mut s, "query", "")
+        library_update(mut s, .History)
+        assert s.history.open && !valid_history(s) && s.dialog.kind.is_empty()
+        assert s.tabs[0].meta.info.versions.is_empty() && !s.history.selected
+        library_update(mut s, .ClearVersions)
+        library_update(mut s, .CompareVersions)
+        assert !s.history.comparing && s.dialog.kind.is_empty()
+        library_update(mut s, .History)
+        assert !s.history.open && s.tabs[0].meta.info.versions.is_empty()
+        library_update(mut s, .History)
+        library_update(mut s, .SaveVersion)
+        assert s.dialog.kind == "version-name" && s.dialog.flag
+        s.dialog.value = "Empty starting point"
+        library_confirm(mut s)
+        assert valid_history(s) && s.history.dates.len() == 1
+        assert s.tabs[0].meta.info.versions[0].name == "Empty starting point"
+        assert s.tabs[0].doc.text().is_empty() && s.grid.id == 0
+    }
+}

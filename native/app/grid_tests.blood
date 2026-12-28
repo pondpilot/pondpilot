@@ -1,0 +1,899 @@
+namespace pond
+
+test "grid uses full final logical pages and distinct lower-bound counts" {
+    assert grid_offset(0, 0) == 0 && grid_offset(100, 1) == 0
+    assert grid_offset(101, 1) == 1 && grid_offset(5000, 1) == 100
+    assert grid_offset(5013, std.u64.MAX) == 4913
+    let g = Grid { total: 101, streaming: true, rows: Vec.filled<Vec<Option<str>>>(101, []) }
+    assert grid_count(g) == "1-100 out of 101+ rows" && grid_has_next(g)
+    g.total = 2048
+    assert !grid_has_next(g)
+    g.total = 101
+    g.streaming = false
+    g.offset = 1
+    assert grid_count(g) == "2-101 out of 101 rows" && grid_page_number(g) == 1
+    assert grid_count(Grid {}) == "0 rows"
+}
+
+test "grid drains a parked first page and retains exact counts through overlapping navigation" {
+    provide { Duck, std.sys.Host } {
+        let s = State { db: open_database("", false) }
+        defer release_grids(mut s)
+        let first = document_tab(mut s, "", "", "numbers")
+        push_tab(mut s, move first)
+        execute_sql(mut s, "SELECT * FROM UNNEST(GENERATE_SERIES(1, 101)) AS numbers;")
+        assert s.grid.busy
+        let second = document_tab(mut s, "", "", "other")
+        push_tab(mut s, move second)
+        let until = std.sys.Clock.now() + 5000000000
+        while !s.tabs[0].meta.parked.streaming && s.tabs[0].meta.parked.busy && std.sys.Clock.now() < until {
+            poll_tabs(mut s)
+        }
+        assert s.tabs[0].meta.parked.streaming && grid_count(s.tabs[0].meta.parked) == "1-100 out of 101+ rows"
+        assert s.tabs[0].meta.parked.handoff && !Duck.ready(s.tabs[0].meta.parked.id)
+        assert s.tabs[0].meta.parked.rows[0][0] == .Some("1")
+        while s.tabs[0].meta.parked.busy && std.sys.Clock.now() < until { poll_tabs(mut s) }
+        assert !s.tabs[0].meta.parked.busy && s.grid.headers.is_empty()
+        activate(mut s, 0)
+        grid_page(mut s.grid, 1)
+        grid_test_poll(mut s.grid)
+        assert grid_count(s.grid) == "2-101 out of 101 rows"
+        assert s.grid.rows[0][0] == .Some("2") && s.grid.rows[99][0] == .Some("101")
+        grid_page(mut s.grid, 0)
+        grid_test_poll(mut s.grid)
+        assert grid_count(s.grid) == "1-100 out of 101 rows" && s.grid.rows[0][0] == .Some("1")
+    }
+}
+
+test "Next during a live preview uses the final overlapping range and never reruns SQL" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", "SELECT i AS n FROM range(1, 102) t(i)")
+        let until = std.sys.Clock.now() + 5000000000
+        while !s.grid.streaming && s.grid.busy && std.sys.Clock.now() < until { poll(mut s.grid) }
+        assert s.grid.handoff && grid_count(s.grid) == "1-100 out of 101+ rows"
+        let started = s.grid.started
+        grid_update(mut s, .Page { index: 1 })
+        grid_update(mut s, .Page { index: 1 })
+        assert s.grid.view.pending.len() == 1 && s.grid.offset == 0 && s.grid.started == started
+        grid_test_poll(mut s.grid)
+        grid_ready(mut s)
+        assert s.grid.view.pending.is_empty() && s.grid.job == "page"
+        grid_test_poll(mut s.grid)
+        assert grid_count(s.grid) == "2-101 out of 101 rows" && cell_text(s.grid, 0, 0) == "2"
+        grid_update(mut s, .Page { index: 0 })
+        grid_test_poll(mut s.grid)
+        assert grid_count(s.grid) == "1-100 out of 101 rows" && cell_text(s.grid, 0, 0) == "1"
+    }
+}
+
+test "grid selects in result order, extends a stable anchor and toggles sparse rows" {
+    let g = Grid { headers: ["a", "a", "a_1"], total: 1000000 }
+    grid_pick(mut g, "row", 5, 0, ui.Mods {})
+    grid_pick(mut g, "row", 2, 0, ui.Mods { cmd: true })
+    assert grid_row_ids(g.selection, g.total) == [2, 5]
+    grid_pick(mut g, "row", 8, 0, ui.Mods { shift: true })
+    assert grid_row_ids(g.selection, g.total) == [2, 3, 4, 5, 6, 7, 8]
+    grid_pick(mut g, "column", 0, 2, ui.Mods {})
+    grid_pick(mut g, "column", 0, 0, ui.Mods { ctrl: true })
+    assert grid_column_ids(g.selection) == [0, 2] && grid_row_ids(g.selection, g.total).is_empty()
+    grid_pick(mut g, "column", 0, 2, ui.Mods { shift: true })
+    assert grid_column_ids(g.selection) == [0, 1, 2]
+    grid_pick(mut g, "cell", 0, 0, ui.Mods {})
+    grid_pick(mut g, "cell", 999999, 2, ui.Mods { shift: true })
+    assert grid_selected(g.selection, 235790, 2)
+    assert grid_row_ids(g.selection, g.total).is_empty()
+    grid_clear(mut g)
+    assert !grid_selected(g.selection, 0, 0)
+    grid_pick(mut g, "row", 0, 0, ui.Mods {})
+    grid_pick(mut g, "row", 999999, 0, ui.Mods { shift: true })
+    grid_pick(mut g, "row", 100, 0, ui.Mods { cmd: true })
+    assert g.selection.rows.len() == 4 && grid_row_count(g.selection) == 999999
+    assert !grid_selected(g.selection, 100, 0) && grid_selected(g.selection, 101, 0)
+    assert grid_summary_sql(g).len() < 400
+    grid_pick(mut g, "row", 100, 0, ui.Mods { cmd: true })
+    assert grid_row_ids(g.selection, g.total).is_empty() && grid_row_count(g.selection) == 1000000
+}
+
+test "grid summaries use the selected duplicate column and keep the visible page" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT i AS amount, i * 10 AS amount, 1 AS amount_1 FROM range(5000) t(i)")
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.error.is_empty() && g.headers == ["amount", "amount", "amount_1"]
+        grid_page(mut g, 1)
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.offset == 100 && g.rows[0][0] == .Some("100")
+        grid_pick(mut g, "column", 0, 1, ui.Mods {})
+        grid_summarize(mut g)
+        assert g.busy && g.job == "summary"
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.summary.contains("SUM: 124975000")
+        assert g.summary.contains("COUNT: 5000") && g.summary.contains("AVG: 24995")
+        assert g.summary.contains("MIN: 0") && g.summary.contains("MAX: 49990")
+        assert g.offset == 100 && g.top == 100 && cell_text(g, 0, 1) == "1000"
+    }
+}
+
+priv fn grid_test_poll(mut g: Grid) needs { Duck, std.sys.Clock } {
+    Duck.wait(g.id)
+    poll(mut g)
+    assert !g.busy && g.error.is_empty()
+}
+
+test "a full session pool keeps a pending summary and partial readers until an idle lease is available" {
+    provide { Duck, std.sys.Host } {
+        let s = State { db: open_database("", false) }
+        defer release_grids(mut s)
+        for i in 0..MAX_LIVE_TABS {
+            let t = document_tab(mut s, "", "", "reader $i")
+            push_tab(mut s, move t)
+            if i == 0 {
+                execute_sql(mut s, "USE memory; SET VARIABLE marker = 17; SELECT getvariable('marker') AS n")
+                Duck.wait(s.grid.id)
+                poll_tabs(mut s)
+                assert s.tabs[0].meta.info.defaults.catalog == "memory"
+                grid_pick(mut s.grid, "column", 0, 0, ui.Mods {})
+                grid_summarize(mut s.grid)
+                assert s.grid.job == "summary"
+            } else if i == 1 {
+                execute_sql(mut s, "SET VARIABLE marker = 73")
+                grid_test_poll(mut s.grid)
+                execute_sql(mut s, "SELECT i + getvariable('marker') AS n FROM range(101) t(i)")
+            } else {
+                execute_sql(mut s, "SELECT i + $i AS n FROM range(101) t(i)")
+            }
+            assert s.grid.id != 0 && s.grid.busy
+        }
+        let extra = document_tab(mut s, "", "", "replacement")
+        push_tab(mut s, move extra)
+        let owner = s.tabs[1].meta.parked.id
+        let until = std.sys.Clock.now() + 10000000000
+        while Duck.count(owner, 14) == 0 && std.sys.Clock.now() < until {}
+        assert Duck.count(owner, 14) == 101 && !Duck.ready(owner)
+        execute_sql(mut s, "SELECT 42")
+        assert s.status == "No DuckDB session available" && !s.grid.busy && s.grid.id == 0
+        for i in 0..MAX_LIVE_TABS {
+            assert s.tabs[i].meta.parked.id != 0 && s.tabs[i].meta.parked.busy && !s.tabs[i].meta.transient
+        }
+
+        // Settle only the summary. The retry may evict just this idle
+        // connection. Every outstanding first page still has its owner.
+        grid_test_poll(mut s.tabs[0].meta.parked)
+        assert s.tabs[0].meta.parked.summary.contains("SUM: 17")
+        execute_sql(mut s, "SELECT 42")
+        grid_test_poll(mut s.grid)
+        assert s.grid.rows[0][0] == .Some("42")
+        assert s.tabs[0].meta.transient && s.tabs[0].meta.pending_restore && s.tabs[0].meta.parked.id == 0
+        assert s.tabs[1].meta.parked.id == owner && Duck.count(owner, 14) == 101 && !Duck.ready(owner)
+        close_tab(mut s, MAX_LIVE_TABS, true)
+        activate(mut s, 0)
+        execute_sql(mut s, "SELECT current_database(), getvariable('marker')")
+        grid_test_poll(mut s.grid)
+        assert s.grid.rows[0] == [.Some("memory"), .None]
+        activate(mut s, 1)
+        assert s.grid.id == owner
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 101 && s.grid.rows[0][0] == .Some("73")
+        execute_sql(mut s, "SELECT getvariable('marker')")
+        grid_test_poll(mut s.grid)
+        assert s.grid.rows[0][0] == .Some("73")
+    }
+}
+
+test "grid typed sort priorities and filter reset preserve widths but clear selections" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        let sql = "SELECT a AS \"a.b\", b AS \"a.b\", c AS \"a.b_1\" FROM (VALUES (2,10,'A'),(2,2,'ab'),(10,1,'B')) AS t(a,b,c)"
+        run_query(mut s.grid, "", sql)
+        grid_test_poll(mut s.grid)
+        grid_resize(mut s.grid, 1, 325.0)
+        grid_pick(mut s.grid, "row", 0, 0, ui.Mods {})
+        grid_update(mut s, .Sort { col: 0, append: false })
+        grid_test_poll(mut s.grid)
+        grid_update(mut s, .Sort { col: 1, append: true })
+        grid_test_poll(mut s.grid)
+        assert s.grid.order == [1, 2] && s.grid.rows[0][1] == .Some("2")
+        assert s.grid.selection.kind.is_empty() && s.grid.summary.is_empty()
+        grid_update(mut s, .Sort { col: 1, append: true })
+        grid_test_poll(mut s.grid)
+        assert s.grid.order == [1, -2] && s.grid.rows[0][1] == .Some("10")
+        grid_update(mut s, .Sort { col: 1, append: true })
+        grid_test_poll(mut s.grid)
+        assert s.grid.order == [1]
+        grid_update(mut s, .Filter { text: "AB" })
+        grid_update(mut s, .Apply)
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 1 && s.grid.rows[0][1] == .Some("2")
+        grid_update(mut s, .ResetFilter)
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 3 && s.grid.applied.is_empty()
+        grid_pick(mut s.grid, "column", 0, 1, ui.Mods {})
+        run_query(mut s.grid, "", sql)
+        grid_test_poll(mut s.grid)
+        assert s.grid.selection.kind.is_empty() && s.grid.order.is_empty()
+        assert grid_width(s.grid, 0) == 200.0 && grid_width(s.grid, 1) == 325.0
+        run_query(mut s.grid, "", "SELECT 4 AS \"a.b\", 3 AS \"a.b\", 1 AS replacement, 7 AS extra")
+        grid_test_poll(mut s.grid)
+        let cached = cached_grid(grid_snapshot(s.grid))
+        assert cached.stale && grid_width(cached, 1) == 325.0 && grid_width(cached, 2) == 200.0
+        grid_resize(mut s.grid, 1, 0.0)
+        assert grid_width(s.grid, 1) == 200.0
+        run_query(mut s.grid, "", "SELECT 7 AS last_column WHERE FALSE")
+        grid_test_poll(mut s.grid)
+        assert s.grid.headers == ["last_column"] && s.grid.widths == [0] && grid_count(s.grid) == "0 rows"
+    }
+}
+
+test "grid copy while a summary runs reads all selected rows through the exporter without moving the page" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let s = State {}
+        s.tabs.push(tab("", ""))
+        defer Duck.close(s.grid.id)
+        defer export_finish(mut s.exporting)
+        run_query(mut s.grid, "", "SELECT i AS x, 'row' || i AS x, NULL AS y FROM range(5001) t(i)")
+        grid_test_poll(mut s.grid)
+        grid_page(mut s.grid, 3)
+        grid_test_poll(mut s.grid)
+        grid_pick(mut s.grid, "column", 300, 1, ui.Mods {})
+        grid_summarize(mut s.grid)
+        grid_update(mut s, .Copy)
+        assert s.grid.busy && !s.grid.view.pending.is_empty() && s.exporting.job == 0
+        grid_test_poll(mut s.grid)
+        grid_ready(mut s)
+        assert s.exporting.job != 0 && !s.grid.busy
+        Exporter.wait(s.exporting.job)
+        let clipboard = export_text(s.exporting.job, true) ?? ""
+        assert clipboard.starts_with("x\nrow0\nrow1\n") && clipboard.ends_with("\nrow4999\nrow5000")
+        assert clipboard.lines().len() == 5002
+        export_finish(mut s.exporting)
+        assert s.grid.top == 300 && s.grid.offset == 300 && cell_text(s.grid, 0, 1) == "row300"
+        grid_pick(mut s.grid, "row", 302, 0, ui.Mods {})
+        grid_pick(mut s.grid, "row", 300, 0, ui.Mods { cmd: true })
+        s.focused = true
+        grid_update(mut s, .Copy)
+        assert s.exporting.job == 0
+        s.focused = false
+        grid_update(mut s, .Copy)
+        assert s.exporting.job != 0 && !s.grid.busy
+        Exporter.wait(s.exporting.job)
+        assert export_text(s.exporting.job, true) == .Some("300\trow300\t\n302\trow302\t")
+    }
+}
+
+test "grid summaries respect ranges, mixed values, non-contiguous rows and NULLs" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT i AS n, i * 1.23 AS d, 'value' || i AS s, NULL::VARCHAR AS blank FROM range(103) t(i)")
+        grid_test_poll(mut g)
+        grid_pick(mut g, "cell", 100, 0, ui.Mods {})
+        grid_pick(mut g, "cell", 102, 3, ui.Mods { shift: true })
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("COUNT: 9") && g.summary.contains("NUMERIC: 6")
+        assert g.summary.contains("SUM: 675.69") && g.summary.contains("AVG: 112.615")
+        grid_pick(mut g, "row", 3, 0, ui.Mods {})
+        grid_pick(mut g, "row", 6, 0, ui.Mods { ctrl: true })
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("COUNT: 6") && g.summary.contains("SUM: 20.07")
+        grid_pick(mut g, "row", 1, 0, ui.Mods {})
+        grid_pick(mut g, "row", 6, 0, ui.Mods { shift: true })
+        grid_pick(mut g, "row", 2, 0, ui.Mods { ctrl: true })
+        assert grid_row_ids(g.selection, g.total) == [1, 3, 4, 5, 6]
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("COUNT: 15") && g.summary.contains("SUM: 42.37")
+        grid_pick(mut g, "column", 0, 3, ui.Mods {})
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("COUNT: 0") && g.summary.contains("MIN: NULL")
+    }
+}
+
+test "grid wide result only lays out visible columns and supports keyboard range selection" {
+    provide { std.sys.Host, Duck, Exporter, ui.WindowHost } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        let fields: Vec<str> = []
+        for i in 0..1200 { fields.push("$i AS \"value $i\"") }
+        run_query(mut s.grid, "", "SELECT ${std.text.join(fields, ",")}")
+        grid_test_poll(mut s.grid)
+        assert s.grid.headers.len() == 1200
+        let first = grid_columns(s.grid, 612.0)
+        assert first.len() == 3 && first[0].col == 0
+        grid_pick(mut s.grid, "cell", 0, 0, ui.Mods {})
+        grid_update(mut s, .Key { key: .End, mods: ui.Mods { cmd: true } })
+        assert s.grid.selection.col == 1199 && s.grid.left > 1190
+        let last = grid_columns(s.grid, s.live_width - s.sidebar)
+        assert last[last.len() - 1].col == 1199 && cell_text(s.grid, 0, 1199) == "1199"
+        grid_update(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } })
+        assert grid_column_ids(s.grid.selection) == [1198, 1199]
+        grid_test_poll(mut s.grid)
+        assert s.grid.summary.contains("SUM: 2397")
+    }
+}
+
+test "grid keeps the complete unicode value distinct from previews and SQL NULL" {
+    provide { std.sys.Host, Duck, Exporter, ui.WindowHost } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", "SELECT repeat('a🦆', 3000) AS long_value, '' AS empty_string, NULL AS missing, 9223372036854775807 AS wide_integer, -123.12::DECIMAL(10,2) AS exact")
+        grid_test_poll(mut s.grid)
+        let g = s.grid
+        assert g.rows[0][1] == .Some("") && g.rows[0][2].is_none()
+        assert cell_text(g, 0, 2) == "NULL" && cell_text(g, 0, 3) == "9223372036854775807"
+        assert cell_text(g, 0, 4) == "-123.12"
+        grid_pick(mut s.grid, "cell", 0, 1, ui.Mods {})
+        assert grid_description(s.grid).contains("empty_string, VARCHAR. Empty string")
+        grid_pick(mut s.grid, "cell", 0, 2, ui.Mods {})
+        assert grid_description(s.grid).contains("SQL NULL")
+        grid_pick(mut s.grid, "cell", 0, 3, ui.Mods {})
+        assert grid_description(s.grid).contains("wide_integer, BIGINT. 9223372036854775807")
+        grid_pick(mut s.grid, "cell", 0, 0, ui.Mods {})
+        grid_open_cell(mut s)
+        assert s.grid.view.detail && s.grid.view.text.len() == 15000 && s.grid.view.text.ends_with("a🦆")
+        grid_update(mut s, .DetailPage { next: true })
+        assert s.grid.view.part == 1
+        grid_update(mut s, .DetailPage { next: false })
+        assert s.grid.view.part == 0
+        grid_update(mut s, .Close)
+        assert !s.grid.view.detail && s.grid.view.text.is_empty()
+    }
+}
+
+test "grid failed page reads restore the previous result position without executing the script again" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        // Replaying the script would fail as this temporary table already exists.
+        run_query(mut s.grid, "", "CREATE TEMP TABLE once_only AS SELECT i FROM range(503) t(i); SELECT * FROM once_only ORDER BY i")
+        grid_test_poll(mut s.grid)
+        grid_page(mut s.grid, 2)
+        grid_test_poll(mut s.grid)
+        s.grid.top = 212
+        let before = std.json.encode(grid_snapshot(s.grid))
+        grid_remember(mut s.grid)
+        s.grid.order = [2]
+        s.grid.filter = "pending"
+        refresh(mut s.grid)
+        assert s.grid.busy && std.json.encode(grid_snapshot(s.grid)) == before
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        assert s.grid.busy && s.grid.job == "page" && !s.grid.view.notice.is_empty()
+        assert std.json.encode(grid_snapshot(s.grid)) == before
+        grid_test_poll(mut s.grid)
+        grid_ready(mut s)
+        assert s.grid.order.is_empty() && s.grid.top == 212 && s.grid.offset == 200
+        assert cell_text(s.grid, 12, 0) == "212" && !s.grid.view.previous.is_some()
+        assert !grid_recover(mut s.grid)
+    }
+}
+
+test "grid retains a missing source range across failed reads and repeated retries" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-grid-page")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("scores.csv")?
+        let offline = temp.join("scores.offline")?
+        let csv = "id,amount\n"
+        for i in 1..=400 { csv.push("$i,$i\n") }
+        std.sys.write_text(path, csv)?
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, path, DEFAULT_SQL)
+        grid_test_poll(mut g)
+        grid_page(mut g, 1)
+        grid_test_poll(mut g)
+        g.top = 112
+        grid_resize(mut g, 0, 345.0)
+        let cache = grid_snapshot(g)
+        assert cache.offset == 112 && cache.top == 112 && cache.widths[0] == 345
+        assert cache.rows.len() == 40 && cache.rows[0][0] == .Some("113")
+        let before = std.json.encode(cache)
+        std.sys.Fs.rename(path, offline)?
+        grid_page(mut g, 2)
+        assert g.busy && std.json.encode(grid_snapshot(g)) == before
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.busy && g.offset == 100 && g.top == 112 && g.view.recovering
+        assert std.json.encode(grid_snapshot(g)) == before
+        grid_test_poll(mut g)
+        for i in 0..2 {
+            assert g.stale && !g.view.notice.is_empty() && !g.view.notice.contains("\n")
+            assert g.total == 400 && g.offset == 100 && g.top == 112 && g.widths[0] == 345
+            assert g.rows.len() == PAGE && g.rows[0][0] == .Some("101")
+            assert cell_text(g, 0, 0).is_empty()
+            grid_page(mut g, 2)
+            assert !g.busy && g.offset == 100
+            if i == 0 {
+                reload_grid(mut g, path, DEFAULT_SQL)
+                assert g.busy && std.json.encode(grid_snapshot(g)) == before
+                grid_test_poll(mut g)
+            }
+        }
+        std.sys.Fs.rename(offline, path)?
+        reload_grid(mut g, path, DEFAULT_SQL)
+        grid_test_poll(mut g)
+        assert !g.stale && g.view.notice.is_empty() && g.retry.is_none()
+        grid_page(mut g, 2)
+        grid_test_poll(mut g)
+        assert g.offset == 200 && cell_text(g, 0, 0) == "201"
+        run_query(mut g, "", "SELECT 42")
+        assert g.busy && grid_snapshot(g).headers.is_empty()
+        grid_test_poll(mut g)
+        assert grid_snapshot(g).rows[0][0] == .Some("42")
+    }
+}
+
+test "grid million-row navigation uses one chunk and an accurate final viewport" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", "SELECT i AS seq FROM range(1000000) t(i)")
+        grid_test_poll(mut s.grid)
+        grid_update(mut s, .GoTo { text: "1000000" })
+        grid_update(mut s, .Jump)
+        grid_test_poll(mut s.grid)
+        assert s.grid.rows.len() == GRID_PAGE && s.grid.offset == 999900
+        assert grid_top(s.grid, 12) == 999988 && cell_text(s.grid, 99, 0) == "999999"
+        grid_update(mut s, .Page { index: 9998 })
+        grid_test_poll(mut s.grid)
+        assert s.grid.rows.len() <= PAGE && s.grid.top == 999800
+        grid_pick(mut s.grid, "column", 999800, 0, ui.Mods {})
+        grid_summarize(mut s.grid)
+        grid_update(mut s, .Clear)
+        grid_test_poll(mut s.grid)
+        grid_ready(mut s)
+        assert s.grid.top == 999800 && s.grid.selection.kind.is_empty() && s.grid.summary.is_empty()
+        assert cell_text(s.grid, 0, 0) == "999800"
+    }
+}
+
+test "grid header body and drag handles stay aligned on a narrow viewport" {
+    let g = Grid { total: 100, headers: ["value", "other.value", "5%", "配列", "value"],
+        rows: Vec.filled<Vec<Option<str>>>(100, []), widths: [200, 310, 190, 150, 200] }
+    grid_scroll(mut g, 1.0, 1.0, 394.0, 444.0)
+    let visible = grid_columns(g, 394.0)
+    assert visible.len() == 2 && visible[0].col == 1 && visible[0].width == 310.0
+    let x = visible[0].x + 76.0
+    let heading = grid_hit(g, x, 10.0, 394.0, 444.0)
+    let body = grid_hit(g, x, GRID_HEADER + 2.0, 394.0, 444.0)
+    assert heading.kind == "column" && body.kind == "cell" && heading.col == body.col
+    assert body.row == 3
+    assert grid_hit(g, visible[0].x + 309.0, 10.0, 394.0, 444.0).kind == "resize"
+    assert visible[1].width == 20.0 && !grid_header_controls(visible[1].width)
+    let partial = grid_hit(g, visible[1].x + 18.0, 10.0, 394.0, 444.0)
+    assert partial.kind == "column" && partial.col == visible[1].col
+    assert grid_hit(g, x, 431.0, 394.0, 444.0).kind.is_empty()
+    let vtrack = grid_vertical(g, 444.0)
+    assert grid_thumb(vtrack, 444.0, 0.0) == grid_max_top(g, grid_visible(444.0))
+    let htrack = grid_horizontal(g, 394.0)
+    assert grid_thumb(htrack, 394.0, 0.0) == grid_max_left(g, 394.0)
+    g.left = grid_max_left(g, 394.0)
+    let expanded = grid_max_left(g, 750.0)
+    grid_scroll(mut g, -1.0, 0.0, 750.0, 444.0)
+    assert g.left + 1 == expanded
+}
+
+test "grid refresh and sort read the snapshot and ignore an unsubmitted filter" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", "CREATE TEMP TABLE once_only AS SELECT i FROM range(200) t(i); SELECT * FROM once_only ORDER BY i")
+        grid_test_poll(mut s.grid)
+        grid_update(mut s, .Filter { text: "19" })
+        grid_update(mut s, .Apply)
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 12
+        grid_update(mut s, .Filter { text: "not submitted" })
+        grid_update(mut s, .Sort { col: 0, append: false })
+        grid_test_poll(mut s.grid)
+        assert s.grid.applied == "19" && s.grid.filter == "not submitted" && s.grid.total == 12
+        grid_pick(mut s.grid, "cell", 3, 0, ui.Mods {})
+        grid_update(mut s, .Refresh)
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 12 && s.grid.applied == "19" && s.grid.filter == "not submitted"
+        assert s.grid.selection.kind.is_empty() && cell_text(s.grid, 0, 0) == "19"
+        assert s.grid.order == [1] && s.grid.top == 0
+    }
+}
+
+test "grid defers keyboard input in order and drops clipboard requests on blur" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State { tabs: [tab("", "")] }
+        defer Duck.close(s.grid.id)
+        defer export_finish(mut s.exporting)
+        run_query(mut s.grid, "", "SELECT i AS seq FROM range(500) t(i)")
+        grid_test_poll(mut s.grid)
+        grid_pick(mut s.grid, "cell", 0, 0, ui.Mods {})
+        grid_update(mut s, .Key { key: .Down, mods: ui.Mods { shift: true } })
+        assert s.grid.busy && s.grid.job == "summary"
+        grid_update(mut s, .Key { key: .Down, mods: ui.Mods { shift: true } })
+        grid_update(mut s, .Key { key: .Down, mods: ui.Mods { shift: true } })
+        grid_update(mut s, .Copy)
+        grid_test_poll(mut s.grid)
+        grid_ready(mut s)
+        assert s.grid.selection.row == 3 && s.exporting.job != 0
+        Exporter.wait(s.exporting.job)
+        assert export_text(s.exporting.job, true) == .Some("0\n1\n2\n3")
+        export_finish(mut s.exporting)
+        grid_ready(mut s)
+        assert s.grid.busy
+        grid_update(mut s, .Copy)
+        grid_blur(mut s.grid)
+        grid_test_poll(mut s.grid)
+        grid_ready(mut s)
+        assert s.exporting.job == 0 && s.grid.view.pending.is_empty() && !s.grid.active
+        assert s.grid.summary.contains("COUNT: 4")
+    }
+}
+
+test "grid preserves later page after a chart reads the entire result and exports the selection" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State { tabs: [tab("", "")] }
+        defer Duck.close(s.grid.id)
+        defer export_finish(mut s.exporting)
+        run_query(mut s.grid, "", "SELECT (i%5)::VARCHAR AS category, i AS amount FROM range(5000) t(i)")
+        grid_test_poll(mut s.grid)
+        grid_update(mut s, .Page { index: 27 })
+        grid_test_poll(mut s.grid)
+        grid_ready(mut s)
+        s.grid.top = 2710
+        grid_pick(mut s.grid, "row", 2710, 0, ui.Mods {})
+        chart_update(mut s, .Open)
+        grid_ready(mut s)
+        grid_update(mut s, .Refresh)
+        assert s.chart.busy && !s.grid.busy && s.grid.offset == 2700
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+        assert s.chart.busy
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+        assert s.chart.open && !s.chart.busy && s.chart.data.count == 5
+        assert s.chart.data.series[0].points[0].value == 2497500.0
+        chart_update(mut s, .Table)
+        assert !s.chart.open && s.grid.top == 2710 && s.grid.offset == 2700
+        grid_update(mut s, .Copy)
+        assert s.exporting.job != 0
+        Exporter.wait(s.exporting.job)
+        assert export_text(s.exporting.job, true) == .Some("0\t2710")
+        assert s.grid.top == 2710 && cell_text(s.grid, 10, 1) == "2710"
+    }
+}
+
+test "grid formats the visible digits without changing raw binary, timestamp, nested or decimal values" {
+    assert grid_number("-123456789012345678901234567890.1000") == "-123,456,789,012,345,678,901,234,567,890.1000"
+    assert grid_number("1.234e+13") == "1.234e+13" && grid_number("-inf") == "-inf"
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT TIMETZ '14:30:00+01:00', TIMESTAMPTZ '2023-01-15 14:30:00.456+01:00', '\\x01\\xAC'::BLOB, '0101'::BITSTRING, {'x': 1, 'y': 2}, [1, NULL, 3], 1234567890.1234567890::DECIMAL(20,10), '東京' AS \"日本語\"")
+        grid_test_poll(mut g)
+        assert cell_text(g, 0, 0).starts_with("14:30:00+01")
+        assert cell_text(g, 0, 1).contains(".456") && g.types[1] == "TIMESTAMP WITH TIME ZONE"
+        assert cell_text(g, 0, 2) == "\\x01\\xAC" && cell_text(g, 0, 3) == "0101"
+        assert cell_text(g, 0, 4).contains("'x': 1") && cell_text(g, 0, 5) == "[1, NULL, 3]"
+        assert g.rows[0][4] == .Some("{\"x\":1,\"y\":2}") && g.rows[0][5] == .Some("[1,null,3]")
+        assert full_cell_text(g, 0, 4, 20) == "{\"x\":1,\"y\":2}"
+        assert cell_text(g, 0, 6) == "1234567890.1234567890" && g.types[6] == "DECIMAL(20,10)"
+        assert g.headers[7] == "日本語" && g.rows[0][7] == .Some("東京")
+        assert !grid_numeric("DECIMAL(20,10)[]")
+    }
+}
+
+test "grid sums signed and unsigned 128-bit integers and high-scale decimals exactly" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        let largest = "340282366920938463463374607431768211455"
+        run_query(mut g, "", "SELECT '$largest'::UHUGEINT AS pos, '-170141183460469231731687303715884105728'::HUGEINT AS neg, -0.001::DECIMAL(38,3) AS fraction, 'ok' AS state FROM range(2)")
+        grid_test_poll(mut g)
+        grid_pick(mut g, "column", 0, 0, ui.Mods {})
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("SUM: 680564733841876926926749214863536422910")
+        assert g.summary.contains("AVG: $largest")
+        grid_pick(mut g, "column", 0, 3, ui.Mods { shift: true })
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("SUM: 340282366920938463463374607431768211453.998")
+        assert g.summary.contains("MIN: -170141183460469231731687303715884105728.000")
+        assert g.summary.contains("MAX: $largest.000") && g.summary.contains("COUNT: 8")
+        grid_pick(mut g, "column", 0, 2, ui.Mods {})
+        grid_pick(mut g, "column", 0, 3, ui.Mods { shift: true })
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("COUNT: 4") && g.summary.contains("NUMERIC: 2")
+        assert g.summary.contains("SUM: -0.002") && g.summary.contains("AVG: -0.001")
+        run_query(mut g, "", "SELECT '9223372036854775809'::DECIMAL(38,0) AS n, 12.30::DECIMAL(5,2) AS d, NULL::HUGEINT AS z")
+        grid_test_poll(mut g)
+        grid_pick(mut g, "column", 0, 0, ui.Mods {})
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary == "COUNT: 1\nSUM: 9223372036854775809\nAVG: 9223372036854775809\nMIN: 9223372036854775809\nMAX: 9223372036854775809"
+        grid_pick(mut g, "column", 0, 2, ui.Mods { cmd: true })
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("COUNT: 1") && g.summary.contains("SUM: 9223372036854775809")
+    }
+}
+
+test "grid averages retain low-order integer and decimal digits across a nullable selection" {
+    assert grid_average("1", 2097152) == "0.000000476837158203125"
+    assert grid_average("-1", 3) == "-0.33333333333333333333…"
+    assert grid_average("0.00", 3) == "0.00" && grid_average("NULL", 0) == "NULL"
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT n, d::DECIMAL(38,18) AS d, f::DOUBLE AS f, 'ok' AS status FROM (VALUES (9223372036854775805,-0.000000000000000001,0.25),(9223372036854775807,-0.000000000000000002,0.75),(NULL,NULL,NULL)) t(n,d,f)")
+        grid_test_poll(mut g)
+        grid_pick(mut g, "column", 0, 0, ui.Mods {})
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("COUNT: 2") && g.summary.contains("AVG: 9223372036854775806")
+        grid_pick(mut g, "column", 0, 1, ui.Mods {})
+        grid_pick(mut g, "column", 0, 3, ui.Mods { cmd: true })
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("COUNT: 5") && g.summary.contains("NUMERIC: 2")
+        assert g.summary.contains("AVG: -0.0000000000000000015")
+        grid_pick(mut g, "column", 0, 2, ui.Mods {})
+        grid_summarize(mut g)
+        grid_test_poll(mut g)
+        assert g.summary.contains("AVG: 0.5") && g.summary.contains("SUM: 1.0")
+    }
+}
+
+priv struct GridFixture { state: State, events: Vec<GridAction> = [] }
+
+priv fn grid_fixture_draw(f: GridFixture, mut v: ui.View<Msg>) {
+    let s = f.state
+    grid_keys(s, mut v)
+    v.col("test", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("top", .Fill, .Fixed { pt: 98.0 })
+        results(s, palette(s.light), mut v)
+        v.spacer("bottom", .Fill, .Fixed { pt: 30.0 })
+    }
+}
+
+priv fn grid_fixture_on(mut f: GridFixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Grid { action } => f.events.push(move action)
+        _ => ()
+    }
+    move cmds
+}
+
+priv fn grid_fixture_input(mut scene: ui.Scene<Msg>, mut f: GridFixture, input: ui.Input)
+    needs { Duck, ui.WindowHost, std.sys.Clock, Exporter, std.sys.Fs } {
+    scene.input_with(mut f, input, grid_fixture_draw, grid_fixture_on)
+    let actions = std.mem.replace(mut f.events, [])
+    for action in move actions { grid_update(mut f.state, move action) }
+    let shell = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(f, mut shell, ui.OutlineText {}, grid_fixture_draw)
+}
+
+test "grid keeps native keyboard focus across loading, page boundaries and cell inspection" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = GridFixture { state: State { tabs: [tab("", "")], sidebar: 0.0, live_width: 940.0, live_height: 640.0 } }
+        s.state.tabs[0].meta.info.kind = "file"
+        defer Duck.close(s.state.grid.id)
+        run_query(mut s.state.grid, "", "SELECT i AS value, i*10 AS value FROM range(101) t(i)")
+        grid_test_poll(mut s.state.grid)
+        let scene = ui.Scene.open<Msg>(512, s.state.live_width, s.state.live_height)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, grid_fixture_draw)
+        let grid = ui.key("test").child("grid")
+        let .Some(rect) = scene.rect_of(grid) else { assert false; return }
+        let x = rect.x + 105.0
+        let y = rect.y + GRID_HEADER + GRID_ROW * 0.5
+        grid_fixture_input(mut scene, mut s, .Down { x, y })
+        grid_fixture_input(mut scene, mut s, .Up { x, y })
+        assert scene.focused() == grid && s.state.grid.active && grid_one_cell(s.state.grid.selection)
+        grid_fixture_input(mut scene, mut s, .Key { key: .End, mods: ui.Mods { cmd: true } })
+        assert s.state.grid.busy && s.state.grid.job == "page" && scene.focused() == grid
+        grid_test_poll(mut s.state.grid)
+        grid_ready(mut s.state)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, grid_fixture_draw)
+        assert s.state.grid.offset == 1 && grid_count(s.state.grid) == "2-101 out of 101 rows"
+        assert s.state.grid.selection.row == 100 && s.state.grid.selection.col == 1
+        assert scene.a11y_count() > 0 && grid_description(s.state.grid).contains("value, BIGINT. 1000")
+        grid_fixture_input(mut scene, mut s, .Key { key: .Up })
+        grid_fixture_input(mut scene, mut s, .Key { key: .Enter })
+        assert s.state.grid.view.detail && s.state.grid.view.text == "990" && scene.focused() == grid
+        grid_fixture_input(mut scene, mut s, .Key { key: .Escape })
+        grid_fixture_input(mut scene, mut s, .Key { key: .Left })
+        assert !s.state.grid.view.detail && s.state.grid.selection.col == 0 && s.state.grid.selection.row == 99
+        assert scene.focused() == grid
+        let top = grid_top(s.state.grid, grid_visible(rect.h))
+        let right = rect.x + rect.w - 30.0
+        grid_fixture_input(mut scene, mut s, .Down { x, y })
+        grid_fixture_input(mut scene, mut s, .Move { x: right, y: y + GRID_ROW * 2.0 })
+        grid_fixture_input(mut scene, mut s, .Up { x: right, y: y + GRID_ROW * 2.0 })
+        assert s.state.grid.selection.row == top + 2 && s.state.grid.selection.col == 1
+        grid_test_poll(mut s.state.grid)
+        assert s.state.grid.summary.contains("COUNT: 6")
+    }
+}
+
+test "grid remeasures cell truncation after pointer resize and limits refresh to the right tabs" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = GridFixture { state: State { tabs: [tab("", "")], sidebar: 0.0, live_width: 1200.0, live_height: 740.0 } }
+        s.state.tabs[0].meta.info.kind = "file"
+        defer Duck.close(s.state.grid.id)
+        run_query(mut s.state.grid, "", "SELECT repeat('Long value ', 6) AS message")
+        grid_test_poll(mut s.state.grid)
+        let scene = ui.Scene.open<Msg>(512, s.state.live_width, s.state.live_height)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, grid_fixture_draw)
+        let grid = ui.key("test").child("grid")
+        let tip = grid.child("tooltip").child("tip")
+        let .Some(rect) = scene.rect_of(grid) else { assert false; return }
+        let x = rect.x + 105.0
+        let y = rect.y + GRID_HEADER + GRID_ROW * 0.5
+        let grip = rect.x + grid_index_width(s.state.grid) + 196.0
+        let heading = rect.y + 16.0
+        grid_fixture_input(mut scene, mut s, .Move { x, y })
+        assert scene.rect_of(tip).is_some()
+        grid_fixture_input(mut scene, mut s, .Down { x: grip, y: heading })
+        grid_fixture_input(mut scene, mut s, .Move { x: grip + 750.0, y: heading })
+        grid_fixture_input(mut scene, mut s, .Up { x: grip + 750.0, y: heading })
+        grid_fixture_input(mut scene, mut s, .Move { x, y })
+        assert grid_width(s.state.grid, 0) == 950.0 && scene.rect_of(tip).is_none()
+        grid_fixture_input(mut scene, mut s, .Down { x: grip + 750.0, y: heading })
+        grid_fixture_input(mut scene, mut s, .Move { x: grip, y: heading })
+        grid_fixture_input(mut scene, mut s, .Up { x: grip, y: heading })
+        grid_fixture_input(mut scene, mut s, .Move { x, y })
+        assert grid_width(s.state.grid, 0) == 200.0 && scene.rect_of(tip).is_some()
+        grid_fixture_input(mut scene, mut s, .Down { x, y })
+        grid_fixture_input(mut scene, mut s, .Up { x, y })
+        grid_fixture_input(mut scene, mut s, .Key { key: .Home })
+        assert scene.rect_of(tip).is_some()
+        grid_fixture_input(mut scene, mut s, .Down { x, y })
+        grid_fixture_input(mut scene, mut s, .Up { x, y })
+        assert s.state.grid.view.detail && s.state.grid.view.text.len() == 66
+        grid_fixture_input(mut scene, mut s, .Key { key: .Escape })
+
+        let refresh = ui.key("test").child("resultTools").child("refresh")
+        assert scene.rect_of(refresh).is_some()
+        s.state.grid.stale = true
+        for kind in ["script", "file", "comparison"] {
+            s.state.tabs[0].meta.info.kind = kind.clone()
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, grid_fixture_draw)
+            assert scene.rect_of(refresh).is_some() == (kind != "comparison")
+        }
+    }
+}
+
+test "grid selected entire table contains duplicate headings and empty NULL fields in result order" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State { tabs: [tab("", "")] }
+        defer Duck.close(s.grid.id)
+        defer export_finish(mut s.exporting)
+        run_query(mut s.grid, "", "SELECT n,a AS x,b AS x FROM (VALUES (2,'b',NULL),(1,'a',NULL),(3,NULL,NULL)) t(n,a,b) ORDER BY n DESC")
+        grid_test_poll(mut s.grid)
+        grid_update(mut s, .Sort { col: 0, append: false })
+        grid_test_poll(mut s.grid)
+        grid_update(mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        grid_update(mut s, .Copy)
+        grid_test_poll(mut s.grid)
+        grid_ready(mut s)
+        assert s.exporting.job != 0
+        Exporter.wait(s.exporting.job)
+        assert export_text(s.exporting.job, true) == .Some("n\tx\tx\n1\ta\t\n2\tb\t\n3\t\t")
+        export_finish(mut s.exporting)
+        assert grid_accept_key(.Char { ch: 'c' }, ui.Mods { cmd: true })
+        assert !grid_accept_key(.Char { ch: 'c' }, ui.Mods { cmd: true, opt: true })
+        assert !grid_accept_key(.PageDown, ui.Mods { cmd: true })
+    }
+}
+
+test "grid reports unrepresentable clipboard values without losing text in the inspector" {
+    let cap = GRID_LINUX_CLIPBOARD_BYTES
+    assert !grid_separators_exceed_limit(cap + 1, 1)
+    assert grid_separators_exceed_limit(cap + 2, 1)
+    assert grid_separators_exceed_limit(cap / 2 + 1, 2)
+    assert grid_separators_exceed_limit(std.u64.MAX, 2)
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", "SELECT 'before' || chr(0) || 'after', repeat('é',${cap / 2 + 1}), repeat('a',255) || '🦆'")
+        grid_test_poll(mut s.grid)
+        grid_pick(mut s.grid, "cell", 0, 0, ui.Mods {})
+        assert cell_text(s.grid, 0, 0) == "before\0after"
+        grid_update(mut s, .Copy)
+        assert s.status.contains("NUL")
+        grid_pick(mut s.grid, "cell", 0, 1, ui.Mods {})
+        if std.os.target_os() == 0 {
+            grid_update(mut s, .Copy)
+            assert s.status.contains("${cap / 1048576} MiB")
+        }
+        grid_update(mut s, .Inspect)
+        assert s.grid.view.text.len() == cap + 2 && s.grid.view.text.ends_with("é")
+        let .Some(preview) = s.grid.rows[0][1] else { assert false; return }
+        assert preview.len() <= 256 && preview.ends_with("é")
+        let .Some(prefix) = s.grid.rows[0][2] else { assert false; return }
+        assert prefix.len() == 255 && cell_text(s.grid, 0, 2) == "${prefix}🦆"
+    }
+}
+
+test "grid inspector exposes the complete summary and preserves a sparse selection" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State {}
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", "SELECT i AS number FROM range(500) t(i)")
+        grid_test_poll(mut s.grid)
+        grid_pick(mut s.grid, "row", 1, 0, ui.Mods {})
+        grid_pick(mut s.grid, "row", 3, 0, ui.Mods { cmd: true })
+        grid_pick(mut s.grid, "row", 3, 0, ui.Mods { cmd: true })
+        assert grid_selection_label(s.grid.selection) == "Row 2"
+        grid_summarize(mut s.grid)
+        grid_test_poll(mut s.grid)
+        grid_update(mut s, .Key { key: .Enter, mods: ui.Mods {} })
+        assert s.grid.view.detail && s.grid.view.text.contains("SUM: 1") && s.grid.view.text.lines().len() == 5
+        grid_update(mut s, .Close)
+        assert grid_selected(s.grid.selection, 1, 0) && !grid_selected(s.grid.selection, 3, 0)
+    }
+}
+
+test "manual file refresh keeps the next page through a later file watcher scan" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        for change in ["restored", "edited", "unregistered"] {
+            let temp = std.r#test.TempDir.with_prefix("pond-recovered-page")?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            let path = temp.join("scores.csv")?
+            let offline = temp.join("scores.offline")?
+            let csv = "id,amount\n"
+            for i in 1..=300 { csv.push("$i,$i\n") }
+            std.sys.write_text(path, csv)?
+            let s = restore(temp.path(), "")
+            defer release_grids(mut s)
+            start_catalog(mut s)
+            import_path(mut s, path, true)
+            wait_sources(mut s)
+            assert s.tabs[s.active].meta.info.kind == "file" && s.grid.total == 300
+            let tab_id = s.tabs[s.active].meta.info.id
+
+            std.sys.Fs.rename(path, offline)?
+            grid_page(mut s.grid, 1)
+            wait_sources(mut s)
+            assert s.grid.stale && s.grid.offset == 0 && s.grid.rows[0][0] == .Some("1")
+            if change == "unregistered" {
+                source_idle(mut s, 1)
+                assert !s.catalog.registered.contains("scores")
+            }
+            if change == "edited" {
+                csv.push("301,301\n")
+                std.sys.write_text(offline, csv)?
+            }
+            std.sys.Fs.rename(offline, path)?
+            if change == "unregistered" { file_update(mut s, .Reload) }
+            else { run_editor(mut s, false) }
+            wait_sources(mut s)
+            let count: u64 = if change == "edited" { 301 } else { 300 }
+            assert !s.grid.stale && s.grid.total == count
+            grid_page(mut s.grid, 1)
+            wait_sources(mut s)
+            assert s.grid.offset == 100 && s.grid.rows[0][0] == .Some("101")
+            source_idle(mut s, 2)
+            assert s.grid.offset == 100 && s.grid.top == 100 && s.grid.rows[0][0] == .Some("101")
+            assert s.tabs[s.active].meta.info.id == tab_id
+
+            // The manual reload must not suppress a subsequent file change.
+            std.sys.write_text(path, "id,amount\n42,420\n")?
+            source_idle(mut s, 2)
+            assert !s.grid.stale && s.grid.total == 1 && s.grid.rows[0][0] == .Some("42")
+        }
+    }
+}

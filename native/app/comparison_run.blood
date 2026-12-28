@@ -1,0 +1,396 @@
+namespace pond
+
+// Stages return the next script to the owner of the tab's worker. A completion
+// may issue one more request, never a synchronous DuckDB scan on the UI thread.
+priv fn cmp_begin(c: ComparisonConfig, mut st: ComparisonState, tables: Vec<CatalogTable>, run: bool, validate: bool) -> str needs { std.sys.Clock } {
+    st.confirm = ""
+    st.error = cmp_source_problem(c, tables, run || validate)
+    if !st.error.is_empty() { return "" }
+    if run && !c.columns_a.is_empty() && !c.columns_b.is_empty() {
+        st.error = comparison_fields(c).problem
+        if !st.error.is_empty() { return "" }
+    }
+    let live = st.live
+    let pane = move st.pane
+    let raw = move st.raw_view
+    let formatted = move st.formatted_view
+    let edits = move st.edits
+    st = ComparisonState { edits: move edits, phase: if validate { .Validate } else { .Schema }, running: run,
+        started: std.sys.Clock.now(), live, pane: move pane, work: c.clone(),
+        raw_view: move raw, formatted_view: move formatted }
+    st.work.columns_a.clear()
+    st.work.columns_b.clear()
+    st.work.summary = ComparisonSummary {}
+    if validate { "DESCRIBE SELECT * FROM ${cmp_source(c, false, true)}" }
+    else { cmp_schema_sql(c, run, false, 0) }
+}
+
+priv fn cmp_display(c: ComparisonConfig, mut st: ComparisonState, prefix: str) -> str {
+    let f = comparison_fields(c)
+    if !f.problem.is_empty() {
+        st.error = f.problem.clone()
+        return ""
+    }
+    st.phase = .Display
+    "$prefix${cmp_display_sql(f, st.draft, cmp_temp(st.live, "rows"))}"
+}
+
+priv fn cmp_reload(c: ComparisonConfig, mut st: ComparisonState, prefix: str) -> str {
+    st.confirm = ""
+    if st.live != 0 && c.summary.available {
+        st.draft = c.summary.display.clone()
+        let display = cmp_display(c, mut st, prefix)
+        if !display.is_empty() { return display.clone() }
+    }
+    if !prefix.is_empty() {
+        st.phase = .Cleanup
+        return "${prefix}SELECT 1"
+    }
+    st.phase = .Idle
+    ""
+}
+
+priv fn cmp_failure(c: ComparisonConfig, mut st: ComparisonState, reason: str) -> str {
+    let drop = cmp_drop(st.run_id, false)
+    // A cancelled view change can reload the last successful view once.
+    // A missing table is never rebuilt from sources without user confirmation.
+    let missing = st.phase is .Display && st.run_id == 0 && (!st.error.is_empty() || !reason.contains("cancel"))
+    st.error = reason.clone()
+    st.work = ComparisonConfig {}
+    st.run_id = 0
+    st.running = false
+    st.cancelled = false
+    st.confirm = ""
+    if st.phase is .Cleanup {
+        st.phase = .Idle
+        return ""
+    }
+    if missing {
+        drop.push(cmp_drop(st.live, false))
+        st.live = 0
+    }
+    if !c.summary.available && st.live != 0 {
+        drop.push(cmp_drop(st.live, false))
+        st.live = 0
+    }
+    cmp_reload(c, mut st, drop)
+}
+
+priv fn cmp_number(row: Vec<Option<str>>, i: u64) -> Option<u64> {
+    if i >= row.len() { return .None }
+    let .Some(value) = row[i] else { return .None }
+    let n = std.num.parse_u64(value) catch {
+        std.Malformed {} => return .None
+        std.Overflow {} => return .None
+    }
+    .Some(n)
+}
+
+priv fn cmp_read_schema(mut work: ComparisonConfig, g: Grid) -> bool needs { Duck } {
+    for i in 0..g.rows.len() {
+        let row = g.rows[i]
+        if row.len() != 7 { return false }
+        let name = row[1].clone().unwrap_or("")
+        let kind = row[2].clone().unwrap_or("")
+        // The grid intentionally bounds cell previews. Schema identifiers need
+        // their full byte sequence before we can use them in later statements.
+        if cmp_number(row, 5) != .Some(name.len()) { name = cell_text(g, i, 1) }
+        if cmp_number(row, 6) != .Some(kind.len()) { kind = cell_text(g, i, 2) }
+        if name.is_empty() || kind.is_empty() || cmp_number(row, 5) != .Some(name.len()) || cmp_number(row, 6) != .Some(kind.len()) {
+            return false
+        }
+        let col = flowscope.ColumnSchema { name: move name, data_type: .Some(move kind), is_primary_key: .Some(row[3] == .Some("PRI")) }
+        if row[0] == .Some("A") { work.columns_a.push(move col) }
+        else if row[0] == .Some("B") { work.columns_b.push(move col) }
+        else { return false }
+    }
+    !g.rows.is_empty()
+}
+
+priv fn cmp_read_histogram(mut st: ComparisonState, g: Grid) -> bool {
+    for row in g.rows {
+        let .Some(bucket) = cmp_number(row, 0) else { return false }
+        let .Some(a) = cmp_number(row, 1) else { return false }
+        let .Some(b) = cmp_number(row, 2) else { return false }
+        if bucket >= CMP_HASH_BINS { return false }
+        st.histogram.push(ComparisonBucket { bucket, a, b })
+    }
+    !g.rows.is_empty() || g.total == 0
+}
+
+priv fn cmp_read_summary(mut pending: ComparisonSummary, g: Grid, fields: u64) -> bool {
+    if g.rows.len() != 1 || g.rows[0].len() != 4 + fields { return false }
+    let row = g.rows[0]
+    let .Some(added) = cmp_number(row, 0) else { return false }
+    let .Some(removed) = cmp_number(row, 1) else { return false }
+    let .Some(modified) = cmp_number(row, 2) else { return false }
+    let .Some(unchanged) = cmp_number(row, 3) else { return false }
+    pending.added = added
+    pending.removed = removed
+    pending.modified = modified
+    pending.unchanged = unchanged
+    for i in 0..fields {
+        let .Some(n) = cmp_number(row, i + 4) else { return false }
+        pending.changes.push(n)
+    }
+    true
+}
+
+priv fn cmp_prepare(c: ComparisonConfig, mut st: ComparisonState, g: Grid) -> str needs { std.sys.Clock } {
+    if g.rows.len() != 1 { return cmp_failure(c, mut st, "Could not count the comparison inputs.") }
+    st.work.count_a = cmp_number(g.rows[0], 0)
+    st.work.count_b = cmp_number(g.rows[0], 1)
+    if st.work.count_a.is_none() || st.work.count_b.is_none() {
+        return cmp_failure(c, mut st, "Could not read the source counts.")
+    }
+    let f = comparison_fields(st.work)
+    if !f.problem.is_empty() { return cmp_failure(c, mut st, f.problem) }
+    st.pending.algorithm = comparison_algorithm(st.work, f)
+    st.run_id = std.num.max(1, std.sys.Clock.now())
+    if st.run_id == st.live { st.run_id += 1 }
+    let id = st.run_id
+    if st.pending.algorithm == "hash-bucket" {
+        st.phase = .Histogram
+        return cmp_hash_stage(st.work, f, id)
+    }
+    if st.pending.algorithm == "sampling" {
+        st.phase = .Sample
+        let keys = cmp_temp(id, "keys")
+        return "CREATE TEMP TABLE $keys AS ${cmp_sample_keys(st.work, f)};\nSELECT count(*) FROM $keys"
+    }
+    st.phase = .Summarize
+    let diff = cmp_diff_sql(st.work, f, cmp_project(st.work, f, false), cmp_project(st.work, f, true))
+    "CREATE TEMP TABLE ${cmp_temp(id, "rows")} AS $diff;\n${cmp_summary_sql(f, id)}"
+}
+
+priv fn cmp_next_bucket(mut st: ComparisonState) -> str {
+    // A worker can finish while the user reads the confirmation. Stop at
+    // this boundary so the dialog cannot vanish or skip several buckets.
+    if st.confirm is "finish" | "stop" {
+        st.phase = .Paused
+        return ""
+    }
+    let f = comparison_fields(st.work)
+    let i = st.pending.completed
+    if i >= st.buckets.len() || st.finish {
+        st.pending.partial = i < st.buckets.len()
+        st.phase = .Summarize
+        return cmp_summary_sql(f, st.run_id)
+    }
+    st.phase = .Bucket
+    cmp_bucket_sql(st.work, f, st.run_id, st.buckets[i], i == 0)
+}
+
+priv fn cmp_advance(mut c: ComparisonConfig, mut st: ComparisonState, g: Grid) -> str needs { Duck, std.sys.Clock } {
+    if st.phase is .Idle || g.busy { return "" }
+    if !g.error.is_empty() {
+        if st.phase is .Validate | .Schema && !st.cancelled {
+            let side = if st.checking_b { "B" } else { "A" }
+            let input = if st.phase is .Validate { "Filter $side" }
+                else { "Source $side · ${comparison_label(st.work, st.checking_b)}" }
+            return cmp_failure(c, mut st, "$input · ${g.error}")
+        }
+        return cmp_failure(c, mut st, g.error)
+    }
+    // A completed display is already committed. For every other active stage,
+    // cancellation wins over a late successful worker completion.
+    if st.cancelled && !(st.phase is .Display | .Cleanup) {
+        return cmp_failure(c, mut st, "Comparison cancelled.")
+    }
+    st.cancelled = false
+    let id = st.run_id
+    match st.phase {
+        .Idle | .Paused => ""
+        .Display => {
+            if id != 0 {
+                // Only publish the new counts after the grid's SELECT succeeds.
+                c = std.mem.replace(mut st.work, ComparisonConfig {})
+                let raw = move st.raw_view
+                let formatted = move st.formatted_view
+                st = ComparisonState { live: id, raw_view: move raw, formatted_view: move formatted }
+            } else {
+                c.summary.display = std.mem.replace(mut st.draft, ComparisonDisplay {})
+                st.phase = .Idle
+                st.confirm = ""
+            }
+            ""
+        }
+        .Cleanup => {
+            st.phase = .Idle
+            st.confirm = ""
+            ""
+        }
+        .Validate => {
+            if !st.checking_b {
+                st.checking_b = true
+                return "DESCRIBE SELECT * FROM ${cmp_source(st.work, true, true)}"
+            }
+            st.notice = "DuckDB validated both filters."
+            st.work = ComparisonConfig {}
+            cmp_reload(c, mut st, "")
+        }
+        .Schema => {
+            if !cmp_read_schema(mut st.work, g) {
+                return cmp_failure(c, mut st, "Cannot read this schema. Check both sources.")
+            }
+            if g.total > g.rows.len() {
+                let offset = if st.checking_b { st.work.columns_b.len() } else { st.work.columns_a.len() }
+                return cmp_schema_sql(st.work, st.running, st.checking_b, offset)
+            }
+            if !st.checking_b {
+                st.checking_b = true
+                return cmp_schema_sql(st.work, st.running, true, 0)
+            }
+            if !st.work.manual_keys { st.work.keys = comparison_suggestions(st.work) }
+            st.phase = .Count
+            cmp_count_sql(st.work)
+        }
+        .Count => {
+            if !st.running {
+                if g.rows.len() != 1 { return cmp_failure(c, mut st, "Could not count the comparison inputs.") }
+                st.work.count_a = cmp_number(g.rows[0], 0)
+                st.work.count_b = cmp_number(g.rows[0], 1)
+                if st.work.count_a.is_none() || st.work.count_b.is_none() {
+                    return cmp_failure(c, mut st, "Could not read the source counts.")
+                }
+                c = std.mem.replace(mut st.work, ComparisonConfig {})
+                st.pane = "config"
+                st.edits = ComparisonWhere {}
+                st.notice = "Schemas and row counts updated."
+                let drop = cmp_drop(st.live, false)
+                st.live = 0
+                return cmp_reload(c, mut st, drop)
+            }
+            cmp_prepare(c, mut st, g)
+        }
+        .Histogram => {
+            if !cmp_read_histogram(mut st, g) { return cmp_failure(c, mut st, "Invalid hash counts.") }
+            if g.total > g.rows.len() { return cmp_histogram_sql(id, st.histogram.len()) }
+            st.buckets = cmp_buckets(st.histogram)
+            st.pending.buckets = st.buckets.len()
+            cmp_next_bucket(mut st)
+        }
+        .Bucket => {
+            if g.rows.is_empty() || st.pending.completed >= st.buckets.len() {
+                return cmp_failure(c, mut st, "No result for this hash bucket.")
+            }
+            let bucket = st.buckets[st.pending.completed]
+            st.processed = st.processed.saturating_add(bucket.a).saturating_add(bucket.b)
+            st.found = cmp_number(g.rows[0], 0) ?? st.found
+            st.pending.completed += 1
+            cmp_next_bucket(mut st)
+        }
+        .Sample => {
+            if g.rows.is_empty() { return cmp_failure(c, mut st, "Could not sample Source A.") }
+            st.pending.sample = cmp_number(g.rows[0], 0) ?? 0
+            let f = comparison_fields(st.work)
+            let diff = cmp_sample_diff(st.work, f, cmp_temp(id, "keys"))
+            st.phase = .Summarize
+            "CREATE TEMP TABLE ${cmp_temp(id, "rows")} AS $diff;\n${cmp_summary_sql(f, id)}"
+        }
+        .Summarize => {
+            let f = comparison_fields(st.work)
+            if !cmp_read_summary(mut st.pending, g, f.values.len()) {
+                return cmp_failure(c, mut st, "Could not read the comparison totals.")
+            }
+            // Publish only a fully counted result. A failed refresh can still
+            // return to the previous successful comparison in this connection.
+            // Saved filters refer to positions, so carry them across an
+            // explicit refresh only while both source schemas still agree.
+            if c.summary.available && !st.edits.active && c.columns_a == st.work.columns_a && c.columns_b == st.work.columns_b && c.keys == st.work.keys {
+                st.pending.display = c.summary.display.clone()
+                cmp_reconcile_filters(st.work, mut st.pending.display)
+            } else {
+                st.raw_view = ComparisonPosition {}
+                st.formatted_view = ComparisonPosition {}
+            }
+            st.pending.available = true
+            st.pending.at = std.time.format_rfc3339(std.sys.Clock.wall())
+            st.pending.elapsed_ms = std.sys.Clock.now().saturating_sub(st.started) / 1000000
+            st.work.summary = std.mem.replace(mut st.pending, ComparisonSummary {})
+            let drop = "${cmp_drop(st.live, false)}${cmp_drop(id, true)}"
+            st.confirm = ""
+            st.phase = .Display
+            "$drop${cmp_display_sql(f, st.work.summary.display, cmp_temp(id, "rows"))}"
+        }
+    }
+}
+
+// Administrative queries use the same worker as results. Never let DESCRIBE,
+// histogram or cleanup rows escape through the grid, report or saved preview.
+priv fn cmp_finish_grid(mut s: State) {
+    let i = s.active
+    if s.grid.busy || !(s.tabs[i].meta.compare.phase is .Idle) { return }
+    let available = s.tabs[i].meta.info.comparison.summary.available
+    let saved = std.mem.replace(mut s.tabs[i].meta.compare.saved, ViewCache {})
+    let id = s.grid.id
+    if !available { s.grid = Grid { id } }
+    else if s.tabs[i].meta.compare.live == 0 && !s.grid.stale {
+        s.grid = cached_grid(saved)
+        s.grid.id = id
+    }
+}
+
+priv fn cmp_submit(mut s: State, sql: str) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    if !sql.is_empty() {
+        if s.grid.stale { s.tabs[i].meta.compare.saved = grid_snapshot(s.grid) }
+        execute_sql(mut s, sql)
+        if s.grid.busy { return }
+        let message = if !s.grid.error.is_empty() { s.grid.error.clone() }
+            else if !s.status.is_empty() { s.status.clone() } else { "Could not start the comparison." }
+        let st = std.mem.replace(mut s.tabs[i].meta.compare, ComparisonState {})
+        // A failure to acquire/start the worker has no subsequent completion.
+        // Try cleanup/restoration only for a connection that ran a prior stage.
+        let can_clean = s.grid.id != 0 && st.run_id != 0
+        let cleanup = cmp_failure(s.tabs[i].meta.info.comparison, mut st, message)
+        if can_clean && !cleanup.is_empty() { execute_sql(mut s, cleanup) }
+        if !s.grid.busy {
+            st.phase = .Idle
+            if !s.grid.error.is_empty() { st.live = 0 }
+        }
+        s.tabs[i].meta.compare = move st
+    }
+    cmp_finish_grid(mut s)
+}
+
+// Restore the projection only after the comparison worker publishes its
+// final SELECT. An earlier sort request would interrupt the phase machine.
+// Header names are unique in the formatted view, even for renamed pairs.
+priv fn cmp_restore_position(mut g: Grid, move pos: ComparisonPosition, raw: bool, width: f32) needs { Duck, std.sys.Clock } {
+    let headers = pos.order.headers
+    if !headers.is_empty() {
+        let old = Map.new<str, u64>()
+        for i in 0..headers.len() { old.insert(headers[i].clone(), i) }
+        for col in 0..g.headers.len() {
+            let .Some(i) = old.lookup(g.headers[col]) else { continue }
+            if i == pos.left { g.left = col }
+            if i < pos.widths.len() && col < g.widths.len() { g.widths[col] = pos.widths[i] }
+        }
+    }
+    if !raw { cmp_grid_widths(mut g, width) }
+    if !pos.order.order.is_empty() || !pos.order.filter.is_empty() {
+        g.reload = move pos.order
+        restore_order(mut g)
+    }
+}
+
+priv fn comparison_finished(mut s: State) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    if i >= s.tabs.len() || s.grid.busy || s.tabs[i].meta.compare.phase is .Idle { return }
+    let st = std.mem.replace(mut s.tabs[i].meta.compare, ComparisonState {})
+    let displaying = st.phase is .Display
+    let sql = cmp_advance(mut s.tabs[i].meta.info.comparison, mut st, s.grid)
+    // A paused worker keeps its connection but exposes no administrative rows.
+    if st.phase is .Paused { s.grid = Grid { id: s.grid.id } }
+    if displaying && st.phase is .Idle && st.live != 0 && s.grid.error.is_empty() {
+        let raw = s.tabs[i].meta.info.comparison.summary.display.raw
+        let pos = if raw { std.mem.replace(mut st.raw_view, ComparisonPosition {}) }
+            else { std.mem.replace(mut st.formatted_view, ComparisonPosition {}) }
+        let width = grid_workspace_width(s, s.live_width)
+        cmp_restore_position(mut s.grid, move pos, raw, width)
+    }
+    s.tabs[i].meta.compare = move st
+    s.dirty = true
+    cmp_submit(mut s, sql)
+}

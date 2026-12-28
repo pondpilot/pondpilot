@@ -1,0 +1,164 @@
+namespace pond
+
+test "settings window returns keyboard focus to the editor and keeps text out of the query" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State {}
+        let t = document_tab(mut s, "", "SELECT 1", "query")
+        s.tabs.push(move t)
+        let scene = ui.Scene.open<Msg>(2048, 1260.0, 820.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let editor = editor_id().child("code")
+        let .Some(r) = scene.rect_of(editor) else { assert false; return }
+        let x = r.x + 80.0
+        let y = r.y + 12.0
+        scene_test_input(mut scene, mut s, .Down { x, y })
+        scene_test_input(mut scene, mut s, .Up { x, y })
+        assert scene.focused() == editor
+        let cmd = ui.Mods { cmd: true }
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: ',' }, mods: cmd })
+        assert s.settings.open && scene.focused() == settings_search_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "severity" })
+        assert s.settings.section == .Lint && s.tabs[0].doc.text() == "SELECT 1"
+        let lint = ui.key("root").child("settings").child("panes").child("SQL Linting").child("controls").child("lint")
+        s.tabs[0].dirty = false
+        scene_test_click(mut scene, mut s, lint.child("severity").child("level1"))
+        assert s.prefs.severity == 1 && s.tabs[0].dirty && s.dirty
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'w' }, mods: cmd })
+        assert !s.settings.open && s.tabs.len() == 1
+        assert scene.focused() == editor
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'k' }, mods: cmd })
+        assert s.dialog.kind == "spotlight"
+        scene_test_input(mut scene, mut s, .Commit { text: "Report a bug" })
+        assert s.dialog.value == "Report a bug"
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert s.dialog.kind.is_empty() && s.settings.open && s.settings.page == .Report
+        assert scene.focused() == settings_description_id() && s.settings.report.description.focused
+        scene_test_input(mut scene, mut s, .Commit { text: "The list was sorted" })
+        assert s.settings.report.description.doc.text() == "The list was sorted"
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.settings.open && scene.focused() == editor
+        assert s.tabs[0].doc.text() == "SELECT 1"
+    }
+}
+
+test "settings window validates and saves a proxy on Enter and routes clearing through confirmation" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { folder: "saved" }
+        let t = document_tab(mut s, "", "SELECT 1", "query")
+        s.tabs.push(move t)
+        let scene = ui.Scene.open<Msg>(2048, 1260.0, 820.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let root = ui.key("root")
+        scene_test_click(mut scene, mut s, root.child("header").child("actions").child("settings"))
+        let panes = root.child("settings").child("panes")
+        let nav = panes.child("navigation")
+        let themes = panes.child("Appearance").child("controls").child("appearance").child("choices")
+        scene_test_click(mut scene, mut s, themes.child("System"))
+        assert s.system_theme
+        scene_test_click(mut scene, mut s, themes.child("Dark"))
+        assert !s.system_theme && !s.light
+        scene_test_click(mut scene, mut s, nav.child("Remote Databases"))
+        let remote = panes.child("Remote Databases").child("controls").child("remote")
+        scene_test_click(mut scene, mut s, remote.child("url"))
+        scene_test_input(mut scene, mut s, .Commit { text: "http://proxy.example.org" })
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert !s.settings.proxy_ok && s.proxy_url.is_empty() && !s.settings.proxy_status.is_empty()
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        scene_test_input(mut scene, mut s, .Commit { text: "https://proxy.example.org/" })
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert s.proxy_url == "https://proxy.example.org" && s.settings.proxy_ok
+        assert !settings_pending(s) && !s.motherduck
+        scene_test_click(mut scene, mut s, nav.child("Saved Data"))
+        let saved = panes.child("Saved Data").child("controls").child("saved")
+        scene_test_click(mut scene, mut s, saved.child("clearAll"))
+        assert s.dialog.kind == "clear-app" && s.clear.is_empty() && !s.restart
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.dialog.kind.is_empty() && s.settings.open && s.clear.is_empty() && !s.restart
+        assert scene.focused() == saved.child("clearAll")
+        assert s.tabs[0].doc.text() == "SELECT 1"
+    }
+}
+
+test "settings header cancel returns to the report button and reset restores only editor defaults" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { proxy_manual: true, light: true, system_theme: false }
+        let t = document_tab(mut s, "", "SELECT 17", "query")
+        s.tabs.push(move t)
+        let scene = ui.Scene.open<Msg>(2048, 1260.0, 820.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let header = ui.key("root").child("header").child("actions")
+        scene_test_click(mut scene, mut s, header.child("report"))
+        assert s.settings.header_report && scene.focused() == settings_description_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "A temporary draft" })
+        scene_test_click(mut scene, mut s, ui.key("root").child("feedback").child("heading").child("close"))
+        assert scene.focused() == header.child("report") && !s.settings.open
+        assert s.settings.report.description.doc.text().is_empty() && !settings_pending(s)
+        scene_test_click(mut scene, mut s, header.child("settings"))
+        let panes = ui.key("root").child("settings").child("panes")
+        scene_test_click(mut scene, mut s, panes.child("navigation").child("SQL Editor"))
+        s.prefs = EditorPrefs { font_size: 21, font_weight: 700, wrap: false, lint: false, disabled: [], lines: 15 }
+        s.tabs[0].dirty = false
+        scene_test_click(mut scene, mut s, settings_controls_id(.Editor).child("editor").child("reset"))
+        assert std.json.encode(s.prefs) == std.json.encode(EditorPrefs {})
+        assert s.tabs[0].dirty && s.dirty && s.tabs[0].doc.text() == "SELECT 17"
+        assert s.light && !s.system_theme && s.proxy_manual
+    }
+}
+
+test "settings report and release dialogs keep forward and reverse tab focus inside the dialog" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State {}
+        let t = document_tab(mut s, "", "SELECT 18", "query")
+        s.tabs.push(move t)
+        let scene = ui.Scene.open<Msg>(2048, 1260.0, 820.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let root = ui.key("root")
+        let header = root.child("header").child("actions")
+        let report = root.child("feedback")
+        let close = report.child("heading").child("close")
+        let actions = report.child("actions")
+        let shift = ui.Mods { shift: true }
+        scene_test_click(mut scene, mut s, header.child("report"))
+        scene_test_input(mut scene, mut s, .Commit { text: "Opening preferences loses focus" })
+        for i in 0..4 { scene_test_input(mut scene, mut s, .Key { key: .Tab }) }
+        assert scene.focused() == actions.child("review")
+        scene_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert scene.focused() == close
+        scene_test_input(mut scene, mut s, .Key { key: .Tab, mods: shift })
+        assert scene.focused() == actions.child("review")
+        s.settings.report.endpoint = "https://example.org/reports"
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert scene.focused() == actions.child("edit")
+        scene_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert scene.focused() == actions.child("copy")
+        scene_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert scene.focused() == close && !s.settings.report.consent
+        scene_test_click(mut scene, mut s, report.child("consent").child("control"))
+        for i in 0..3 { scene_test_input(mut scene, mut s, .Key { key: .Tab }) }
+        assert scene.focused() == actions.child("submit")
+        scene_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert scene.focused() == close && s.settings.report.consent
+        scene_test_input(mut scene, mut s, .Key { key: .Tab, mods: shift })
+        assert scene.focused() == actions.child("submit") && !settings_pending(s)
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        scene_test_click(mut scene, mut s, header.child("settings"))
+        scene_test_click(mut scene, mut s, root.child("settings").child("panes").child("navigation").child("Help & Support"))
+        scene_test_click(mut scene, mut s, settings_controls_id(.Help).child("help").child("about").child("notes"))
+        let releases = root.child("releases")
+        for i in 0..2 { scene_test_input(mut scene, mut s, .Key { key: .Tab, mods: shift }) }
+        assert scene.focused() == releases.child("heading").child("close")
+        scene_test_input(mut scene, mut s, .Key { key: .Tab, mods: shift })
+        assert scene.focused() == releases.child("actions").child("done")
+        scene_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert scene.focused() == releases.child("heading").child("close")
+    }
+}
