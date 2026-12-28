@@ -460,17 +460,17 @@ function recording(id = joined) {
   return { find, observations, artifacts, replay };
 }
 
-test('199 connector procedures, two access checks and five library probes have unique input-only commands', () => {
+test('198 connector procedures, two access checks and five library probes have unique input-only commands', () => {
   const ids = [...remoteIds, ...Object.keys(remoteBlocked)];
-  assert.equal(ids.length, 206);
-  assert.equal(new Set(ids).size, 206);
+  assert.equal(ids.length, 205);
+  assert.equal(new Set(ids).size, 205);
   assert.equal(ids.filter((id) => id.startsWith('library-probe.')).length, 5);
   assert.deepEqual(ids.filter((id) => id.startsWith('access.')).sort(), [
     'access.redaction',
     'access.tls',
   ]);
   assert.equal(ids.filter((id) => id.startsWith('connector.')).length, 169);
-  assert.equal(ids.filter((id) => /^[a-f0-9]{16}$/.test(id)).length, 7);
+  assert.equal(ids.filter((id) => /^[a-f0-9]{16}$/.test(id)).length, 6);
   assert.equal(ids.filter((id) => id.startsWith('duck.')).length, 6);
   assert.equal(ids.filter((id) => id.startsWith('remote.')).length, 17);
   assert.equal(Object.keys(remoteBlocked).length, 10);

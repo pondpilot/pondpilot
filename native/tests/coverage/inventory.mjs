@@ -24,6 +24,7 @@ import { checkDiscovery, checkSpecFiles, discover, listTests, owners } from './d
 import { matrix } from './matrix.mjs';
 import { galleryLinks, galleryScenes } from './gallery.mjs';
 import { surfaceLinks } from './registries.mjs';
+import { outOfScope } from './remote-installed.mjs';
 import { installedSuites, sqlPlans } from './procedures.mjs';
 
 const fields = 'state fixture steps expected effects regression';
@@ -308,27 +309,29 @@ export function inventory({ release = false, propose = false, webCommit } = {}) 
   const checks = nativeChecks(native, byID);
   const supporting = galleryLinks(gallery, byID);
   const registered = surfaceLinks(surfaces, tree, byID);
-  const cases = rows.map((row) => {
-    const { source, regression, origin, id } = row;
-    const branch = origin === 'duckdb';
-    const reference = branch
-      ? { commit: duckdb, blob: lock.duckChanges[source] }
-      : { commit: lock.reviewedWeb, sha256: tree.get(source) };
-    const detail = {
-      ...row,
-      reference,
-      relatedSuites: links.get(id) ?? [],
-      gallery: supporting.get(id) ?? [],
-      surfaces: registered.get(id) ?? [],
-      nativeTest: tests.get(regression) ?? null,
-      bridgeTests: nativeBridge.get(id) ?? [],
-      nativeChecks: checks.get(id) ?? [],
-      branchSources: supplemental.get(id) ?? [],
-      required: nonVisual.has(id) ? ['log'] : ['input', 'frame'],
-      physicalGpu: ['host.renderer', 'host.performance', 'release.performance'].includes(id),
-    };
-    return { ...detail, revision: digest(detail) };
-  });
+  const cases = rows
+    .filter((row) => !Object.hasOwn(outOfScope, row.id))
+    .map((row) => {
+      const { source, regression, origin, id } = row;
+      const branch = origin === 'duckdb';
+      const reference = branch
+        ? { commit: duckdb, blob: lock.duckChanges[source] }
+        : { commit: lock.reviewedWeb, sha256: tree.get(source) };
+      const detail = {
+        ...row,
+        reference,
+        relatedSuites: links.get(id) ?? [],
+        gallery: supporting.get(id) ?? [],
+        surfaces: registered.get(id) ?? [],
+        nativeTest: tests.get(regression) ?? null,
+        bridgeTests: nativeBridge.get(id) ?? [],
+        nativeChecks: checks.get(id) ?? [],
+        branchSources: supplemental.get(id) ?? [],
+        required: nonVisual.has(id) ? ['log'] : ['input', 'frame'],
+        physicalGpu: ['host.renderer', 'host.performance', 'release.performance'].includes(id),
+      };
+      return { ...detail, revision: digest(detail) };
+    });
   const counts = {
     specs: ownership.size,
     playwright: discovered.size,

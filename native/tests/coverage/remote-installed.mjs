@@ -76,7 +76,15 @@ export const remoteBlocked = Object.fromEntries(
         : 'An authorized two-catalog MotherDuck workspace is unavailable in the loopback-only test desktop.',
     ]),
 );
-export const remoteIds = ids.filter((id) => !Object.hasOwn(remoteBlocked, id));
+// Web behaviors the desktop client does not promise. They stay in the web list
+// so drift is still detected, and leave the installed case list.
+export const outOfScope = {
+  [wizard.legacy]:
+    'Quack protocol 1 servers (DuckDB 1.5.x) are unsupported by decision of 2026-12-28. The client names protocol 3 in its error.',
+};
+export const remoteIds = ids.filter(
+  (id) => !Object.hasOwn(remoteBlocked, id) && !Object.hasOwn(outOfScope, id),
+);
 
 const host = 'https://files.test';
 const local = 'http://127.0.0.1:18080';
@@ -464,7 +472,8 @@ function plan(id) {
 
 export function remoteInputs(ids) {
   check(
-    ids.length > 0 && new Set(ids).size === ids.length && ids.every((id) => remoteIds.includes(id)),
+    ids.length > 0 && new Set(ids).size === ids.length &&
+      ids.every((id) => remoteIds.includes(id) || Object.hasOwn(outOfScope, id)),
     'Unknown or duplicate installed remote procedure',
   );
   return Object.fromEntries(ids.map((id) => [id, structuredClone(plan(id).map((s) => s.input))]));
@@ -2573,7 +2582,7 @@ function describe(run, events, host, seen) {
 
 export function verifyRemoteTrace(id, events, platform, binary, artifacts) {
   check(
-    remoteIds.includes(id) &&
+    (remoteIds.includes(id) || Object.hasOwn(outOfScope, id)) &&
       ['linux-x11', 'linux-wayland'].includes(platform) &&
       checkDigest(binary),
     'Unknown or blocked remote procedure, platform or binary',

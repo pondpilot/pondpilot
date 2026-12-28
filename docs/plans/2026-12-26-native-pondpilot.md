@@ -8,11 +8,11 @@ Ship one native desktop product with every supported PondPilot workflow. Use Blo
 
 ## Verification status
 
-The [coverage inventory](../../native/tests/coverage/README.md) tracks 1,165 behaviors per target. The 19 installed Linux suites cover 1,134 distinct IDs per display. The remaining 31 require additional hardware, integration or release evidence. A registered procedure earns a pass only after its recorded observations and side effects match the contract. Use `node tests/parity.mjs --status "$E"` for the actual counts and `--release "$E"` for the zero-gap check.
+The [coverage inventory](../../native/tests/coverage/README.md) tracks 1,164 behaviors per target. The 19 installed Linux suites cover 1,133 distinct IDs per display. The remaining 31 require additional hardware, integration or release evidence. A registered procedure earns a pass only after its recorded observations and side effects match the contract. Use `node tests/parity.mjs --status "$E"` for the actual counts and `--release "$E"` for the zero-gap check.
 
 The [UI state gallery](../../native/gallery/README.md) exercises 95 native scenes across three window sizes and both themes. The 53 scenes with React counterparts also have web reference frames. Run the desktop workflows separately for input, persistence, platform services and rendered outputs.
 
-All current validation runs on Linux. A Windows cross-build under Wine supplies diagnostic evidence only. Native Windows hardware and Apple Silicon with Metal require separate qualification. Keep macOS testing deferred. The Linux package uses protocol 3 for Quack. Keep the web reference's protocol 1 fixture in the suite until real compatibility is demonstrated. MotherDuck needs an authorized service and a session-only grant.
+All current validation runs on Linux. A Windows cross-build under Wine supplies diagnostic evidence only. Native Windows hardware and Apple Silicon with Metal require separate qualification. Keep macOS testing deferred. The Linux package uses protocol 3 for Quack. Servers on protocol 1 (DuckDB 1.5.x) are out of scope by decision of 2026-12-28. `just test-motherduck` checks the MotherDuck connector against the real service. The offline installed suites cannot run its cases, so they still need separate evidence.
 
 ## Reference and decisions
 
