@@ -29,6 +29,6 @@ cmp pkg/ui/package.blood pkg/ui/pond_mac/manifest.applied
 /usr/bin/clang -std=c23 -fobjc-arc -Wall -Wextra -Werror tests/macos-host.m \
     -framework Cocoa -framework UniformTypeIdentifiers -o "$work/host"
 "$work/host" ../public/assets/pwa-icons/192.png
-blood test app/
+blood test app/ --timeout 120
 blood check app/
 blood lint app/
