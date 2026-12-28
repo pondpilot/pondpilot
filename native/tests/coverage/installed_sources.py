@@ -330,7 +330,8 @@ class ImportCase:
         with clipboard_text("awaiting copy"):
             if not X11:
                 # Sway requires a recent input serial for clipboard ownership.
-                self.press("Tab")
+                # Shift alone provides one without closing an open menu.
+                self.press("Shift_L")
             self.click(target)
 
             def changed():

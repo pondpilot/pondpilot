@@ -256,7 +256,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     require(action('edit', 'field', field).text === text, 'wrong ' + field + ' input');
   const filter = (text) => edit('Filter by name', text);
   const tab = () => {
-    if (platform === 'linux-wayland') key('Tab');
+    if (platform === 'linux-wayland') key('Shift_L');
   };
   const copy = (name, expected) => {
     tab();
