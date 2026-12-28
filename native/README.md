@@ -81,7 +81,7 @@ exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "$prefix/include" -L"$prefix/lib" -Wl,
 
 ## Shared UI
 
-Start with the Blood UI controls and the [shared styles and helpers](app/styles.blood). Both themes use the same palette roles. Buttons, single-line fields, toggles, action rows and dialog titles share these helpers. [Icons](app/icons.blood) and the [dialog surface](app/popups.blood) are shared too. The editor, result grid, charts and schema diagram own their rendering and input behavior.
+Start with the Blood UI controls and the [shared styles and helpers](app/styles.blood). Both themes use the same palette roles. Buttons, single-line fields, toggles, action rows and dialog titles share these helpers. [Icons](app/icons.blood) and the [dialog surface](app/popups.blood) are shared too. The editor, result grid, charts and schema diagram own their rendering and input behavior. Use the `modal` helper in [view.blood](app/view.blood) for dialogs and menus. It dims the workspace and keeps it in place, so anything behind a dialog can still receive timer and cursor messages, but no input.
 
 For a new control, check both themes and narrow windows in the [UI state gallery](gallery/README.md). Exercise keyboard input, focus, accessible names and persistence in the relevant desktop workflow.
 
