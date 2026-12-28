@@ -370,16 +370,14 @@ priv fn dialog_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     let menu = s.dialog.kind is "script" | "tab" | "multiple" | "source" | "schema-menu"
     let compact = (menu || s.dialog.kind == "wizard") && v.height() < 660.0
     let inset = if compact { 8.0 } else { std.num.clamp((v.height() - 570.0) * 0.36, 16.0, 160.0) }
-    v.scroll("dialog", ui.Box { h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
-        v.row("center", ui.Box { pad: ui.Insets.xy(24.0, inset), justify: .Center }) { mut v =>
-            v.col("panel", ui.Box { max_w: if menu { 524.0 } else { 630.0 }, pad: ui.Insets.xy(if menu { 16.0 } else { 24.0 }, if compact { 10.0 } else { 22.0 }),
-                gap: if compact { 2.0 } else if menu { 4.0 } else { 10.0 },
-                style: v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 12.0 }) }) { mut v =>
-                v.describe_dialog()
-                dialog_content(s, p, mut v)
-                if !s.dialog.error.is_empty() {
-                    v.text("error", short(s.dialog.error, 2000), v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
-                }
+    modal(s, p, mut v, "dialog", if menu { 524.0 } else { 630.0 }, inset) { mut v =>
+        v.col("panel", ui.Box { pad: ui.Insets.xy(if menu { 16.0 } else { 24.0 }, if compact { 10.0 } else { 22.0 }),
+            gap: if compact { 2.0 } else if menu { 4.0 } else { 10.0 },
+            style: v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 12.0 }) }) { mut v =>
+            v.describe_dialog()
+            dialog_content(s, p, mut v)
+            if !s.dialog.error.is_empty() {
+                v.text("error", short(s.dialog.error, 2000), v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
             }
         }
     }

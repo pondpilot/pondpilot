@@ -129,9 +129,9 @@ priv fn picker_message(mut s: State, msg: Msg) -> bool needs { Duck, std.sys.Fs 
 priv fn picker_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     let replacing = s.picker.replace.is_some()
     let title = if replacing { "Replace file?" } else if s.picker.manual { "Save file" } else { "Waiting for the file chooser" }
-    v.col("picker", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), justify: .Center, align: .Center,
-        style: v.style(background(p.panel)) }) { mut v =>
-        v.col("panel", ui.Box { max_w: 580.0, pad: ui.Insets.xy(24.0, 22.0), gap: 12.0,
+    let inset = std.num.clamp((v.height() - 220.0) * 0.4, 16.0, 220.0)
+    modal(s, p, mut v, "picker", 580.0, inset) { mut v =>
+        v.col("panel", ui.Box { pad: ui.Insets.xy(24.0, 22.0), gap: 12.0,
             style: v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 12.0 }) }) { mut v =>
             v.describe_dialog()
             dialog_title(mut v, p, title)

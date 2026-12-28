@@ -40,7 +40,7 @@ test "spotlight keeps the start guide visible and blocks its actions until dismi
         let query = content.child("shortcuts").child("actions").child("query")
         let .Some(before) = scene.rect_of(query) else { assert false; return }
         spotlight_test_search(mut scene, mut s, "")
-        let behind = root.child("dialog").child("behind").child("body").child("workspace").child("start")
+        let behind = root.child("body").child("workspace").child("start")
         let button = behind.child("center").child("guide").child("shortcuts").child("actions").child("query")
         assert scene.rect_of(button) == .Some(before)
         assert scene.a11y.node(button).is_none() && scene.a11y.node(spotlight_field_id()).is_some()

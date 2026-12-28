@@ -215,7 +215,7 @@ test "picker routes focus between pending, manual save and the editor in both th
             scene.prefer(.Instant)
             let sh = ui.Window.headless(theme)
             let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
-            let panel = ui.key("root").child("picker").child("panel")
+            let panel = ui.key("root").child("picker").child("center").child("panel")
             let issues = ui.lint_layout(scene, ui.LayoutLintConfig { theme })
             ui.lint_contrast(scene, ui.ContrastConfig { theme }, mut issues)
             assert issues.is_empty()

@@ -30,7 +30,7 @@ priv fn shortcut_hint(mut v: ui.View<Msg>, p: Palette, keys: str, filled: bool) 
 }
 
 priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
-    let blocked = s.block || s.exporting.open || !s.dialog.kind.is_empty() || s.chart.busy || s.remote.busy
+    let blocked = s.block || s.chart.busy || s.remote.busy
     let width = std.num.clamp(v.width() * 0.32, 210.0, 400.0)
     let side = (v.width() - width - 44.0) / 2.0
     v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, pad: ui.Insets.xy(15.0, 0.0), align: .Center,
@@ -426,21 +426,40 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     grid_keys(s, mut v)
 }
 
+// Float a panel over a dimmed workspace. The zero-height holder leaves the
+// identity, geometry and scroll position of everything behind it unchanged.
+// Blood excludes the covered controls from input, focus and accessibility.
+priv fn modal(s: State, p: Palette, mut v: ui.View<Msg>, key: str, width: f32, inset: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
+        // A scroll container does not center its content. Panels fill the rest.
+        let side = std.num.max(20.0, (v.width() - width) / 2.0)
+        v.scroll("center", ui.Box { h: .Fixed { pt: v.height() }, pad: ui.Insets.xy(side, inset),
+            style: v.style(scrim(s, p)) }) { mut v =>
+            app_keys(s, mut v)
+            body(mut v)
+        }
+    }
+}
+
+priv fn scrim(s: State, p: Palette) -> ui.Style {
+    let color = if s.light { rgb(0x212328).with_alpha(0.35) } else { p.panel.with_alpha(0.72) }
+    ui.Style { overlay: true, bg: .Some(color) }
+}
+
 priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     let p = palette(s.light)
     app_keys(s, mut v)
     v.col("root", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
         if s.file_drag { file_drop_overlay(p, mut v) }
-        if !s.picker.kind.is_empty() { picker_view(s, p, mut v); return }
-        if s.chart.open && s.chart.fullscreen { chart_view(s, p, mut v); return }
-        if s.dialog.kind == "spotlight" && !s.block && !s.settings.open && s.tabs[s.active].meta.info.kind == "guide" {
-            spotlight_guide(s, p, mut v)
-            return
+        let fullscreen = s.chart.open && s.chart.fullscreen
+        if !s.picker.kind.is_empty() { picker_view(s, p, mut v) }
+        else if !s.block && !fullscreen {
+            if !s.dialog.kind.is_empty() { dialog_view(s, p, mut v) }
+            else if s.exporting.open { export_view(s, p, mut v) }
         }
+        if fullscreen { chart_view(s, p, mut v); return }
         header(s, p, mut v)
         if s.block { blocked_view(s, p, mut v); return }
-        if !s.dialog.kind.is_empty() { dialog_view(s, p, mut v); return }
-        if s.exporting.open { export_view(s, p, mut v); return }
         if s.settings.open { settings_view(s, p, mut v); return }
         workspace_body(s, p, mut v)
     }

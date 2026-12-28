@@ -161,33 +161,18 @@ priv fn spotlight_results(s: State, p: Palette, mut v: ui.View<Msg>) {
     } }
 }
 
-priv fn spotlight_guide(s: State, p: Palette, mut v: ui.View<Msg>) {
-    // The full-window overlay leaves the guide in place while Blood excludes
-    // the underlying controls from hit testing, focus and the accessibility tree.
-    v.stack("dialog", ui.Box.fill()) { mut v =>
-        v.col("behind", ui.Box.fill()) { mut v =>
-            header(s, p, mut v)
-            workspace_body(s, p, mut v)
-        }
-        spotlight_panel(s, p, true, mut v)
-    }
-}
-
 priv fn spotlight_view(s: State, p: Palette, mut v: ui.View<Msg>) {
-    v.col("dialog", ui.Box { h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
-        spotlight_panel(s, p, false, mut v)
-    }
+    v.col("dialog", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v => spotlight_panel(s, p, mut v) }
 }
 
-priv fn spotlight_panel(s: State, p: Palette, overlay: bool, mut v: ui.View<Msg>) {
+priv fn spotlight_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
     let count = s.dialog.spotlight.entries.len()
     let results = if count == 0 { 60.0 } else { ui.engine.points(s.dialog.spotlight.list.view) }
     let panel = (if spotlight_help(s) { 177.0 } else { 149.0 }) + results
-    let top = if overlay { 66.0 } else { 12.0 }
-    let style = if overlay { v.style(ui.Style { overlay: true, bg: .Some(p.panel.with_alpha(0.55)) }) }
-        else { ui.StyleId.none() }
-    v.row("center", ui.Box { h: .Fill, pad: ui.Insets { top }, justify: .Center, style }) { mut v =>
-        if overlay { app_keys(s, mut v) }
+    let top = 66.0
+    let style = v.style(scrim(s, p))
+    v.row("center", ui.Box { h: .Fixed { pt: v.height() }, pad: ui.Insets { top }, justify: .Center, style }) { mut v =>
+        app_keys(s, mut v)
         v.col("panel", ui.Box { w: .Fixed { pt: SPOTLIGHT_WIDTH }, h: .Fixed { pt: panel }, pad: ui.Insets.all(16.0), gap: 8.0,
             style: v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 14.0 }) }) { mut v =>
             v.describe_dialog()
