@@ -16,8 +16,6 @@ for tool in xcrun clang clang++ ar uv just shasum unzip curl patch sips iconutil
     command -v "$tool" >/dev/null || { echo "Missing build dependency $tool" >&2; exit 1; }
 done
 if ! xcrun clang -std=c23 -fsyntax-only -x c - <<'C'
-#include <archive.h>
-#include <archive_entry.h>
 #include <expat.h>
 #include <iconv.h>
 #include <zlib.h>

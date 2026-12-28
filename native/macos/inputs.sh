@@ -18,10 +18,15 @@ fetch_sdk() {
         d71e4800350f1135bc3f80a2e5cbcc01e199ca03759edf5a376db308b514b341 "$1/duckdb-arm64.tar.gz"
     fetch_checked https://codeload.github.com/duckdb/duckdb/tar.gz/refs/tags/v2.0.1 \
         1deae9d4917bd069c46c25c6ddbe51a2ef06cc7c12e6a10132af4fa0fb834a14 "$1/duckdb-headers.tar.gz"
+    # The macOS SDK links the system libarchive 3.7.4 without publishing its headers.
+    fetch_checked https://github.com/libarchive/libarchive/releases/download/v3.7.4/libarchive-3.7.4.tar.gz \
+        7875d49596286055b52439ed42f044bd8ad426aa4cc5aabd96bfe7abb971d5e8 "$1/libarchive-3.7.4.tar.gz"
     mkdir -p "$2/include" "$2/lib"
     tar -xzf "$1/duckdb-arm64.tar.gz" -C "$2/lib" libduckdb.dylib
     matches_digest "$duckdb_sha" "$2/lib/libduckdb.dylib"
     tar -xzf "$1/duckdb-headers.tar.gz" --strip-components=3 -C "$2/include" duckdb-2.0.1/src/include
+    tar -xzf "$1/libarchive-3.7.4.tar.gz" --strip-components=2 -C "$2/include" \
+        libarchive-3.7.4/libarchive/{archive,archive_entry}.h
 }
 
 fetch_tools() {

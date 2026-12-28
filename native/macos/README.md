@@ -26,7 +26,7 @@ MotherDuck is distributed separately under [its own terms](https://motherduck.co
 
 ## Build and qualify
 
-Use an Apple Silicon Mac with current Xcode command line tools supporting C23, just and uv. The build downloads pinned Blood 0.0.23, DuckDB and renderer binaries and verifies all archives before use. Run these commands from native/ in a checkout or in the extracted source. Choose an absolute disk-backed scratch location and an output directory.
+Use an Apple Silicon Mac with current Xcode command line tools supporting C23, just and uv. The build downloads pinned Blood 0.0.23, DuckDB and renderer binaries and libarchive headers and verifies all archives before use. Run these commands from native/ in a checkout or in the extracted source. Choose an absolute disk-backed scratch location and an output directory.
 
 ~~~sh
 mkdir -p "$HOME/Library/Caches/PondPilot/build-tmp" "$HOME/Downloads"
