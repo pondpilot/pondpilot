@@ -353,5 +353,22 @@ class GalleryTests(unittest.TestCase):
         self.assertNotIn("/* CAPTURES */", report)
 
 
+class ColumnSliver(unittest.TestCase):
+    def test_only_the_last_grid_column_may_be_cut(self):
+        grid = dict(role="group", value="Result grid. 36 rows.", x=284.0, y=424.0, width=896.0, height=250.0)
+        text = dict(rule="clip_slice", x=1146.0, y=429.0, width=200.0, height=17.0)
+        self.assertTrue(check.column_sliver(text, [grid], 1180))
+        for change in (
+            dict(rule="text_overflow"),
+            dict(x=700.0),
+            dict(x=1050.0),
+            dict(y=100.0),
+            dict(width=10.0),
+        ):
+            self.assertFalse(check.column_sliver(text | change, [grid], 1180), change)
+        self.assertFalse(check.column_sliver(text, [], 1180))
+        self.assertTrue(check.column_sliver(text, [dict(role="dialog", value="")], 1180))
+
+
 if __name__ == "__main__":
     unittest.main()

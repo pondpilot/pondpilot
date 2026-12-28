@@ -21,6 +21,22 @@ BOX = ("x", "y", "width", "height")
 ADVICE = {"pill_pad_asymmetry"}
 
 
+def column_sliver(issue, nodes, width):
+    """The grid cuts its last column at the edge when too little of it is visible."""
+    # Leave out the scrollbar. Columns narrower than 80 pt have no controls.
+    right = width - 12
+    if issue["rule"] != "clip_slice" or not right - 80 < issue["x"] < right < issue["x"] + issue["width"]:
+        return False
+    # A dialog hides the grid behind it from the accessibility tree.
+    return any(
+        n["role"] == "dialog"
+        or n["value"].startswith("Result grid.")
+        and n["y"] <= issue["y"]
+        and issue["y"] + issue["height"] <= n["y"] + n["height"]
+        for n in nodes
+    )
+
+
 def require(test, detail):
     if not test:
         raise ValueError(detail)
@@ -136,7 +152,7 @@ def check_native(item, errors):
             states += int(probe[phase])
     require(item["states"] == states, "Probe count does not match the recorded interaction states")
     for issue in item["findings"]:
-        if issue["rule"] not in ADVICE:
+        if issue["rule"] not in ADVICE and not column_sliver(issue, nodes.values(), item["width"]):
             errors.append(
                 f"{issue['rule']} on {issue['node']} at {issue['x']:.0f}, {issue['y']:.0f} · {issue['detail']}"
             )
