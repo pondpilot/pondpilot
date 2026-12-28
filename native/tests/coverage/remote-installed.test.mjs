@@ -138,6 +138,7 @@ function recording(id = joined) {
   let launches = 0;
   let wrongHost = false;
   let policy = 'online';
+  let linked = false;
   const csv = Buffer.from([['i', 'revenue'], ...sales].map((row) => row.join(',')).join('\n'));
   const observations = commands.map((command, index) => {
     const event = { event: command.op, command, ns: index + 1, requests: [] };
@@ -387,16 +388,21 @@ function recording(id = joined) {
         return { ...event, saved: saved(), ...controls(['Add files']) };
       case 'connected':
         state.remotes.push(remote);
+        linked = true;
         return {
           ...event,
           saved: saved(),
           ...controls(
-            [command.table, '●  Connected    ·    Direct    ·    1 database', '●   ' + remote.alias],
+            [command.table, '●  Connected    ·    Direct    ·    1 database'],
             { Refresh: ok, Disconnect: ok },
           ),
         };
       case 'close':
-        return { ...event, target: 'Close', ...controls() };
+        return {
+          ...event,
+          target: 'Close',
+          ...controls(state.remotes.map((r) => (linked ? '●   ' : '○   ') + r.alias)),
+        };
       case 'manage':
         if (policy === 'offline')
           return {
@@ -427,12 +433,13 @@ function recording(id = joined) {
           stages: 0,
         };
       case 'disconnect':
+        linked = false;
         return {
           ...event,
           targets: ['Disconnect', 'Disconnect'],
           confirm: 'Disconnect this source?',
           ...controls(
-            ['Disconnected. Re-enter credentials to reconnect.', '○   ' + remote.alias],
+            ['Disconnected. Re-enter credentials to reconnect.'],
             { Reconnect: off },
             privateField('Empty'),
           ),
@@ -709,6 +716,7 @@ test('unexpected origins, authorization, identities, result rows, exports and si
       r.find('export').export = sha256(csv);
     },
     (r) => r.find('disconnect').visible.push('●   finance_test'),
+    (r) => (r.observations.findLast((e) => e.event === 'close').visible = ['●   finance_test']),
     (r) => (r.find('quit').clean = false),
     (r) => (r.find('quit').lock = true),
     (r) => (r.find('quit').issues = 1),

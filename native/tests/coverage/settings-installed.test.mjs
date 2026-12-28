@@ -82,8 +82,8 @@ function trace(id) {
       if (!view.includes(command.target)) view.push(command.target);
     }
     if (command.op === 'point') {
-      event.rect = [900, 10, 25, 26];
-      event.point = [912, 23];
+      event.rect = [60, 755, 25, 26];
+      event.point = [72, 768];
     }
     if (command.op === 'paste') {
       event.pasted = command.text.replace('$origin', origin).replace('$folder', '/test/' + id);
@@ -116,7 +116,7 @@ function trace(id) {
     }
     if (command.target === cancel) {
       event.focus = [report];
-      event.focusBox = [900, 10, 25, 26];
+      event.focusBox = [60, 755, 25, 26];
     }
     events.push(event);
   }
@@ -250,7 +250,7 @@ function delivery() {
     if (target === 'Close') {
       event.view.push('Sending your report…');
       event.focus = [report];
-      event.focusBox = [900, 10, 25, 26];
+      event.focusBox = [60, 755, 25, 26];
     }
     if (op === 'release') {
       attempts.at(-1).response = response(event.ns - 5, true);

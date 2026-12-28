@@ -260,7 +260,7 @@ priv fn poll_app(mut s: State)
 
 priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     needs { ui.WindowHost, Duck, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } {
-    if msg is .FocusNext { back } { s.focus_step = .Some(back); return }
+    if msg is .FocusNext { back } { s.focus_walk = .Some(FocusWalk { back }); return }
     if msg is .FocusAt { id } { cmds.focus(id); return }
     let i = s.active
     if msg is .Tab { action: .Move { index, event, .. } } && !(event.kind is .Start) {
@@ -622,17 +622,17 @@ priv fn run_window(mut s: State) -> u8
                 }
             }
             // Both need the frame on screen, which update and draw cannot read.
-            if (menu_unplaced(s) || s.focus_step.is_some()) && runner.find_slot(1) is .Some(slot) {
-                let rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-                let step = s.focus_step.take()
-                let next = ui.Id.none()
+            if (menu_unplaced(s) || s.focus_walk.is_some()) && runner.find_slot(1) is .Some(slot) {
+                let reply: Option<Msg> = .None
                 if runner.take_slot(slot) is .Some(window) {
-                    if step is .Some(back) { next = next_control(window.session.scene, back) }
-                    else { rect = menu_anchor_rect(s, window.session.scene) }
+                    if s.focus_walk.take() is .Some(pending) {
+                        let walk = pending
+                        if walk_focus(mut window.session.scene, mut walk) { reply = .Some(.FocusAt { id: walk.id }) }
+                        else { s.focus_walk = .Some(walk) }
+                    } else { reply = .Some(.Menu { action: .Place { rect: menu_anchor_rect(s, window.session.scene) } }) }
                     runner.restore_slot(slot, move window)
                 }
-                let msg: Msg = if step.is_some() { .FocusAt { id: next } } else { .Menu { action: .Place { rect } } }
-                let _ = runner.send(mut s, 1, move msg, update)
+                if reply is .Some(msg) { let _ = runner.send(mut s, 1, move msg, update) }
             }
             if handle != 0 && s.editor_cursor_pending {
                 let cursor: Option<ui.ImeCursor> = .None

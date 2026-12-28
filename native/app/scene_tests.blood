@@ -22,9 +22,10 @@ priv fn scene_test_input(mut scene: ui.Scene<Msg>, mut s: State, ev: ui.Input)
     scene.input_with(mut s, ev, scene_test_draw, scene_test_dispatch)
     let sh = ui.Window.headless(.Dark)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
-    if s.focus_step.take() is .Some(back) {
-        let next = next_control(scene, back)
-        let _ = scene.eph.focus_to(next)
+    if s.focus_walk.take() is .Some(pending) {
+        let walk = pending
+        while !walk_focus(mut scene, mut walk) { let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw) }
+        let _ = scene.eph.focus_to(walk.id)
         scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
     }

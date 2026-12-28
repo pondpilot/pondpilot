@@ -1476,6 +1476,7 @@ function verifyControls(run, e, command, expected) {
       !visible.includes('Connected') &&
       (visible.includes('Offline') ||
         visible.includes('○   ' + alias) ||
+        Object.hasOwn(buttons, 'Reconnect') ||
         visible.includes('Saved preview')), 'missing offline state');
   switch (op) {
     case 'open':
@@ -1489,7 +1490,8 @@ function verifyControls(run, e, command, expected) {
     case 'close':
       require(e.target === 'Close' &&
         !enabled(test) &&
-        !enabled('Disconnect'), 'wizard still active');
+        !enabled('Disconnect') &&
+        (!run.sidebar || visible.includes(run.sidebar)), 'wizard still active or wrong sidebar state');
       break;
     case 'pick':
       require(e.target === command.name &&
@@ -1618,9 +1620,11 @@ function verifyControls(run, e, command, expected) {
       require(visible.includes(command.table) &&
         enabled('Refresh') &&
         enabled('Disconnect') &&
-        visible.filter((s) => s.startsWith('●  Connected')).length === 1 &&
-        visible.filter((s) => s === '●   ' + command.alias).length ===
+        !visible.includes('●   ' + command.alias) &&
+        visible.filter((s) => s.startsWith('●  Connected')).length ===
           1, 'missing table or non-unique live connection');
+      // The dialog covers the sidebar. Closing it must reveal this state.
+      run.sidebar = '●   ' + command.alias;
       break;
     case 'disconnect':
       require(equal(e.targets, ['Disconnect', 'Disconnect']) &&
@@ -1628,8 +1632,8 @@ function verifyControls(run, e, command, expected) {
         present('Disconnected.') &&
         !enabled('Disconnect') &&
         !visible.includes('●   ' + run.draft.alias) &&
-        visible.includes('○   ' + run.draft.alias) &&
         Object.values(e.private).every((v) => v === 'Empty'), 'session or credentials retained');
+      run.sidebar = '○   ' + run.draft.alias;
       break;
     case 'cancel':
       require(e.target === 'Cancel' &&
@@ -2184,6 +2188,7 @@ function apply(run, cmd, expect, event) {
       run.active = 'Remote';
       break;
     case 'quit':
+      run.sidebar = '';
       run.live.clear();
       run.draft = null;
       break;

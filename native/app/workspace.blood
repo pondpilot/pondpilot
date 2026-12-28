@@ -156,8 +156,8 @@ priv struct State {
     // A tiling compositor can assign less than our requested minimum.
     // In that case the explorer temporarily occupies its own pane.
     wide_sidebar: Option<f32> = .None
-    // Set by Tab in a dialog until the window resolves the next control.
-    focus_step: Option<bool> = .None
+    // Set by Tab in a dialog until the next control is in view.
+    focus_walk: Option<FocusWalk> = .None
     tab_drag_id: u64 = 0
     tab_drag_x: f32 = 0.0
     side_drag: f32 = 0.0

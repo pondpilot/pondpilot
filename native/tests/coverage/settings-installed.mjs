@@ -485,8 +485,8 @@ function releaseList(event, index) {
 
 function checkView(event, want, origin) {
   if (want.focus) check(equal(event.focus, [want.focus]), 'Expected focus on ' + want.focus + ', got ' + event.focus);
-  if (want.focus === reportButton) check(inHeader(event.focusBox, event.window),
-    'Cancel focused the sidebar instead of the header report opener');
+  if (want.focus === reportButton) check(inSidebar(event.focusBox, event.window),
+    'Cancel did not return focus to the report button');
   for (const field of ['selected', 'disabled', 'enabled', 'heading']) {
     for (const name of want[field] ?? []) {
       const list = event[field === 'heading' ? 'headings' : field === 'enabled' ? 'disabled' : field];
@@ -518,10 +518,11 @@ function checkView(event, want, origin) {
   if (want.proxy) check(event.state.proxy_url === originText(want.proxy, origin), 'Wrong applied proxy URL');
 }
 
-function inHeader(rect, [left, top, width]) {
+// The explorer footer, above the status bar.
+function inSidebar(rect, [left, top, width, height]) {
   if (!rect) return false;
   const [x, y, w, h] = rect;
-  return x >= left + width / 2 && y >= top && w > 0 && h > 0 && x + w <= left + width && y + h <= top + 54;
+  return x >= left && w > 0 && h > 0 && x + w <= left + width / 2 && y >= top + height - 80 && y + h <= top + height - 24;
 }
 
 // Rebuild the receiver history from explicit actions. An unexpected request
@@ -1112,7 +1113,7 @@ export function verifySettingsTrace(id, header, events, files, platform, binary)
         check(w > 0 && h > 0 && equal(event.point, [x + Math.floor(w / 2), y + Math.floor(h / 2)]),
           'Pointer missed its settings target');
         if (command.target === reportButton)
-          check(inHeader(event.rect, events[i - 1].window), 'Wrong report opener');
+          check(inSidebar(event.rect, events[i - 1].window), 'Wrong report opener');
       }
       if (command.op === 'paste') {
         const input = originText(command.text, origin);

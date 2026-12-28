@@ -14,6 +14,7 @@ import time
 from installed_evidence import MODE, REQUEST, installed_process, mapped_driver, screenshot
 from installed_sql import SqlApp, click, digest, labels, tab_state
 from workspace import (
+    THEME,
     Atspi, EDITOR, FOLDER, STATE, X11, active, clipboard_text, keys, kill_apps, locked,
     persisted, run, until, workspace,
 )
@@ -220,6 +221,12 @@ def paste_into_editor():
 
 
 class GridApp(SqlApp):
+    def switch_theme(self):
+        self.focus()
+        press("ctrl+k")
+        self.edit("Switch light", "Search or go to…")
+        self.find(THEME)
+
     def grid(self):
         return self.find(lambda n: n.startswith(GRID))
 

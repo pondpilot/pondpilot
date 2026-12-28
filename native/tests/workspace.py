@@ -240,12 +240,6 @@ class Interrupted(App):
     def arm():
         Path("interrupt").touch(exist_ok=False)
 
-    def switch_theme(self):
-        self.focus()
-        keys("ctrl+k")
-        self.edit("Switch light", "Search or go to…")
-        self.find(THEME)
-
     def interrupted(self):
         assert self.process.wait(timeout=12) == -signal.SIGKILL
         assert not Path("interrupt").exists() and not locked()

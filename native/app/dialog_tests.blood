@@ -172,3 +172,27 @@ test "Tab stays on the visible controls of a dialog in both directions" {
         }
     }
 }
+
+test "Tab reaches the fields below the fold of a connection form and shows them" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.onboarded = true
+        new_script(mut s, "query", "select 1")
+        let cmds = scene_test_dispatch(mut s, .Remote { action: .Choose { kind: "iceberg" } }, ui.Cmds.new<Msg>())
+        let _ = scene_test_dispatch(mut s, .Remote { action: .Field { name: "auth", value: "sigv4" } }, move cmds)
+        let scene = dialog_scene(mut s, 850.0, 550.0)
+        let fields = dialog_panel("remote").child("iceberg")
+        let body = fields.child("body")
+        let .Some(view) = scene.rect_of(fields) else { assert false; return }
+        for key in [body.child("alias").child("value"), body.child("secret").child("entry").child("input"), body.child("note").child("value")] {
+            let reached = false
+            for _ in 0..30 {
+                scene_test_input(mut scene, mut s, .Key { key: .Tab })
+                if scene.focused() == key { reached = true; break }
+            }
+            assert reached
+            let .Some(at) = scene.rect_of(key) else { assert false; return }
+            assert at.y >= view.y - 1.0 && at.y + at.h <= view.y + view.h + 1.0
+        }
+    }
+}

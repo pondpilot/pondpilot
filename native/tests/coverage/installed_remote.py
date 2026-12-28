@@ -679,9 +679,13 @@ def query(app, command, device):
 def reveal_field(app, name):
     node = app.find(name, lambda n: n.get_text_iface())
     if X11:
+        # The buttons stay below the scrolling fields.
+        submit = app.find(lambda n: n in ("Connect", "Reconnect", "Disconnect"))
+        limit = bounds(submit)[1] - 56
+
         def visible(n):
             rect = bounds(n)
-            return rect[3] > 0 and 112 < coords(rect)[1] < 690
+            return rect[3] > 0 and 112 < coords(rect)[1] < limit
         if not visible(node):
             # A clipped AT-SPI field can have a zero rectangle on either
             # side of the viewport. The authorization group is at the end.
