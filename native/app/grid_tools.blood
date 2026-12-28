@@ -102,7 +102,7 @@ priv fn grid_status(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
                 v.describe(0, "Show full selection summary")
             } else if grid_one_cell(g.selection) && w > 530.0 && !g.stale {
                 stretch(mut v)
-                let copy = if std.os.target_os() == 1 { "⌘ C" } else { "Ctrl+C" }
+                let copy = shortcut_label("Ctrl+C")
                 v.text("help", "Enter to inspect   ·   $copy to copy", small)
             }
         } else if g.stale {

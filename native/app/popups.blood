@@ -132,7 +132,7 @@ priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
             inset(mut v, "space", 4.0)
             for item in ["Open local files, drop a folder or connect a remote database.",
                 "Join sources in a query. Each tab has its own session.",
-                "Use Ctrl K to find commands, queries and data."] {
+                "Use ${shortcut_label("Ctrl K")} to find commands, queries and data."] {
                 v.text(item, item, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
             }
             inset(mut v, "gap", 4.0)

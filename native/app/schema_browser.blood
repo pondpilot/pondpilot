@@ -182,7 +182,7 @@ priv fn schema_keys(mut v: ui.View<Msg>, p: Palette) {
         "Scroll over the diagram to zoom. Click or drag the minimap to pan, scroll over it to zoom.",
         "Left / Right     Previous or next table      ·      Home / End     First or last table",
         "Up / Down     Previous or next column      ·      Page Up / Page Down     Previous or next link",
-        "Ctrl + arrows     Pan      ·      Shift + arrows     Move the selected table",
+        "${shortcut_label("Ctrl + arrows")}     Pan      ·      ${shortcut_label("Shift + arrows")}     Move the selected table",
         "+ / −     Zoom      ·      F or 0     Fit diagram      ·      Space     Center the selection",
         "Enter     Open table or inspect link      ·      Esc     Clear selection      ·      F5     Refresh",
         "PK     Primary key      ·      FK     Foreign key      ·      UQ     Unique      ·      Filled dot     NOT NULL      ·      Hollow dot     Nullable"

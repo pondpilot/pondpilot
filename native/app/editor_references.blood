@@ -161,7 +161,7 @@ priv fn editor_reference_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
             let focus = if active { "Focus list" } else { "Focus preview" }
             v.button_styled("focus", if t.refs.chord { "Press F2" } else { focus }, button,
                 .Edit { action: .Reference { action: .Preview { active: !active } } })
-            v.describe(0, "$focus    Ctrl+K F2")
+            v.describe(0, "$focus    ${shortcut_label("Ctrl+K F2")}")
             v.button_styled("open", "Open", v.style(editor_button(p, true)), .Edit { action: .Apply })
             v.describe(0, "Open reference    Enter")
         } else { stretch(mut v) }

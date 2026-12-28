@@ -53,7 +53,7 @@ priv struct MenuItem {
 priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" }
 
 priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group: bool = false, danger: bool = false) -> MenuItem {
-    MenuItem { key: key.clone(), label: label.clone(), hint: hint.clone(), msg: .Some(move msg), group, danger }
+    MenuItem { key: key.clone(), label: label.clone(), hint: shortcut_label(hint), msg: .Some(move msg), group, danger }
 }
 
 // Messages that arrive on their own while a menu is open. Every other one is

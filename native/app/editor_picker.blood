@@ -164,7 +164,7 @@ priv fn editor_picker_open(mut t: Tab) {
         for item in editor_command_items("") {
             t.picker.items.push(EditorPickerItem {
                 pick: .Command { command: item.command }, label: item.label.clone(),
-                detail: item.shortcut.clone(), group: editor_command_group(item.command)
+                detail: shortcut_label(item.shortcut), group: editor_command_group(item.command)
             })
         }
     } else if t.panel == .Outline {

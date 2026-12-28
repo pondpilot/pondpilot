@@ -429,7 +429,7 @@ priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) 
         if busy {
             let cancel: Msg = if s.chart.busy { chart_message(.Cancel) } else { .Cancel }
             v.button_styled("cancel", "Cancel", primary, move cancel)
-            v.describe(0, "Alt+Q")
+            v.describe(0, shortcut_label("Alt+Q"))
         } else if database_unavailable(s) {
             let why = if s.catalog.opening { "Opening DuckDB…" } else { s.catalog.open_error.clone() }
             let waiting = v.style(ui.Style { color: .Some(p.muted), ..editor_button(p, false) })
@@ -450,7 +450,7 @@ priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) 
         }
         if area >= 770.0 {
             let shortcut = if busy { "Esc   /   Alt+Q" } else { "Ctrl+Enter   /   Ctrl+Shift+Enter" }
-            v.text("shortcut", shortcut, v.style(ink(p.muted, 11.0, ui.FACE_REGULAR)))
+            v.text("shortcut", shortcut_label(shortcut), v.style(ink(p.muted, 11.0, ui.FACE_REGULAR)))
         }
         stretch(mut v)
         if area >= 510.0 { v.button_styled("complete", "Complete", btn, .Complete) }

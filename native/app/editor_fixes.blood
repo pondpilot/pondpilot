@@ -230,7 +230,7 @@ priv fn editor_fix_panel(t: Tab, p: Palette, mut v: ui.View<Msg>) {
         }
         stretch(mut v)
         v.button_styled("preview", preview, btn, .Edit { action: .PreviewFix })
-        v.describe(0, "$preview    Ctrl+Enter")
+        v.describe(0, "$preview    ${shortcut_label("Ctrl+Enter")}")
         v.button_styled("apply", "Apply", v.style(editor_button(p, true)), .Edit { action: .Apply })
         v.describe(0, "Apply quick fix    Enter")
         v.button_styled("close", "×", btn, .Edit { action: .Close })

@@ -24,7 +24,7 @@ priv fn shortcut_hint(mut v: ui.View<Msg>, p: Palette, keys: str, filled: bool) 
     let box = ui.Style { bg: .Some(if filled { p.border } else { p.surface }), radius: 11.0 }
     v.row("shortcut", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center,
         pad: ui.Insets.xy(9.0, 0.0), style: v.style(box) }) { mut v =>
-        v.text("keys", spotlight_shortcut(keys), v.style(ink(if filled { p.ink } else { p.muted }, 11.0, ui.FACE_MONO)))
+        v.text("keys", shortcut_label(keys), v.style(ink(if filled { p.ink } else { p.muted }, 11.0, ui.FACE_MONO)))
     }
     v.decorative()
 }
@@ -33,7 +33,9 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
     let blocked = s.block || s.chart.busy || s.remote.busy
     let width = std.num.clamp(v.width() * 0.32, 210.0, 400.0)
     let side = (v.width() - width - 44.0) / 2.0
-    v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, pad: ui.Insets.xy(15.0, 0.0), align: .Center,
+    // The content reaches under the title bar on a Mac. Clear its window buttons.
+    let lights = if std.os.target_os() == 1 { 66.0f32 } else { 0.0f32 }
+    v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, pad: ui.Insets { left: 15.0 + lights, right: 15.0 }, align: .Center,
         gap: 7.0, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, ..background(p.surface) }) }) { mut v =>
         let home = v.scope_id().child("home")
         v.row("home", ui.Box { w: .Hug, gap: 7.0, align: .Center,
@@ -41,7 +43,7 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
                 pressed_bg: .Some(p.active), focus_for: home }) }) { mut v =>
             duck_logo(mut v, p, 0.64)
             if v.width() >= 455.0 { v.text("brand", "PondPilot", v.style(ink(p.ink, 18.0, ui.FACE_BOLD))) }
-            if side >= 232.0 { v.text("version", SETTINGS_VERSION, v.style(ink(p.muted, 12.0, ui.FACE_MONO))) }
+            if side - lights >= 232.0 { v.text("version", SETTINGS_VERSION, v.style(ink(p.muted, 12.0, ui.FACE_MONO))) }
         }
         if !blocked { v.on_click(.Tab { action: .Start }); v.describe(0, "Start guide") }
         if blocked { stretch(mut v); return }
@@ -376,6 +378,11 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'w' }, ctrl, .Close)
     v.key(.Tab, ctrl, .Tab { action: .Next })
     v.key(.Tab, shift, .Tab { action: .Previous })
+    if std.os.target_os() == 1 {
+        // macOS switches apps with Command Tab.
+        v.key(.Tab, ui.Mods { ctrl: true }, .Tab { action: .Next })
+        v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .Tab { action: .Previous })
+    }
     v.key(.PageDown, ctrl, .Tab { action: .Next })
     v.key(.PageUp, ctrl, .Tab { action: .Previous })
     v.key(.PageDown, shift, .Tab { action: .MoveRight })
@@ -392,6 +399,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, ctrl, .Run)
         v.key(.Enter, shift, .RunCurrent)
         v.key(.Space, ctrl, .Complete)
+        // macOS opens its own search with Command Space.
+        if std.os.target_os() == 1 { v.key(.Space, ui.Mods { ctrl: true }, .Complete) }
     }
     if !s.focused {
         v.key(.Char { ch: 'i' }, ctrl, .Library { action: .Import })

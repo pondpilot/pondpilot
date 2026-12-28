@@ -41,9 +41,23 @@ priv struct SpotlightState {
 
 priv fn spotlight_nav(move action: SpotlightAction) -> Msg { .SpotlightNav { action: move action } }
 
-priv fn spotlight_shortcut(keys: str) -> str {
-    if std.os.target_os() == 1 { keys.replace("Ctrl", "⌘").replace("Alt", "⌥").replace("Shift", "⇧") }
-    else { keys.clone() }
+// Command replaces Ctrl on a Mac, except where macOS keeps the Command chord.
+priv fn shortcut_label(keys: str) -> str {
+    if std.os.target_os() == 1 { mac_shortcut(keys) } else { keys.clone() }
+}
+
+priv fn mac_shortcut(keys: str) -> str {
+    let system = keys.ends_with("Tab") || keys.ends_with("Space")
+    let ctrl = if system { "⌃" } else { "⌘" }
+    keys.replace("Ctrl+", "$ctrl ").replace("Alt+", "⌥ ").replace("Shift+", "⇧ ")
+        .replace("Ctrl", ctrl).replace("Alt", "⌥").replace("Shift", "⇧")
+}
+
+test "Mac shortcuts name the keys that reach the app" {
+    assert mac_shortcut("Ctrl Shift T") == "⌘ ⇧ T"
+    assert mac_shortcut("Ctrl+Alt+Backspace") == "⌘ ⌥ Backspace"
+    assert mac_shortcut("Ctrl Tab") == "⌃ Tab" && mac_shortcut("Ctrl+Space") == "⌃ Space"
+    assert mac_shortcut("Ctrl + arrows") == "⌘ + arrows" && mac_shortcut("F2") == "F2"
 }
 
 // Preserve search terms from the desktop menus when the web action has a
@@ -62,7 +76,7 @@ priv fn spotlight_alias(msg: Msg) -> str {
 }
 
 priv fn command(mut items: Vec<Command>, label: str, keys: str, icon: str, move msg: Msg) {
-    items.push(Command { label: label.clone(), hint: spotlight_shortcut(keys), shortcut: !keys.is_empty(), icon: icon.clone(), msg: move msg })
+    items.push(Command { label: label.clone(), hint: shortcut_label(keys), shortcut: !keys.is_empty(), icon: icon.clone(), msg: move msg })
 }
 
 priv fn spotlight_quick(quick: SpotlightQuick) -> Msg {
