@@ -145,7 +145,7 @@ export function verifySourceWeb(id, rules) {
   function onlyFiles(e, names) {
     listed(e, names);
     expect(
-      !e.tree.some((n) => /DATABASES|CONNECTIONS|Database actions for /.test(n)),
+      !e.tree.some((n) => /Local Databases|Remote Data Sources|Database actions for /.test(n)),
       'unexpected database group at ' + e.step,
     );
   }

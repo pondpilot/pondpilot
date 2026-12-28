@@ -26,18 +26,18 @@ priv fn tree_label(s: State, p: Palette, text: str, active: bool, mut v: ui.View
 priv fn tree_heading(mut v: ui.View<Msg>, s: State, p: Palette, key: str, text: str, count: u64, move add: Msg) {
     let expanded = !s.tree.filter.trim().is_empty() || !s.tree.collapsed.contains(key)
     let arrow = if expanded { "⌄" } else { "›" }
-    let style = v.style(ui.Style { text_align: .Some(.Left), color: .Some(p.muted), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    let style = v.style(ui.Style { text_align: .Some(.Left), color: .Some(p.muted), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
         ..compact(p, false) })
     v.row("head_$key", ui.Box { align: .Center, gap: 3.0, h: .Fixed { pt: 34.0 } }) { mut v =>
         if key == "files" {
             // Keep the section title static. Only its chevron toggles the tree.
             v.button_box("toggle", arrow, .Fixed { pt: 22.0 }, .Fixed { pt: 28.0 }, style, file_msg(.Group { key: key.clone() }))
-            v.describe(if expanded { ui.EXPANDED } else { 0 }, "Toggle Local Files")
+            v.describe(if expanded { ui.EXPANDED } else { 0 }, "Toggle $text")
             tree_keys(mut v)
-            v.text("heading", "Local Files", v.style(ink(p.muted, 12.0, ui.FACE_SEMIBOLD)))
+            v.text("heading", text, v.style(ink(p.muted, 12.0, ui.FACE_SEMIBOLD)))
             v.text_box("count", "$count", .Fill, .Hug, v.style(ink(p.muted, 11.0, ui.FACE_SEMIBOLD)))
         } else {
-            v.button_box("heading", "$arrow   $text   $count", .Fill, .Fixed { pt: 28.0 }, style, file_msg(.Group { key: key.clone() }))
+            v.button_box("heading", "$arrow   $text  $count", .Fill, .Fixed { pt: 28.0 }, style, file_msg(.Group { key: key.clone() }))
             v.describe(if expanded { ui.EXPANDED } else { 0 }, text)
             tree_keys(mut v)
         }
@@ -155,7 +155,7 @@ priv fn file_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) -> boo
     let lookup = Map.new<str, u64>()
     for i in 0..s.tables.len() { lookup.insert(s.tables[i].qualified.clone(), i) }
     if show.is_empty() && (s.folders.is_empty() || !search.is_empty() || !s.tree.files.is_empty()) { return false }
-    tree_heading(mut v, s, p, "files", "FILES", show.len(), file_msg(.Open))
+    tree_heading(mut v, s, p, "files", "Local Files", show.len(), file_msg(.Open))
     if search.is_empty() && s.tree.collapsed.contains("files") { return true }
     for folder in s.folders {
         let open = !search.is_empty() || s.tree.expanded.contains(folder)
@@ -316,7 +316,7 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) ->
     if !(s.tree.files is "" | "db" | "remote") { return false }
     let (catalogs, matched, views, comparisons) = explorer_databases(s, search)
     if !catalogs.is_empty() {
-        tree_heading(mut v, s, p, "databases", "DATABASES", catalogs.len(), file_msg(.Open))
+        tree_heading(mut v, s, p, "databases", "Local Databases", catalogs.len(), file_msg(.Open))
         if !search.is_empty() || !s.tree.collapsed.contains("databases") {
             for name in catalogs {
                 let key = "catalog:$name"
@@ -371,7 +371,7 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) ->
     let found = !catalogs.is_empty()
     if s.tree.files == "db" || s.remotes.is_empty() { return found }
     if !search.is_empty() && !(s.remotes.any { item => explorer_match(item.alias, search) }) { return found }
-    tree_heading(mut v, s, p, "remotes", "CONNECTIONS", s.remotes.len(), .Remote { action: .Open })
+    tree_heading(mut v, s, p, "remotes", "Remote Data Sources", s.remotes.len(), .Remote { action: .Open })
     if search.is_empty() && s.tree.collapsed.contains("remotes") { return true }
     for i in 0..s.remotes.len() {
         let item = s.remotes[i]
