@@ -19,7 +19,8 @@ const renamed = multi.replaceAll('recent', 'updated');
 const good = 'SELECT 8 AS stable;';
 const probe = 'SELECT d.reg FROM data AS d';
 const latest = "SELECT '🦆', d.reg FROM data AS d";
-const old = 'SELECT d.region_old FROM data AS d;\n'.repeat(6_000) + 'SELECT (';
+// Large enough that analysis still runs when the driver has located its status.
+const old = 'SELECT d.region_old FROM data AS d;\n'.repeat(20_000) + 'SELECT (';
 const after = latest.replace('d.reg', 'd.region_new');
 const offset = (sql) => [...sql.split(' FROM ')[0]].length;
 const time = (event) => Math.ceil((event.end - event.begin) / 1e6);
