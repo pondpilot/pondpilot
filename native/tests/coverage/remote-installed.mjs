@@ -1912,8 +1912,8 @@ function specific(run, e, cmd, expected, artifact) {
         e.confirm.startsWith('Disconnect this source') &&
         e.buttons.Reconnect?.[0] &&
         !e.buttons.Disconnect &&
-        !e.visible.includes('●   ' + cmd.alias) &&
-        e.visible.includes('○   ' + cmd.alias), 'statement did not release the reviewed source');
+        !e.visible.includes('●   ' + cmd.alias), 'statement did not release the reviewed source');
+      run.sidebar = '○   ' + cmd.alias;
       break;
     case 'preferences':
       require(e.section === 'Remote Databases' &&

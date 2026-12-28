@@ -676,8 +676,8 @@ def query(app, command, device):
                 rendered=[[row["index"], [cell["text"] for cell in row["cells"]]] for row in live["rows"]])
 
 
-def reveal_field(app, name):
-    node = app.find(name, lambda n: n.get_text_iface())
+def reveal_field(app, name, usable=lambda n: n.get_text_iface()):
+    node = app.find(name, usable)
     if X11:
         # The buttons stay below the scrolling fields.
         submit = app.find(lambda n: n in ("Connect", "Reconnect", "Disconnect"))
@@ -697,7 +697,7 @@ def reveal_field(app, name):
                 deadline = time.monotonic() + 2
                 while not visible(node) and time.monotonic() < deadline:
                     time.sleep(0.08)
-                    node = app.find(name, lambda n: n.get_text_iface())
+                    node = app.find(name, usable)
                 if visible(node):
                     break
             assert visible(node)
@@ -1029,6 +1029,7 @@ def operation(app, service, command, device, folder):
         paste_private(app, field, service.current[command["part"]])
         return dict(field=field, **controls(app))
     if op == "select":
+        reveal_field(app, command["name"], lambda n: n.get_action_iface() and n.get_n_actions())
         target = click(app, command["name"])
         app.find(target, lambda n: n.get_state_set().contains(Atspi.StateType.SELECTED))
         return dict(target=target, **controls(app))
@@ -1093,6 +1094,10 @@ def operation(app, service, command, device, folder):
     if op == "report":
         return report_preview(app, service, folder, device)
     if op == "inspect":
+        # Saved connections and their state are in the sidebar.
+        if "Add files" in labels(app):
+            keys("Escape")
+            app.find("Add data source", lambda n: n.get_action_iface() and n.get_n_actions())
         return dict(**controls(app), saved=state_summary())
     if op == "export":
         return export_result(app, folder, device)
