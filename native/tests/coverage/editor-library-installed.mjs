@@ -334,7 +334,7 @@ export function scriptScenarios({ active, shows, versions, receipt, sameScript }
         versions(closed, ['manual', second]) &&
         selected.state.closed.length === 1 &&
         selected.state.tabs.length === 2 &&
-        shows(menu, '2 selected', 'Export selected queries') &&
+        shows(menu, 'Export selected queries', 'Delete selected…') &&
         shows(prompt, warning, 'Their saved versions will also be deleted.') &&
         shows(cancel, '2 selected    •••') &&
         [menu, prompt, cancel, retry].every((e) => equal(e.state, selected.state)),
