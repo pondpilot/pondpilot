@@ -163,9 +163,24 @@ def measure(node):
 
 
 def live(app, match):
-    names = app.snapshot()
-    return [node for node in app.live_nodes() if node.path in names and match(names[node.path])
-            and names[node.path] == node.get_name()]
+    # The snapshot comes from the app. get_name() can return a name this client
+    # cached before a background refresh changed the button. Ask again before
+    # treating the two as different controls, and start over if they still differ.
+    for _ in range(8):
+        names = app.snapshot()
+        nodes, settled = [], True
+        for node in app.live_nodes():
+            name = names.get(node.path)
+            if name is None or not match(name):
+                continue
+            if node.get_name() != name:
+                node.clear_cache()
+                settled = settled and node.get_name() == name
+            nodes.append(node)
+        if settled:
+            return nodes
+        time.sleep(0.05)
+    return nodes
 
 
 def diagram(app):
