@@ -194,3 +194,23 @@ test "every menu choice closes the menu or opens the dialog it names" {
         }
     }
 }
+
+test "a database menu acts on the whole database, not its first table" {
+    let s = State {}
+    s.tabs.push(tab("", ""))
+    s.sources = [LocalSource { path: "/files/shop.duckdb", alias: "shop" }, LocalSource { path: "/files/rates.csv", alias: "rates" }]
+    s.tables = [
+        CatalogTable { qualified: "shop.main.users", catalog: "shop", schema: "main", name: "users", kind: "TABLE", path: "/files/shop.duckdb" },
+        CatalogTable { qualified: "pondpilot.main.rates", catalog: "pondpilot", schema: "main", name: "rates", kind: "VIEW", path: "/files/rates.csv" }
+    ]
+    s.catalog.registered.insert("shop", "shop.main.users")
+    s.catalog.registered.insert("rates", "pondpilot.main.rates")
+    s.dialog = Dialog { kind: "source", key: "shop" }
+    let items = menu_items(s)
+    assert items.any { item => item.key == "schema" && item.msg is .Some(.NewSchema { scope, .. }) && scope == "shop" }
+    assert !(items.any { item => item.key is "open" | "query" | "convert" | "comparison" })
+    s.dialog = Dialog { kind: "source", key: "rates" }
+    items = menu_items(s)
+    assert items.any { item => item.key == "schema" && item.msg is .Some(.NewSchema { scope, .. }) && scope == "pondpilot.main.rates" }
+    assert items.any { item => item.key == "convert" }
+}

@@ -419,9 +419,10 @@ priv fn source_menu(s: State) -> Vec<MenuItem> {
         }
         return move items
     }
-    let table = source_table(s, key)
     let local = source_index(s, key)
     let database = local is .Some(i) && is_database(s.sources[i].path)
+    // A database also registers its first table. Its menu is for the database.
+    let table = if database { "" } else { source_table(s, key) }
     if s.catalog.errors.contains(key) { items.push(menu_command("problem", "Show error…", file_msg(.Problem { key: key.clone() }))) }
     if !table.is_empty() {
         let name = if table_index(s, table) is .Some(n) { s.tables[n].name.clone() } else { key.clone() }
