@@ -65,6 +65,8 @@ priv fn database_worker(move worker: Worker<DatabaseJob, DatabaseResult>) needs 
     }
 }
 
+priv const RUN_TOO_EARLY: str = "DuckDB is still opening. Run the query when it is ready."
+
 priv fn database_retry(mut s: State, recover: bool) {
     if s.block || s.db != 0 || s.catalog.opening || s.catalog.open_error.is_empty() { return }
     if recover && (s.folder.is_empty() || s.catalog.damaged_wal.is_none()) { return }
@@ -106,6 +108,7 @@ priv fn database_ready(mut s: State, move result: DatabaseResult) needs { Duck, 
     s.catalog.open_error = ""
     if !s.catalog.backup.is_empty() { s.status = "Recovered the last checkpoint. Original files saved in ${s.catalog.backup}" }
     else if s.status == "Retrying database connection…" { s.status = "Database connected" }
+    else if s.status == RUN_TOO_EARLY { s.status = "DuckDB is ready. Run the query again." }
     step_catalog(mut s)
     start_functions(mut s)
 }

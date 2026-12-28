@@ -22,10 +22,11 @@ test "startup accepts edits before the database reply and only runs on an explic
         scene_test_input(mut scene, mut s, .Key { key: .Enter, mods: cmd })
         run_editor(mut s, true)
         database_poll(mut s, replies)
-        assert s.catalog.opening && s.grid.id == 0 && !s.grid.busy
+        assert s.catalog.opening && s.grid.id == 0 && !s.grid.busy && s.status == RUN_TOO_EARLY
         assert replies.try_send(database_open(DatabaseJob { file: "", online: false })) is .Ok(_)
         database_poll(mut s, replies)
         assert !database_unavailable(s) && s.db != 0 && s.grid.id == 0 && !s.grid.busy
+        assert s.status == "DuckDB is ready. Run the query again."
         assert s.tabs[s.active].meta.info.id == id && s.tabs[s.active].doc.text() == "SELECT 42 AS answer"
         let sh = ui.Window.headless(.Dark)
         scene.invalidate()
@@ -33,7 +34,7 @@ test "startup accepts edits before the database reply and only runs on an explic
         let .Some(node) = scene.a11y.node(bar.child("run")) else { assert false; return }
         assert (node.flags & ui.DISABLED) == 0
         scene_test_input(mut scene, mut s, .Key { key: .Enter, mods: cmd })
-        assert s.grid.busy
+        assert s.grid.busy && s.status.is_empty()
         Duck.wait(s.grid.id)
         poll_tabs(mut s)
         assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("42")

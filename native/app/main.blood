@@ -78,7 +78,11 @@ priv fn run_has_statement(t: Tab, span: flowscope.Span) -> bool {
 }
 
 priv fn run_editor(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.sys.Fs } {
-    if database_unavailable(s) { return }
+    if database_unavailable(s) {
+        // Never queue the query. It may write, and the editor can still change.
+        s.status = if s.catalog.opening { RUN_TOO_EARLY.clone() } else { s.catalog.open_error.clone() }
+        return
+    }
     if s.grid.busy || s.chart.busy { return }
     let i = s.active
     let kind = s.tabs[i].meta.info.kind
