@@ -319,7 +319,9 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Complete => editor_complete(mut s)
         .Suggest { index } => if index < s.tabs[i].suggestions.len() { accept(mut s.tabs[i], index) }
         .Edit { action } => {
-            if s.dialog.kind == "script" { close_dialog(mut s) }
+            // Only the menu's own entry closes it. The editor stays live behind
+            // the menu and keeps sending cursor and timer updates.
+            if s.dialog.kind == "script" && action is .Format { close_dialog(mut s) }
             if s.tabs[i].meta.info.kind != "script" { return }
             if action is .Wrap | .Minimap | .DefaultRun | .Disable | .Zoom { .. } | .Resize { .. } { s.dirty = true }
             editor_update(mut s, move action, mut cmds)
