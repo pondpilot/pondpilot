@@ -868,7 +868,7 @@ const busyColumns = range(40, (c) => 'payload' + c);
 const busyRows = {
   names: ['i', ...busyColumns],
   types: ['BIGINT', ...busyColumns.map(() => 'VARCHAR')],
-  total: 32000,
+  total: 160000,
   row: (i) => [String(i), ...busyColumns.map(() => 'Å'.repeat(40) + 'z')],
 };
 plans['grid.cancel'] = reset(
@@ -877,11 +877,11 @@ plans['grid.cancel'] = reset(
   query(
     'SELECT i, ' +
       busyColumns.map((n) => "repeat('Å',40)||'z' AS " + n).join(',') +
-      ' FROM range(32000)t(i)',
+      ' FROM range(160000)t(i)',
     busyRows,
   ),
   ...filteredSort('z', busyRows),
-  column(1, exact(32000, 511984000, '15999.5', 0, 31999)),
+  column(1, exact(160000, 12799920000, '79999.5', 0, 159999)),
   frame(step('close_busy', { sentinel: 'old-grid' })),
   cell(1, 1),
   copy('42'),
