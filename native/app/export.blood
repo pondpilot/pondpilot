@@ -40,6 +40,7 @@ priv struct ExportState {
     align: bool = true
     standard: bool = false
     codec: str = "snappy"
+    typed: bool = false
 }
 
 @derive(Copy)
@@ -259,13 +260,16 @@ priv fn export_update(mut s: State, move action: ExportAction)
             s.exporting.path = export_path(s.exporting.path, format)
             s.exporting.format = move format
         }
-        .Change { field, text } => match field {
-            .Path => { s.exporting.approved = .None; s.exporting.path = move text }
-            .Delimiter => s.exporting.delimiter = move text
-            .Sheet => s.exporting.sheet = move text
-            .Table => s.exporting.table = move text
-            .Root => s.exporting.root = move text
-            .Element => s.exporting.element = move text
+        .Change { field, text } => {
+            s.exporting.typed = true
+            match field {
+                .Path => { s.exporting.approved = .None; s.exporting.path = move text }
+                .Delimiter => s.exporting.delimiter = move text
+                .Sheet => s.exporting.sheet = move text
+                .Table => s.exporting.table = move text
+                .Root => s.exporting.root = move text
+                .Element => s.exporting.element = move text
+            }
         }
         .Codec { codec } => s.exporting.codec = move codec
         .Header => s.exporting.header = !s.exporting.header

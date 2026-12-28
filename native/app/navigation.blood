@@ -145,9 +145,10 @@ priv fn navigate_finish(mut s: State, mut cmds: ui.Cmds<Msg>, previous: u64, dia
     }
     if s.dialog.kind == dialog { return }
     match s.dialog.kind {
-        "attach" => cmds.focus(ui.key("root").child("dialog").child("center").child("panel").child("actions").child("cancel"))
-        "spotlight" | "rename" | "version-name" | "alias" | "clipboard" | "path" | "shared" | "defaults" | "bind" =>
-            cmds.focus(ui.Id.root().child("root").child("dialog").child("center").child("panel").child("value"))
+        "attach" => cmds.focus(dialog_panel("dialog").child("actions").child("cancel"))
+        "spotlight" => cmds.focus(ui.key("root").child("dialog").child("center").child("panel").child("value"))
+        "rename" | "version-name" | "alias" | "clipboard" | "path" | "shared" | "defaults" | "bind" =>
+            cmds.focus(dialog_panel("dialog").child("value"))
         "" => if dialog == "spotlight" { spotlight_resume(mut s, mut cmds) }
             else if s.settings.open { settings_resume(dialog, mut cmds) } else { focus_script(mut s, mut cmds) }
         _ => cmds.focus(ui.Id.none())

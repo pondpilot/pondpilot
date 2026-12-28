@@ -1514,8 +1514,8 @@ export function verifyGridTrace(id, events, platform, binary, frames) {
       prior = event;
       continue;
     } else if (op === 'open') {
-      require(event.button === '+   Add data' &&
-        event.choose === 'Choose files or databases' &&
+      require(event.button === 'Add data source' &&
+        event.choose === 'Add files' &&
         event.open === 'Open', 'wrong source controls');
       expect(
         !tabs.has(state.tab) && equal(state.tabs, [...prior.state.tabs, state.tab]),

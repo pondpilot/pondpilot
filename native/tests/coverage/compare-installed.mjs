@@ -550,9 +550,9 @@ function plan(id) {
       mark('reset', 'result');
       unchanged();
       mark('all', 'result', 'all');
-      click('Light mode');
+      click('Switch light or dark mode');
       mark('light', 'result', 'light');
-      click('Dark mode');
+      click('Switch light or dark mode');
       break;
     case 'compare.documented-modes':
       opened();
@@ -1268,8 +1268,7 @@ function checkHighlights(event, bytes, light, expect) {
   };
   const view = event.ui.grid;
   expect(
-    event.ui.labels.includes(light ? 'Dark mode' : 'Light mode') &&
-      view?.rows.length === cache.rows.length &&
+    view?.rows.length === cache.rows.length &&
       view.rows.every(({ cells }, i) => {
         const row = cache.rows[i];
         if (raw) return cells.every((cell) => hasFill(cell.rect, rgb(i % 2 ? 0x191d24 : base)));

@@ -15,7 +15,7 @@ priv struct SettingsState {
     open: bool = false
     page: SettingsPage = .Preferences
     return_to_settings: bool = false
-    header_report: bool = false
+    sidebar_report: bool = false
     section: SettingsSection = .Appearance
     search: str = ""
     proxy: str = ""
@@ -30,7 +30,7 @@ priv struct SettingsState {
 }
 
 priv enum SettingsAction {
-    Open, Close, Back, Find, Report, HeaderReport, WhatsNew, DismissRelease
+    Open, Close, Back, Find, Report, SidebarReport, WhatsNew, DismissRelease
     GitHub, Docs, Issues, Releases, ViewRelease
     Section { section: SettingsSection }
     Search { text: str }
@@ -184,11 +184,11 @@ priv fn settings_exit(mut s: State, close_all: bool) {
 
 priv fn settings_update(mut s: State, move action: SettingsAction)
     needs { Duck, ui.WindowHost, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env } {
-    if s.settings.report.description.focused && action is .Open | .WhatsNew | .Report | .HeaderReport {
+    if s.settings.report.description.focused && action is .Open | .WhatsNew | .Report | .SidebarReport {
         report_blur(mut s.settings.report.description, s.host)
     }
-    let is_report = action is .Report | .HeaderReport
-    let from_header = action is .HeaderReport
+    let is_report = action is .Report | .SidebarReport
+    let from_sidebar = action is .SidebarReport
     match move action {
         .Open => {
             settings_reset(mut s)
@@ -240,11 +240,11 @@ priv fn settings_update(mut s: State, move action: SettingsAction)
         .SaveProxy => settings_proxy(mut s, false)
         .TestProxy => settings_proxy(mut s, true)
         .RefreshStorage => s.settings.database_size = settings_storage(s.folder)
-        .WhatsNew | .Report | .HeaderReport => {
+        .WhatsNew | .Report | .SidebarReport => {
             if settings_submitting(s) || settings_loading_releases(s) { settings_detach(mut s) }
             let back = s.settings.open && (s.settings.page == .Preferences || s.settings.return_to_settings)
             s.settings.return_to_settings = back
-            s.settings.header_report = from_header
+            s.settings.sidebar_report = from_sidebar
             s.settings.open = true
             s.settings.notice = ""
             s.settings.release = 0

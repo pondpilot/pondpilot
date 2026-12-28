@@ -155,7 +155,7 @@ function creation() {
 }
 
 function chooser() {
-  const wizard = { view: ['Remote connections', 'Close'] };
+  const wizard = { view: ['Add files', 'Files & URLs', 'Close'] };
   return trace(picker, [
     blank, home, home, spotlight(), spotlight('Add Remote Database', remote, ['Ctrl Alt D']),
     wizard, home, wizard, home, {},

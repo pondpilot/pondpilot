@@ -751,7 +751,7 @@ function verifyActions(event, expected, input, expect) {
         event.key === command.key,
       'keyboard event was not sent to the focused diagram',
     );
-  } else if (op === 'delay') exact('+   Add data', 'Open by path', 'Open');
+  } else if (op === 'delay') exact('Add data source', 'Open by path', 'Open');
   else if (op === 'query') exact('Run all');
   else exact();
 }

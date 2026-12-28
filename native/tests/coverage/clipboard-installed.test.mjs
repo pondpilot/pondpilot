@@ -116,10 +116,10 @@ function recording(id) {
     grid('query', 'Query', ...expected);
   }
   function wizard() {
-    click('+   Add data');
+    click('Add data source');
     event('wizard', {
       labels: [
-        'Add data',
+        'Add data source',
         'Import from clipboard',
         'Check clipboard',
         'Paste CSV',
@@ -130,7 +130,7 @@ function recording(id) {
   }
   function open(name, alias) {
     const path = join(folder, name);
-    click('+   Add data');
+    click('Add data source');
     click('Open by path');
     event('edit', { field: 'File or folder path', text: path });
     click('Open');

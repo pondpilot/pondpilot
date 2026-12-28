@@ -23,7 +23,7 @@ test "desktop import waits for approval and file hover does not reflow the edito
         assert !s.file_drag
         file_update(mut s, .Wizard)
         assert s.dialog.detail.is_empty() && s.dialog.error.is_empty()
-        let formats = root.child("dialog").child("center").child("panel").child("formats")
+        let formats = dialog_panel("dialog").child("formats")
         let scene = source_scene(mut s)
         scene_test_click(mut scene, mut s, formats.child("check"))
         assert s.dialog.detail.is_empty() && !s.dialog.error.is_empty()

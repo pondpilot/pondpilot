@@ -405,6 +405,12 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Remote { action } => {
             let was_open = s.remote.open
             close_dialog(mut s)
+            // Every new connection starts from the same cards.
+            if action is .Open | .Back && !s.remote.busy {
+                remote_reset(mut s.remote, false)
+                file_update(mut s, .Wizard)
+                return
+            }
             remote_update(mut s, move action)
             if was_open && !s.remote.open { focus_script(mut s, mut cmds) }
         }
@@ -412,12 +418,16 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
             close_dialog(mut s)
             settings_focus(s, action, mut cmds)
             let was_open = s.settings.open
-            let from_report = s.settings.header_report
+            let from_report = s.settings.sidebar_report
             let from_guide = s.settings.page == .WhatsNew && s.tabs[s.active].meta.info.kind == "guide"
             let prefs = std.json.encode(s.prefs)
             settings_update(mut s, move action)
             if was_open && !s.settings.open {
-                if from_report { cmds.focus(ui.key("root").child("header").child("actions").child("report")) }
+                if from_report {
+                    let body = ui.key("root").child("body")
+                    cmds.focus(if s.sidebar == EXPLORER_RAIL { body.child("rail").child("report") }
+                        else { body.child("explorer").child("footer").child("report") })
+                }
                 else if from_guide { cmds.focus(guide_release_id(s)) }
                 else { focus_script(mut s, mut cmds) }
             }
@@ -459,6 +469,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Spotlight { index } => spotlight_activate(mut s, index, mut cmds)
         .DialogText { text, detail } => {
             s.dialog.spotlight.chord_until = 0
+            s.dialog.typed = true
             if detail { s.dialog.detail = move text }
             else {
                 s.dialog.value = move text
@@ -490,16 +501,16 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let manual = s.picker.manual
     let reveal_tab = msg is .Switch { .. } | .Tab { action: .Focus { .. } } | .Run | .RunCurrent
     dispatch(mut s, move msg, mut cmds)
-    if s.wide_sidebar.is_some() && (reveal_tab || id != s.tabs[s.active].meta.info.id || s.remote.open) {
+    if s.wide_sidebar.is_some() && (reveal_tab || id != s.tabs[s.active].meta.info.id) {
         s.sidebar = 0.0
     }
     // The UI releases a drag silently when its control is unmounted.
     if s.tab_drag_id != 0 && (!s.dialog.kind.is_empty() || s.settings.open || s.remote.open ||
         s.exporting.open || !s.picker.kind.is_empty() || s.chart.fullscreen) { s.tab_drag_id = 0 }
-    if !manual && s.picker.manual { cmds.focus(ui.key("root").child("picker").child("center").child("panel").child("value")) }
+    if !manual && s.picker.manual { cmds.focus(dialog_panel("picker").child("value")) }
     if picking && s.picker.kind.is_empty() {
         if s.exporting.open && s.exporting.job == 0 && !s.exporting.confirm {
-            cmds.focus(ui.key("root").child("export").child("center").child("form").child("Destination").child("Destination"))
+            cmds.focus(dialog_panel("export").child("Destination").child("Destination"))
         } else { focus_script(mut s, mut cmds) }
     }
     let i = s.active

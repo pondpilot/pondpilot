@@ -46,7 +46,7 @@ priv fn settings_focus(s: State, action: SettingsAction, mut cmds: ui.Cmds<Msg>)
         .DialogEdge { last } => cmds.focus(settings_dialog_edge(s, last))
         .Open | .Find => cmds.focus(settings_search_id())
         .Search { text } => if text.is_empty() { cmds.focus(settings_search_id()) }
-        .Report | .HeaderReport => cmds.focus(settings_description_id())
+        .Report | .SidebarReport => cmds.focus(settings_description_id())
         .WhatsNew => cmds.focus(ui.key("root").child("releases").child("panes").child("versions").child("v0"))
         .Release { index } => cmds.focus(ui.key("root").child("releases").child("panes").child("versions").child("v$index"))
         .Feedback { action: .Review } => {

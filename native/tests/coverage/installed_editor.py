@@ -473,7 +473,7 @@ class Transfer:
             target = click(app, "Import SQL or ZIP")
         else:
             path = self.dest / name
-            click(app, "+   Add data")
+            click(app, "Add data source")
             target = click(app, "Open by path")
         app.edit(str(path), "File or folder path")
         node = app.find("File or folder path", lambda n: n.get_text_iface() is not None)

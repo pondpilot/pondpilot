@@ -30,7 +30,7 @@ const fixAll = fixes.find((f) => f.sql === 'SELECT 1+2 AS x');
 
 export function analysisInputs({ key, focus, paste, click, bindData, edit, start, stop, frame }) {
   const settings = (section, target) => [
-    click('Open settings', { wait: 'Search settings' }),
+    click('Settings', { wait: 'Search settings' }),
     click(section),
     click(target, { flush: 'preferences' }),
     click('Close   Esc', { wait: 'SQL editor' }),

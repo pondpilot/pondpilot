@@ -214,7 +214,7 @@ def sustained():
     app = Measured("sustained", limited=True)
     app.find(EDITOR)
     await_run(app)
-    app.click("+   Add data")
+    app.click("Add data source")
     app.click("Try sample sales data")
     sales = persisted("bundled sample", lambda s: active(s)["cache"]["total"] == 36)
     assert active(sales)["cache"]["rows"][0][:3] == ["2024-01", "North", "54774"]

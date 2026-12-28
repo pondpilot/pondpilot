@@ -173,7 +173,7 @@ const aggregation = (value) => choose('Aggregation', value);
 const select = (type) => step('kind', { target: types[type] });
 const click = (target) => step('click', { target });
 const full = click('Fullscreen');
-const light = click('Light mode');
+const light = click('Switch light or dark mode');
 const exit = click('Exit fullscreen');
 const style = (fields) => step('style', fields);
 const legend = (...names) => step('legend', {}, { names });
@@ -1981,7 +1981,7 @@ export function verifyChartTrace(id, events, platform, binary, artifacts) {
       model.mode = false;
     } else if (op === 'click') {
       require(event.button === command.target, 'wrong display control');
-      if (command.target === 'Light mode') light = true;
+      if (command.target === 'Switch light or dark mode') light = true;
       else model.full = command.target === 'Fullscreen';
     } else if (op === 'filter') {
       require(!model.mode &&

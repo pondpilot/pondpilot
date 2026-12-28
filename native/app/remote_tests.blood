@@ -313,7 +313,7 @@ test "remote masked controls expose accessible labels without credential values"
     })
     let bytes = scene.a11y.curr.name_bytes()
     assert !std.text.from_utf8_slice(bytes)?.contains("synthetic-")
-    let form = ui.key("remote").child("iceberg").child("body")
+    let form = ui.key("remote").child("center").child("page").child("panel").child("iceberg").child("body")
     let fields = ["id", "secret", "session"]
     let labels = ["Access key ID", "Secret access key", "AWS session token (optional)"]
     for i in 0..fields.len() {
@@ -435,7 +435,7 @@ test "remote Azure form shows the account only when needed and protects the acce
     remote_field(mut s.remote, "azure_account", "sampleacct")
     let scene = ui.Scene.new<Msg>(450.0, 960.0)
     let shell = ui.FakeShell {}
-    let body = ui.key("remote").child("file").child("body")
+    let body = ui.key("remote").child("center").child("page").child("panel").child("file").child("body")
     let account = body.child("azure_account").child("value")
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
         remote_view(state, palette(false), mut v)
@@ -497,7 +497,7 @@ test "remote authority changes discard all temporary authorization fields" {
 test "remote missing extension messages identify the library and a recovery action" {
     assert remote_error(15, "file").contains("HTTPFS")
     assert remote_error(16, "iceberg").contains("Avro")
-    assert remote_error(6, "iceberg").contains("Iceberg REST")
+    assert remote_error(6, "iceberg").contains("Iceberg")
     assert remote_error(6, "ducklake").contains("DuckLake")
     for code in [6u32, 15u32, 16u32] { assert remote_error(code, "quack").contains("Reinstall PondPilot.") }
 }
@@ -539,7 +539,7 @@ test "remote disabled actions preserve readable contrast and cannot be clicked" 
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
             remote_view(state, palette(state.light), mut v)
         })
-        let actions = ui.key("remote").child("footer").child("actions")
+        let actions = ui.key("remote").child("center").child("page").child("panel").child("footer").child("actions")
         for key in ["test", "connect"] {
             let id = actions.child(key)
             let .Some(node) = scene.a11y.node(id) else { assert false; return }

@@ -8,9 +8,7 @@ priv fn remote_button(mut v: ui.View<Msg>, key: str, label: str, p: Palette, mov
 
 priv fn remote_primary(mut v: ui.View<Msg>, key: str, label: str, p: Palette, enabled: bool,
     danger: bool, move action: RemoteAction) {
-    let style = ui.Style { bg: .Some(if danger { p.red } else { p.accent }),
-        hover_bg: .Some(p.active), hover_color: .Some(p.ink), color: .Some(p.panel),
-        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), radius: 5.0, pad: ui.Insets.xy(16.0, 8.0) }
+    let style = if danger { destructive(p) } else { primary(p) }
     if enabled {
         v.button_styled(key, label, v.style(style), remote_message(move action))
     } else {
@@ -24,68 +22,6 @@ priv fn remote_hint(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
 
 priv fn remote_caption(mut v: ui.View<Msg>, key: str, label: str, p: Palette) {
     v.text(key, label, v.style(ink(p.ink, 13.0, ui.FACE_MEDIUM)))
-}
-
-priv fn remote_card(mut v: ui.View<Msg>, p: Palette, kind: str, icon: str, label: str) {
-    let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: 8.0,
-        bg: .Some(p.panel), hover_bg: .Some(p.active), pressed_border: .Some(p.accent) })
-    v.row(kind, ui.Box { style, align: .Center, gap: 13.0, pad: ui.Insets.xy(14.0, 13.0) }) { mut v =>
-        v.col("badge", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 },
-            align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.active), radius: 8.0 }) }) { mut v =>
-            v.text("mark", icon, v.style(ink(p.accent, 14.0, ui.FACE_BOLD)))
-        }
-        v.col("about", ui.Box { gap: 3.0 }) { mut v =>
-            v.text("title", remote_title(kind), v.style(ink(p.ink, 15.0, ui.FACE_SEMIBOLD)))
-            remote_hint(mut v, "hint", label, p.muted)
-        }
-        v.text("go", "→", v.style(ink(p.accent, 16.0, ui.FACE_MEDIUM)))
-    }
-    v.on_click(remote_message(.Choose { kind: kind.clone() }))
-}
-
-priv fn remote_picker(s: State, p: Palette, width: f32, mut v: ui.View<Msg>) {
-    if !s.remotes.is_empty() {
-        remote_caption(mut v, "saved", "Saved connections", p)
-        for i in 0..s.remotes.len() {
-            let d = s.remotes[i]
-            let online = remote_connected(s.remote, d.alias)
-            let limit = (std.num.max(62.0, width - 260.0) / 9.0).to_u64()
-            v.row_ix(i, ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 8.0),
-                style: v.style(ui.Style { radius: 6.0, bg: .Some(p.panel), hover_bg: .Some(p.border) }) }) { mut v =>
-                v.text("dot", "●", v.style(ink(if online { p.green } else { p.muted }, 11.0, ui.FACE_REGULAR)))
-                v.col("name", ui.Box { gap: 2.0 }) { mut v =>
-                    remote_caption(mut v, "alias", short(d.alias, limit), p)
-                    v.text("type", remote_title(d.kind), v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
-                }
-                if width > 470.0 {
-                    v.text("state", if online { "Connected" } else { "Offline" },
-                        v.style(ink(if online { p.green } else { p.muted }, 12.0, ui.FACE_MEDIUM)))
-                }
-                v.text("manage", if online { "Manage  →" } else { "Reconnect  →" },
-                    v.style(ink(p.accent, 13.0, ui.FACE_MEDIUM)))
-            }
-            v.on_click(remote_message(.Manage { index: i }))
-        }
-        rule(mut v, "split", p)
-    }
-    remote_caption(mut v, "add", "New connection", p)
-    remote_card(mut v, p, "file", "DB", "DuckDB, Parquet, CSV or JSON on HTTPS, S3, Google Cloud Storage or Azure Blob Storage")
-    if width >= 660.0 {
-        v.row("lakes", ui.Box { gap: 12.0 }) { mut v =>
-            remote_card(mut v, p, "iceberg", "IC", "REST, AWS Glue or S3 Tables")
-            remote_card(mut v, p, "ducklake", "DL", "Remote catalog and data files")
-        }
-        v.row("servers", ui.Box { gap: 12.0 }) { mut v =>
-            remote_card(mut v, p, "quack", "Q", "Live DuckDB server")
-            remote_card(mut v, p, "motherduck", "MD", "Browse cloud databases")
-        }
-    } else {
-        remote_card(mut v, p, "iceberg", "IC", "REST, AWS Glue or S3 Tables")
-        remote_card(mut v, p, "ducklake", "DL", "Remote catalog and data files")
-        remote_card(mut v, p, "quack", "Q", "Live DuckDB server")
-        remote_card(mut v, p, "motherduck", "MD", "Browse cloud databases")
-    }
-    remote_hint(mut v, "privacy", "Only settings are saved. Credentials stay in this session. Reconnect when you reopen the workspace.", p.muted)
 }
 
 priv fn remote_input_style(p: Palette, active: bool) -> ui.Style {
@@ -416,57 +352,52 @@ priv fn remote_footer(s: State, p: Palette, online: bool, width: f32, mut v: ui.
             let test_label = if width < 440.0 { "Test" } else { "Test connection" }
             if can_submit { remote_button(mut v, "test", test_label, p, .Test) }
             else {
-                let disabled = ui.Style { pad: ui.Insets.xy(10.0, 7.0), ..ink(p.muted, 13.0, ui.FACE_MEDIUM) }
-                v.button_styled("test", test_label, v.style(disabled), remote_message(.Test))
-                v.describe(ui.DISABLED, "")
+                disabled_button(mut v, p, "test", test_label, button(p, false), remote_message(.Test))
             }
             remote_primary(mut v, "connect", if saved { "Reconnect" } else { "Connect" }, p, can_submit, false, .Connect)
         }
     }
 }
 
+// Closing the window behind an unfinished form would lose what was typed.
+priv fn remote_outside(r: RemoteState) -> bool {
+    !r.typed && !r.busy && r.confirm.is_empty() &&
+        r.input.id.is_empty() && r.input.secret.is_empty() && r.input.session.is_empty()
+}
+
 priv fn remote_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     let r = s.remote
-    let width = std.num.max(260.0, v.width() - s.sidebar)
-    let inset = std.num.max(if width < 500.0 { 12.0 } else { 24.0 }, (width - 740.0) / 2.0)
-    let available = width - inset * 2.0
+    let width = std.num.min(DIALOG_FORM + 60.0, v.width() - 40.0) - 48.0
     let online = remote_selected(s) < r.live.len()
-    let heading = if !r.details { "Remote connections" } else if online {
-        short(r.draft.alias, (std.num.max(72.0, available - 166.0) / 12.0).to_u64())
-    } else { remote_title(r.draft.kind) }
-    v.col("remote", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
-        v.row("header", ui.Box { pad: ui.Insets.xy(inset, 14.0), gap: 8.0, align: .Center }) { mut v =>
-            if r.details && !r.busy { remote_button(mut v, "back", if width < 380.0 { "←" } else { "←  Back" }, p, .Back) }
-            if !r.details && !r.busy {
-                v.button_styled("add", if width < 500.0 { "←" } else { "←  Add data" }, v.style(button(p, false)), .Open)
-            }
+    let heading = if online { short(r.draft.alias, (std.num.max(72.0, width - 166.0) / 12.0).to_u64()) } else { remote_title(r.draft.kind) }
+    let saved = r.selected < s.remotes.len()
+    let top = dialog_top(v.height(), 640.0)
+    let frame = DialogFrame { key: "remote", width: DIALOG_FORM + 60.0, top,
+        outside: if remote_outside(r) { .Some(remote_message(.Close)) } else { .None } }
+    modal(s, p, mut v, frame) { mut v =>
+        v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if !r.busy && !saved && !online { remote_button(mut v, "back", "←  Back", p, .Back) }
             v.text_box("heading", heading, .Fill, .Hug, v.style(ink(p.ink, 19.0, ui.FACE_SEMIBOLD)))
             v.describe_heading()
-            remote_button(mut v, "close", "Close", p, .Close)
+            explorer_icon(mut v, p, "close", .Close, "Close", remote_message(.Close))
         }
-        rule(mut v, "top", p)
         if r.busy {
-            v.col("progress", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            v.col("progress", ui.Box { h: .Fixed { pt: 170.0 }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
                 v.text("label", remote_busy_text(r), v.style(ink(p.accent, 16.0, ui.FACE_MEDIUM)))
                 if !r.cancelled && !remote_one(r.operation, ["disconnect", "forget"]) {
                     remote_button(mut v, "cancel", "Cancel", p, .Cancel)
                 }
             }
-        } else {
-            let page = if !r.details { "picker" } else if online { "objects" } else { r.draft.kind.clone() }
-            v.scroll(page, ui.Box { h: .Fill }) { mut v =>
-                v.col("body", ui.Box { gap: 14.0, pad: ui.Insets.xy(inset, 22.0) }) { mut v =>
-                    if !r.details { remote_picker(s, p, available, mut v) }
-                    else if online { remote_objects(s, p, available, mut v) }
-                    else { remote_form(r, p, available, mut v) }
-                }
-            }
-            if r.details {
-                rule(mut v, "bottom", p)
-                v.col("footer", ui.Box { pad: ui.Insets.xy(inset, 12.0), gap: 8.0 }) { mut v =>
-                    remote_footer(s, p, online, available, mut v)
-                }
+            return
+        }
+        // Keep the buttons in view. Only the fields scroll in a small window.
+        let room = std.num.max(170.0, v.height() - 2.0 * top - 176.0)
+        v.scroll(if online { "objects" } else { r.draft.kind.clone() }, ui.Box { h: .Hug, max_h: room }) { mut v =>
+            v.col("body", ui.Box { gap: 14.0, pad: ui.Insets { right: 10.0 } }) { mut v =>
+                if online { remote_objects(s, p, width, mut v) } else { remote_form(r, p, width, mut v) }
             }
         }
+        rule(mut v, "bottom", p)
+        v.col("footer", ui.Box { gap: 8.0 }) { mut v => remote_footer(s, p, online, width, mut v) }
     }
 }

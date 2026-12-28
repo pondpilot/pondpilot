@@ -251,8 +251,8 @@ class ImportCase:
     def choose(self, paths):
         with chooser(paths[0].parent) as pid:
             self.emit("portal", pid=pid, backend=Path(f"/proc/{pid}/exe").readlink().name)
-            self.click("+   Add data")
-            self.click("Choose files or databases")
+            self.click("Add data source")
+            self.click("Add files")
             self.gtk_choose(pid, paths, capture="chooser.png")
 
     def text_file(self, name, contents):
@@ -313,8 +313,8 @@ class ImportCase:
         self.emit("state", step=step, **registration(workspace()), tree=tree(labels(self.app)), **details)
 
     def add(self, path):
-        self.click("+   Add data")
-        self.click("Choose a folder" if path.is_dir() else "Choose files or databases")
+        self.click("Add data source")
+        self.click("Add folder" if path.is_dir() else "Add files")
         # No portal is running in this private session. Exercise the app's
         # real fallback and record it separately from native picker coverage.
         self.relink(path)
@@ -764,7 +764,7 @@ class ImportCase:
                 self.app.focus()
                 with clipboard_text(text):
                     self.emit("supply", mode=mode, text=clipboard().decode())
-                    self.click("+   Add data")
+                    self.click("Add data source")
                     self.click("Paste " + mode)
                     self.app.find("Import " + mode + " from clipboard")
                     if text.strip():
@@ -1135,12 +1135,12 @@ class ImportCase:
         with chooser(self.inputs) as pid:
             self.launch()
             self.emit("portal", pid=pid, backend=Path(f"/proc/{pid}/exe").readlink().name)
-            self.click("+   Add data")
-            self.click("Choose files or databases")
+            self.click("Add data source")
+            self.click("Add files")
             self.gtk_choose(pid, [first, second], cancel=True)
-            self.app.find("Choose files or databases")
+            self.app.find("Add files")
             self.record("cancelled")
-            self.click("Choose files or databases")
+            self.click("Add files")
             self.gtk_choose(pid, [first, second], capture="frame.png")
             self.registered(2)
             self.app.find("Actions for " + first.stem)

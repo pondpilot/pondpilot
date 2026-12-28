@@ -304,7 +304,7 @@ const emptyComparison = {
   hide: ['Comparison Summary', 'Query running', editor],
 };
 const wizard = {
-  show: ['Remote connections', 'Close'], hide: ['Connecting…', 'Choose files or databases', home],
+  show: ['Add files', 'Files & URLs', 'Close'], hide: ['Connecting…', home],
 };
 const openComparison = (extra, opts) =>
   key('ctrl+alt+c', { ...emptyComparison, ...extra }, { ...saved, ...opts });
@@ -341,7 +341,7 @@ menu('script-create-new', [
     unrun: true, verify: (e, marks) => { sameLibrary(e, marks); sameDocument('new', 'quarter totals', '')(e, marks); } }),
 ]);
 menu('add-remote-database', [
-  accept(remote, wizard, frame), restoreEditor({ ...menuFixture, hide: ['Remote connections'] }), closeFixture(),
+  accept(remote, wizard, frame), restoreEditor({ ...menuFixture, hide: ['Files & URLs'] }), closeFixture(),
 ]);
 menu('add-file', [
   accept('Add File, Ctrl D', doc('forecast', other, { ...menuFixture, verify: sameLibrary }), withPicker('cancel', 'cancel')),
@@ -416,7 +416,7 @@ register('host.file-picker', {
   quit({ sources: [unicodeSale], unrun: true }),
 ]);
 register('nav.ctrl-d', pickerData, [
-  welcome(), key('ctrl+d', { ...atGuide, hide: ['Remote connections'] }, withPicker('cancel', 'local')),
+  welcome(), key('ctrl+d', { ...atGuide, hide: ['Files & URLs'] }, withPicker('cancel', 'local')),
   open(), search('Add Remote Database', remote, { show: ['Ctrl Alt D'] }, { frame: 'hint.png' }),
   key('Return', wizard, frame), key('Escape', atGuide, { wait: guide }),
   key('ctrl+alt+d', wizard), key('Escape', atGuide, { wait: guide }),
@@ -429,7 +429,7 @@ register('nav.shortcuts', {}, [
   key('ctrl+i', atGuide, withPicker('cancel', 'imports')),
   key('ctrl+alt+n', doc('query', '', { tabs: ['query'] }), saved),
   edit('query', 'select 1', { mark: 'query' }), openComparison({ tabs: ['query', comparison] }),
-  switchTo('query', 'select 1'), key('ctrl+f', { show: ['Replace', editor], hide: ['Remote connections'] }, frame),
+  switchTo('query', 'select 1'), key('ctrl+f', { show: ['Replace', editor], hide: ['Files & URLs'] }, frame),
   key('Escape', doc('query', 'select 1')),
   quit({ tabs: ['query', comparison], sources: [], unrun: true, verify: sameDocument('query', 'query', 'select 1') }),
 ]);

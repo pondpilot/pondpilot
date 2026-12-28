@@ -46,7 +46,7 @@ const changed = {
 
 export function displayInputs({ key, focus, paste, click, edit, start, stop, frame }) {
   const open = [
-    click('Open settings', { wait: 'Search settings' }),
+    click('Settings', { wait: 'Search settings' }),
     click('SQL Editor', { wait: 'Reset editor preferences' }),
   ];
   const preview = (name, prefs) => ({ preview: true, settle: 420, frame: name + '.png', prefs });
@@ -63,7 +63,7 @@ export function displayInputs({ key, focus, paste, click, edit, start, stop, fra
       ...Object.keys(modes).flatMap((mode, index) => [
         ...(index
           ? [
-              click('Open settings', { wait: 'Search settings' }),
+              click('Settings', { wait: 'Search settings' }),
               ...(index === 1
                 ? [click('Appearance'), click('Light')]
                 : [click('SQL Editor'), click('High contrast SQL colors')]),
@@ -143,7 +143,7 @@ export function displayInputs({ key, focus, paste, click, edit, start, stop, fra
       stop,
       start,
       toggleTab('Other'),
-      click('Open settings', { wait: 'Search settings' }),
+      click('Settings', { wait: 'Search settings' }),
       click('SQL Linting'),
       click('LINT_AL_001   ×', { flush: 'rules' }),
       click('Close   Esc', { wait: 'SQL editor', settle: 420 }),

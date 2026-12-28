@@ -53,7 +53,7 @@ test "settings window validates and saves a proxy on Enter and routes clearing t
         let sh = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
         let root = ui.key("root")
-        scene_test_click(mut scene, mut s, root.child("header").child("actions").child("settings"))
+        scene_test_click(mut scene, mut s, root.child("body").child("explorer").child("footer").child("preferences"))
         let panes = root.child("settings").child("panes")
         let nav = panes.child("navigation")
         let themes = panes.child("Appearance").child("controls").child("appearance").child("choices")
@@ -83,7 +83,7 @@ test "settings window validates and saves a proxy on Enter and routes clearing t
     }
 }
 
-test "settings header cancel returns to the report button and reset restores only editor defaults" {
+test "settings report cancel returns to the sidebar button and reset restores only editor defaults" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
         let s = State { proxy_manual: true, light: true, system_theme: false }
         let t = document_tab(mut s, "", "SELECT 17", "query")
@@ -92,14 +92,14 @@ test "settings header cancel returns to the report button and reset restores onl
         scene.prefer(.Instant)
         let sh = ui.Window.headless(.Light)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
-        let header = ui.key("root").child("header").child("actions")
-        scene_test_click(mut scene, mut s, header.child("report"))
-        assert s.settings.header_report && scene.focused() == settings_description_id()
+        let footer = ui.key("root").child("body").child("explorer").child("footer")
+        scene_test_click(mut scene, mut s, footer.child("report"))
+        assert s.settings.sidebar_report && scene.focused() == settings_description_id()
         scene_test_input(mut scene, mut s, .Commit { text: "A temporary draft" })
         scene_test_click(mut scene, mut s, ui.key("root").child("feedback").child("heading").child("close"))
-        assert scene.focused() == header.child("report") && !s.settings.open
+        assert scene.focused() == footer.child("report") && !s.settings.open
         assert s.settings.report.description.doc.text().is_empty() && !settings_pending(s)
-        scene_test_click(mut scene, mut s, header.child("settings"))
+        scene_test_click(mut scene, mut s, footer.child("preferences"))
         let panes = ui.key("root").child("settings").child("panes")
         scene_test_click(mut scene, mut s, panes.child("navigation").child("SQL Editor"))
         s.prefs = EditorPrefs { font_size: 21, font_weight: 700, wrap: false, lint: false, disabled: [], lines: 15 }
@@ -121,12 +121,12 @@ test "settings report and release dialogs keep forward and reverse tab focus ins
         let sh = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
         let root = ui.key("root")
-        let header = root.child("header").child("actions")
+        let footer = root.child("body").child("explorer").child("footer")
         let report = root.child("feedback")
         let close = report.child("heading").child("close")
         let actions = report.child("actions")
         let shift = ui.Mods { shift: true }
-        scene_test_click(mut scene, mut s, header.child("report"))
+        scene_test_click(mut scene, mut s, footer.child("report"))
         scene_test_input(mut scene, mut s, .Commit { text: "Opening preferences loses focus" })
         for i in 0..4 { scene_test_input(mut scene, mut s, .Key { key: .Tab }) }
         assert scene.focused() == actions.child("review")
@@ -150,7 +150,7 @@ test "settings report and release dialogs keep forward and reverse tab focus ins
         assert scene.focused() == actions.child("submit") && !settings_pending(s)
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
-        scene_test_click(mut scene, mut s, header.child("settings"))
+        scene_test_click(mut scene, mut s, footer.child("preferences"))
         scene_test_click(mut scene, mut s, root.child("settings").child("panes").child("navigation").child("Help & Support"))
         scene_test_click(mut scene, mut s, settings_controls_id(.Help).child("help").child("about").child("notes"))
         let releases = root.child("releases")

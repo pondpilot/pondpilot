@@ -91,8 +91,8 @@ export function verifySourceWeb(id, rules) {
   const files = (names) => names.map((n) => sourceEntry(path(n), n.slice(0, n.lastIndexOf('.'))));
   function choose(names) {
     portal();
-    click('+   Add data');
-    click('Choose files or databases');
+    click('Add data source');
+    click('Add files');
     chooser(names);
     frame('chooser.png');
   }

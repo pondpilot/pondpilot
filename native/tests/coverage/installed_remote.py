@@ -615,9 +615,9 @@ def controls(app):
         if (name in NAMES.values() or name in ("Saved connections", "Connected", "Offline", "main.sales",
                 "audit.changes", "audit.news", "main.data", "main.items", "main.quack_items",
                 "sales.orders", "No matching tables.", "No tables loaded.", "Saved preview",
-                "Files & URLs", "Iceberg REST", "DuckLake", "Quack", "MotherDuck", "New connection",
-                "Choose files or databases", "Connect to remote data", "Remote connections", "Testing connection…",
-                "Connecting…", "Disconnecting…", "Cancelling…", "Refreshing catalog…", "←  Add data")
+                "Files & URLs", "Iceberg", "DuckLake", "Quack", "MotherDuck", "Add files",
+                "Testing connection…",
+                "Connecting…", "Disconnecting…", "Cancelling…", "Refreshing catalog…")
                 or name.startswith(("●  Connected", "Direct HTTPS to ", "●   ", "○   ", *NOTICES))):
             result["visible"].append(name)
     return result
@@ -982,17 +982,14 @@ def control_operation(app, service, cmd, device):
 def operation(app, service, command, device, folder):
     op = command["op"]
     if op == "open":
-        add = click(app, "+   Add data")
-        choice = app.find("Connect to remote data")
+        choice = app.find("Add data source")
         target = choice.get_name()
         at = coords(bounds(choice))
         point(device, at)
-        app.find("New connection")
-        return dict(targets=[add, target], at=at, **controls(app))
+        app.find("Add files")
+        return dict(targets=[target], at=at, **controls(app))
     if op == "pick":
-        # Saved connections include their type as a subtitle above the cards.
-        top = bounds(app.find("New connection"))[1]
-        node = app.find(command["name"], lambda n: bounds(n)[1] > top)
+        node = app.find(command["name"], lambda n: n.get_action_iface() and n.get_n_actions())
         name = node.get_name()
         at = coords(bounds(node))
         point(device, at)
@@ -1000,7 +997,7 @@ def operation(app, service, command, device, folder):
         return dict(target=name, at=at, **controls(app))
     if op == "back":
         target = click(app, "←  Back")
-        app.find("New connection")
+        app.find("Add files")
         return dict(target=target, **controls(app))
     if op == "close":
         target = click(app, "Close")
@@ -1060,10 +1057,12 @@ def operation(app, service, command, device, folder):
         persisted("registered remote", lambda s: any(r["alias"] == command["alias"] for r in s["remotes"]))
         return dict(**controls(app), saved=state_summary())
     if op == "manage":
-        node = app.find(command["alias"], lambda n: bounds(n)[0] > 285)
+        if "Add files" in labels(app):
+            keys("Escape")
+        node = app.find(lambda n: n in ("●   " + command["alias"], "○   " + command["alias"]))
         at = coords(bounds(node))
         point(device, at)
-        app.find("←  Back")
+        app.find("Forget connection")
         return dict(at=at, **controls(app))
     if op == "disconnect":
         first = click(app, "Disconnect")

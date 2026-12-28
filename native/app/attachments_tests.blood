@@ -29,7 +29,7 @@ test "database access review is modal, cancellation preserves the result and app
         editor_replace(mut s.tabs[0], old, sql)
         editor_select(mut s.tabs[0], before.len(), before.len() + request.len())
         let scene = explorer_scene(mut s)
-        let actions = ui.key("root").child("dialog").child("center").child("panel").child("actions")
+        let actions = dialog_panel("dialog").child("actions")
         let run = ui.Input.Key { key: .Enter, mods: ui.Mods { cmd: true, shift: true } }
         scene_test_input(mut scene, mut s, run)
         assert s.dialog.kind == "attach" && scene.focused() == actions.child("cancel")

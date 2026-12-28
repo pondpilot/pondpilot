@@ -95,60 +95,54 @@ priv fn export_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     let title = if copying { "Copy selection" } else if e.confirm { "Replace file?" } else { "Export results" }
     let subdued = v.style(ink(p.muted, 13.0, ui.FACE_REGULAR))
     let secondary = v.style(button(p, false))
-    let primary = v.style(ui.Style { bg: .Some(if e.confirm { rgb(0xc12146) } else { rgb(0x4957c1) }),
-        color: .Some(rgb(0xffffff)), hover_bg: .Some(if e.confirm { rgb(0xb01e40) } else { rgb(0x4c61ff) }),
-        pressed_bg: .Some(if e.confirm { rgb(0x9d1434) } else { rgb(0x39469f) }),
-        ..button(p, false) })
-    let inset = std.num.clamp((v.height() - 470.0) * 0.4, 16.0, 180.0)
-    let panel = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), radius: 12.0 })
-    modal(s, p, mut v, "export", 668.0, inset) { mut v =>
-        v.col("form", ui.Box { style: panel, pad: ui.Insets.xy(24.0, 22.0), gap: 14.0 }) { mut v =>
-            v.describe_dialog()
-            v.row("title", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.text("title", title, v.style(ink(p.ink, 19.0, ui.FACE_SEMIBOLD)))
-                v.describe_heading()
-                if !e.confirm {
-                    stretch(mut v)
-                    let rows = if e.total == 1 { "1 row" } else { "${e.total} rows" }
-                    let cols = if e.columns == 1 { "1 column" } else { "${e.columns} columns" }
-                    v.text("count", "$rows  ·  $cols", subdued)
+    let accept = v.style(if e.confirm { destructive(p) } else { primary(p) })
+    let frame = DialogFrame { key: "export", top: dialog_top(v.height(), 520.0),
+        outside: if e.job == 0 && !e.confirm && !e.typed { .Some(.Export { action: .Close }) } else { .None } }
+    modal(s, p, mut v, frame) { mut v =>
+        v.row("title", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("title", title, v.style(ink(p.ink, 19.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
+            if !e.confirm {
+                stretch(mut v)
+                let rows = if e.total == 1 { "1 row" } else { "${e.total} rows" }
+                let cols = if e.columns == 1 { "1 column" } else { "${e.columns} columns" }
+                v.text("count", "$rows  ·  $cols", subdued)
+            }
+        }
+        if e.job != 0 {
+            let progress = if e.cancelling { "Cancelling…" } else if e.written == 0 { "Preparing data…" } else { "${e.written} rows processed" }
+            v.text("progress", progress, subdued)
+            if e.total > 0 {
+                let fraction = std.num.min(1.0, e.written.to_f32() / e.total.to_f32())
+                let width = std.num.min(DIALOG_FORM, v.width() - 40.0) - 48.0
+                v.row("progressTrack", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style {
+                    bg: .Some(p.border), corners: .Capsule }) }) { mut v =>
+                    v.rect("completed", ui.Box { w: .Fixed { pt: width * fraction }, h: .Fill,
+                        style: v.style(ui.Style { bg: .Some(p.accent), corners: .Capsule }) })
                 }
             }
-            if e.job != 0 {
-                let progress = if e.cancelling { "Cancelling…" } else if e.written == 0 { "Preparing data…" } else { "${e.written} rows processed" }
-                v.text("progress", progress, subdued)
-                if e.total > 0 {
-                    let fraction = std.num.min(1.0, e.written.to_f32() / e.total.to_f32())
-                    let width = std.num.min(668.0, v.width() - 40.0) - 48.0
-                    v.row("progressTrack", ui.Box { h: .Fixed { pt: 6.0 }, style: v.style(ui.Style {
-                        bg: .Some(p.border), corners: .Capsule }) }) { mut v =>
-                        v.rect("completed", ui.Box { w: .Fixed { pt: width * fraction }, h: .Fill,
-                            style: v.style(ui.Style { bg: .Some(p.accent), corners: .Capsule }) })
-                    }
-                }
-                if !e.cancelling {
-                    v.row("controls", ui.Box { justify: .End }) { mut v =>
-                        export_button(mut v, "cancel", "Cancel", secondary, .Close)
-                    }
-                }
-            } else if e.confirm {
-                let note = if e.error.is_empty() { "The existing file will be replaced when the export completes." } else { e.error.clone() }
-                v.text("warn", note, subdued)
-                v.text_box("path", e.path, .Fill, .Hug, v.style(ink(p.ink, 13.0, ui.FACE_MONO)))
-                v.row("confirm", ui.Box { gap: 8.0, justify: .End }) { mut v =>
-                    export_button(mut v, "back", "Go back", secondary, .Back)
-                    export_button(mut v, "replace", "Replace file", primary, .Replace)
-                }
-            } else {
-                export_options(e, p, mut v)
-                if e.format == "parquet" && (s.grid.types.any { t => t.contains("HUGEINT") || t.contains("BIGNUM") }) {
-                    v.text("wide", "PondPilot writes HUGEINT, UHUGEINT and BIGNUM as text to preserve every digit.", subdued)
-                }
-                rule(mut v, "actionsLine", p)
-                v.row("actions", ui.Box { gap: 10.0, align: .Center, justify: .End }) { mut v =>
+            if !e.cancelling {
+                v.row("controls", ui.Box { justify: .End }) { mut v =>
                     export_button(mut v, "cancel", "Cancel", secondary, .Close)
-                    export_button(mut v, "save", if std.path.is_abs_in(std.path.host_flavor(), e.path) { "Export" } else { "Export…" }, primary, .Save)
                 }
+            }
+        } else if e.confirm {
+            let note = if e.error.is_empty() { "The existing file will be replaced when the export completes." } else { e.error.clone() }
+            v.text("warn", note, subdued)
+            v.text_box("path", e.path, .Fill, .Hug, v.style(ink(p.ink, 13.0, ui.FACE_MONO)))
+            v.row("confirm", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                export_button(mut v, "back", "Go back", secondary, .Back)
+                export_button(mut v, "replace", "Replace file", accept, .Replace)
+            }
+        } else {
+            export_options(e, p, mut v)
+            if e.format == "parquet" && (s.grid.types.any { t => t.contains("HUGEINT") || t.contains("BIGNUM") }) {
+                v.text("wide", "PondPilot writes HUGEINT, UHUGEINT and BIGNUM as text to preserve every digit.", subdued)
+            }
+            rule(mut v, "actionsLine", p)
+            v.row("actions", ui.Box { gap: 10.0, align: .Center, justify: .End }) { mut v =>
+                export_button(mut v, "cancel", "Cancel", secondary, .Close)
+                export_button(mut v, "save", if std.path.is_abs_in(std.path.host_flavor(), e.path) { "Export" } else { "Export…" }, accept, .Save)
             }
         }
     }

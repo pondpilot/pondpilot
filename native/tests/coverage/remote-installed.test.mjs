@@ -231,9 +231,9 @@ function recording(id = joined) {
       case 'open':
         return {
           ...event,
-          targets: ['+   Add data', 'Connect to remote data'],
+          targets: ['Add data source'],
           at: [580, 375],
-          ...controls(['New connection']),
+          ...controls(['Add files']),
         };
       case 'pick':
         return {
@@ -382,9 +382,9 @@ function recording(id = joined) {
           ),
         };
       case 'back':
-        return { ...event, target: '←  Back', ...controls(['New connection']) };
+        return { ...event, target: '←  Back', ...controls(['Add files']) };
       case 'inspect':
-        return { ...event, saved: saved(), ...controls(['New connection']) };
+        return { ...event, saved: saved(), ...controls(['Add files']) };
       case 'connected':
         state.remotes.push(remote);
         return {

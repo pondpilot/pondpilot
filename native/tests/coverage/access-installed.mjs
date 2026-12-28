@@ -143,8 +143,8 @@ function replay(id, events) {
   const frame = (name = 'frame.png') => next('frame', { name });
   const watch = (name) => ({ paths: [name], events: [] });
   function add(name) {
-    click('+   Add data');
-    click('Choose files or databases');
+    click('Add data source');
+    click('Add files');
     edit('File or folder path', name);
     click('Open');
   }

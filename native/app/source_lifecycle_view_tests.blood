@@ -93,7 +93,6 @@ test "workbook group opens real sheet previews and renames and removes all sheet
         assert rows[1].sheets.len() == 2 && s.sources[rows[1].sheets[0]].sheet == "Alpha"
         assert !removable_source(s, "sales_Alpha") && removable_source(s, book)
         let scene = source_scene(mut s)
-        let root = ui.key("root")
         let group = source_nodes().child("workbook:$book")
         let toggle = group.child("header").child("toggle")
         let alpha = group.child("obj_sales_Alpha").child("row").child("label")
@@ -114,7 +113,7 @@ test "workbook group opens real sheet previews and renames and removes all sheet
         scene_test_click(mut scene, mut s, menu_subitem("parquet"))
         assert s.exporting.open && s.exporting.format == "parquet" && s.exporting.total == 1
         assert s.tabs[s.active].meta.info.id == tab && s.grid.id == preview
-        let title = root.child("export").child("center").child("form").child("title")
+        let title = dialog_panel("export").child("title")
         assert scene.a11y.speak(title.child("count")).contains("1 row")
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         assert !s.exporting.open && s.grid.id == preview
@@ -253,7 +252,7 @@ test "an invalid binary CSV is rejected with Cannot add files and other batch me
         assert scene.a11y.speak(notice).contains("Cannot add files")
         assert scene.rect_of(source_nodes().child("obj_invalid")).is_none()
         scene_test_click(mut scene, mut s, notice)
-        let panel = root.child("dialog").child("center").child("panel")
+        let panel = dialog_panel("dialog")
         assert s.dialog.kind == "notice" && scene.a11y.speak(panel.child("message")).contains("invalid.csv")
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         scene_test_click(mut scene, mut s, source_nodes().child("obj_working").child("row").child("menu"))

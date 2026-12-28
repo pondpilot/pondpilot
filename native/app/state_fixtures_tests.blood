@@ -136,12 +136,10 @@ priv fn gallery_preferences(mut g: Gallery, mut s: State)
     gallery_action(mut s, .Settings { action: .WhatsNew })
     capture(mut g, s, "release-notes")
     gallery_action(mut s, .Settings { action: .Close })
-    gallery_action(mut s, .Remote { action: .Open })
-    capture(mut g, s, "remote")
     for kind in ["file", "iceberg", "quack", "ducklake"] {
         gallery_action(mut s, .Remote { action: .Choose { kind: kind.clone() } })
         assert s.remote.draft.kind == kind
-        capture(mut g, s, "remote-$kind")
+        capture(mut g, s, if kind == "file" { "remote" } else { "remote-$kind" })
         if kind == "file" {
             gallery_action(mut s, .Remote { action: .Field { name: "url", value: "https://example.invalid/sales.duckdb" } })
             gallery_action(mut s, .Remote { action: .Field { name: "alias", value: "sales" } })

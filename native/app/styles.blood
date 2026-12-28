@@ -75,6 +75,10 @@ priv fn line_field(p: Palette, mut v: ui.View<Msg>) -> ui.FieldSpec {
     ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: v.style(input_style(p)) }
 }
 
+priv fn destructive(p: Palette) -> ui.Style {
+    ui.Style { bg: .Some(rgb(0xb6284b)), hover_bg: .Some(rgb(0xc93854)), pressed_bg: .Some(rgb(0x9d1434)), ..primary(p) }
+}
+
 priv fn disabled_button(mut v: ui.View<Msg>, p: Palette, key: str, label: str, style: ui.Style, move msg: Msg) {
     let disabled = v.style(ui.Style { bg: .Some(p.panel), border: .Some(p.border), border_w: 1.0,
         color: .Some(p.muted), font: style.font, radius: style.radius, pad: style.pad })
@@ -128,7 +132,6 @@ priv fn dialog_title(mut v: ui.View<Msg>, p: Palette, label: str) {
     v.row("title", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
         v.text_box("label", label, .Fill, .Hug, v.style(ink(p.ink, 19.0, ui.FACE_SEMIBOLD)))
         v.describe_heading()
-        v.button_styled("close", "×", v.style(button(p, false)), .Dismiss)
-        v.describe(0, "Close")
+        explorer_icon(mut v, p, "close", .Close, "Close", .Dismiss)
     }
 }

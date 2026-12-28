@@ -47,7 +47,7 @@ export function scriptInputs({
 }) {
   const share = click('Share', { wait: notice });
   const link = (url) => [
-    click('+   Add data', { wait: 'Open a shared query link' }),
+    click('Add data source', { wait: 'Open a shared query link' }),
     click('Open a shared query link', { wait: 'Paste a PondPilot link' }),
     paste(url, 'Paste a PondPilot link'),
   ];
@@ -143,7 +143,7 @@ export function scriptInputs({
       ...link(fromWeb(zipPayload[2])),
       click('Open', { flush: 'tab', name: "reader's note" }),
       key('ctrl+w', { flush: 'tab', name: 'a/b' }),
-      click('Open settings'),
+      click('Settings'),
       click('Saved Data', { wait: 'Export All', ...frame }),
       click('Export All', { wait: 'Destination' }),
       saveFile('queries.zip'),

@@ -348,8 +348,8 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
         : e.action === 'Open' || e.action === 'Select'), 'wrong GTK selection');
   };
   const add = (name, directory = false) => {
-    click('+   Add data');
-    click(directory ? 'Choose a folder' : 'Choose files or databases');
+    click('Add data source');
+    click(directory ? 'Add folder' : 'Add files');
     openPath(name);
   };
   const grid = (leaf, table, name = leaf, object = qualified(name)) => {
@@ -1058,7 +1058,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
       for (const content of [invalid, fixed]) {
         const supplied = take('supply');
         require(supplied.mode === mode && supplied.text === content, 'wrong clipboard input');
-        click('+   Add data');
+        click('Add data source');
         click('Paste ' + mode);
         edit('Table name', name);
         click('Import');
@@ -1479,11 +1479,11 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     fixtures({ [first]: 'id\n12\n', [second]: 'id\n17\n' });
     launch();
     portal();
-    click('+   Add data');
-    click('Choose files or databases');
+    click('Add data source');
+    click('Add files');
     chooser([first, second], 'Add data files', true);
     state('cancelled');
-    click('Choose files or databases');
+    click('Add files');
     chooser([first, second]);
     frame();
     leaves(state('selected', [local(a), local(b)]), [a, b]);

@@ -223,7 +223,7 @@ function delayed() {
   const cards = [readOnly(csv, 4, 240, false, 'File')];
   for (const name of ['buffer.csv', 'large_schema.duckdb']) inputs['slow/' + name] = sha256(name);
   emit({
-    actions: [node('+   Add data'), node('Open by path'), node('Open')],
+    actions: [node('Add data source'), node('Open by path'), node('Open')],
     pending: true,
     path,
     inputs,
@@ -893,7 +893,7 @@ function loading() {
   const path = input + '/slow';
   for (const name of ['buffer.csv', 'large_schema.duckdb']) inputs['slow/' + name] = sha256(name);
   emit({
-    actions: [node('+   Add data'), node('Open by path'), node('Open')],
+    actions: [node('Add data source'), node('Open by path'), node('Open')],
     pending: true,
     path,
     inputs,

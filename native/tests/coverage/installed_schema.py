@@ -488,7 +488,7 @@ class Case:
         shutil.copytree(FIXTURES / "slow", source)
         before = manifest(self.inputs)
         app = self.app
-        actions = [button(app, "+   Add data"), button(app, "Open by path")]
+        actions = [button(app, "Add data source"), button(app, "Open by path")]
         app.edit(str(source), "File or folder path")
         # File permission checks deliberately use O_NONBLOCK. Hold the
         # database read only after the preceding CSV has begun binding.

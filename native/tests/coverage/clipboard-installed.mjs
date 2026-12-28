@@ -687,12 +687,12 @@ export function verifyClipboardTrace(id, events, platform, binary, artifacts) {
     );
   }
   function wizard() {
-    click('+   Add data');
+    click('Add data source');
     const entry = take('wizard');
     const controls = entry.labels;
     expect(
       [
-        'Add data',
+        'Add data source',
         'Import from clipboard',
         'Check clipboard',
         'Paste CSV',
@@ -970,7 +970,7 @@ export function verifyClipboardTrace(id, events, platform, binary, artifacts) {
     frame();
   }
   function path(name) {
-    click('+   Add data');
+    click('Add data source');
     click('Open by path');
     edit('File or folder path', join(installed.root, name));
     click('Open');

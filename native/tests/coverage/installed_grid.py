@@ -557,8 +557,8 @@ class GridApp(SqlApp):
                 return dict(**result, state=self.capture(), view=None)
         elif op == "open":
             csv = scores(folder.name, command["csv"])
-            result["button"] = click(self, "+   Add data")
-            result["choose"] = click(self, "Choose files or databases")
+            result["button"] = click(self, "Add data source")
+            result["choose"] = click(self, "Add files")
             self.edit(str(csv), "File or folder path")
             result["open"] = click(self, "Open")
             tab = active(persisted("CSV opened", lambda s: s["sources"] and

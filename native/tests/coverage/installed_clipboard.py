@@ -391,7 +391,7 @@ class Trial:
         self.record_grid("query", lambda tab: tab["sql"] == sql)
 
     def wizard(self):
-        self.click("+   Add data")
+        self.click("Add data source")
         self.emit("wizard", labels=visible(self.app, "Check clipboard", "Paste JSON"), state=observe_state())
 
     def paste(self):
@@ -453,7 +453,7 @@ class Trial:
         self.query(CATALOG)
 
     def open_by_path(self, name):
-        self.click("+   Add data")
+        self.click("Add data source")
         self.click("Open by path")
         self.edit(str(self.inputs / name), "File or folder path")
         self.click("Open")

@@ -135,7 +135,7 @@ test "startup recovery offers cancel and explicit confirmation while preserving 
         s.tabs.push(move t)
         let scene = spotlight_scene(mut s)
         let root = ui.key("root")
-        scene_test_click(mut scene, mut s, root.child("header").child("actions").child("settings"))
+        scene_test_click(mut scene, mut s, root.child("body").child("explorer").child("footer").child("preferences"))
         scene_test_click(mut scene, mut s, root.child("settings").child("panes").child("navigation").child("Saved Data"))
         let recover = settings_controls_id(.Storage).child("saved").child("retry").child("recover")
         scene_test_click(mut scene, mut s, recover)
@@ -143,7 +143,7 @@ test "startup recovery offers cancel and explicit confirmation while preserving 
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         assert s.dialog.kind.is_empty() && scene.focused() == recover && !s.catalog.opening
         scene_test_click(mut scene, mut s, recover)
-        scene_test_click(mut scene, mut s, root.child("dialog").child("center").child("panel").child("actions").child("confirm"))
+        scene_test_click(mut scene, mut s, dialog_panel("dialog").child("actions").child("confirm"))
         assert s.catalog.opening && s.catalog.recovering && s.dialog.kind.is_empty()
         assert s.tabs[s.active].meta.info.id == id && s.tabs[s.active].doc.text() == "SELECT 902"
         let jobs = std.sync.Channel.new<DatabaseJob>(1)

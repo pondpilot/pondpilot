@@ -44,7 +44,7 @@ priv fn remote_one(value: str, choices: [str]) -> bool {
 
 priv fn remote_title(kind: str) -> str {
     match kind {
-        "iceberg" => "Iceberg REST"
+        "iceberg" => "Iceberg"
         "ducklake" => "DuckLake"
         "quack" => "Quack"
         "motherduck" => "MotherDuck"

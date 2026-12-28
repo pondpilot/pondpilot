@@ -52,17 +52,11 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
                 if collapsed { "Show explorer" } else { "Hide explorer" }, .Tab { action: .Sidebar })
         }
         // The two sides have different natural widths. Reserve the trailing
-        // group so the search control stays at the window midpoint.
+        // side so the search control stays at the window midpoint.
         v.spacer("left", .Fill, .Fixed { pt: 1.0 })
         if v.width() < 700.0 {
-            if s.settings.open {
-                v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close })
-            } else {
-                explorer_icon(mut v, p, "spotlight", .Search, "Go to anything", .Search)
-                explorer_icon(mut v, p, "report", .Report, "Report a bug", .Settings { action: .HeaderReport })
-                explorer_icon(mut v, p, "settings", .Settings, "Settings", .Settings { action: .Open })
-                v.button_styled("open", "+   Add data", v.style(primary(p)), .Open)
-            }
+            if s.settings.open { v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close }) }
+            else { explorer_icon(mut v, p, "spotlight", .Search, "Go to anything", .Search) }
             return
         }
         v.row("spotlight", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 36.0 }, align: .Center,
@@ -75,15 +69,8 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
         }
         v.on_click(.Search)
         v.describe(0, "Go to anything")
-        v.row("actions", ui.Box { w: .Fixed { pt: side }, gap: 4.0, justify: .End, align: .Center }) { mut v =>
-            if s.settings.open {
-                v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close })
-            } else {
-                if side >= 346.0 { v.button_styled("theme", if s.light { "Dark mode" } else { "Light mode" }, simple, .Theme) }
-                explorer_icon(mut v, p, "report", .Report, "Report a bug", .Settings { action: .HeaderReport })
-                v.button_styled("settings", if settings_release_unread(s) { "Settings  •" } else { "Settings" }, simple, .Settings { action: .Open })
-                v.button_styled("open", "+   Add data", v.style(primary(p)), .Open)
-            }
+        v.row("actions", ui.Box { w: .Fixed { pt: side }, justify: .End, align: .Center }) { mut v =>
+            if s.settings.open { v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close }) }
         }
     }
 }
@@ -290,7 +277,6 @@ priv fn guide_links(p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn workspace_view(s: State, p: Palette, mut v: ui.View<Msg>) {
-    if s.remote.open { remote_view(s, p, mut v); return }
     if s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide" { start_guide(s, p, mut v); return }
     tabs(s, p, mut v)
     if s.chart.open && !s.history.open {
@@ -426,17 +412,46 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     grid_keys(s, mut v)
 }
 
+priv fn dialog_panel(key: str) -> ui.Id { ui.key("root").child(key).child("center").child("page").child("panel") }
+
+priv struct DialogFrame {
+    key: str
+    width: f32 = DIALOG_FORM
+    // Space above the panel. The page scrolls when the panel needs more.
+    top: f32
+    // A press on the dimmed workspace sends this. Leave it empty while that
+    // would throw away something the user typed or has to decide.
+    outside: Option<Msg> = .None
+}
+
+priv const DIALOG_SMALL: f32 = 500.0
+priv const DIALOG_FORM: f32 = 630.0
+priv const DIALOG_WIDE: f32 = 850.0
+
 // Float a panel over a dimmed workspace. The zero-height holder leaves the
 // identity, geometry and scroll position of everything behind it unchanged.
 // Blood excludes the covered controls from input, focus and accessibility.
-priv fn modal(s: State, p: Palette, mut v: ui.View<Msg>, key: str, width: f32, inset: f32, body: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
-        // A scroll container does not center its content. Panels fill the rest.
-        let side = std.num.max(20.0, (v.width() - width) / 2.0)
-        v.scroll("center", ui.Box { h: .Fixed { pt: v.height() }, pad: ui.Insets.xy(side, inset),
-            style: v.style(scrim(s, p)) }) { mut v =>
+priv fn modal(s: State, p: Palette, mut v: ui.View<Msg>, frame: DialogFrame, body: |mut ui.View<Msg>| -> ()) {
+    v.col(frame.key, ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
+        let side = std.num.max(20.0, (v.width() - frame.width) / 2.0)
+        let small = v.height() < 660.0
+        v.stack("center", ui.Box { h: .Fixed { pt: v.height() }, style: v.style(scrim(s, p)) }) { mut v =>
             app_keys(s, mut v)
-            body(mut v)
+            v.rect("backdrop", ui.Box.fill())
+            v.on_input { move e =>
+                if !(e.kind is .Down { .. }) { return .Pass }
+                if frame.outside is .Some(msg) { .Send(msg.clone()) } else { .Take }
+            }
+            v.decorative()
+            // A scroll container does not center its content.
+            v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets.xy(side, frame.top) }) { mut v =>
+                v.col("panel", ui.Box { pad: ui.Insets.xy(24.0, if small { 14.0 } else { 22.0 }), gap: if small { 9.0 } else { 12.0 },
+                    style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.surface),
+                        border: .Some(p.border), border_w: 1.0, radius: 12.0 }) }) { mut v =>
+                    v.describe_dialog()
+                    body(mut v)
+                }
+            }
         }
     }
 }
@@ -456,6 +471,7 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
         else if !s.block && !fullscreen {
             if !s.dialog.kind.is_empty() { dialog_view(s, p, mut v) }
             else if s.exporting.open { export_view(s, p, mut v) }
+            else if s.remote.open { remote_view(s, p, mut v) }
         }
         if fullscreen { chart_view(s, p, mut v); return }
         header(s, p, mut v)

@@ -11,7 +11,7 @@ from installed_evidence import MODE, REQUEST, installed_process, mapped_driver, 
 from installed_grid import GridApp, SAMPLE, WaylandPointer, bounds, coords, focused, point, press
 from installed_sql import SqlApp, click, digest, labels, tab_state
 from workspace import (
-    Atspi, EDITOR, FOLDER, STATE, X11, active, clipboard_text, kill_apps, locked,
+    Atspi, EDITOR, THEME, FOLDER, STATE, X11, active, clipboard_text, kill_apps, locked,
     persisted, run, until, workspace,
 )
 from gi.repository import Gio, GLib
@@ -90,11 +90,11 @@ class ChartApp(GridApp):
             if command["op"] == "interrupt" and info["chart"]["x"] != command["value"]:
                 return
             if command["op"] == "click":
-                other = {"Fullscreen": "Exit fullscreen", "Exit fullscreen": "Fullscreen",
-                         "Light mode": "Dark mode"}
-                if other[command["target"]] not in names:
-                    return
-                if command["target"] == "Light mode" and not saved["light"]:
+                other = {"Fullscreen": "Exit fullscreen", "Exit fullscreen": "Fullscreen"}
+                if command["target"] == THEME:
+                    if not saved["light"]:
+                        return
+                elif other[command["target"]] not in names:
                     return
             if not info["chart_mode"]:
                 if EDITOR in names and (not active(saved)["cache"]["headers"]
@@ -410,6 +410,8 @@ class ChartApp(GridApp):
         elif op == "compare":
             data = self.compare(command, folder)
         elif op == "click":
+            if command["target"] == THEME:
+                self.switch_theme()
             data["button"] = click(self, command["target"])
         elif op == "points":
             data = self.details(command, folder)

@@ -615,7 +615,7 @@ class Trial:
         index = workspace()["active"] + 1
         if paste:
             with clipboard_text("id,name\n1,Alice\n2,Bob\n"):
-                app.click("+   Add data")
+                app.click("Add data source")
                 app.click("Check clipboard")
                 app.find("Data detected on your clipboard")
                 app.click("Paste CSV")

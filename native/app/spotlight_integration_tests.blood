@@ -258,7 +258,7 @@ test "spotlight toggles preference off a script, routes format failure, settings
         assert s.settings.search == "severity" && scene.focused() == settings_search_id()
         spotlight_test_search(mut scene, mut s, "Import From URL")
         spotlight_test_key(mut scene, mut s, .Enter)
-        assert !s.settings.open && s.dialog.kind == "shared" && scene.focused() == spotlight_field_id()
+        assert !s.settings.open && s.dialog.kind == "shared" && scene.focused() == dialog_panel("dialog").child("value")
     }
 }
 
@@ -369,9 +369,9 @@ test "spotlight shortcuts reach the requested picker or wizard and cancellation 
             spotlight_test_search(mut scene, mut s, "Add Remote Database")
             if key { scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true, opt: true } }) }
             else { spotlight_test_key(mut scene, mut s, .Enter) }
-            assert s.remote.open && !s.remote.busy && s.picker.kind.is_empty()
+            assert s.dialog.kind == "wizard" && !s.remote.open && !s.remote.busy && s.picker.kind.is_empty()
             spotlight_test_key(mut scene, mut s, .Escape)
-            assert !s.remote.open && s.remotes.is_empty() && scene.focused() == editor_id().child("code")
+            assert s.dialog.kind.is_empty() && s.remotes.is_empty() && scene.focused() == editor_id().child("code")
         }
         spotlight_test_search(mut scene, mut s, "&missing/title")
         spotlight_test_key(mut scene, mut s, .Enter)
@@ -473,7 +473,7 @@ test "spotlight import from a web share requires explicit confirmation and leave
         let scene = spotlight_scene(mut s)
         spotlight_test_search(mut scene, mut s, "Import From URL")
         spotlight_test_key(mut scene, mut s, .Enter)
-        assert s.dialog.kind == "shared" && scene.focused() == spotlight_field_id()
+        assert s.dialog.kind == "shared" && scene.focused() == dialog_panel("dialog").child("value")
         let web = "H4sIAKXTL2sAA6tWykvMTVWyUipPTVLSUUrOzytJzSsB8oNdfVydQxTUP8xf1qauo2BiZK1UCwAbW6_TLQAAAA"
         scene_test_input(mut scene, mut s, .Commit { text: "https://app.pondpilot.io/shared-script/$web" })
         assert s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide"

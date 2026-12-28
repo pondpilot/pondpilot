@@ -17,6 +17,7 @@ from installed_sql import SqlApp, click, digest, labels
 from workspace import (
     Atspi,
     EDITOR,
+    THEME,
     FOLDER,
     STATE,
     X11,
@@ -195,6 +196,8 @@ class CompareApp(GridApp):
     def act(self, command):
         label = command["label"]
         context = None
+        if label == THEME:
+            self.switch_theme()
         if "picker" in command:
             context = self.find("Choose Source " + command["picker"]).get_name()
         if "dialog" in command:

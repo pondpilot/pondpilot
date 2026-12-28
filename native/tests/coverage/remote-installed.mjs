@@ -191,7 +191,7 @@ function profile(mode) {
       fields.push(select({ sigv4: 'AWS SigV4', oauth2: 'OAuth2', bearer: 'Bearer' }[auth]));
     return {
       ...data,
-      kind: 'Iceberg REST',
+      kind: 'Iceberg',
       auth,
       table: orders,
       factor: 2,
@@ -564,11 +564,9 @@ function controlPlan(id) {
     case wizard.navigation:
       return run(
         'http-local',
-        click('+   Add data', 'Connect to remote data'),
-        click('Connect to remote data', 'New connection'),
+        click('Add data source', 'Add files'),
         pick(),
-        back,
-        shot(click('←  Add data', 'Choose files or databases')),
+        shot(back),
         step('escape'),
       );
     case wizard.url:
@@ -594,7 +592,7 @@ function controlPlan(id) {
       );
     case 'remote.empty':
       return file(
-        ...['Files & URLs', 'Quack', 'MotherDuck', 'DuckLake', 'Iceberg REST'].flatMap((kind) => [
+        ...['Files & URLs', 'Quack', 'MotherDuck', 'DuckLake', 'Iceberg'].flatMap((kind) => [
           pick(kind),
           probeInactive,
           back,
@@ -644,7 +642,7 @@ function controlPlan(id) {
       return run(
         'iceberg-oauth2',
         open,
-        pick('Iceberg REST'),
+        pick('Iceberg'),
         field('rest', catalog),
         field('warehouse', 'warehouse'),
         field('alias', alias),
@@ -901,7 +899,7 @@ function controlPlan(id) {
         close,
         read(ice, 'first'),
         open,
-        pick('Iceberg REST'),
+        pick('Iceberg'),
         field('rest', catalog),
         field('warehouse', 'warehouse'),
         field('alias', 'second', { enabled: false, visible: 'That source is connected already.' }),
@@ -920,7 +918,7 @@ function controlPlan(id) {
         read(ice, 'second'),
         read(ice, 'first'),
         open,
-        pick('Iceberg REST'),
+        pick('Iceberg'),
         field('warehouse', 'third'),
         field('alias', 'third'),
         field('rest', catalog),
@@ -1010,7 +1008,7 @@ const fields = {
 };
 const types = {
   'Files & URLs': 'file',
-  'Iceberg REST': 'iceberg',
+  'Iceberg': 'iceberg',
   DuckLake: 'ducklake',
   Quack: 'quack',
   MotherDuck: 'motherduck',
@@ -1045,7 +1043,7 @@ function unavailable(library = 'quack') {
   const label = {
     httpfs: 'HTTPFS',
     avro: 'Avro',
-    iceberg: 'Iceberg REST',
+    iceberg: 'Iceberg',
     ducklake: 'DuckLake',
     quack: 'Quack',
   }[library];
@@ -1481,12 +1479,12 @@ function verifyControls(run, e, command, expected) {
         visible.includes('Saved preview')), 'missing offline state');
   switch (op) {
     case 'open':
-      require(equal(e.targets, ['+   Add data', 'Connect to remote data']) &&
+      require(equal(e.targets, ['Add data source']) &&
         position(e.at) &&
-        visible.includes('New connection'), 'wizard missing');
+        visible.includes('Add files'), 'wizard missing');
       break;
     case 'back':
-      require(e.target === '←  Back' && visible.includes('New connection'), 'navigation missing');
+      require(e.target === '←  Back' && visible.includes('Add files'), 'navigation missing');
       break;
     case 'close':
       require(e.target === 'Close' &&
@@ -1508,7 +1506,7 @@ function verifyControls(run, e, command, expected) {
           Quack: ['quack', 'alias'],
           MotherDuck: ['alias'],
           DuckLake: ['lake', 'alias', 'directory'],
-          'Iceberg REST': ['rest', 'warehouse', 'alias', 'storage'],
+          'Iceberg': ['rest', 'warehouse', 'alias', 'storage'],
         }[command.name];
         const auth =
           command.name === 'Quack' || command.name === 'MotherDuck'
@@ -2306,7 +2304,7 @@ function checkProtocol(run) {
   const hit = (path, status = 200) => requests.some((r) => r[3] === path && r[5] === status);
   if (id.startsWith('connector.') && action !== 'denied') {
     const p = profile(mode);
-    if (p.kind === 'Iceberg REST') {
+    if (p.kind === 'Iceberg') {
       require(icebergRead(hit), 'Incomplete REST, manifest or data reads');
     } else if (p.kind === 'Quack')
       require(hit('/quack') && run.server === null, 'Missing Quack execution or cleanup');

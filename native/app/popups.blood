@@ -23,41 +23,14 @@ priv fn dialog_input(s: State, p: Palette, mut v: ui.View<Msg>, label: str, deta
     if s.dialog.kind != "defaults" && s.dialog.kind != "bind" { v.on_key(.Enter, ui.Mods {}, .Confirm) }
 }
 
-priv fn dialog_actions(mut v: ui.View<Msg>, p: Palette, label: str, destructive: bool, saving: bool = false) {
-    let style = if destructive {
-        ui.Style { bg: .Some(rgb(0xb6284b)), hover_bg: .Some(rgb(0xc93854)), ..primary(p) }
-    } else { primary(p) }
+priv fn dialog_actions(mut v: ui.View<Msg>, p: Palette, label: str, danger: bool, saving: bool = false) {
+    let style = if danger { destructive(p) } else { primary(p) }
     v.row("actions", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center }) { mut v =>
         stretch(mut v)
         v.button_styled("cancel", "Cancel", v.style(button(p, false)), .Dismiss)
         if saving { disabled_button(mut v, p, "confirm", "Saving…", style, .Confirm) }
         else { v.button_styled("confirm", label, v.style(style), .Confirm) }
     }
-}
-
-priv fn wizard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
-    dialog_title(mut v, p, "Add data")
-    help_line(mut v, p, "hint", "Open files read-only or connect a remote catalog.")
-    action_row(p, mut v, "file", "Choose files or databases", "Ctrl F", true, file_msg(.Open))
-    action_row(p, mut v, "folder", "Choose a folder", "Ctrl Alt F", false, file_msg(.Folder))
-    action_row(p, mut v, "remote", "Connect to remote data", "Ctrl Alt D", false, .Remote { action: .Open })
-    action_row(p, mut v, "path", "Open by path", "", false, file_msg(.Path))
-    action_row(p, mut v, "sample", "Try sample sales data", "36 rows", false, file_msg(.Sample))
-    rule(mut v, "line", p)
-    let label = if s.dialog.detail.is_empty() { "Import from clipboard" } else { "Data detected on your clipboard" }
-    help_line(mut v, p, "clipboard", label)
-    v.row("formats", ui.Box { h: .Fixed { pt: 34.0 }, gap: 7.0, align: .Center }) { mut v =>
-        if s.dialog.detail.is_empty() {
-            let action = if s.dialog.error == CLIPBOARD_ACCESS { "Try again" } else { "Check clipboard" }
-            v.button_styled("check", action, v.style(button(p, true)), file_msg(.CheckClipboard))
-        }
-        for format in ["csv", "tsv", "json"] {
-            v.button_styled(format, "Paste ${std.text.upper(format)}", v.style(button(p, false)), file_msg(.Paste { format: format.clone() }))
-        }
-    }
-    rule(mut v, "second", p)
-    action_row(p, mut v, "script", "Import SQL files or query archive", "Ctrl I", false, .Library { action: .Import })
-    action_row(p, mut v, "link", "Open a shared query link", "", false, .Library { action: .ImportLink })
 }
 
 priv fn choices_view(s: State, p: Palette, mut v: ui.View<Msg>) {
@@ -237,16 +210,26 @@ priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
 priv fn dialog_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     if s.dialog.kind == "spotlight" { spotlight_view(s, p, mut v); return }
     if menu_kind(s.dialog.kind) { menu_view(s, p, mut v); return }
-    let compact = s.dialog.kind == "wizard" && v.height() < 660.0
-    let inset = if compact { 8.0 } else { std.num.clamp((v.height() - 570.0) * 0.36, 16.0, 160.0) }
-    modal(s, p, mut v, "dialog", 630.0, inset) { mut v =>
-        v.col("panel", ui.Box { pad: ui.Insets.xy(24.0, if compact { 10.0 } else { 22.0 }), gap: if compact { 2.0 } else { 10.0 },
-            style: v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 12.0 }) }) { mut v =>
-            v.describe_dialog()
-            dialog_content(s, p, mut v)
-            if !s.dialog.error.is_empty() {
-                v.text("error", short(s.dialog.error, 2000), v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
-            }
+    let wizard = s.dialog.kind == "wizard"
+    let width = match s.dialog.kind {
+        "wizard" => DIALOG_WIDE
+        "defaults" | "bind" | "clipboard" | "attach" | "onboarding" | "notice" | "source-error" => DIALOG_FORM
+        _ => DIALOG_SMALL
+    }
+    let frame = DialogFrame { key: "dialog", width, top: dialog_top(v.height(), if wizard { 540.0 } else { 570.0 }),
+        outside: if dialog_outside(s.dialog) { .Some(.Dismiss) } else { .None } }
+    modal(s, p, mut v, frame) { mut v =>
+        dialog_content(s, p, mut v)
+        if !s.dialog.error.is_empty() && !wizard {
+            v.text_box("error", short(s.dialog.error, 2000), .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
         }
     }
+}
+
+priv fn dialog_top(view: f32, room: f32) -> f32 { std.num.clamp((view - room) * 0.36, 16.0, 160.0) }
+
+// Text the user typed and decisions they still owe stay until an explicit
+// button or Escape. A search inside a list is neither.
+priv fn dialog_outside(d: Dialog) -> bool {
+    !(d.kind is "discard" | "attach" | "recover-wal") && (!d.typed || d.kind is "defaults" | "bind")
 }

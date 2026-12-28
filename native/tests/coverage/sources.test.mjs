@@ -63,8 +63,8 @@ function trace(id, name, content, alias) {
     });
     if (pid === 1 && name) {
       beforeAdd?.();
-      click('+   Add data');
-      click('Choose files or databases');
+      click('Add data source');
+      click('Add files');
       if (choose) choose();
       else {
         edit('File or folder path', path);
@@ -266,7 +266,7 @@ test('source validator rejects mixed sessions, missing actions and unordered eve
   }
   const run = database();
   run.events.splice(1, 1);
-  assert.throws(run.check, /expected \+ {3}Add data/);
+  assert.throws(run.check, /expected Add data source/);
   run.events[1].ns = 1;
   assert.throws(run.check, /unordered interaction trace/);
 });

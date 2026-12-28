@@ -42,6 +42,7 @@ priv struct RemoteState {
     cancelled: bool = false
     timed_out: bool = false
     via_proxy: bool = false
+    typed: bool = false
 }
 
 priv enum RemoteAction {
@@ -196,7 +197,7 @@ priv fn remote_forget(mut s: State) {
     if index >= s.remotes.len() { return }
     let _ = s.remotes.remove(index) catch { NotFound {} => return }
     s.dirty = true
-    remote_reset(mut s.remote, s.remote.open)
+    remote_reset(mut s.remote, false)
     s.status = "Connection removed"
 }
 
@@ -429,8 +430,7 @@ priv fn remote_update(mut s: State, move action: RemoteAction)
         return
     }
     match move action {
-        .Open | .Back => remote_reset(mut s.remote, true)
-        .Close => remote_reset(mut s.remote, false)
+        .Open | .Back | .Close => remote_reset(mut s.remote, false)
         .Cancel | .Poll => ()
         .Choose { kind } => {
             remote_reset(mut s.remote, true)
@@ -441,7 +441,7 @@ priv fn remote_update(mut s: State, move action: RemoteAction)
             remote_default_route(mut s.remote.draft, s.proxy_manual, s.proxy_url)
         }
         .Manage { index } => remote_manage(mut s, index)
-        .Field { name, value } => remote_field(mut s.remote, name, value)
+        .Field { name, value } => { remote_field(mut s.remote, name, value); s.remote.typed = true }
         .Private { name, event } => remote_private(mut s.remote, name, move event, s.host)
         .Clear { name } => remote_set_private(mut s.remote, name, "")
         .Search { value } => s.remote.search = move value

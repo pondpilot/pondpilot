@@ -27,6 +27,7 @@ REGIONS = Path.cwd() / "regions.csv"
 WELCOME = "Welcome to PondPilot"
 GUIDE = "Start data analysis with quick actions"
 EDITOR = "SQL editor"
+THEME = "Switch light or dark mode"
 JOIN = (
     "SELECT r.leader, count(*) AS count, sum(total_revenue) AS revenue "
     "FROM pondpilot.main.regional_sales_metrics_2024 s "
@@ -239,18 +240,24 @@ class Interrupted(App):
     def arm():
         Path("interrupt").touch(exist_ok=False)
 
+    def switch_theme(self):
+        self.focus()
+        keys("ctrl+k")
+        self.edit("Switch light", "Search or go to…")
+        self.find(THEME)
+
     def interrupted(self):
         assert self.process.wait(timeout=12) == -signal.SIGKILL
         assert not Path("interrupt").exists() and not locked()
 
 
 def create_sources(app):
-    app.click("+   Add data")
+    app.click("Add data source")
     app.click("Try sample sales data")
     saved = persisted("sales preview", lambda s: active(s)["cache"]["total"] == 36)
     assert active(saved)["cache"]["rows"][0][:3] == ["2024-01", "North", "54774"]
     assert saved["sources"][0]["path"] == str(SAMPLE)
-    app.click("+   Add data")
+    app.click("Add data source")
     app.click("Open by path")
     app.edit(str(REGIONS), "File or folder path")
     app.click("Open")
@@ -656,7 +663,7 @@ def clipboard_imports():
     app = App("clipboard")
     app.focus()
     with clipboard_text(" "):
-        app.click("+   Add data")
+        app.click("Add data source")
         app.find("Import from clipboard")
         app.click("Paste CSV")
         app.find("No clipboard text available")
@@ -673,7 +680,7 @@ def clipboard_imports():
     ]:
         app.focus()
         with clipboard_text(text):
-            app.click("+   Add data")
+            app.click("Add data source")
             app.click("Check clipboard")
             app.find("Data detected on your clipboard")
             app.click(f"Paste {fmt}")

@@ -179,7 +179,7 @@ test "explorer drops only a confirmed writable object and preserves source, comp
         s.tree.files = "db"
         let scene = source_scene(mut s)
         let root = source_nodes().child("catalog:pondpilot")
-        let panel = ui.key("root").child("dialog").child("center").child("panel")
+        let panel = dialog_panel("dialog")
         assert scene.a11y.speak(root.child("managed-views").child("toggle")).contains("File Views")
         assert scene.a11y.speak(root.child("managed-comparisons").child("toggle")).contains("Comparisons")
         scene_test_click(mut scene, mut s, root.child("obj_$file").child("row").child("menu"))
@@ -237,7 +237,7 @@ test "an automatic checkpoint allows Drop review but never queues the destructiv
         assert drop_type(s, view) == "view"
         checkpoint_if_due(mut s, s.catalog.checkpoint_at)
         assert s.catalog.queue.len() == 1 && s.catalog.queue[0].kind == "auto-checkpoint"
-        let actions = ui.key("root").child("dialog").child("center").child("panel").child("actions")
+        let actions = dialog_panel("dialog").child("actions")
         for running in [false, true] {
             if running {
                 step_catalog(mut s)

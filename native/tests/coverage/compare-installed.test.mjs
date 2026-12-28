@@ -118,7 +118,6 @@ function resultView(stale) {
   return {
     labels: [
       'Comparison Summary',
-      'Light mode',
       'A · pondpilot.main.source_a',
       'B · pondpilot.main.source_b',
       'Strict · Keys id',

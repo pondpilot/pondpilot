@@ -1,0 +1,128 @@
+namespace pond
+
+priv fn dialog_scene(mut s: State, w: f32, h: f32) -> ui.Scene<Msg> needs { ui.WindowHost } {
+    s.live_width = w
+    s.live_height = h
+    let scene = ui.Scene.open<Msg>(4096, w, h)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, scene_test_draw)
+    move scene
+}
+
+priv fn dialog_press(mut scene: ui.Scene<Msg>, mut s: State, x: f32, y: f32)
+    needs { Duck, ui.WindowHost, Exporter, RemoteDriver, std.sys.Clock } {
+    scene_test_input(mut scene, mut s, .Down { x, y })
+    scene_test_input(mut scene, mut s, .Up { x, y })
+}
+
+test "a press outside closes a dialog, a press on its background does not" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for kind in ["wizard", "notice", "defaults", "bind", "clear-db", "delete", "rename", "path", "onboarding"] {
+            let s = restore("", "")
+            s.onboarded = true
+            new_script(mut s, "query", "select 1")
+            show_dialog(mut s, kind)
+            let scene = dialog_scene(mut s, 1260.0, 820.0)
+            let .Some(panel) = scene.rect_of(dialog_panel("dialog")) else { assert false; return }
+            assert std.f32.abs(panel.x + panel.w / 2.0 - 630.0) <= 1.0 && panel.y >= 16.0
+            // The padding above the title belongs to the panel.
+            dialog_press(mut scene, mut s, panel.x + 60.0, panel.y + 6.0)
+            assert s.dialog.kind == kind
+            dialog_press(mut scene, mut s, panel.x - 30.0, panel.y + 40.0)
+            assert s.dialog.kind.is_empty() && s.tabs.len() == 1 && s.clear.is_empty()
+        }
+    }
+}
+
+test "typed text and pending decisions survive a press outside" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.onboarded = true
+        new_script(mut s, "query", "select 1")
+        show_dialog(mut s, "rename")
+        let scene = dialog_scene(mut s, 1260.0, 820.0)
+        let cmds = scene_test_dispatch(mut s, .DialogText { text: "Quarterly", detail: false }, ui.Cmds.new<Msg>())
+        dialog_press(mut scene, mut s, 20.0, 400.0)
+        assert s.dialog.kind == "rename" && s.dialog.value == "Quarterly"
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.dialog.kind.is_empty() && s.tabs[0].meta.info.name == "query"
+        show_dialog(mut s, "discard")
+        let warned = dialog_scene(mut s, 1260.0, 820.0)
+        dialog_press(mut warned, mut s, 20.0, 400.0)
+        assert s.dialog.kind == "discard" && !s.discard
+        close_dialog(mut s)
+        // A search is not text to protect.
+        show_dialog(mut s, "bind")
+        cmds = scene_test_dispatch(mut s, .DialogText { text: "ord", detail: false }, move cmds)
+        let choices = dialog_scene(mut s, 1260.0, 820.0)
+        dialog_press(mut choices, mut s, 20.0, 400.0)
+        assert s.dialog.kind.is_empty()
+    }
+}
+
+test "the add data cards fit the smallest window and lead to a connection dialog and back" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.onboarded = true
+        new_script(mut s, "query", "select 1")
+        let scene = dialog_scene(mut s, 850.0, 550.0)
+        let explorer = ui.key("root").child("body").child("explorer")
+        scene_test_click(mut scene, mut s, explorer.child("data").child("head").child("add"))
+        assert s.dialog.kind == "wizard"
+        let panel = dialog_panel("dialog")
+        for path in [("local", "file"), ("local", "sample"), ("remote", "remote"), ("remote", "quack"), ("more", "link")] {
+            let (row, key) = path
+            let .Some(r) = scene.rect_of(panel.child(row).child(key)) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= 850.0 && r.y >= 0.0 && r.y + r.h <= 550.0
+        }
+        scene_test_click(mut scene, mut s, panel.child("remote").child("iceberg"))
+        let remote = dialog_panel("remote")
+        assert s.dialog.kind.is_empty() && s.remote.open && s.remote.draft.kind == "iceberg"
+        // The form floats over the workspace, and its buttons are in view.
+        assert scene.rect_of(ui.key("root").child("body").child("workspace").child("tabs")).is_some()
+        let .Some(connect) = scene.rect_of(remote.child("footer").child("actions").child("connect")) else { assert false; return }
+        assert connect.y + connect.h <= 550.0
+        scene_test_click(mut scene, mut s, remote.child("header").child("back"))
+        assert s.dialog.kind == "wizard" && !s.remote.open
+        scene_test_click(mut scene, mut s, panel.child("remote").child("quack"))
+        assert s.remote.open && s.remote.draft.kind == "quack"
+        dialog_press(mut scene, mut s, 8.0, 300.0)
+        assert !s.remote.open && s.dialog.kind.is_empty()
+    }
+}
+
+test "an unfinished connection stays open after a press outside" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.onboarded = true
+        new_script(mut s, "query", "select 1")
+        let cmds = scene_test_dispatch(mut s, .Remote { action: .Choose { kind: "file" } }, ui.Cmds.new<Msg>())
+        let _ = scene_test_dispatch(mut s, .Remote { action: .Field { name: "url", value: "https://example.invalid/a.duckdb" } }, move cmds)
+        let scene = dialog_scene(mut s, 1260.0, 820.0)
+        dialog_press(mut scene, mut s, 20.0, 400.0)
+        assert s.remote.open && s.remote.draft.url == "https://example.invalid/a.duckdb"
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.remote.open && s.remote.draft.url.is_empty()
+    }
+}
+
+test "the header holds only the logo and search, and the sidebar keeps the other actions" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.onboarded = true
+        new_script(mut s, "query", "select 1")
+        let scene = dialog_scene(mut s, 1260.0, 820.0)
+        let root = ui.key("root")
+        let actions = root.child("header").child("actions")
+        for key in ["theme", "report", "settings", "open"] { assert scene.rect_of(actions.child(key)).is_none() }
+        let .Some(search) = scene.rect_of(root.child("header").child("spotlight")) else { assert false; return }
+        assert std.f32.abs(search.x + search.w / 2.0 - 630.0) <= 1.0
+        let body = root.child("body")
+        for key in ["preferences", "report"] { assert scene.rect_of(body.child("explorer").child("footer").child(key)).is_some() }
+        scene_test_click(mut scene, mut s, root.child("header").child("explorer"))
+        for key in ["add", "preferences", "report"] { assert scene.rect_of(body.child("rail").child(key)).is_some() }
+        scene_test_click(mut scene, mut s, body.child("rail").child("add"))
+        assert s.dialog.kind == "wizard"
+    }
+}
