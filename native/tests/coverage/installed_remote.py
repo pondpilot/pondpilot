@@ -1094,11 +1094,16 @@ def operation(app, service, command, device, folder):
     if op == "report":
         return report_preview(app, service, folder, device)
     if op == "inspect":
-        # Saved connections and their state are in the sidebar.
-        if "Add files" in labels(app):
+        cards = "Add files" in labels(app)
+        if cards:
+            # The sidebar behind the cards lists the saved connections.
             keys("Escape")
             app.find("Add data source", lambda n: n.get_action_iface() and n.get_n_actions())
-        return dict(**controls(app), saved=state_summary())
+        result = dict(**controls(app), saved=state_summary())
+        if cards:
+            click(app, "Add data source")
+            app.find("Add files")
+        return result
     if op == "export":
         return export_result(app, folder, device)
     if op == "schema":
