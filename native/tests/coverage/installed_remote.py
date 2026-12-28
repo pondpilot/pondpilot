@@ -689,8 +689,11 @@ def reveal_field(app, name):
             for direction in (down, not down):
                 run("xdotool", "mousemove", "740", "440", "click", "--delay", "24", "--repeat", "16",
                     "5" if direction else "4")
-                time.sleep(0.12)
-                node = app.find(name, lambda n: n.get_text_iface())
+                # A busy software renderer can take several frames to settle.
+                deadline = time.monotonic() + 2
+                while not visible(node) and time.monotonic() < deadline:
+                    time.sleep(0.08)
+                    node = app.find(name, lambda n: n.get_text_iface())
                 if visible(node):
                     break
             assert visible(node)

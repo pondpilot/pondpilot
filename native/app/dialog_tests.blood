@@ -126,3 +126,27 @@ test "the header holds only the logo and search, and the sidebar keeps the other
         assert s.dialog.kind == "wizard"
     }
 }
+
+test "the wheel reaches every field of a long connection form" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for h in [820.0f32, 550.0] {
+            let s = restore("", "")
+            s.onboarded = true
+            new_script(mut s, "query", "select 1")
+            let cmds = scene_test_dispatch(mut s, .Remote { action: .Choose { kind: "iceberg" } }, ui.Cmds.new<Msg>())
+            let _ = scene_test_dispatch(mut s, .Remote { action: .Field { name: "auth", value: "sigv4" } }, move cmds)
+            let scene = dialog_scene(mut s, 1260.0, h)
+            let fields = dialog_panel("remote").child("iceberg")
+            let last = fields.child("body").child("note").child("value")
+            let .Some(view) = scene.rect_of(fields) else { assert false; return }
+            let .Some(before) = scene.rect_of(last) else { assert false; return }
+            assert before.y > view.y + view.h
+            // Over a field, a gap and a caption alike.
+            for dy in [0.2f32, 0.5, 0.8] {
+                scene_test_input(mut scene, mut s, .Wheel { x: view.x + 200.0, y: view.y + view.h * dy, dx: 0.0, dy: 900.0 })
+            }
+            let .Some(after) = scene.rect_of(last) else { assert false; return }
+            assert after.y >= view.y && after.y + after.h <= view.y + view.h + 1.0
+        }
+    }
+}
