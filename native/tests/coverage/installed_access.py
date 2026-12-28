@@ -220,6 +220,23 @@ class AccessCase(ImportCase):
             self.emit("denied", watch=watch.finish())
         self.observation("complete", a)
 
+    def available(self, alias):
+        # The app checks files in the background. It can remove a source while
+        # its file is away and add it back after a refresh. The old row stays
+        # listed until then, so wait for the sources to stop changing.
+        steady = 0
+
+        def ready():
+            nonlocal steady
+            names = labels(self.app)
+            idle = f"Toggle columns for {alias}" in names and not any(
+                n.startswith("Updating sources") for n in names
+            )
+            steady = steady + 1 if idle else 0
+            return steady >= 8
+
+        until("available source " + alias, ready)
+
     def rollback(self):
         a = self.text_file("A.csv", "id\n7\n8\n")
         moved = a.with_suffix(".pending")
@@ -252,7 +269,7 @@ class AccessCase(ImportCase):
         finally:
             moved.rename(a)
         self.click("Refresh data explorer")
-        self.app.find("Toggle columns for A")
+        self.available("A")
         self.observation("restored", a)
         self.submit("SELECT id FROM pondpilot.main.A ORDER BY id")
         self.submit(
