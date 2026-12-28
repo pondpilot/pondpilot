@@ -11,7 +11,7 @@ priv fn take_over(mut s: State) needs { std.sys.Fs } {
     if !s.block { return }
     if workspace_available(s.folder) { s.restart = true; return }
     let owner = std.sys.Fs.read_text("${s.folder}/workspace.owner") ?? ""
-    if owner.is_empty() || !durable_write("${s.folder}/workspace.takeover", owner) {
+    if owner.is_empty() || !publish_marker("${s.folder}/workspace.takeover", owner) {
         s.status = "Cannot request a handoff. Close the first window or check permissions."
         return
     }
@@ -49,7 +49,7 @@ priv fn ownership_tick(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
 priv fn claim_workspace(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     if s.folder.is_empty() { return }
     s.owner = "${std.time.wall_ns()}-${std.sys.Clock.now()}"
-    if !durable_write("${s.folder}/workspace.owner", s.owner) {
+    if !publish_marker("${s.folder}/workspace.owner", s.owner) {
         s.owner = ""
         s.status = "Cannot enable handoff. Check workspace permissions."
     }

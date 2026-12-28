@@ -358,6 +358,17 @@ priv fn durable_write(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
     true
 }
 
+// Publish a message for another running window. Readers never see part of it,
+// and it means nothing after a power failure, so do not wait for the disk.
+priv fn publish_marker(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, 384) catch { std.sys.IoError { .. } => return false }
+    file.write_all(text) catch {
+        std.sys.IoError { .. } => { std.sys.AtomicFile.abort(move file); return false }
+    }
+    std.sys.AtomicFile.commit(move file) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
 priv fn save(s: State) -> bool needs { std.sys.Fs } {
     if s.saving { return false }
     commit_session(s.folder, snapshot(s))
