@@ -244,5 +244,5 @@ priv fn schema_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     let h = std.num.max(1.0, v.height() - 128.0)
     let config = s.tabs[s.active].meta.info.schema_view
     schema_browser(s.tables, s.relations, config,
-        s.tabs[s.active].meta.diagram, w, h, p, mut v, s.folders, catalog_busy(s) || s.refresh_catalog, schema_failure(s, config))
+        s.tabs[s.active].meta.diagram, w, h, p, mut v, s.folders, catalog_loading(s) || s.refresh_catalog, schema_failure(s, config))
 }

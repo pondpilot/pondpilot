@@ -551,3 +551,21 @@ test "schema compact navigation keeps the selected link and tall table rows clea
     schema_step(mut w, mut s, .Activate { id: result })
     assert s.diagram.panel is .Diagram && s.config.selected.column == "measurement_1023"
 }
+
+test "a background checkpoint is not shown as a schema refresh or a source update" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        assert !catalog_loading(s)
+        s.catalog.queue.push(SourceJob { kind: "auto-checkpoint" })
+        assert catalog_busy(s) && !catalog_loading(s) && !workspace_notice(s).contains("Updating")
+        s.catalog.queue.clear()
+        s.catalog.current = SourceJob { kind: "auto-checkpoint" }
+        assert catalog_busy(s) && !catalog_loading(s) && !workspace_notice(s).contains("Updating")
+        s.catalog.queue.push(SourceJob { kind: "describe" })
+        assert catalog_loading(s)
+        s.catalog.queue.clear()
+        s.catalog.current = SourceJob { kind: "describe" }
+        assert catalog_loading(s) && workspace_notice(s).contains("Updating")
+        s.catalog.current = SourceJob {}
+    }
+}

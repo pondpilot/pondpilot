@@ -322,7 +322,7 @@ priv fn workspace_notice(s: State) -> str {
     if !s.storage_warning.is_empty() { return s.storage_warning.clone() }
     if !s.catalog.open_error.is_empty() { return s.catalog.open_error.clone() }
     if s.catalog.opening { return "" }
-    if catalog_busy(s) { return "Updating sources   ${s.catalog.queue.len() + 1} left" }
+    if catalog_loading(s) { return "Updating sources   ${s.catalog.queue.len() + 1} left" }
     s.catalog.failure.clone()
 }
 

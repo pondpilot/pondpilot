@@ -45,6 +45,10 @@ priv fn catalog_busy(s: State) -> bool {
     s.catalog.opening || !s.catalog.current.kind.is_empty() || !s.catalog.queue.is_empty() || !s.catalog.discovering.is_empty()
 }
 
+// The automatic checkpoint shares this worker but changes nothing on screen.
+// Controls must not report it as a refresh or an update of the sources.
+priv fn catalog_loading(s: State) -> bool { catalog_busy(s) && !only_auto_checkpoint(s.catalog) }
+
 // A returned tab can still have a read-only attachment selected. Queue
 // checkpoints on the catalog worker and always name the managed database.
 // Arm once per burst so the final edit is persisted even if input stops.
