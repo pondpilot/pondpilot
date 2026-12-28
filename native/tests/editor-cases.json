@@ -16,7 +16,18 @@
       {
         "code": "LINT_RF_004",
         "severity": "info",
-        "span": null
+        "span": {
+          "start": 29,
+          "end": 34
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 52,
+          "end": 53
+        }
       }
     ]
   },
@@ -35,13 +46,16 @@
         "severity": "info",
         "span": {
           "start": 29,
-          "end": 35
+          "end": 52
         }
       },
       {
-        "code": "LINT_LT_002",
+        "code": "LINT_LT_012",
         "severity": "info",
-        "span": null
+        "span": {
+          "start": 52,
+          "end": 53
+        }
       }
     ]
   },
@@ -60,18 +74,16 @@
         "severity": "info",
         "span": {
           "start": 40,
-          "end": 46
+          "end": 70
         }
       },
       {
-        "code": "LINT_RF_005",
-        "severity": "warning",
-        "span": null
-      },
-      {
-        "code": "LINT_LT_002",
+        "code": "LINT_LT_012",
         "severity": "info",
-        "span": null
+        "span": {
+          "start": 70,
+          "end": 71
+        }
       }
     ]
   },
@@ -90,13 +102,40 @@
         "severity": "info",
         "span": {
           "start": 0,
-          "end": 6
+          "end": 20
         }
       },
       {
         "code": "LINT_RF_005",
         "severity": "warning",
-        "span": null
+        "span": {
+          "start": 7,
+          "end": 12
+        }
+      },
+      {
+        "code": "LINT_RF_005",
+        "severity": "warning",
+        "span": {
+          "start": 14,
+          "end": 20
+        }
+      },
+      {
+        "code": "LINT_RF_005",
+        "severity": "warning",
+        "span": {
+          "start": 26,
+          "end": 40
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 40,
+          "end": 41
+        }
       }
     ]
   },
@@ -143,23 +182,15 @@
         "severity": "info",
         "span": {
           "start": 0,
-          "end": 6
+          "end": 10
         }
       },
       {
         "code": "LINT_LT_001",
         "severity": "info",
         "span": {
-          "start": 8,
-          "end": 9
-        }
-      },
-      {
-        "code": "LINT_LT_004",
-        "severity": "info",
-        "span": {
-          "start": 8,
-          "end": 9
+          "start": 9,
+          "end": 10
         }
       },
       {
@@ -182,14 +213,6 @@
       }
     ],
     "diagnostics": [
-      {
-        "code": "PARSE_ERROR",
-        "severity": "error",
-        "span": {
-          "start": 0,
-          "end": 11
-        }
-      },
       {
         "code": "LINT_LT_012",
         "severity": "info",
@@ -277,7 +300,15 @@
         "severity": "info",
         "span": {
           "start": 0,
-          "end": 6
+          "end": 20
+        }
+      },
+      {
+        "code": "LINT_AL_003",
+        "severity": "info",
+        "span": {
+          "start": 7,
+          "end": 13
         }
       },
       {
@@ -311,17 +342,20 @@
     ],
     "diagnostics": [
       {
+        "code": "LINT_RF_006",
+        "severity": "info",
+        "span": {
+          "start": 7,
+          "end": 13
+        }
+      },
+      {
         "code": "LINT_LT_012",
         "severity": "info",
         "span": {
           "start": 23,
           "end": 23
         }
-      },
-      {
-        "code": "LINT_RF_006",
-        "severity": "info",
-        "span": null
       }
     ],
     "cursor": 12,
@@ -338,17 +372,20 @@
     ],
     "diagnostics": [
       {
+        "code": "LINT_CP_001",
+        "severity": "info",
+        "span": {
+          "start": 9,
+          "end": 13
+        }
+      },
+      {
         "code": "LINT_LT_012",
         "severity": "info",
         "span": {
           "start": 17,
           "end": 17
         }
-      },
-      {
-        "code": "LINT_CP_001",
-        "severity": "info",
-        "span": null
       }
     ],
     "cursor": 17,

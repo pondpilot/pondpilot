@@ -10,10 +10,10 @@ Package {
         Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
         Dep {
             name: "flowscope"
-            source: .Git { url: "https://github.com/pondpilot/flowscope.git", rev: "5e75fbe83d6e75daf33f345fe94ce09ef409e28f", path: "blood" }
+            source: .Git { url: "https://github.com/pondpilot/flowscope.git", tag: "v0.10.0", path: "blood" }
             allow_ffi: true
             caps: [.Clock, .Stdio, .Env]
-            allow_callbacks: ["flowscope_request"]
+            allow_callbacks: ["flowscope_export", "flowscope_request"]
         }
     ]
     ffi: Ffi {

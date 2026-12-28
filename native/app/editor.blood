@@ -146,6 +146,10 @@ priv struct Tab {
     analysis_wait: u64 = 0
     quick: bool = false
     ticket: u64 = 0
+    // Fix all runs on the worker. The revision rejects a reply to old text.
+    fix_wanted: bool = false
+    fix_ticket: u64 = 0
+    fix_rev: u64 = 0
     // By recording groups independently of ui.doc's atomic splices, typed words
     // undo as a unit, while paste, format and multi-cursor replacements undo once.
     undo: Vec<EditorHistory> = []

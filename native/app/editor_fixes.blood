@@ -104,7 +104,35 @@ priv fn editor_fix_edits(t: Tab, choice: EditorFix) -> Vec<flowscope.IssuePatchE
     move edits
 }
 
+priv fn editor_any_fix(t: Tab) -> bool {
+    !t.hidden_fixes.is_empty() || (t.issues.any { issue => editor_fixable(issue) })
+}
+
+// Replace only the span that differs, as one undo step, and keep the caret
+// near the text it was in.
+priv fn editor_apply_fixes(mut t: Tab, fixed: Option<str>) {
+    let .Some(sql) = fixed else { t.message = "No applicable fixes"; return }
+    if t.doc.rev() != t.fix_rev { t.message = "The query changed. Run Fix all again."; return }
+    let old = t.doc.to_str()
+    let from: u64 = 0
+    let limit = std.num.min(old.len(), sql.len())
+    while from < limit && old.byte(from) == sql.byte(from) { from += 1 }
+    while from > 0 && !(old.is_char_boundary(from) && sql.is_char_boundary(from)) { from -= 1 }
+    let tail: u64 = 0
+    while tail < limit - from && old.byte(old.len() - tail - 1) == sql.byte(sql.len() - tail - 1) { tail += 1 }
+    while tail > 0 && !(old.is_char_boundary(old.len() - tail) && sql.is_char_boundary(sql.len() - tail)) { tail -= 1 }
+    let patch = flowscope.IssuePatchEdit { span: flowscope.Span { start: from, end: old.len() - tail },
+        replacement: sql[from..sql.len() - tail].clone() }
+    t.message = if editor_patch(mut t, [move patch]) { "Applied fixes" } else { "No applicable fixes" }
+}
+
 priv fn editor_use_fix(mut t: Tab, choice: EditorFix) {
+    if choice == .All {
+        t.panel = .None
+        t.message = if editor_any_fix(t) { "Fixing…" } else { "No applicable fixes" }
+        t.fix_wanted = editor_any_fix(t)
+        return
+    }
     let edits = editor_fix_edits(t, choice)
     if editor_patch(mut t, move edits) {
         t.panel = .None
@@ -130,7 +158,7 @@ priv fn editor_quick_fix(mut t: Tab, preferred: bool) {
         editor_use_fix(mut t, menu.items[0])
         return
     }
-    if !preferred && menu.count > 1 && !editor_fix_edits(t, .All).is_empty() {
+    if !preferred && menu.count > 1 {
         menu.items.push(.All)
     }
     if menu.items.is_empty() {
@@ -164,6 +192,7 @@ priv fn editor_fix_details(t: Tab, choice: EditorFix) -> str {
         editor_each_fix(t, choice) { _, item => details = "${item.code}    ${item.message}" }
         return move details
     }
+    if choice == .All { return "The result appears in the editor. Undo restores the query in one step." }
     let details = ""
     for edit in editor_fix_edits(t, choice) {
         let row = line_at(t, edit.span.start)

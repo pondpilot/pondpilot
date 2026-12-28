@@ -286,14 +286,15 @@ export function scriptScenarios({ active, shows, versions, receipt, sameScript }
     const tip = paired.view.find((n) => n.startsWith('abs(x)\n'));
     check(
       blank.editor.text === '' &&
-        [pasted, hint, accept].every(
+        [pasted, hint].every(
           (e) => e.editor.text === sql && e.editor.caret === sql.length,
         ) &&
         shows(hint, 'Resize suggestions') &&
-        hint.view.some((n) => /^1\/\d+ +abs +Tab to accept$/i.test(n)) &&
+        hint.view.some((n) => /^1\/\d+ +abs\(x\) +Tab to accept$/i.test(n)) &&
         tip?.includes('Absolute value') &&
         tip.includes('Argument 1    x') &&
-        [paired, dismiss].every(
+        // Typing the bracket after accepting must not add a second pair.
+        [accept, paired, dismiss].every(
           (e) => e.editor.text === sql + '()' && e.editor.caret === sql.length + 1,
         ) &&
         !shows(dismiss, tip) &&

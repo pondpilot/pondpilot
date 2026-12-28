@@ -625,7 +625,7 @@ test "editor hover keeps qualification, joins and filters in their statement" {
     let sql = "$first; SELECT o.id FROM orders AS o JOIN rates AS r ON r.id = o.refs WHERE r.id < 3;"
     let s = State { tabs: [tab("", sql)] }
     s.tabs[0].ticket = 9
-    editor_deliver(mut s, analyze_sql(EditorJob { ticket: 9, sql: sql.clone() }))
+    let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 9, sql: sql.clone() }))
     let rates = sql.find_from("rates", 0) ?? 0
     let orders = sql.find_from("orders", 0) ?? 0
     let next = sql.find_from("rates", first.len()) ?? 0
@@ -646,11 +646,12 @@ test "suggestion details, explanation and focus are independent of the query and
         let sql = "SELECT ab"
         let info = SqlFunction { name: "abs", parameters: "[x]", example: "abs(-17.4)",
             description: std.text.repeat("A function with a long description. ", 36) }
+        let macro = SqlFunction { name: "ab_test", parameters: "[a, b]", example: "", description: "A saved macro" }
         let cmd = ui.Mods { cmd: true }
         let both = ui.Mods { cmd: true, opt: true }
         for width in [850.0f32, 1260.0] {
             let s = State { tabs: [tab("", sql)], live_width: width, live_height: 550.0,
-                sidebar: 246.0, functions: [info.clone()] }
+                sidebar: 246.0, functions: [info.clone(), macro.clone()] }
             let scene = ui.Scene.open<Msg>(4096, width, s.live_height)
             scene.prefer(.Instant)
             let sh = ui.Window.headless(.Dark)

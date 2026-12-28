@@ -1532,17 +1532,16 @@ const issueModel = JSON.parse(read('native/tests/editor-cases.json')).find((f) =
 const fixes = JSON.parse(read('native/tests/editor-fixes.json')).filter((f) => f.filter === 'all');
 const brokenSql = 'SELECT foo FROM (';
 const issueText = [
-  'Select targets should be on a new line unless there is only one target.',
-  'Inappropriate spacing found.',
-  'Comma spacing appears inconsistent.',
-  'SQL document should end with a single trailing newline.',
+  'Select targets should be on a new line unless there is only one select target.',
+  "Expected single whitespace between comma ',' and naked identifier.",
+  'Files must end with a single trailing newline.',
 ];
 const marker = (i) => (e) => {
   const { span, code, severity } = issueModel.diagnostics[i];
   inside(e);
   caret(e, span.end, span.start);
   check(
-    shows(e, code, severity.toUpperCase(), issueText[i], i + 1 + ' of 4', 'Disable rule') &&
+    shows(e, code, severity.toUpperCase(), issueText[i], i + 1 + ' of 3', 'Disable rule') &&
       e.selected.includes('Binding.sql'),
     'Wrong problem, document, range, severity or description',
   );
@@ -1556,21 +1555,25 @@ const fixesClosed = (e) => {
     'Issue or fix panel remained open',
   );
 };
+// Auto Fix offers the two safe edits. Quick Fix adds Fix all.
 const fixAt =
-  (i, preview = false) =>
+  (i, preview = false, count = 3) =>
   (e) => {
     inside(e);
     caret(e, 8);
-    const issue = issueModel.diagnostics[i + 1];
-    const label = issue.code + '    ' + issueText[i + 1];
-    const patch = ['Ln 1, Col 9    "," → ", "', 'Ln 1, Col 10    "" → " "'][i];
+    const issue = issueModel.diagnostics[i];
+    const label = issue.code + '    ' + issueText[i];
+    const patch = [
+      'Ln 1, Col 7    " " → "\\n    "\nLn 1, Col 10    "" → "\\n    "\nLn 1, Col 11    " " → "\\n"',
+      'Ln 1, Col 10    "" → " "',
+    ][i];
     check(
       shows(
         e,
         'Quick fix',
         'Dismiss quick fixes',
         'Apply',
-        i + 1 + ' of 2',
+        i + 1 + ' of ' + count,
         preview ? 'Description' : 'Preview',
         preview ? patch : label,
       ),
@@ -1593,15 +1596,15 @@ function problems(p) {
   const across = cmd.endsWith('InFiles');
   const close = cmd === 'closeMarkersNavigation';
   const step = dispatch(p.binding)[0];
-  p.key('ctrl+Home', position(0), { wait: '4 info' });
+  p.key('ctrl+Home', position(0), { wait: '3 info' });
   if (close) {
     p.key('alt+F8', marker(0));
     p.invoke((e) => {
       fixesClosed(e);
-      caret(e, 6, 0);
+      caret(e, 10, 0);
     });
   } else if (across) {
-    p.key(back ? 'alt+F8' : 'alt+F8 alt+F8 alt+F8 alt+F8', marker(back ? 0 : 3));
+    p.key(back ? 'alt+F8' : 'alt+F8 alt+F8 alt+F8', marker(back ? 0 : 2));
     const visit = p.invoke(
       (e) => {
         inside(e);
@@ -1614,7 +1617,7 @@ function problems(p) {
         if (back) {
           caret(e, brokenSql.length);
           check(
-            shows(e, 'INFO', 'LINT_LT_012', issueText[3]),
+            shows(e, 'INFO', 'LINT_LT_012', issueText[2]),
             'Did not reach the last marker of the previous file',
           );
         } else {
@@ -1634,13 +1637,12 @@ function problems(p) {
       { wait: '1 error · 1 info', settle: 420 },
     );
     p.visits = new Set([visit]);
-    p.key(back ? 'F8' : 'shift+F8', marker(back ? 0 : 3), { wait: '4 info', settle: 420 }, p.sql);
+    p.key(back ? 'F8' : 'shift+F8', marker(back ? 0 : 2), { wait: '3 info', settle: 420 }, p.sql);
     p.key('Escape', fixesClosed);
   } else {
     p.key('alt+F8', marker(0));
-    p.invoke(marker(back ? 3 : 1));
-    p.key(step, marker(2));
-    p.key(step, marker(back ? 1 : 3));
+    p.invoke(marker(back ? 2 : 1));
+    p.key(step, marker(back ? 1 : 2));
     p.key(step, marker(0));
     p.key('Escape', fixesClosed);
   }
@@ -1657,10 +1659,10 @@ function lint(binding) {
     cancel ? brokenSql + ';\n' + 'SELECT a,b FROM t;\n'.repeat(6000) : brokenSql,
   );
   if (cancel) {
-    p.key('ctrl+Home', position(0), { wait: '4 info' });
-    p.key('alt+F8 alt+F8 alt+F8 alt+F8', marker(3));
+    p.key('ctrl+Home', position(0), { wait: '3 info' });
+    p.key('alt+F8 alt+F8 alt+F8', marker(2));
     p.key('F8', (e) => {
-      marker(3)(e);
+      marker(2)(e);
       check(shows(e, 'Checking SQL…'), 'Failed to observe pending editor work before cancellation');
     });
     p.invoke(
@@ -1743,17 +1745,17 @@ function fix(binding) {
     }
     p.intact();
   } else {
-    const expected = all
-      ? fixture.all
-      : fixture.actions.find((a) => a.span.start === 8).fixes[0].edit;
+    const auto = cmd === 'editor.action.autoFix';
+    const expected = all ? 'SELECT 1 + 2 AS x\n' : fixture.actions[0].fixes[auto ? 0 : 1].edit;
+    const end = all ? expected.length : auto ? 20 : 10;
     const applied = (e) => {
       fixesClosed(e);
-      caret(e, all ? expected.length : 10);
+      caret(e, end);
       check(shows(e, 'Applied fixes'), 'No acknowledgement for the applied edit');
     };
-    if (all) p.invoke(applied, expected, { name: 'Fix all lint issues' });
-    else if (cmd === 'editor.action.autoFix') {
-      p.invoke(fixAt(0));
+    if (all) p.invoke(applied, expected, { name: 'Fix all lint issues', wait: 'Applied fixes' });
+    else if (auto) {
+      p.invoke(fixAt(0, false, 2));
       p.key('Return', applied, {}, expected);
     } else {
       p.key('ctrl+period', fixAt(0), { wait: 'Dismiss quick fixes' });
@@ -1765,8 +1767,8 @@ function fix(binding) {
       'ctrl+y',
       (e) => {
         inside(e);
-        caret(e, all ? expected.length : 10);
-        check(shows(e, all ? 'No problems' : '2 info'), 'Fixed diagnostics were not refreshed');
+        caret(e, end);
+        check(shows(e, all ? 'No problems' : auto ? '1 info' : '2 info'), 'Fixed diagnostics were not refreshed');
       },
       { settle: 540 },
       expected,
@@ -1899,7 +1901,8 @@ const snippetItem = JSON.parse(read('native/tests/editor-snippets.json')).find(
 function snippet(binding) {
   const outdent = binding.shortcut === 'Shift+Tab';
   const prefix = (outdent ? '    ' : '') + 'SELECT ';
-  const p = new Procedure(binding, prefix + 'cast');
+  // Snippets close the list before anything is typed.
+  const p = new Procedure(binding, prefix);
   const literal = prefix + snippetItem.insertText;
   const indent = outdent ? literal.slice(4) : literal + '    ';
   const ordinary = (sql) => (e) => {
@@ -1913,16 +1916,17 @@ function snippet(binding) {
   p.key('ctrl+space', (e) => {
     caret(e, p.sql.length);
     check(
-      shows(e, 'Resize suggestions', snippetItem.label + '  snippet') &&
-        e.selected.includes('CAST  function'),
-      'No CAST snippet among the provider results',
+      shows(e, 'Resize suggestions') && e.view.some((n) => /^1\/\d+ {4}/.test(n)),
+      'No suggestions before the first letter',
     );
   });
-  p.key('Down Down Down', (e) => {
+  p.key('Up Up Up Up Up', (e) => {
     caret(e, p.sql.length);
     check(
       e.selected.includes(snippetItem.label + '  snippet') &&
-        shows(e, '4/6    ' + snippetItem.label + '    Tab to accept'),
+        e.view.some(
+          (n) => /^\d+\//.test(n) && n.endsWith('    ' + snippetItem.label + '    Tab to accept'),
+        ),
       'Wrong SQL completion selected',
     );
   });
@@ -2102,7 +2106,11 @@ function horizontalHover(binding) {
   const sql = 'WITH ' + name + ' AS (SELECT 1)\nSELECT * FROM ' + name;
   const p = new Procedure(binding, sql);
   p.go(2, 21);
-  const caption = 'CTE  ' + name + '    Line 1    1 references    F12 to definition';
+  const caption =
+    'CTE  ' +
+    name +
+    '    Line 1    1 references    F12 to definition\n' +
+    'LINT_LT_008    Blank line expected but not found after CTE closing bracket.';
   const thumb = (e, frames) => {
     inside(e);
     caret(e, at(sql, 2, 21));
@@ -2288,10 +2296,10 @@ function completion(binding) {
   const indent = outdent ? '    ' : '';
   const p = new Procedure(binding, multiple ? indent + 'SELECT co' : alias.sql, schemaFiles);
   if (multiple) {
-    const key = indent + 'SELECT code_points_to_bytes()';
+    const key = indent + 'SELECT cot()';
     const result = outdent ? key.slice(4) : key.slice(0, -1) + '    )';
-    p.key('ctrl+space', (e) => option(e, 'COALESCE  function', p.sql.length, 1));
-    p.key('Down', (e) => option(e, 'CODE_POINTS_TO_BYTES  function', p.sql.length, 2));
+    p.key('ctrl+space', (e) => option(e, 'COS  function', p.sql.length, 1));
+    p.key('Down', (e) => option(e, 'COT  function', p.sql.length, 2));
     p.key('Return', closedList(key.length - 1), {}, key);
     p.invoke(closedList(result.length - 1), result);
     p.key('ctrl+z', closedList(key.length - 1), {}, key);
@@ -2322,26 +2330,27 @@ function completion(binding) {
   return p.finish();
 }
 
+// The first DuckDB functions for "co" and their scores in FlowScope 0.10.0.
 const coNames = [
-  'COALESCE',
-  'CODE_POINTS_TO_BYTES',
-  'CODE_POINTS_TO_STRING',
-  'COLLATE',
-  'COLLATION',
-  'COLUMNS',
-  'COMPRESS',
-  'CONCAT',
-  'CONCAT_WS',
-  'CONNECT_BY_ROOT',
+  ['COS', 1197],
+  ['COT', 1197],
+  ['CORR', 1196],
+  ['COSH', 1196],
+  ['COUNT', 1195],
+  ['CONCAT', 1194],
+  ['COLUMNS', 1193],
+  ['COUNTIF', 1193],
+  ['COALESCE', 1192],
+  ['CONTAINS', 1192],
 ];
 const coCursor = 9;
 const coChoice =
   (rank, mode = 'list') =>
   (e) => {
-    const name = coNames[rank - 1];
+    const [name, score] = coNames[rank - 1];
     const { hint, total } = option(e, name + '  function', coCursor, rank);
     check(
-      total >= 10 && hint.startsWith(name + '('),
+      total >= 10 && hint.toUpperCase().startsWith(name + '('),
       'Wrong SQL function or incomplete alternatives',
     );
     const cards = Object.keys(e.cards).filter(
@@ -2351,14 +2360,19 @@ const coChoice =
     else {
       const explanation =
         name +
-        '    function\nScore  1100    Rank  ' +
+        '    function\nScore  ' +
+        score +
+        '    Rank  ' +
         rank +
         '/' +
         total +
         '\nPrefix  co\nInsert  ' +
         name +
         '(';
-      const detail = mode === 'explain' ? explanation : hint;
+      // The card adds types, a description and an example from DuckDB.
+      const documented = cards.find((s) => s.startsWith(hint + '\n(') && s.split('\n').length >= 3);
+      const detail = mode === 'explain' ? explanation : (documented ?? hint);
+      check(mode === 'explain' || documented, 'Missing DuckDB documentation for ' + name);
       check(
         equal(cards, [detail]) &&
           shows(e, detail) &&

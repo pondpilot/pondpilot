@@ -325,8 +325,12 @@ function splitSql() {
   ];
   issues.markers = [
     {
-      view: ['LINT_RF_004', 'INFO', '1 of 1', 'Diagnostic 1    No source range'],
-      editor: { text: sql, caret: 0, selection: null },
+      view: ['LINT_RF_004', 'INFO', '1 of 2', 'Diagnostic 1    Line 2, column 17 to line 2, column 22'],
+      editor: { text: sql, caret: 31, selection: [26, 31] },
+    },
+    {
+      view: ['LINT_LT_012', 'INFO', '2 of 2', 'Diagnostic 2    Line 2, column 40 to line 2, column 41'],
+      editor: { text: sql, caret: 50, selection: [49, 50] },
     },
   ];
   return run;

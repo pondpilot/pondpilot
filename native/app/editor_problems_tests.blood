@@ -131,7 +131,7 @@ test "rebinding data updates suggestions before a run and invalidates only that 
         file_update(mut s, .Bind { key: "regions" })
         assert s.tabs[0].suggestions.is_empty() && s.tabs[0].dirty && s.tabs[0].ticket == 0
         assert s.tabs[1].ticket == 2
-        editor_deliver(mut s, EditorReport { ticket: 1, issues: [editor_test_issue(0, 6, "error")] })
+        let _ = editor_deliver(mut s, EditorReport { ticket: 1, issues: [editor_test_issue(0, 6, "error")] })
         assert s.tabs[0].issues.is_empty()
         editor_suggest(mut s, false)
         assert s.tabs[0].suggestions.len() == 1 && s.tabs[0].suggestions[0].label == "regions_code"
@@ -258,19 +258,19 @@ test "web transfer exposes missing inputs until both the alias and database reso
     let s = State { tabs: [tab("", sql)], focused: true }
     place(mut s.tabs[0], 0, false)
     s.tabs[0].ticket = 1
-    editor_deliver(mut s, analyze_sql(EditorJob { ticket: 1, sql: sql.clone() }))
+    let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 1, sql: sql.clone() }))
     assert s.tabs[0].source_hint.contains("data, catalogue.main.locations")
     assert editor_issue_at(s.tabs[0], 0).is_some()
     assert editor_hint(s, EditorSignature {}) == s.tabs[0].source_hint
     editor_refresh_tab(mut s.tabs[0])
     assert s.tabs[0].source_hint.is_empty()
     s.tabs[0].ticket = 2
-    editor_deliver(mut s, analyze_sql(EditorJob { ticket: 2, sql: sql.clone(), schema: [sales.clone()] }))
+    let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 2, sql: sql.clone(), schema: [sales.clone()] }))
     assert s.tabs[0].source_hint.contains("catalogue.main.locations") && !s.tabs[0].source_hint.contains("data, ")
     s.tabs[0].ticket = 3
-    editor_deliver(mut s, analyze_sql(EditorJob { ticket: 3, sql: sql.clone(), schema: [sales, places] }))
+    let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 3, sql: sql.clone(), schema: [sales, places] }))
     assert s.tabs[0].source_hint.is_empty() && s.tabs[0].doc.text() == sql
-    assert editor_hint(s, EditorSignature {}).starts_with("LINT_LT_009")
+    assert editor_hint(s, EditorSignature {}).starts_with("LINT_LT_005")
     let cte = analyze_sql(EditorJob { ticket: 4, sql: "WITH data AS (SELECT 1) SELECT * FROM data" })
     assert cte.source_hint.is_empty()
 }

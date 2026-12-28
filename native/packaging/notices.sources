@@ -46,5 +46,5 @@ fbc720fcc90fb44396985646f67e4d19be03e0c0539f7138ed9dc6efba49dc49  DuckDB/third_p
 734d7fb3eb56f0a04e6b7ab0c5d3634624a8bfaa2acc87a2c03a029b20868cf8  DuckDB/third_party/yyjson/LICENSE  https://raw.githubusercontent.com/duckdb/duckdb/v2.0.1/third_party/yyjson/LICENSE
 e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2  DuckDB/third_party/zlib/LICENSE  https://raw.githubusercontent.com/madler/zlib/v1.3.2/LICENSE
 8b7bc50ec3ecee27224e17d4d316a939fa2ddda9c88e0ddc2f059ce432edbfb9  DuckDB/third_party/zstd/LICENSE  https://raw.githubusercontent.com/duckdb/duckdb/v2.0.1/third_party/zstd/LICENSE
-097e7acb1b40b62b8c4aa65742fae5b907a0f5bc7a9c59d3465ad169149ef5e2  FlowScope/LICENSE  https://raw.githubusercontent.com/pondpilot/flowscope/5e75fbe83d6e75daf33f345fe94ce09ef409e28f/LICENSE
+097e7acb1b40b62b8c4aa65742fae5b907a0f5bc7a9c59d3465ad169149ef5e2  FlowScope/LICENSE  https://raw.githubusercontent.com/pondpilot/flowscope/b309018a3af5d5b522c55cadb272ca343d6b827a/LICENSE
 c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4  wgpu-native/LICENSE.MIT  https://raw.githubusercontent.com/gfx-rs/wgpu-native/v29.0.1.1/LICENSE.MIT

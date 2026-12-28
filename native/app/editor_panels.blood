@@ -116,7 +116,7 @@ priv fn editor_problem_panel(t: Tab, p: Palette, mut v: ui.View<Msg>) {
             if editor_fixable(item) {
                 v.button_styled("fix", "Fix", v.style(editor_button(p, true)), .Edit { action: .Fix { all: false } })
             }
-            if !editor_fix_edits(t, .All).is_empty() {
+            if editor_any_fix(t) {
                 v.button_styled("all", "Fix all", btn, .Edit { action: .Fix { all: true } })
             }
             if item.code.starts_with("LINT_") {

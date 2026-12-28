@@ -6,7 +6,35 @@
       {
         "span": {
           "start": 0,
-          "end": 6
+          "end": 17
+        },
+        "fixes": [
+          {
+            "code": "LINT_LT_009",
+            "safe": true,
+            "edit": "select\n    '🦆',\n    1+2\nfrom data"
+          },
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "select '🦆', 1+2 from data"
+          },
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "select '🦆',1 +2 from data"
+          },
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "select '🦆',1+ 2 from data"
+          }
+        ]
+      },
+      {
+        "span": {
+          "start": 7,
+          "end": 13
         },
         "fixes": [
           {
@@ -18,17 +46,17 @@
       },
       {
         "span": {
-          "start": 13,
-          "end": 14
+          "start": 14,
+          "end": 15
         },
         "fixes": [
           {
-            "code": "LINT_LT_001",
+            "code": "LINT_LT_009",
             "safe": true,
-            "edit": "select '🦆', 1+2 from data"
+            "edit": "select\n    '🦆',\n    1+2\nfrom data"
           },
           {
-            "code": "LINT_LT_004",
+            "code": "LINT_LT_001",
             "safe": true,
             "edit": "select '🦆', 1+2 from data"
           }
@@ -36,35 +64,67 @@
       },
       {
         "span": {
-          "start": 13,
-          "end": 14
+          "start": 14,
+          "end": 17
         },
         "fixes": [
+          {
+            "code": "LINT_LT_009",
+            "safe": true,
+            "edit": "select\n    '🦆',\n    1+2\nfrom data"
+          },
           {
             "code": "LINT_LT_001",
             "safe": true,
             "edit": "select '🦆', 1+2 from data"
           },
           {
-            "code": "LINT_LT_004",
+            "code": "LINT_LT_001",
             "safe": true,
-            "edit": "select '🦆', 1+2 from data"
+            "edit": "select '🦆',1 +2 from data"
+          },
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "select '🦆',1+ 2 from data"
           }
         ]
       },
       {
         "span": {
           "start": 15,
-          "end": 15
+          "end": 16
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_009",
+            "safe": true,
+            "edit": "select\n    '🦆',\n    1+2\nfrom data"
+          },
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "select '🦆',1 +2 from data"
+          }
+        ]
       },
       {
         "span": {
           "start": 16,
-          "end": 16
+          "end": 17
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_009",
+            "safe": true,
+            "edit": "select\n    '🦆',\n    1+2\nfrom data"
+          },
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "select '🦆',1+ 2 from data"
+          }
+        ]
       },
       {
         "span": {
@@ -73,8 +133,7 @@
         },
         "fixes": []
       }
-    ],
-    "all": null
+    ]
   },
   {
     "sql": "SELECT a,b FROM t",
@@ -83,29 +142,16 @@
       {
         "span": {
           "start": 0,
-          "end": 6
+          "end": 10
         },
         "fixes": [
           {
             "code": "LINT_LT_009",
             "safe": true,
             "edit": "SELECT\n    a,\n    b\nFROM t"
-          }
-        ]
-      },
-      {
-        "span": {
-          "start": 8,
-          "end": 9
-        },
-        "fixes": [
-          {
-            "code": "LINT_LT_001",
-            "safe": true,
-            "edit": "SELECT a, b FROM t"
           },
           {
-            "code": "LINT_LT_004",
+            "code": "LINT_LT_001",
             "safe": true,
             "edit": "SELECT a, b FROM t"
           }
@@ -113,17 +159,17 @@
       },
       {
         "span": {
-          "start": 8,
-          "end": 9
+          "start": 9,
+          "end": 10
         },
         "fixes": [
           {
-            "code": "LINT_LT_001",
+            "code": "LINT_LT_009",
             "safe": true,
-            "edit": "SELECT a, b FROM t"
+            "edit": "SELECT\n    a,\n    b\nFROM t"
           },
           {
-            "code": "LINT_LT_004",
+            "code": "LINT_LT_001",
             "safe": true,
             "edit": "SELECT a, b FROM t"
           }
@@ -136,8 +182,7 @@
         },
         "fixes": []
       }
-    ],
-    "all": null
+    ]
   },
   {
     "sql": "SELECT 1+2 AS x",
@@ -146,16 +191,28 @@
       {
         "span": {
           "start": 8,
-          "end": 8
+          "end": 9
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "SELECT 1 +2 AS x"
+          }
+        ]
       },
       {
         "span": {
           "start": 9,
-          "end": 9
+          "end": 10
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "SELECT 1+ 2 AS x"
+          }
+        ]
       },
       {
         "span": {
@@ -164,8 +221,7 @@
         },
         "fixes": []
       }
-    ],
-    "all": "SELECT 1 + 2 AS x\n"
+    ]
   },
   {
     "sql": "SELECT 1,2",
@@ -174,23 +230,16 @@
       {
         "span": {
           "start": 0,
-          "end": 6
-        },
-        "fixes": []
-      },
-      {
-        "span": {
-          "start": 8,
-          "end": 9
+          "end": 10
         },
         "fixes": [
           {
-            "code": "LINT_LT_001",
+            "code": "LINT_LT_009",
             "safe": true,
-            "edit": "SELECT 1, 2"
+            "edit": "SELECT\n    1,\n    2"
           },
           {
-            "code": "LINT_LT_004",
+            "code": "LINT_LT_001",
             "safe": true,
             "edit": "SELECT 1, 2"
           }
@@ -198,17 +247,48 @@
       },
       {
         "span": {
-          "start": 8,
-          "end": 9
+          "start": 7,
+          "end": 8
         },
         "fixes": [
+          {
+            "code": "LINT_LT_009",
+            "safe": true,
+            "edit": "SELECT\n    1,\n    2"
+          }
+        ]
+      },
+      {
+        "span": {
+          "start": 9,
+          "end": 10
+        },
+        "fixes": [
+          {
+            "code": "LINT_LT_009",
+            "safe": true,
+            "edit": "SELECT\n    1,\n    2"
+          },
           {
             "code": "LINT_LT_001",
             "safe": true,
             "edit": "SELECT 1, 2"
+          }
+        ]
+      },
+      {
+        "span": {
+          "start": 9,
+          "end": 10
+        },
+        "fixes": [
+          {
+            "code": "LINT_LT_009",
+            "safe": true,
+            "edit": "SELECT\n    1,\n    2"
           },
           {
-            "code": "LINT_LT_004",
+            "code": "LINT_LT_001",
             "safe": true,
             "edit": "SELECT 1, 2"
           }
@@ -221,8 +301,7 @@
         },
         "fixes": []
       }
-    ],
-    "all": "SELECT 1,  2\n"
+    ]
   },
   {
     "sql": "WITH x AS (SELECT 3+4) SELECT * FROM x",
@@ -231,21 +310,33 @@
       {
         "span": {
           "start": 19,
-          "end": 19
+          "end": 20
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "WITH x AS (SELECT 3 +4) SELECT * FROM x"
+          }
+        ]
       },
       {
         "span": {
           "start": 20,
-          "end": 20
+          "end": 21
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "WITH x AS (SELECT 3+ 4) SELECT * FROM x"
+          }
+        ]
       },
       {
         "span": {
           "start": 23,
-          "end": 29
+          "end": 38
         },
         "fixes": [
           {
@@ -262,8 +353,7 @@
         },
         "fixes": []
       }
-    ],
-    "all": "WITH x AS (SELECT 3 + 4)\n\nSELECT * FROM x\n"
+    ]
   },
   {
     "sql": "SELECT 1   ",
@@ -283,7 +373,7 @@
           {
             "code": "LINT_LT_012",
             "safe": true,
-            "edit": "SELECT 1\n"
+            "edit": "SELECT 1   \n"
           }
         ]
       },
@@ -301,12 +391,11 @@
           {
             "code": "LINT_LT_012",
             "safe": true,
-            "edit": "SELECT 1\n"
+            "edit": "SELECT 1   \n"
           }
         ]
       }
-    ],
-    "all": null
+    ]
   },
   {
     "sql": "SELECT n+1 from t WHERE id<5",
@@ -315,16 +404,28 @@
       {
         "span": {
           "start": 8,
-          "end": 8
+          "end": 9
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "SELECT n +1 from t WHERE id<5"
+          }
+        ]
       },
       {
         "span": {
           "start": 9,
-          "end": 9
+          "end": 10
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "SELECT n+ 1 from t WHERE id<5"
+          }
+        ]
       },
       {
         "span": {
@@ -333,25 +434,50 @@
         },
         "fixes": [
           {
+            "code": "LINT_CP_001",
+            "safe": true,
+            "edit": "SELECT n+1 FROM t WHERE id<5"
+          }
+        ]
+      },
+      {
+        "span": {
+          "start": 18,
+          "end": 23
+        },
+        "fixes": [
+          {
             "code": "LINT_LT_014",
             "safe": true,
-            "edit": "SELECT n+1\nfrom t WHERE id<5"
+            "edit": "SELECT n+1 from t\nWHERE id<5"
           }
         ]
       },
       {
         "span": {
           "start": 26,
-          "end": 26
+          "end": 27
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "SELECT n+1 from t WHERE id <5"
+          }
+        ]
       },
       {
         "span": {
           "start": 27,
-          "end": 27
+          "end": 28
         },
-        "fixes": []
+        "fixes": [
+          {
+            "code": "LINT_LT_001",
+            "safe": true,
+            "edit": "SELECT n+1 from t WHERE id< 5"
+          }
+        ]
       },
       {
         "span": {
@@ -360,19 +486,24 @@
         },
         "fixes": []
       }
-    ],
-    "all": "SELECT n + 1\nFROM t WHERE id < 5\n"
+    ]
   },
   {
     "sql": "SELECT 1;\n",
     "filter": "all",
-    "actions": [],
-    "all": null
+    "actions": []
   },
   {
     "sql": "SELECT * FROM A a JOIN B b on a.id=b.id",
     "filter": "errors-warnings",
     "actions": [
+      {
+        "span": {
+          "start": 7,
+          "end": 8
+        },
+        "fixes": []
+      },
       {
         "span": {
           "start": 16,
@@ -422,8 +553,7 @@
           }
         ]
       }
-    ],
-    "all": "SELECT * FROM A AS A INNER JOIN B AS B ON A.ID = B.ID\n"
+    ]
   },
   {
     "sql": "select distinct a from t group by a",
@@ -432,23 +562,15 @@
       {
         "span": {
           "start": 7,
-          "end": 16
+          "end": 15
         },
-        "fixes": [
-          {
-            "code": "LINT_AM_001",
-            "safe": true,
-            "edit": "select a from t group by a"
-          }
-        ]
+        "fixes": []
       }
-    ],
-    "all": "select a\nfrom t group by a\n"
+    ]
   },
   {
     "sql": "SELECT a,b FROM t",
     "filter": "errors",
-    "actions": [],
-    "all": null
+    "actions": []
   }
 ]

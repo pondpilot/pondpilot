@@ -111,8 +111,9 @@ priv fn run_editor(mut s: State, current: bool) needs { Duck, std.sys.Clock, std
     run_from_editor(mut s, request, origin)
 }
 
-priv fn document_changed(mut s: State) needs { std.sys.Clock } {
-    let i = s.active
+priv fn document_changed(mut s: State) needs { std.sys.Clock } { script_changed(mut s, s.active) }
+
+priv fn script_changed(mut s: State, i: u64) needs { std.sys.Clock } {
     s.tabs[i].meta.changed = true
     s.tabs[i].meta.info.withheld = false
     s.tabs[i].meta.info.preview = false

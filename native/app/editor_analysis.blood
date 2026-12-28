@@ -8,6 +8,7 @@ priv struct EditorJob {
     lint: bool = true
     severity: u64 = 2
     disabled: Vec<str> = []
+    fix: bool = false
 }
 
 priv struct EditorReport {
@@ -17,6 +18,7 @@ priv struct EditorReport {
     nodes: Vec<flowscope.Node> = []
     source_hint: str = ""
     joins: Vec<flowscope.Edge> = []
+    fixed: Option<str> = .None
 }
 
 priv fn editor_schema_metadata(move tables: Vec<flowscope.SchemaTable>, defaults: SessionDefaults) -> flowscope.SchemaMetadata {
@@ -72,6 +74,12 @@ priv fn analyze_sql(move job: EditorJob) -> EditorReport {
     let rules: buf<std.json.Value> = std.buf.new()
     for rule in job.disabled { rules.push(.Str(rule.clone())) }
     lint.push("disabledRules", .List(move rules))
+    if job.fix {
+        // Edits for separate findings can touch the same text. FlowScope
+        // applies them in passes and keeps a pass only if it still parses.
+        let result = flowscope.fix_sql(job.sql, "duckdb", lint.finish(), flowscope.FixOptions { include_unsafe: true })
+        return EditorReport { ticket: job.ticket, fixed: if result.changed { .Some(move result.sql) } else { .None } }
+    }
     let result = flowscope.analyze_at(flowscope.AnalyzeRequest {
         sql: move job.sql, dialect: "duckdb",
         schema: if job.schema.is_empty() { .None } else { .Some(editor_schema_metadata(move job.schema, job.defaults)) },
@@ -131,7 +139,7 @@ test "editor uses bounded background analysis" {
 priv fn editor_pending(s: State) -> bool {
     if s.active >= s.tabs.len() { return false }
     let t = s.tabs[s.active]
-    t.problem_move.is_some() || t.quick || t.dirty || t.ticket != 0 || t.hover_wait != 0 || t.search.history_at != 0 || (s.dragging && t.drag_step != 0)
+    t.problem_move.is_some() || t.quick || t.dirty || t.ticket != 0 || t.fix_wanted || (s.tabs.any { other => other.fix_ticket != 0 }) || t.hover_wait != 0 || t.search.history_at != 0 || (s.dragging && t.drag_step != 0)
 }
 
 priv fn editor_refresh_tab(mut t: Tab) {
@@ -155,8 +163,17 @@ priv fn editor_refresh(mut s: State) {
 
 // Tickets are unique across the whole workspace. Closing, moving or replacing
 // a tab and editing SQL while the worker is running cannot apply stale ranges.
-priv fn editor_deliver(mut s: State, move report: EditorReport) {
+// Returns the tab whose text a reply changed.
+priv fn editor_deliver(mut s: State, move report: EditorReport) -> Option<u64> {
+    let index: u64 = 0
     for t in mut s.tabs {
+        if report.ticket != 0 && t.fix_ticket == report.ticket {
+            t.fix_ticket = 0
+            let revision = t.doc.rev()
+            editor_apply_fixes(mut t, report.fixed)
+            return if t.doc.rev() != revision { .Some(index) } else { .None }
+        }
+        index += 1
         if t.ticket != report.ticket || report.ticket == 0 { continue }
         t.ticket = 0
         editor_end_fixes(mut t)
@@ -165,17 +182,23 @@ priv fn editor_deliver(mut s: State, move report: EditorReport) {
         t.nodes = move report.nodes
         t.source_hint = move report.source_hint
         t.joins = move report.joins
-        return
+        return .None
     }
+    .None
 }
 
 priv fn editor_poll(mut s: State, jobs: std.sync.Channel<EditorJob>, reports: std.sync.Channel<EditorReport>,
     mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, ui.WindowHost } {
+    let i = s.active
     loop {
         let .Ok(report) = reports.try_recv() else { break }
-        editor_deliver(mut s, move report)
+        // Fix all edits a query outside update, which otherwise saves it and
+        // tells the desktop where the caret went. The tab may be hidden now.
+        if editor_deliver(mut s, move report) is .Some(edited) {
+            script_changed(mut s, edited)
+            if edited == i && s.focused { editor_focus(s.tabs[i], mut cmds) }
+        }
     }
-    let i = s.active
     if i >= s.tabs.len() { return }
     if s.dragging && s.tabs[i].drag_step != 0 {
         if s.tabs[i].rectangle.is_some() { editor_column_scroll(mut s.tabs[i], s.host) }
@@ -199,7 +222,18 @@ priv fn editor_poll(mut s: State, jobs: std.sync.Channel<EditorJob>, reports: st
 }
 
 priv fn editor_analyze_tab(mut s: State, i: u64, jobs: std.sync.Channel<EditorJob>) {
-    if !s.tabs[i].dirty || jobs.len() != 0 { return }
+    if jobs.len() != 0 { return }
+    if s.tabs[i].fix_wanted {
+        s.editor_ticket += 1
+        let job = EditorJob { ticket: s.editor_ticket, sql: s.tabs[i].doc.to_str(), disabled: s.prefs.disabled.clone(), fix: true }
+        if jobs.try_send(move job) is .Ok(_) {
+            s.tabs[i].fix_wanted = false
+            s.tabs[i].fix_ticket = s.editor_ticket
+            s.tabs[i].fix_rev = s.tabs[i].doc.rev()
+        }
+        return
+    }
+    if !s.tabs[i].dirty { return }
     if s.tabs[i].doc.len() == 0 { s.tabs[i].dirty = false; return }
     s.editor_ticket += 1
     let job = EditorJob {
@@ -280,47 +314,6 @@ priv fn editor_table_placeholder(t: Tab, span: flowscope.Span, typed: str) -> bo
     editor_cte_for(declarations, flowscope.Span { start: t.prefix, end: t.selection.caret }).is_none()
 }
 
-// FlowScope projects CTE columns under the declaration name. Qualified
-// completion then filters by the binding alias, so "FROM recent d" would
-// discard all columns owned by recent. Give the resolver the projection as
-// a relation only while the declaration is in scope.
-priv fn editor_project_cte(t: Tab, span: flowscope.Span, token: u64, request: flowscope.CompletionRequest,
-    mut tables: Vec<flowscope.SchemaTable>) {
-    if token == 0 || token >= t.tokens.len() { return }
-    let dot = if t.tokens[token].text == "." { token } else { token - 1 }
-    if dot == 0 || t.tokens[dot].text != "." || t.tokens[dot - 1].start < span.start { return }
-    let qualifier = editor_id_name(t.tokens[dot - 1].text)
-    let declarations = editor_declarations(t, editor_sql_tokens(t, span), "")
-    if declarations.is_empty() { return }
-    let context = flowscope.completion_context(request)
-    if context.error.is_some() { return }
-    let warnings: Vec<flowscope.Issue> = []
-    let registry = flowscope.schema_new(.None, "duckdb", mut warnings)
-    let scoped = flowscope.completion_scoped_tables(flowscope.completion_tokens(request, context),
-        request.cursor_offset, context.statement_span.end, registry)
-    for table in scoped {
-        if flowscope.lower(table.alias ?? table.name.clone()) != qualifier { continue }
-        let key = flowscope.lower(table.name)
-        declarations.retain { cte => editor_id_name(t.doc.text()[cte.name.start..cte.name.end].clone()) == key }
-        let .Some(cte) = editor_cte_for(declarations, t.tokens[dot - 1].span()) else { return }
-        let name = t.doc.text()[cte.name.start..cte.name.end]
-        let definition = t.doc.text()[cte.name.start..cte.body.end]
-        let query = flowscope.CompletionRequest { sql: "WITH $definition SELECT * FROM $name", dialect: "duckdb", cursor_offset: 0 }
-        let relations: Vec<flowscope.CompletionTable> = []
-        let columns: Vec<flowscope.CompletionColumn> = []
-        flowscope.completion_enrich(query, flowscope.CompletionContext {}, mut relations, mut columns, false)
-        let projected = flowscope.SchemaTable { name: table.name.clone(), columns: [] }
-        for column in move columns {
-            if column.table is .Some(owner) && flowscope.lower(owner) == key {
-                projected.columns.push(flowscope.ColumnSchema { name: move column.name, data_type: move column.data_type })
-            }
-        }
-        tables.retain { item => flowscope.lower(item.name) != key }
-        tables.push(move projected)
-        return
-    }
-}
-
 priv fn complete_schema(mut t: Tab, move tables: Vec<flowscope.SchemaTable>, functions: Vec<SqlFunction>, automatic: bool) {
     let at = t.selection.caret
     t.quick = false
@@ -337,10 +330,12 @@ priv fn complete_schema(mut t: Tab, move tables: Vec<flowscope.SchemaTable>, fun
     let end = std.num.max(span.end, at)
     let sql = t.doc.text()[span.start..end]
     let request = flowscope.CompletionRequest { sql: sql.clone(), dialect: "duckdb", cursor_offset: at - span.start }
-    editor_project_cte(t, span, token, request, mut tables)
     if !tables.is_empty() { request.schema = .Some(editor_schema_metadata(move tables, t.meta.info.defaults)) }
     let result = flowscope.completion_items(request)
-    if !result.should_show { return }
+    // FlowScope knows the built-in functions. The live catalog also has macros
+    // and functions from extensions, so look there before giving up on a name.
+    let naming = result.token is .Some(word) && word.kind is "identifier" | "keyword"
+    if !result.should_show && !(naming && !functions.is_empty()) { return }
     t.prefix = at
     t.completion_end = at
     // Both acceptance shortcuts use the provider's whole-token range. Keep
@@ -363,11 +358,21 @@ priv fn complete_schema(mut t: Tab, move tables: Vec<flowscope.SchemaTable>, fun
         // regexp_* completions, or offer stale objects after a schema reset.
         let qualified = t.prefix > span.start && t.doc.text().byte(t.prefix - 1) == '.'
         let found: Set<str> = Set.new()
-        for item in t.suggestions {
-            if item.kind == "function" { found.insert(flowscope.lower(item.label)) }
+        for item in mut t.suggestions {
+            if item.kind != "function" { continue }
+            let name = flowscope.lower(item.label)
+            // Describe a call by the running engine, not by a generic name.
+            if (functions.find { f => f.name == name }) is .Some(f) && !f.parameters.is_empty() {
+                item.detail = .Some("${f.name}(${editor_parameters(f)})")
+            }
+            found.insert(move name)
         }
+        // Where a call fits, match inside a name too, so "date" also offers
+        // current_date. A keyword position keeps to prefixes.
+        let inside = typed.len() >= 3 && (t.suggestions.any { item => item.kind == "function" })
         for f in functions {
-            if !qualified && f.name.starts_with(typed) && !found.contains(f.name) {
+            let matched = if inside { f.name.contains(typed) } else { f.name.starts_with(typed) }
+            if !qualified && matched && !found.contains(f.name) {
                 found.insert(f.name.clone())
                 t.suggestions.push(flowscope.CompletionItem {
                     label: f.name.clone(), insert_text: "${f.name}(", kind: "function", category: "function",
@@ -396,14 +401,15 @@ priv fn accept(mut t: Tab, index: u64) {
     let item = t.suggestions[index]
     let text = if item.kind == "keyword" { flowscope.upper(item.insert_text) } else { item.insert_text.clone() }
     let at = t.selection.caret
-    let function = item.kind == "function" && text.ends_with("(")
+    let end = std.num.max(t.completion_end, at)
+    let next_is_open = end < t.doc.len() && t.doc.text().byte(end) == '('
+    // Completing the name of an existing call returns it without a bracket.
+    let function = item.kind == "function" && (text.ends_with("(") || next_is_open)
     if function {
-        let label = text[0..text.len() - 1].clone()
+        let label = std.text.strip_suffix(text, "(") ?? text.clone()
         let prefix = t.doc.text()[t.prefix..at].clone()
         text = if flowscope.lower(prefix) == prefix { flowscope.lower(label) } else { label.clone() }
     }
-    let end = std.num.max(t.completion_end, at)
-    let next_is_open = end < t.doc.len() && t.doc.text().byte(end) == '('
     if function && !next_is_open { text.push("()") }
     let last = t.prefix + text.len()
     let start = t.prefix
@@ -573,7 +579,7 @@ test "late lint cannot replace diagnostics after an edit or tab change" {
     s.tabs.push(tab("", "select 1"))
     s.tabs[0].ticket = 23
     insert(mut s.tabs[0], " ")
-    editor_deliver(mut s, EditorReport { ticket: 23,
+    let _ = editor_deliver(mut s, EditorReport { ticket: 23,
         issues: [flowscope.Issue { severity: "error", code: "STALE", message: "stale" }] })
     assert s.tabs[0].issues.is_empty() && s.tabs[0].dirty
 }
@@ -584,8 +590,6 @@ test "lint patches preserve UTF-8, undo as one operation and reject invalid span
     t.issues = move result.issues
     assert !t.issues.is_empty()
     let original = t.doc.to_str()
-    editor_fix(mut t, true)
-    assert t.doc.text() == original && t.undo.is_empty()
     editor_fix(mut t, false)
     assert t.doc.text() == "select\n    '🦆',\n    1+2\nfrom data"
     assert t.doc.text().contains("🦆")
@@ -647,8 +651,6 @@ test "DuckDB LIST parameters appear as a call signature, without list brackets" 
     complete_schema(mut t, [], functions, false)
     assert !t.suggestions.is_empty() && flowscope.lower(t.suggestions[0].label) == "abs"
     accept(mut t, 0)
-    assert t.doc.text() == "SELECT * from abs"
-    editor_type(mut t, "(", 1)
     assert t.doc.text() == "SELECT * from abs()"
     let hint = editor_signature(t, functions, t.selection.caret)
     assert hint.contains("abs(x)") && hint.contains("Absolute value")

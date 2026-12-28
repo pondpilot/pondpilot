@@ -26,7 +26,7 @@ const malformed = sample('malformed');
 const contract = '41f6cfca022aaefc';
 const unicode = fixtures.find((f) => f.id === 'utf8-offset');
 const formatUnicode = pinned.find((f) => f.sql.includes('🦆'));
-const fixAll = fixes.find((f) => f.sql === 'SELECT 1+2 AS x');
+const fixAll = { sql: 'SELECT 1+2 AS x', all: 'SELECT 1 + 2 AS x\n' };
 
 export function analysisInputs({ key, focus, paste, click, bindData, edit, start, stop, frame }) {
   const settings = (section, target) => [
@@ -52,8 +52,8 @@ export function analysisInputs({ key, focus, paste, click, bindData, edit, start
       key('Tab', { flush: 'sql' }),
       key('ctrl+z'),
       paste(lint, 'SQL editor', { settle: 450 }),
-      focus('ctrl+Home', { wait: '4 info' }),
-      click('4 info', { wait: 'Fix', frame: 'marker.png' }),
+      focus('ctrl+Home', { wait: '3 info' }),
+      click('3 info', { wait: 'Fix', frame: 'marker.png' }),
       click('Fix', { wait: 'Applied fixes', ...frame }),
       focus('ctrl+z'),
       paste(formatUnicode.sql),
@@ -129,12 +129,12 @@ export function analysisInputs({ key, focus, paste, click, bindData, edit, start
     'editor.lint': edit(
       { 'Probe.sql': lint },
       focus('ctrl+Home', { settle: 350 }),
-      click('4 info', { wait: 'Fix', ...frame }),
+      click('3 info', { wait: 'Fix', ...frame }),
       click('Fix'),
       focus('ctrl+z'),
       paste(fixAll.sql, 'SQL editor', { settle: 300 }),
       click('3 info', { wait: 'Fix all' }),
-      click('Fix all'),
+      click('Fix all', { wait: 'Applied fixes' }),
       focus('ctrl+z'),
       paste(malformed, 'SQL editor', { settle: 300 }),
       ...severity('Errors only'),
@@ -316,14 +316,14 @@ export function analysisScenarios({ active, shows, receipt }) {
     check(
       open.editor.text === lint &&
         equal(open.state.prefs.disabled, ['LINT_AM_004']) &&
-        shows(issue, 'INFO', code, '1 of 4') &&
+        shows(issue, 'INFO', code, '1 of 3') &&
         equal(issue.editor.selection, span) &&
-        !shows(issue, 'Fix all') &&
+        shows(issue, 'Fix all') &&
         one.editor.text === patch.fixes[0].edit &&
         shows(one, 'Applied fixes') &&
         undo.editor.text === lint &&
         equal(undo.editor.selection, span),
-      'The single lint marker, conflict guard, patch or undo range changed',
+      'The single lint marker, Fix all offer, patch or undo range changed',
     );
     check(
       beforeAll.editor.text === fixAll.sql &&
@@ -523,7 +523,7 @@ export function analysisScenarios({ active, shows, receipt }) {
     const fix = fixes.find((f) => f.sql === lint && f.filter === 'all').actions[0];
     check(
       [raw, marker, unfixed].every((e) => e.editor.text === lint) &&
-        shows(marker, fix.fixes[0].code, 'INFO', '1 of 4') &&
+        shows(marker, fix.fixes[0].code, 'INFO', '1 of 3') &&
         equal(marker.editor.selection, [fix.span.start, fix.span.end]) &&
         applied.editor.text === fix.fixes[0].edit &&
         equal(unfixed.editor.selection, marker.editor.selection),

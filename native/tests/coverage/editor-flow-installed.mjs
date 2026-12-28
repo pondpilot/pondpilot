@@ -122,7 +122,8 @@ export function flowScenarios({ active, shows, receipt }) {
             [at, hint, undone].every(
               (e) => e.editor.text === sql && e.editor.caret === caret && !e.editor.selection,
             ) &&
-              accepted.editor.text === edit &&
+              // The live DuckDB catalog adds the scalar function to the reference results.
+              accepted.editor.text === (id === 'function' ? edit + '()' : edit) &&
               !shows(accepted, 'Resize suggestions'),
             'Unexpected completion text, cursor or undo at byte ' + cursor,
           );

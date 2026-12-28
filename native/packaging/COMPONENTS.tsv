@@ -1,7 +1,7 @@
 Component	Version	License	Deployment
 PondPilot	@VERSION@	AGPL-3.0-only	native program, icons and sample data
 Blood and Blood UI	0.0.23 (f3fc22cb0beab5bef698feaf274a7d472deb61af)	MIT, Unicode-3.0, bundled notices	compiled, includes PondPilot desktop patches
-FlowScope	5e75fbe83d6e75daf33f345fe94ce09ef409e28f	Apache-2.0	compiled
+FlowScope	0.10.0 (b309018a3af5d5b522c55cadb272ca343d6b827a)	Apache-2.0	compiled
 DuckDB	2.0.1	MIT, bundled notices	lib/libduckdb.so
 DuckDB Excel	81bb84b115b97cc4edec4827714cac80da0127e1	MIT, Apache-2.0	compiled with PondPilot handle lifetime patch
 minizip-ng	4.0.7	Zlib	compiled

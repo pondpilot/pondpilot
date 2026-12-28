@@ -78,9 +78,9 @@ priv struct EditorWebFix { code: str, safe: bool, edit: str }
 priv struct EditorWebMarker { span: flowscope.Span, fixes: Vec<EditorWebFix> }
 
 @derive(std.Json)
-priv struct EditorWebFixes { sql: str, filter: str, actions: Vec<EditorWebMarker>, all: Option<str> }
+priv struct EditorWebFixes { sql: str, filter: str, actions: Vec<EditorWebMarker> }
 
-test "web marker actions and complete lint patches match FlowScope byte offsets and undo" {
+test "marker actions match FlowScope byte offsets and undo" {
     provide { std.sys.Host } {
         let text = std.sys.Fs.read_text("tests/editor-fixes.json")?
         let cases = std.json.decode<Vec<EditorWebFixes>>(text)?
@@ -107,14 +107,6 @@ test "web marker actions and complete lint patches match FlowScope byte offsets 
                     t.hidden_fixes = report.hidden_fixes.clone()
                 }
             }
-            let valid = !editor_fix_edits(t, .All).is_empty()
-            assert valid == fixture.all.is_some()
-            editor_use_fix(mut t, .All)
-            if fixture.all is .Some(sql) {
-                assert t.doc.text() == sql
-                edit(mut t, .Undo)
-            }
-            assert t.doc.text() == fixture.sql
         }
     }
 }

@@ -77,7 +77,7 @@ prefix=$(dirname "$(dirname "$(realpath "$0")")")
 exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
 ```
 
-`just setup` verifies a pinned Blood source archive and installs the desktop UI workspace packages under the ignored `pkg/` directory. Blood 0.0.23 rejects the Linux host's inline assembly in a fetched package. The setup script declares the UI guide entry point so the local package can provide its window host. FlowScope is pinned by commit in the app manifest and lockfile. No adjacent checkout is required.
+`just setup` verifies a pinned Blood source archive and installs the desktop UI workspace packages under the ignored `pkg/` directory. Blood 0.0.23 rejects the Linux host's inline assembly in a fetched package. The setup script declares the UI guide entry point so the local package can provide its window host. The app manifest and lockfile pin the FlowScope release. Its npm build is the reference for the editor fixtures. No adjacent checkout is required.
 
 ## Shared UI
 

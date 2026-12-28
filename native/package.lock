@@ -15,13 +15,14 @@ Lock {
       name: "flowscope"
       url: "https://github.com/pondpilot/flowscope.git"
       version: "0.1.0"
-      commit: "5e75fbe83d6e75daf33f345fe94ce09ef409e28f"
-      hash: "blake3:50552167d3eb5977898d1f3dd32ad59b5def2682201b2cb099ade1ab251f3204"
+      ref: "refs/tags/v0.10.0"
+      commit: "b309018a3af5d5b522c55cadb272ca343d6b827a"
+      hash: "blake3:bbee068984d4bc16fc1eb3c554af0dd4785a3282f762b5580914f215c846117f"
       path: "blood"
-      deps: ["regex"]
+      deps: ["regex", "zip"]
       caps: [.Clock, .Env, .Stdio]
       allow_ffi: true
-      allow_callbacks: ["flowscope_request"]
+      allow_callbacks: ["flowscope_export", "flowscope_request"]
     }
     LockedDep {
       name: "regex"

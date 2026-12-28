@@ -1,13 +1,10 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import * as web from '@pondpilot/flowscope-core/wasm/flowscope_wasm.js';
 import { build } from 'esbuild';
+import { flowscope } from './flowscope.mjs';
 
-// Use the same WASM installed for the web editor. A changed package must be
-// reviewed against the native engine before accepting new fixture results.
-const wasm = import.meta.resolve('@pondpilot/flowscope-core/wasm/flowscope_wasm_bg.wasm');
-web.initSync({ module: readFileSync(new URL(wasm)) });
-assert.equal(web.get_version(), '0.7.0');
+const { engine: web, applyEdits } = await flowscope();
+const disabledRules = ['LINT_AM_004'];
 
 const schema = {
   tables: [{ name: 'data', columns: [{ name: 'region' }, { name: 'order_month' }] }],
@@ -30,7 +27,7 @@ const fixtures = cases.map(({ id, sql, before }) => {
   const request = {
     dialect: 'duckdb',
     sql,
-    options: { lint: { enabled: true, disabledRules: ['LINT_AM_004'] } },
+    options: { lint: { enabled: true, disabledRules } },
   };
   const input = JSON.stringify(request);
   const { statements } = JSON.parse(web.split_statements_json(input));
@@ -45,7 +42,9 @@ const fixtures = cases.map(({ id, sql, before }) => {
   const { items, token } = JSON.parse(
     web.completion_items_json(JSON.stringify({ ...request, cursorOffset: cursor, schema })),
   );
-  const first = items[0];
+  // The popup keeps the entries that match the typed text, as Monaco does.
+  const typed = Buffer.from(sql).subarray(token.span.start, cursor).toString().toLowerCase();
+  const first = items.find(({ label }) => label.toLowerCase().includes(typed));
   const insert = first?.insertText;
   const edit = first
     ? Buffer.concat([
@@ -61,9 +60,9 @@ const fixtures = cases.map(({ id, sql, before }) => {
 const target = new URL('./editor-cases.json', import.meta.url);
 const output = JSON.stringify(fixtures, null, 2) + '\n';
 if (process.argv.includes('--write')) writeFileSync(target, output);
-else assert.equal(readFileSync(target, 'utf8'), output, 'Web editor fixtures changed');
+else assert.equal(readFileSync(target, 'utf8'), output, 'FlowScope editor fixtures changed');
 console.log(
-  'Verified ' + fixtures.length + ' FlowScope web fixtures with engine ' + web.get_version(),
+  'Verified ' + fixtures.length + ' editor fixtures with FlowScope ' + web.get_version(),
 );
 
 const sqls = [
@@ -124,7 +123,7 @@ const module = await build({
   stdin: {
     contents: [
       'export { formatSQLSafe } from "../../src/utils/sql-formatter.ts";',
-      'export { getFixableIssues, collectAllFixEdits, shouldDisplayLintIssue } from "../../src/utils/lint-config.ts";',
+      'export { getFixableIssues, shouldDisplayLintIssue } from "../../src/utils/lint-config.ts";',
     ].join('\n'),
     resolveDir: import.meta.dirname,
   },
@@ -134,7 +133,7 @@ const module = await build({
   write: false,
 });
 const encoded = Buffer.from(module.outputFiles[0].contents).toString('base64');
-const { formatSQLSafe, getFixableIssues, collectAllFixEdits, shouldDisplayLintIssue } =
+const { formatSQLSafe, getFixableIssues, shouldDisplayLintIssue } =
   await import('data:text/javascript;base64,' + encoded);
 const formats = sqls.map((sql) => {
   const { success, result } = formatSQLSafe(sql);
@@ -147,11 +146,6 @@ else
   assert.equal(readFileSync(formatTarget, 'utf8'), formatOutput, 'Web formatter fixtures changed');
 console.log('Verified ' + formats.length + ' web formatter fixtures');
 
-// Load the package's own byte-offset edit implementation. Its main entry
-// uses extensionless imports that need the web bundler.
-const { applyEdits } = await import(
-  new URL('./types.js', import.meta.resolve('@pondpilot/flowscope-core'))
-);
 const fixes = [
   "select '🦆',1+2 from data",
   'SELECT a,b FROM t',
@@ -170,7 +164,7 @@ const fixes = [
   const request = {
     sql,
     dialect: 'duckdb',
-    options: { lint: { enabled: true, disabledRules: ['LINT_AM_004'] } },
+    options: { lint: { enabled: true, disabledRules } },
   };
   const { issues } = JSON.parse(web.analyze_sql_json(JSON.stringify(request)));
   const markers = issues.filter(
@@ -184,23 +178,13 @@ const fixes = [
       edit: applyEdits(sql, item.autofix.edits),
     })),
   }));
-  let all = null;
-  const edits = collectAllFixEdits(issues);
-  if (edits.length) {
-    try {
-      all = applyEdits(sql, edits);
-    } catch (error) {
-      // PondPilot suppresses Fix all when provider edits would overlap.
-      if (!(error instanceof Error && error.message.startsWith('Overlapping edits:'))) throw error;
-    }
-  }
-  return { sql, filter, actions, all };
+  return { sql, filter, actions };
 });
 const fixTarget = new URL('./editor-fixes.json', import.meta.url);
 const fixOutput = JSON.stringify(fixes, null, 2) + '\n';
 if (process.argv.includes('--write')) writeFileSync(fixTarget, fixOutput);
-else assert.equal(readFileSync(fixTarget, 'utf8'), fixOutput, 'Web lint actions changed');
-console.log('Verified ' + fixes.length + ' web lint action fixtures');
+else assert.equal(readFileSync(fixTarget, 'utf8'), fixOutput, 'FlowScope lint actions changed');
+console.log('Verified ' + fixes.length + ' lint action fixtures');
 
 // CompletionItemKind.Snippet controls the icon. Placeholder navigation is
 // only enabled for InsertAsSnippet, which this SQL provider does not set.
