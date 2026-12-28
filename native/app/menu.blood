@@ -186,6 +186,10 @@ priv fn menu_panel_view(s: State, p: Palette, mut v: ui.View<Msg>, name: str, at
             v.describe_dialog()
             let base = v.scope_id()
             let n = items.len()
+            // Rows darken or lighten under the pointer. These colors keep their
+            // contrast on both backgrounds.
+            let danger = if s.light { p.red } else { rgb(0xffb6c9) }
+            let detail = ui.Color.mix_srgb(p.muted, p.ink, 0.3)
             for i in 0..n {
                 let item = items[i]
                 let enabled = menu_enabled(item)
@@ -194,15 +198,17 @@ priv fn menu_panel_view(s: State, p: Palette, mut v: ui.View<Msg>, name: str, at
                 }
                 let sub = !item.items.is_empty()
                 let open = sub && s.dialog.menu.open == item.key
-                let color = if !enabled { p.muted.with_alpha(0.6) } else if item.danger { p.red } else { p.ink }
+                let color = if !enabled { p.muted } else if item.danger { danger } else { p.ink }
                 let hover = ui.Color.mix_srgb(menu_surface(p, s.light), p.ink, 0.12)
                 v.row(item.key, ui.Box { h: .Fixed { pt: MENU_ROW }, align: .Center, gap: 14.0, pad: ui.Insets.xy(9.0, 0.0),
                     style: v.style(ui.Style { radius: 5.0, bg: .Some(if open { hover } else { ui.Color.clear() }),
-                        hover_bg: .Some(if enabled { hover } else { ui.Color.clear() }), pressed_bg: .Some(hover) }) }) { mut v =>
+                        hover_bg: .Some(if enabled { hover } else { ui.Color.clear() }), pressed_bg: .Some(hover),
+                        // An open submenu already fills its row, so focus needs the ring.
+                        focus_for: if open { base.child(item.key) } else { ui.Id.none() } }) }) { mut v =>
                     v.text_box("name", item.label, .Fill, .Hug, v.style(ink(color, 13.0, ui.FACE_REGULAR)))
-                    if !item.hint.is_empty() { v.text("hint", item.hint, v.style(ink(p.muted, 11.0, ui.FACE_REGULAR))) }
+                    if !item.hint.is_empty() { v.text("hint", item.hint, v.style(ink(detail, 11.0, ui.FACE_REGULAR))) }
                     if item.checked { v.text("check", "✓", v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM))) }
-                    if sub { v.text("arrow", "›", v.style(ink(p.muted, 15.0, ui.FACE_REGULAR))) }
+                    if sub { v.text("arrow", "›", v.style(ink(detail, 15.0, ui.FACE_REGULAR))) }
                 }
                 let inner = if sub { menu_panel("sub").child(item.items[0].key) } else { ui.Id.none() }
                 if sub { v.on_click(menu_action(.Enter { key: item.key.clone(), focus: inner })) }
