@@ -236,6 +236,16 @@ def observe(app, command):
     context = GLib.MainContext.default()
     while context.pending():
         context.iteration(False)
+    # Two quick keys announce two headings. Read them once none has arrived
+    # for a while. Events are delivered only while the main context runs.
+    count = -1
+    for _ in range(10):
+        if count == len(MESSAGES):
+            break
+        count = len(MESSAGES)
+        time.sleep(0.12)
+        while GLib.MainContext.default().iteration(False):
+            pass
     announcements = [m for m in MESSAGES if m["source"] == app.root.app.bus_name]
     return dict(view=view, focus=focus, fields=fields, switches=switches, selected=selected,
                 dialogs=dialogs, descriptions=descriptions, announcements=announcements, source=app.root.app.bus_name,
