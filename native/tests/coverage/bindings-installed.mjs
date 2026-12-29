@@ -379,7 +379,7 @@ function move(binding) {
             ['Cut', 'Copy', 'Paste', 'Undo'].every((s) => present(e, s)),
             'Editor context menu incomplete',
           );
-        }, '');
+        }, null);
         p.key(
           'Escape',
           (e) => {
@@ -2831,11 +2831,14 @@ function evaluate(plan, events, frames) {
           shows(e, 'Version history') && active(e).sql === sha256(plan.sql),
           'Missing working copy during comparison',
         );
+      } else if (step.changed === null) {
+        check(!e.editor, 'The editor is still exposed behind its menu');
       } else documentIs(e, expected ?? previous.editor?.text ?? plan.sql);
       if (step.command.op === 'paste') field(e, step.command.field, step.command.text);
       step.verify?.(e, previous, events, captures);
       if (
         i === plan.invocation &&
+        step.changed !== null &&
         !['quick', 'diff', 'find', 'replace'].includes(plan.group) &&
         !plan.binding.command.endsWith('HoverVerbosityLevel')
       )
@@ -2851,6 +2854,7 @@ function evaluate(plan, events, frames) {
     before = events[plan.invocation - 1];
   const tab = active(events.at(-1));
   const position = (e) => {
+    if (!e.editor && present(e, 'Select all')) return 'the open editor menu';
     if (!e.editor)
       return 'version history ' + (e.view.find((n) => /^\d+ (?:changes|of 2)$/.test(n)) ?? '');
     if (e.editor.focused)
