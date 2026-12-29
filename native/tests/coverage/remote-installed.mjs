@@ -1463,6 +1463,9 @@ function verifyControls(run, e, command, expected) {
   const present = (text) => visible.some((s) => s.startsWith(text));
   const enabled = (name) => buttons[name]?.[0] === true;
   const disabled = (name) => buttons[name]?.[0] === false;
+  // A connector without its extension offers the download instead.
+  const removed = run.install?.hidden && !['httpfs', 'avro'].includes(run.library);
+  const reopen = removed ? download : 'Reconnect';
   const add = ['Reconnect', download].find((name) => Object.hasOwn(buttons, name)) ?? 'Connect';
   const require = (ok, reason) => checkObserved(run, op + ' ' + reason, ok);
   require(Object.entries(e.private ?? {}).every(
@@ -1656,12 +1659,12 @@ function verifyControls(run, e, command, expected) {
       break;
     case 'manage':
       require(position(e.at) &&
-        (expected.online ? enabled('Disconnect') : Object.hasOwn(buttons, 'Reconnect')) &&
+        (expected.online ? enabled('Disconnect') : Object.hasOwn(buttons, reopen)) &&
         Object.values(e.private).every(
           (v) => v === 'Empty',
         ), 'wrong connection status or stale private fields');
       if (!expected.online && run.draft?.auth !== 'none')
-        require(disabled('Reconnect') &&
+        require(disabled(reopen) &&
           disabled(test) &&
           Object.values(e.private).includes('Empty'), 'silent reconnect available');
       break;
