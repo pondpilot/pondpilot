@@ -651,7 +651,9 @@ static void clear_page(Export *e) {
 // Projection uses DuckDB's positional references so selected columns alone
 // are converted and duplicate or quoted display names remain unambiguous.
 static bool open_result(Export *e) {
-    char *source = pond_result_sql(e->grid);
+    e->base = e->row_count ? e->rows[0] : 0;
+    uint64_t span = e->row_count ? e->rows[e->row_count - 1] - e->base + 1 : 0;
+    char *source = pond_result_sql(e->grid, e->base, span);
     if (!source) return failure(e, "No result to export");
     if (e->format == PARQUET) {
         bool ok = !cancelled(e) && pond_stream(e->source, source, &e->page);
@@ -708,14 +710,7 @@ static bool open_result(Export *e) {
         at = sizeof(prefix) - 1;
         memcpy(sql, prefix, at);
     }
-    int len;
-    if (e->row_count) {
-        e->base = e->rows[0];
-        uint64_t n = e->rows[e->row_count - 1] - e->base + 1;
-        len = snprintf(sql + at, cap - at, " FROM (%s) LIMIT %" PRIu64 " OFFSET %" PRIu64, source, n, e->base);
-    } else {
-        len = snprintf(sql + at, cap - at, " FROM (%s)", source);
-    }
+    int len = snprintf(sql + at, cap - at, " FROM (%s)", source);
     free(source);
     if (len < 0 || (size_t)len >= cap - at) {
         free(sql);

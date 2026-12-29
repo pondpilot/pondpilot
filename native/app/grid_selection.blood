@@ -164,7 +164,9 @@ priv fn grid_selection_label(sel: Selection) -> str {
 
 // DuckDB's positional references disambiguate identical, empty or quoted
 // labels. The visible view has typed values in grid order, across all pages.
-priv fn grid_summary_sql(g: Grid) -> str {
+// "numbered" is whether DuckDB has kept the place of every row. Without that it
+// has to sort or search again to find one.
+priv fn grid_summary_sql(g: Grid, numbered: bool = false) -> str {
     let sel = g.selection
     if sel.kind.is_empty() || grid_one_cell(sel) { return "" }
     let ids = grid_column_ids(sel)
@@ -199,24 +201,32 @@ priv fn grid_summary_sql(g: Grid) -> str {
         } else if wide { numbers.push("$field::BIGNUM") }
         else { numbers.push(move field) }
     }
-    let source = "temp.main.pond_visible"
-    if sel.kind == "row" || sel.kind == "cell" {
+    // The order of the rows cannot change a total.
+    let source = "temp.main.pond_set"
+    if (sel.kind == "row" || sel.kind == "cell") && grid_row_count(sel) != g.total {
         if sel.rows.len() <= 2 {
             let first = sel.rows.get_cloned(0) ?? std.num.min(sel.row, sel.anchor_row)
             let count = grid_row_count(sel)
-            source = "(SELECT * FROM $source LIMIT $count OFFSET $first)"
+            source = if numbered { "(SELECT * EXCLUDE (pond_number) FROM temp.main.pond_numbered WHERE pond_number >= $first AND pond_number < ${first + count})" }
+                else { "(SELECT * FROM temp.main.pond_visible LIMIT $count OFFSET $first)" }
         } else {
             let singles: Vec<str> = []
             let ranges: Vec<str> = []
-            let ordinal = "row_number() OVER () - 1"
+            // Rows are in order. Skip everything before the first and after
+            // the last one.
+            let base = if numbered { 0 } else { sel.rows[0] }
+            let ordinal = if numbered { "pond_number" } else { "row_number() OVER () - 1" }
             for i in 0..sel.rows.len() / 2 {
-                let start = sel.rows[2 * i]
-                let end = sel.rows[2 * i + 1] - 1
+                let start = sel.rows[2 * i] - base
+                let end = sel.rows[2 * i + 1] - 1 - base
                 if start == end { singles.push("$start") }
                 else { ranges.push("$ordinal BETWEEN $start AND $end") }
             }
             if !singles.is_empty() { ranges.push("$ordinal IN (${std.text.join(singles, ",")})") }
-            source = "(SELECT * FROM $source QUALIFY ${std.text.join(ranges, " OR ")})"
+            let picked = std.text.join(ranges, " OR ")
+            let span = sel.rows[sel.rows.len() - 1] - base
+            source = if numbered { "(SELECT * EXCLUDE (pond_number) FROM temp.main.pond_numbered WHERE $picked)" }
+                else { "(SELECT * FROM (SELECT * FROM temp.main.pond_visible LIMIT $span OFFSET $base) QUALIFY $picked)" }
         }
     }
     // Count all non-null cells, even in mixed ranges. UNNEST pads the
@@ -317,7 +327,7 @@ priv fn grid_summarize(mut g: Grid) needs { Duck, std.sys.Clock } {
     g.view.summarize = false
     g.summary = ""
     if g.stale || g.id == 0 || !g.error.is_empty() { return }
-    let sql = grid_summary_sql(g)
+    let sql = grid_summary_sql(g, Duck.count(g.id, 21) != 0)
     if sql.is_empty() { return }
     if inspect(g.id, sql) {
         g.busy = true

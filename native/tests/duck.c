@@ -938,7 +938,7 @@ static void test_sources(const char *base, const char *parquet) {
     expect(id, 2, 0, 0, "apple");
     assert(pond_replace(root, "a.b", a, "renamed", ""));
     finished(root);
-    assert(!pond_result_sql(preview));
+    assert(!pond_result_sql(preview, 0, 0));
     assert(pond_start(preview, "", "", "", 0, false, 0, 12));
     failed(preview, "source has changed");
     assert(pond_inspect(preview, "SELECT count(*) FROM pond_visible"));
@@ -1805,7 +1805,29 @@ static void test_live(void) {
     page(a, "", "-2", 9996, 1200000, "29990");
     assert(!q->indexed);
     page(a, "", "-2", 400000, 1200000, "1");
-    assert(q->indexed);
+    assert(q->indexed && pond_count(a, 21));
+    // Totals and copies find rows by their place, in the order of the grid.
+    // The rows of one range, and of all of them, don't need that order.
+    static const struct { const char *sql, *want; } reads[] = {
+        {"SELECT count(*) || ' ' || sum(id) FROM temp.main.pond_set", "1200000 719999400000"},
+        {"SELECT string_agg(id, ' ' ORDER BY pond_number) FROM temp.main.pond_numbered WHERE pond_number BETWEEN 400000 AND 400002", "1 4 7"},
+        {"SELECT string_agg(id, ' ' ORDER BY pond_number) FROM temp.main.pond_numbered WHERE pond_number IN (0, 1199999)", "2 1199997"},
+        {"SELECT string_agg(id, ' ') FROM (SELECT * FROM temp.main.pond_visible LIMIT 2 OFFSET 400000)", "1 4"},
+    };
+    for (size_t i = 0; i < sizeof(reads) / sizeof(*reads); i++) {
+        assert(pond_inspect(a, reads[i].sql));
+        finished(a);
+        expect(a, 12, 0, 0, reads[i].want);
+    }
+    for (int all = 0; all < 2; all++) {
+        char *sql = pond_result_sql(a, all ? 0 : 400000, all ? 0 : 3);
+        char *list = format("SELECT string_agg(id, ' ') FROM (SELECT * FROM (%s) LIMIT 3)", sql);
+        assert(sql && pond_inspect(a, list));
+        finished(a);
+        expect(a, 12, 0, 0, all ? "2 5 8" : "1 4 7");
+        free(list);
+        free(sql);
+    }
     page(a, "", "-2", 400012, 1200000, "37");
     page(a, "", "-2", 12, 1200000, "38");
     assert(q->indexed);
@@ -1818,6 +1840,12 @@ static void test_live(void) {
     page(a, "2 row 1", "", 0, 103702, "11");
     page(a, "nowhere", "", 0, 0, NULL);
     page(a, "row 11", "", 111099, 111111, "1199988");
+    // After a write in another tab the index is old. Totals search again.
+    submit(b, "UPDATE facts SET label = 'gone' WHERE id = 11");
+    assert(!pond_count(a, 21) && pond_inspect(a, "SELECT count(*) || ' ' || min(id) FROM temp.main.pond_set"));
+    finished(a);
+    expect(a, 12, 0, 0, "111110 110");
+    submit(b, "UPDATE facts SET label = 'row 11' WHERE id = 11");
     page(a, "row 11", "-1", 111110, 111111, "11");
     page(a, "", "", 600000, 1200000, "600000");
 

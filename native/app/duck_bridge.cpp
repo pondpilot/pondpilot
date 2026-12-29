@@ -1235,7 +1235,8 @@ static bool live_query(Connection &connection, const char *sql, PondLive &live, 
     bool taken = false;
     for (auto &name : plan.names) {
         const auto text = name.GetIdentifierName();
-        taken |= StringUtil::CIEquals(text, "rowid") || StringUtil::CIEquals(text, "pond_rowid");
+        taken |= StringUtil::CIEquals(text, "rowid") || StringUtil::CIEquals(text, "pond_rowid") ||
+                 StringUtil::CIEquals(text, "pond_number");
     }
     bool keyed = !taken && plan.table && select.from_table->type == TableReferenceType::BASE_TABLE &&
                  select.from_table->Cast<BaseTableRef>().Table() == plan.table->name &&
@@ -1260,6 +1261,7 @@ static bool live_query(Connection &connection, const char *sql, PondLive &live, 
     }
     live.view = strdup(statements[0]->ToString().c_str());
     live.selective = plan.sorted || plan.filtered;
+    live.filtered = plan.filtered;
     if (keyed) {
         select.where_clause.reset();
         node.modifiers.clear();

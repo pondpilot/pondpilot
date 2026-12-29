@@ -42,6 +42,7 @@ typedef struct {
     // The same columns without the query's filter, sort and limit. Set when the
     // last column of both, pond_rowid, numbers the rows of one table.
     char *source;
+    bool filtered;  // has fewer rows than its table
     bool selective; // reaching a late page has to visit the ones before it
 } PondLive;
 // Pass NULL for live to always keep a snapshot. When live->view is set there

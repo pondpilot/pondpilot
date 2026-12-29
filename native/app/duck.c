@@ -177,7 +177,8 @@ typedef struct {
     // can change how many there are.
     bool live, keyed, selective;
     uint64_t writes, rows;
-    bool numbered, sorted;
+    bool numbered, sorted, filtered;
+    char *views; // what the views over the rows were made for
     char *indexed; // the filter and order that pond_rows was built for
     PondLocation failure;
     bool used_session_state;
@@ -1175,6 +1176,7 @@ void pond_close(uint64_t id) {
     free(q->restore_path);
     free(q->binding);
     free(q->indexed);
+    free(q->views);
     duckdb_disconnect(&q->conn);
     release_workspace(q->workspace);
     free(q);
@@ -1185,7 +1187,7 @@ bool pond_result_revoked(uint64_t id) {
     return q && !q->running && q->has_result && pond_revoked_file(q->conn);
 }
 
-char *pond_result_sql(uint64_t id) {
+char *pond_result_sql(uint64_t id, uint64_t first, uint64_t count) {
     Query *q = (Query *)(uintptr_t)id;
     if (!q || q->running || !q->has_result) return NULL;
     if (q->preview) {
@@ -1194,7 +1196,13 @@ char *pond_result_sql(uint64_t id) {
         pthread_rwlock_unlock(&q->workspace->catalog);
         if (!current) return NULL;
     }
-    return strdup("SELECT * FROM temp.main.pond_visible");
+    if (!refresh_views(q)) return NULL;
+    if (count && has_index(q))
+        return format("SELECT s.* EXCLUDE (pond_rowid) FROM temp.main.pond_source s JOIN (SELECT id, rowid AS n FROM temp.main.pond_rows "
+                      "WHERE rowid >= %llu AND rowid < %llu) r ON s.pond_rowid = r.id ORDER BY r.n",
+                      (unsigned long long)first, (unsigned long long)(first + count));
+    return count ? format("SELECT * FROM temp.main.pond_visible LIMIT %llu OFFSET %llu", (unsigned long long)count, (unsigned long long)first) :
+        strdup("SELECT * FROM temp.main.pond_visible");
 }
 
 duckdb_connection pond_result_conn(uint64_t id) {
@@ -1240,6 +1248,7 @@ uint64_t pond_count(uint64_t id, uint32_t kind) {
     }
     switch (kind) {
         case 0: return q->total;
+        case 21: return has_index(q);
         case 17: return q->failure.start;
         case 18: return q->failure.end;
         case 1: case 6: return q->width;

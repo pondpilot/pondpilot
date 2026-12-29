@@ -31,6 +31,7 @@ static bool make_live(Query *q, const PondLive *live) {
         q->live = true;
         q->keyed = live->source != NULL;
         q->selective = live->selective;
+        q->filtered = live->filtered;
         q->writes = atomic_load(&q->workspace->writes);
         return true;
     }
@@ -70,7 +71,8 @@ static bool capture(Query *q, const char *sql) {
     // The stored rows have numbers too, unless a column has taken the name.
     q->numbered = true;
     for (uint64_t i = 0; i < q->width; i++)
-        if (!strcasecmp(q->names[i], "rowid") || !strcasecmp(q->names[i], "pond_rowid")) q->numbered = false;
+        if (!strcasecmp(q->names[i], "rowid") || !strcasecmp(q->names[i], "pond_rowid") ||
+            !strcasecmp(q->names[i], "pond_number")) q->numbered = false;
     // Number the rows of a sort or a search once if finding them takes a while.
     q->keyed = q->numbered && q->rows >= POND_KEYED_FROM;
     return execute(q, "CREATE TEMP VIEW pond_result AS SELECT * FROM system.main.pond_snapshot()", NULL) &&
@@ -307,11 +309,15 @@ static bool materialize(Query *q) {
     q->counted = false;
     q->total = 0;
     release(&q->page);
+    free(q->views);
+    q->views = NULL;
     if (!execute(q, "DROP VIEW IF EXISTS temp.main.pond_visible", NULL) ||
+        !execute(q, "DROP VIEW IF EXISTS temp.main.pond_set", NULL) ||
+        !execute(q, "DROP VIEW IF EXISTS temp.main.pond_numbered", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_result", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_live", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_source", NULL) || !drop_index(q)) return false;
-    q->live = q->keyed = q->selective = q->numbered = false;
+    q->live = q->keyed = q->selective = q->filtered = q->numbered = false;
     pond_forget_snapshot(q->conn);
     q->preview = !*q->sql;
     if (!restore_session(q)) return false;
@@ -496,6 +502,75 @@ static char *match_sql(Query *q) {
     return sql;
 }
 
+// Whether pond_rows still lists the rows of the grid, in its order.
+static bool has_index(Query *q) {
+    return q->indexed && q->counted && (!q->live || q->writes == atomic_load(&q->workspace->writes));
+}
+
+#define POND_JOINED "FROM temp.main.pond_source s JOIN temp.main.pond_rows r ON s.pond_rowid = r.id"
+
+// Totals, charts, copies and exports read the rows of the grid through these:
+//   pond_visible   all of them, in order
+//   pond_set       all of them, in any order
+//   pond_numbered  with their place in the grid, while there is an index
+static bool make_views(Query *q, const char *match, const char *order) {
+    bool indexed = has_index(q);
+    // Looking up most of a large table is slower than another search.
+    bool joined = indexed && q->total <= 1000000;
+    char *key = format("%d%d%s%s", indexed, joined, match, order);
+    if (!key) return fail(q, "Could not prepare the rows of the result.");
+    if (q->views && !strcmp(key, q->views)) { free(key); return true; }
+    free(q->views);
+    q->views = NULL;
+    bool ok;
+    if (joined) {
+        ok = execute(q, "CREATE OR REPLACE TEMP VIEW pond_visible AS SELECT s.* EXCLUDE (pond_rowid) " POND_JOINED " ORDER BY r.rowid", NULL);
+    } else if (q->keyed) {
+        ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS SELECT * EXCLUDE (pond_rowid) "
+                   "FROM temp.main.pond_live%s%s%s", match, order, *order ? ", pond_rowid" : "");
+    } else {
+        // DuckDB can reorder equal keys between scans. Pin the final tie to
+        // input order so paging, selection, and export all see the same rows.
+        // Numbering a live result would read all of it for every page. Its
+        // table already numbers the rows. Otherwise rows that tie on every
+        // column look the same in any order.
+        char *tie = strdup(!*order || q->live ? "" : q->numbered ? ", rowid" : ", row_number() OVER () ASC");
+        for (uint64_t i = 1; tie && *order && q->live && i <= q->width; i++) {
+            char *next = format("%s, %llu", tie, (unsigned long long)i);
+            free(tie);
+            tie = next;
+        }
+        ok = tie && query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS "
+                        "SELECT * FROM %s%s%s%s", q->numbered ? "system.main.pond_snapshot()" : "temp.main.pond_result",
+                        match, order, tie);
+        free(tie);
+    }
+    if (ok && joined && *match)
+        ok = execute(q, "CREATE OR REPLACE TEMP VIEW pond_set AS SELECT s.* EXCLUDE (pond_rowid) " POND_JOINED, NULL);
+    else if (ok && q->keyed)
+        // The query can have an ORDER BY of its own. The source has none, but
+        // it also lacks the WHERE.
+        ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_set AS SELECT * EXCLUDE (pond_rowid) FROM temp.main.%s%s",
+                   !*match && !q->filtered ? "pond_source" : "pond_live", match);
+    else if (ok)
+        ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_set AS SELECT * FROM temp.main.pond_result%s", match);
+    if (ok && indexed)
+        ok = execute(q, "CREATE OR REPLACE TEMP VIEW pond_numbered AS "
+                        "SELECT s.* EXCLUDE (pond_rowid), r.rowid AS pond_number " POND_JOINED, NULL);
+    if (ok) q->views = key;
+    else free(key);
+    return ok;
+}
+
+// Another tab can have changed the table since the last page.
+static bool refresh_views(Query *q) {
+    char *match = match_sql(q), *order = order_sql(q);
+    bool ok = match && order && make_views(q, match, order);
+    free(match);
+    free(order);
+    return ok;
+}
+
 static bool fetch(Query *q) {
     if (!q->has_result) return fail(q, "Run a query before requesting results.");
     char *match = match_sql(q);
@@ -509,39 +584,18 @@ static bool fetch(Query *q) {
         q->counted = false;
         if (ok) ok = drop_index(q);
     }
-    // DuckDB can reorder equal keys between scans. Pin the final tie to
-    // input order so paging, selection, and export all see the same rows.
-    // Numbering a live result would read all of it for every page. Its table
-    // already numbers the rows. Otherwise rows that tie on every column look
-    // the same in any order.
     bool search = q->keyed && *q->filter;
     if (ok && q->indexed) {
         char *wanted = format("%s%s", match, order);
         if (!wanted || strcmp(wanted, q->indexed) || !q->counted) ok = drop_index(q);
         free(wanted);
     }
-    // Charts and exports read all of the rows through this view.
-    if (ok && q->keyed) {
-        ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS SELECT * EXCLUDE (pond_rowid) "
-                   "FROM temp.main.pond_live%s%s%s", match, order, *order ? ", pond_rowid" : "");
-    } else if (ok) {
-        char *tie = strdup(!*order || q->live ? "" : q->numbered ? ", rowid" : ", row_number() OVER () ASC");
-        for (uint64_t i = 1; tie && *order && q->live && i <= q->width; i++) {
-            char *next = format("%s, %llu", tie, (unsigned long long)i);
-            free(tie);
-            tie = next;
-        }
-        ok = tie && query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS "
-                        "SELECT * FROM %s%s%s%s", q->numbered ? "system.main.pond_snapshot()" : "temp.main.pond_result",
-                        match, order, tie);
-        free(tie);
-    }
     if (ok && search && !q->indexed)
         // A new query has already used the preview for its own first rows.
         ok = *order || q->op == RUN ? build_index(q, match, order) : search_index(q, match);
     else if (ok && q->keyed && !q->indexed && q->offset >= POND_INDEX_FROM && (q->selective || *order))
         ok = build_index(q, match, order);
-    if (ok) ok = page_cells(q);
+    if (ok) ok = make_views(q, match, order) && page_cells(q);
     // Show the page while DuckDB counts the rest of the rows.
     if (ok && ((q->op == RUN && (q->preview || q->live)) || !q->counted) && !q->offset && q->page.rows)
         atomic_store(&q->first_page, true);
@@ -571,6 +625,7 @@ static bool inspect(Query *q) {
     bool allowed = n == 1 && pond_statement(extracted, 0).kind == POND_SELECT;
     duckdb_destroy_extracted(&extracted);
     if (!allowed) return fail(q, "Analysis must be a single SELECT statement.");
+    if (!refresh_views(q)) return false;
     bool ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_inspection AS %s", q->sql) &&
               execute(q, "SELECT COLUMNS(*)::VARCHAR FROM temp.main.pond_inspection", &q->inspection);
     // A pending cancellation is retried from the UI until we reserve cleanup.

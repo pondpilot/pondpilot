@@ -128,7 +128,7 @@ int64_t pond_read(uint64_t id, uint32_t kind, uint64_t row, uint64_t col, char *
 // C helpers for export. Call only while the tab has no running worker, with
 // exclusive ownership through completion. Free the SQL with free(). The other
 // return values are borrowed until the next operation on this tab.
-char *pond_result_sql(uint64_t id);
+char *pond_result_sql(uint64_t id, uint64_t first, uint64_t count);
 duckdb_connection pond_result_conn(uint64_t id);
 const char *pond_result_name(uint64_t id, uint64_t col);
 const char *pond_result_type(uint64_t id, uint64_t col);
