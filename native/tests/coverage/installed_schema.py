@@ -278,7 +278,7 @@ class Case:
         inputs = manifest(self.inputs)
         previous = digest(STATE) if STATE.exists() else None
         self.app = GridApp(self.case, *paths)
-        self.app.find("Search data sources")
+        self.app.find("Search explorer")
         self.app.focus()
         empty = None
         if "empty.duckdb" in inputs:

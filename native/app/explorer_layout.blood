@@ -241,7 +241,7 @@ priv fn explorer_filters(s: State, p: Palette, mut v: ui.View<Msg>) {
             stretch(mut v)
         }
         side_icon(s, p, mut v, "find", if s.tree.searching && !s.tree.filter.is_empty() { .Close } else { .Search },
-            if s.tree.searching && !s.tree.filter.is_empty() { "Clear filter" } else { "Search data sources" }, pane(.Search))
+            if s.tree.searching && !s.tree.filter.is_empty() { "Clear filter" } else { "Search explorer" }, pane(.Search))
     }
 }
 
@@ -271,7 +271,7 @@ priv fn explorer_data(s: State, p: Palette, mut v: ui.View<Msg>) {
                 help_line(mut v, p, "drop", if s.sidebar < 228.0 { "Drop files here" } else { "Drop files or folders here" })
                 v.button_styled("files", "Open files…", v.style(button(p, false)), file_msg(.Open))
             }
-            if search.is_empty() && !s.tree.excluded_types.is_empty() {
+            if search.is_empty() && s.tree.files == "files" && !s.tree.excluded_types.is_empty() {
                 v.button_styled("clear", "Clear filter", v.style(compact(p, false)), file_msg(.ResetFilter))
             }
         }

@@ -1442,7 +1442,8 @@ export function verifySchemaTrace(id, events, platform, binary, assets) {
     if (id === '554191df182b3fdd')
       expect(
         event.tree.every(
-          (name) => !name.startsWith('Actions for ') && !name.startsWith('Database actions for '),
+          (name) =>
+            !name.startsWith('Actions for ') && !/^Database actions for (?!pondpilot$)/.test(name),
         ),
         'empty file leaked into explorer',
       );

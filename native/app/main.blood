@@ -262,6 +262,14 @@ priv fn poll_app(mut s: State)
     }
 }
 
+// Messages that arrive without a decision of the user: timers, and controls that
+// report where the pointer or the focus went.
+priv fn passing(msg: Msg) -> bool {
+    if msg is .Edit { action: .Input { event, .. } } { return !(event.kind is .Down { .. }) }
+    if msg is .Grid { action: .Input { event } } { return !(event.kind is .Down { .. }) }
+    msg is .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab | .Edit { .. } | .Chart { .. } | .Schema { .. }
+}
+
 priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     needs { ui.WindowHost, Duck, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if msg is .FocusNext { back } { s.focus_walk = .Some(FocusWalk { back }); return }
@@ -279,7 +287,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     if s.block && !(msg is .Quit | .Takeover | .Tick | .Size { .. }) { return }
     if msg is .Tip { id } { s.tip = id; s.tip_shown = false; s.tip_at = if id.is_none() { 0 } else { std.sys.Clock.now() + TIP_DELAY }; return }
     if msg is .ShowTip { s.tip_at = 0; s.tip_shown = !s.tip.is_none(); return }
-    if !(msg is .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab) {
+    if !passing(msg) {
         s.tip_at = 0
         s.tip_shown = false
         // An empty search field and an unfinished name close like in the web app.

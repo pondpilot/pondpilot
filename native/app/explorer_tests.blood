@@ -535,6 +535,9 @@ test "the sidebar searches, names its icons and renames in place like the web ap
         let scene = explorer_scene(mut s)
         let data = ui.key("root").child("body").child("explorer").child("data")
         let filters = data.child("filters")
+        // Taking the focus from the editor must not count as another action.
+        scene_test_input(mut scene, mut s, .Focus { id: editor_id().child("code") })
+        assert scene.focused() == editor_id().child("code")
         // An empty search closes as soon as anything else happens.
         scene_test_click(mut scene, mut s, filters.child("find"))
         assert s.tree.searching && scene.focused() == explorer_search_id() && scene.rect_of(filters.child("filter_")).is_none()
@@ -568,6 +571,8 @@ test "the sidebar searches, names its icons and renames in place like the web ap
             scene_test_input(mut scene, mut s, .Up { x: title.x + 20.0, y: title.y + 8.0 })
         }
         assert s.tree.rename.is_some() && scene.focused() == row.child("rename")
+        scene_test_input(mut scene, mut s, .Move { x: 600.0, y: 300.0 })
+        assert s.tree.rename.is_some()
         for (text, ok) in [("Totals", false), ("Taxes 2024", true)] {
             explorer_update(mut s, .RenameText { text: text.clone() }, mut ui.Cmds.new<Msg>())
             explorer_update(mut s, .RenameDone, mut ui.Cmds.new<Msg>())

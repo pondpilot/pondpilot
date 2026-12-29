@@ -96,7 +96,7 @@ def inspect_once(app):
             selected.append(name)
         if flags & (1 << int(Atspi.StateType.FOCUSED)):
             focus.append(name)
-        if name == "Search data sources":
+        if name == "Search explorer":
             search = bounds(live[path])
         if name == "Resize suggestions" or (
             flags & (1 << int(Atspi.StateType.READ_ONLY))

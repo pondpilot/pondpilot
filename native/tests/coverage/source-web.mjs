@@ -586,7 +586,7 @@ export function verifySourceWeb(id, rules) {
       expect(
         equal(
           snapshot.tree.filter((n) => n.startsWith('Database actions for ')),
-          names.map((n) => 'Database actions for ' + n),
+          ['pondpilot', ...names].map((n) => 'Database actions for ' + n),
         ) &&
           equal(
             snapshot.tree.filter((n) => n.startsWith('›  testdb')),

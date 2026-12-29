@@ -285,7 +285,7 @@ class ImportCase:
             paths = (SEED,)
         originals = manifest(self.inputs)
         self.app = self.app_type(self.case, *paths)
-        self.app.find("Search data sources")
+        self.app.find("Search explorer")
         self.app.focus()
         persisted("saved workspace", lambda s: s["tabs"])
         if SEED in paths:
