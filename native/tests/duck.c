@@ -7,13 +7,12 @@
 
 static void wait_for_query(uint64_t id) {
     int polls = 10000;
-#ifdef DUCKDB_THREAD_SANITIZER
-    // DuckDB's instrumented CSV detector scans each candidate dialect.
-    // The 17 MiB and 21 MiB fields take about 40 s and 70 s under TSan.
+    // DuckDB's CSV detector scans each candidate dialect. The 17 MiB and
+    // 21 MiB fields take 4 s on a free machine, up to 14 s on a slow one and
+    // about 40 s and 70 s under TSan. The callers still limit the whole test.
     const char *path = ((Query *)(uintptr_t)id)->path;
     struct stat st;
     if (path && *path && !stat(path, &st) && st.st_size > 16 * 1024 * 1024) polls = 120000;
-#endif
     for (int i = 0; i < polls && !pond_ready(id); ++i) usleep(1000);
     assert(pond_ready(id));
 }
