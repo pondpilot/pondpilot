@@ -194,6 +194,11 @@ priv struct State {
     sidebar: f32 = 280.0
     dirty: bool = false
     save_at: u64 = 0
+    // When to send the next .Tick and .Poll. Zero while there is no reason to.
+    tick_at: u64 = 0
+    poll_at: u64 = 0
+    polled: u64 = 0
+    looked: u64 = 0
     saving: bool = false
     save_error: bool = false
 }

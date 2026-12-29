@@ -543,6 +543,61 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     if s.dirty && s.save_at == 0 && !s.folder.is_empty() { s.save_at = std.sys.Clock.now() + 300000000 }
 }
 
+// Every message redraws the whole window. The loop looks for work without one,
+// and only sends a message when there is something to do or to show.
+priv fn desktop_news(s: State, now: u64) -> bool needs { Duck, std.sys.Fs } {
+    if now >= s.heartbeat || s.saving || plugin_running(s) || settings_pending(s) || !s.picker.kind.is_empty() { return true }
+    let chord = s.dialog.spotlight.chord_until
+    if (chord != 0 && now >= chord) || (s.notice_until != 0 && now >= s.notice_until) { return true }
+    if s.block { return false }
+    if s.system_theme {
+        let mode = Duck.theme()
+        if mode > 0 && s.light != (mode == 2) { return true }
+    }
+    if std.os.target() is .Linux && Duck.file_drag(s.host) != s.file_drag { return true }
+    let empty: Vec<u8> = []
+    if Duck.drop(mut empty.items.slice_mut(0, 0)) > 0 { return true }
+    !s.owner.is_empty() && (std.sys.Fs.exists("${s.folder}/workspace.open") ?? false)
+}
+
+priv fn working(s: State) -> bool {
+    has_jobs(s) || s.refresh_catalog || catalog_busy(s) || s.functions_job != 0 ||
+        s.exporting.job != 0 || s.chart.busy || s.remote.busy
+}
+
+priv fn grid_news(g: Grid) -> bool needs { Duck } {
+    g.busy && (g.handoff || Duck.ready(g.id) ||
+        (!g.streaming && g.job is "query" | "sort" && Duck.count(g.id, 14) > 0))
+}
+
+// A query only needs a new frame when it has rows, or for its progress.
+priv fn work_news(s: State, now: u64) -> bool needs { Duck } {
+    let since = now.saturating_sub(s.polled)
+    if s.exporting.job != 0 && !has_jobs(s) && !s.chart.busy && !s.remote.busy {
+        // An export only updates a counter, and a software renderer needs the
+        // time in between to answer Cancel.
+        return since >= 60000000
+    }
+    if since >= 100000000 || grid_news(s.grid) { return true }
+    for t in s.tabs { if grid_news(t.meta.parked) { return true } }
+    let catalog = s.db != 0 && !s.catalog.current.kind.is_empty() && s.catalog.discovering.is_empty()
+    if catalog { if Duck.ready(s.db) { return true } }
+    let waiting = !catalog && (s.refresh_catalog || catalog_busy(s))
+    since >= 24000000 && (waiting || s.chart.busy || s.remote.busy || s.functions_job != 0 ||
+        (s.tabs.any { t => t.meta.parked_chart.busy }))
+}
+
+// Returns how long the window can sleep, in milliseconds.
+priv fn look_for_work(mut s: State, now: u64) -> u64 needs { Duck, std.sys.Fs } {
+    if s.tick_at == 0 && now >= s.looked + 120000000 {
+        s.looked = now
+        if desktop_news(s, now) { s.tick_at = now }
+    }
+    if s.block || !working(s) { return 120 }
+    if s.poll_at == 0 && work_news(s, now) { s.poll_at = now }
+    8
+}
+
 priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     sh.window_with(1, "PondPilot", ui.app.WindowSpec {
         kind: .Standard { tabbed: std.os.target_os() == 1, initial_size: ui.app.Size.new(1260.0, 820.0), min: .Some(ui.app.Size.new(850.0, 550.0)) }
@@ -551,15 +606,9 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     sh.on_close(.Quit)
     sh.on_quit(.Quit)
     sh.on_change { info => .Size { width: info.w, height: info.h } }
-    sh.every("desktop", std.time.millis(120), .Tick)
+    if s.tick_at != 0 { sh.at("desktop", s.tick_at, .Tick) }
     if s.block { return }
-    if has_jobs(s) || s.refresh_catalog || catalog_busy(s) || s.functions_job != 0 ||
-        s.exporting.job != 0 || s.chart.busy || s.remote.busy {
-        // Each poll repaints the window. An export only updates a counter, and a
-        // software renderer needs the time in between to answer Cancel.
-        let exporting = s.exporting.job != 0 && !has_jobs(s) && !s.chart.busy && !s.remote.busy
-        sh.every("duckdb", std.time.millis(if exporting { 60 } else { 24 }), .Poll)
-    }
+    if s.poll_at != 0 { sh.at("duckdb", s.poll_at, .Poll) }
     if s.tabs[s.active].meta.info.kind == "script" && editor_pending(s) {
         sh.every("editor", std.time.millis(125), .Edit { action: .Tick })
     }
@@ -582,6 +631,8 @@ priv fn run_window(mut s: State) -> u8
         let code: u8 = 0
         defer runner.close()
         while runner.next(mut s, shell, draw, { mut s, move msg, mut cmds =>
+            if msg is .Tick { s.tick_at = 0 }
+            if msg is .Poll { s.poll_at = 0; s.polled = std.sys.Clock.now() }
             if msg is .Tick | .Poll {
                 database_poll(mut s, database.replies)
                 folder_poll(mut s, folder_jobs, listings)
@@ -646,6 +697,7 @@ priv fn run_window(mut s: State) -> u8
                 let _ = runner.with_window(1, |mut window| { cursor = editor_frame_cursor(mut s, window) })
                 if cursor is .Some(ime) { let _ = ui.WindowHost.set_ime_cursor(handle, [ime]) }
             }
+            runner.set_idle_wait_ms(look_for_work(mut s, std.sys.Clock.now()))
         }
         pending_save(mut s, receipts, true)
         // An early quit, takeover or renderer failure still owns the reply.
