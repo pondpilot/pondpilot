@@ -18,7 +18,7 @@ import {
 test.describe('local DuckDB Quack protocol', () => {
   test.skip(
     process.env.RUN_QUACK_E2E !== 'true',
-    'Scheduled-only Quack protocol coverage; set RUN_QUACK_E2E=true (review-by: 2026-11-10)',
+    'Scheduled-only Quack protocol coverage; set RUN_QUACK_E2E=true (review-by: 2027-03-31)',
   );
 
   let server: QuackServerProcess | undefined;
