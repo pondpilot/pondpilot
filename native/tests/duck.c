@@ -1790,6 +1790,19 @@ static void test_live(void) {
     assert(pond_inspect(a, "SELECT count(*), sum(id) FROM temp.main.pond_visible"));
     finished(a);
     expect(a, 12, 0, 0, "11");
+    // Late pages come from an index, which must agree with the early ones.
+    page(a, "", "-2", 9996, 1200000, "29990");
+    assert(!q->indexed);
+    page(a, "", "-2", 400000, 1200000, "1");
+    assert(q->indexed);
+    page(a, "", "-2", 400012, 1200000, "37");
+    page(a, "", "-2", 12, 1200000, "38");
+    assert(q->indexed);
+    page(a, "", "-2,-1", 400000, 1200000, "1199998");
+    page(a, "row 11", "", 0, 111111, "11");
+    page(a, "row 11", "", 111099, 111111, "1199988");
+    page(a, "row 11", "-1", 111110, 111111, "11");
+    page(a, "", "", 600000, 1200000, "600000");
 
     open_result(a, "SELECT id, grp FROM facts WHERE grp = 1 ORDER BY grp");
     assert(q->live && pond_count(a, 0) == 400000);
@@ -1798,6 +1811,9 @@ static void test_live(void) {
     expect(a, 1, 0, 1, "id");
     expect(a, 2, 0, 0, "0");
     page(a, "", "", 12, 1200000, "36");
+    page(a, "", "", 1199988, 1200000, "1199966");
+    open_result(a, "SELECT * FROM facts WHERE grp <> 0");
+    page(a, "", "", 799988, 800000, "1199983");
     open_result(a, "CREATE VIEW recent AS SELECT * FROM facts");
     open_result(a, "SELECT * FROM recent ORDER BY grp DESC");
     assert(q->live && !q->keyed);
@@ -1821,6 +1837,9 @@ static void test_live(void) {
     open_result(a, "SELECT * FROM facts");
     submit(b, "DELETE FROM facts WHERE id >= 1100000");
     page(a, "", "", 1099999, 1100000, "1099999");
+    page(a, "", "-1", 1099000, 1100000, "999");
+    submit(b, "DELETE FROM facts WHERE id = 999");
+    page(a, "", "-1", 1099000, 1099999, "998");
     submit(b, "DROP VIEW recent; DROP TABLE facts");
     assert(pond_start(a, "", "", "", 0, false, 0, 12));
     failed(a, "facts");

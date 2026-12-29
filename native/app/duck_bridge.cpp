@@ -851,14 +851,16 @@ void pond_forget_snapshot(duckdb_connection conn) {
 
 // DuckDB takes up to 80% of the machine by default, which suits a server. A
 // desktop app shares it. Larger work spills to disk.
+uint64_t pond_memory_goal(void) {
+    const auto machine = FileSystem::GetAvailableMemory();
+    return std::clamp<uint64_t>(machine.IsValid() ? machine.GetIndex() / 4 : 0, 2ULL << 30, 8ULL << 30);
+}
+
 bool pond_limit_memory(duckdb_connection conn) {
     try {
-        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
-        auto &buffers = BufferManager::GetBufferManager(ctx);
-        auto now = buffers.GetMaxMemory();
-        auto machine = now / 8 * 10;
-        auto limit = std::min(now, std::clamp<idx_t>(machine / 4, 2ULL << 30, 8ULL << 30));
-        if (limit < now) buffers.SetMemoryLimit(limit);
+        auto &buffers = BufferManager::GetBufferManager(*reinterpret_cast<Connection *>(conn)->context);
+        // DuckDB also respects a container's limit, which may be lower.
+        if (pond_memory_goal() < buffers.GetMaxMemory()) buffers.SetMemoryLimit(pond_memory_goal());
         return true;
     } catch (...) {
         return false;
@@ -894,7 +896,8 @@ void pond_drop_cache(duckdb_connection conn) {
     try {
         auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
         Pool::drop_blocks(BufferManager::GetBufferManager(ctx).GetBufferPool());
-        BlockAllocator::Get(*ctx.db).FlushAll();
+        // The allocator keeps freed blocks for reuse unless told how much to return.
+        BlockAllocator::Get(*ctx.db).FlushAll(pond_memory_goal());
         Allocator::FlushAll();
     } catch (...) {
         // The cache is only an optimization, and DuckDB still bounds it.
@@ -1081,10 +1084,14 @@ static bool live_query(Connection &connection, const char *sql, PondLive &live, 
         key->SetAlias(Identifier("pond_rowid"));
         select.select_list.push_back(std::move(key));
     }
-    auto text = statements[0]->ToString();
-    live.view = strdup(text.c_str());
-    live.keyed = keyed;
-    return live.view != nullptr;
+    live.view = strdup(statements[0]->ToString().c_str());
+    live.selective = plan.sorted || plan.filtered;
+    if (keyed) {
+        select.where_clause.reset();
+        node.modifiers.clear();
+        live.source = strdup(statements[0]->ToString().c_str());
+    }
+    return live.view && (live.source || !keyed);
 }
 
 // A sort without a limit reads and orders every row before it returns one.
@@ -1116,6 +1123,7 @@ bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint6
                 return true;
             }
             free(sorted.view);
+            free(sorted.source);
         }
         auto result = connection.Submit(sql);
         if (result->HasError()) { snprintf(error, error_length, "%s", result->GetError().c_str()); return false; }
@@ -1145,7 +1153,7 @@ bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint6
         }
         bool probed = !live;
         PondLive candidate = {};
-        std::unique_ptr<char, decltype(&free)> view(nullptr, free);
+        std::unique_ptr<char, decltype(&free)> view(nullptr, free), source(nullptr, free);
         while (chunk) {
             snapshot->values->Append(append, *chunk);
             auto count = snapshot->values->Count();
@@ -1153,11 +1161,15 @@ bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint6
             if (!probed && count >= LIVE_PROBE) {
                 probed = true;
                 LivePlan plan;
-                if (live_query(connection, sql, candidate, plan)) view.reset(candidate.view);
+                if (live_query(connection, sql, candidate, plan)) {
+                    view.reset(candidate.view);
+                    source.reset(candidate.source);
+                }
                 if (view && !plan.filtered && plan.rows > LIVE_ROWS) count = LIVE_ROWS;
             }
             if (view && (count >= LIVE_ROWS || snapshot->values->AllocationSize() >= LIVE_BYTES)) {
                 candidate.view = view.release();
+                candidate.source = source.release();
                 *live = candidate;
                 return true;
             }

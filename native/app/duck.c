@@ -175,8 +175,9 @@ typedef struct {
     bool descending, counted, preview, has_result, committed;
     // A live result reads its rows again for every page. Writes by any tab
     // can change how many there are.
-    bool live, keyed;
+    bool live, keyed, selective;
     uint64_t writes;
+    char *indexed; // the filter and order that pond_rows was built for
     PondLocation failure;
     bool used_session_state;
     char error[4096];
@@ -723,6 +724,20 @@ static char *transient_directory(void) {
     return NULL;
 }
 
+// The system allocator keeps large freed blocks to itself on a Mac and on
+// Windows, long after DuckDB is done with them. DuckDB's own pool can return
+// them. On Linux its allocator already does.
+static bool reserve_blocks(duckdb_config config) {
+#if defined(__linux__)
+    (void)config;
+    return true;
+#else
+    char size[32];
+    snprintf(size, sizeof(size), "%lluB", (unsigned long long)pond_memory_goal());
+    return duckdb_set_config(config, "block_allocator_memory", size) == DuckDBSuccess;
+#endif
+}
+
 uint64_t pond_workspace(const char *db_path) {
     if (!pond_compatible()) return open_failed(NULL, "PondPilot requires DuckDB 2.0.1.");
     Query *q = calloc(1, sizeof(*q));
@@ -743,6 +758,7 @@ uint64_t pond_workspace(const char *db_path) {
           duckdb_set_config(config, "allow_persistent_secrets", "false") == DuckDBSuccess &&
           duckdb_set_config(config, "autoinstall_known_extensions", "false") == DuckDBSuccess &&
           duckdb_set_config(config, "autoload_known_extensions", "false") == DuckDBSuccess &&
+          reserve_blocks(config) &&
           duckdb_open_ext(NULL, &w->db, config, &reason) == DuckDBSuccess &&
           duckdb_connect(w->db, &q->conn) == DuckDBSuccess;
     duckdb_destroy_config(&config);
@@ -1139,6 +1155,7 @@ void pond_close(uint64_t id) {
     free(q->restore_schema);
     free(q->restore_path);
     free(q->binding);
+    free(q->indexed);
     duckdb_disconnect(&q->conn);
     release_workspace(q->workspace);
     free(q);

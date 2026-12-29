@@ -24,6 +24,7 @@ bool pond_add_snapshot_scan(duckdb_connection conn);
 void pond_forget_snapshot(duckdb_connection conn);
 // Never raises a limit that is already lower.
 bool pond_limit_memory(duckdb_connection conn);
+uint64_t pond_memory_goal(void);
 // File blocks that DuckDB keeps in case a query needs them again. Dropping
 // them leaves results, and any query that is running, alone.
 uint64_t pond_cached_bytes(duckdb_connection conn);
@@ -37,7 +38,10 @@ const char *pond_partial_value(PondPreview *p, uint32_t kind, uint64_t row, uint
 // instead of copying every row first. Release both strings with free().
 typedef struct {
     char *view;
-    bool keyed; // the last column, pond_rowid, numbers the rows of one table
+    // The same columns without the query's filter, sort and limit. Set when the
+    // last column of both, pond_rowid, numbers the rows of one table.
+    char *source;
+    bool selective; // reaching a late page has to visit the ones before it
 } PondLive;
 // Pass NULL for live to always keep a snapshot. When live->view is set there
 // is no snapshot, and the preview holds the first rows.

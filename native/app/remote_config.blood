@@ -226,7 +226,7 @@ priv fn remote_proxy_valid(url: str) -> bool {
 
 priv fn remote_validate(d: RemoteSource, input: RemoteInput) -> str {
     if d.alias.is_empty() { return "Enter a database alias." }
-    if !remote_printable(d.alias) || remote_one(flowscope.lower(d.alias), ["temp", "system", "memory", "pondpilot", "data", "pond_result", "pond_snapshot", "pond_visible", "pond_live", "pond_inspection", "md_information_schema"]) {
+    if !remote_printable(d.alias) || remote_one(flowscope.lower(d.alias), ["temp", "system", "memory", "pondpilot", "data", "pond_result", "pond_snapshot", "pond_visible", "pond_live", "pond_source", "pond_rows", "pond_inspection", "md_information_schema"]) {
         return "Choose a different alias. This name is reserved or invalid."
     }
     if !remote_printable(d.note) { return "Use a single line for the description." }
