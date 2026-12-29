@@ -948,11 +948,8 @@ test "scrolling a search goes on after another tab has changed the table" {
             run_query(mut other, "", "INSERT INTO facts VALUES (-1, 'new')")
             grid_test_poll(mut other)
             grid_page(mut s.grid, page)
-            for _ in 0..1500 {
-                if !s.grid.busy { break }
-                poll(mut s.grid)
-                std.time.sleep(std.time.millis(5))
-            }
+            let until = std.sys.Clock.now() + 7500000000
+            while s.grid.busy && std.sys.Clock.now() < until { poll(mut s.grid) }
             assert !s.grid.busy && s.grid.error == "" && s.grid.offset == page * 100 && s.grid.total == 111111
             assert s.grid.rows.len() == PAGE
         }
