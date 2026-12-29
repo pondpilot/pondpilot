@@ -120,7 +120,13 @@ function diff() {
   }
   for (const e of [panel, select]) {
     delete e.fields[editor];
-    e.view.push('Version history', 'Working copy', 'Restore', '1 line  ·  9 characters');
+    e.view.push(
+      'Version history',
+      'Working copy',
+      'This version matches the working copy.',
+      'Restore',
+      '1 line  ·  9 characters',
+    );
     e.versions = [
       {
         name: '1970-01-01 00:00:01 UTC   auto, 1 line  ·  Current, ',

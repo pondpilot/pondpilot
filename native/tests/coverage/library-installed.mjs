@@ -558,7 +558,7 @@ function historyCase(id, events) {
       equal(versionPairs(next), versions) &&
       equal(next.versions[0], doc.versions[0]) &&
       equal(active(panel), next) &&
-      shown(panel, 'Version history', 'Working copy', history, 'Restore') &&
+      shown(panel, 'Version history', 'This version matches the working copy.', history, 'Restore') &&
       !panel.fields[editor] &&
       equal(names(panel.versions), dates) &&
       panel.versions[0].selected &&

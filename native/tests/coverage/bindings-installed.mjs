@@ -371,16 +371,18 @@ function move(binding) {
       p.key('shift+Right shift+Right', position(start + 2, start));
       if (motion === 'cancelSelection') p.invoke(position(start + 2));
       else {
+        // The menu covers the editor. Its text and selection return with Escape.
+        let before;
         p.invoke((e, previous) => {
-          samePosition(e, previous);
+          before = previous;
           check(
             ['Cut', 'Copy', 'Paste', 'Undo'].every((s) => present(e, s)),
             'Editor context menu incomplete',
           );
         });
-        p.key('Escape', (e, previous) => {
+        p.key('Escape', (e) => {
           inside(e);
-          samePosition(e, previous);
+          samePosition(e, before);
           check(!present(e, 'Cut'), 'Editor context menu stayed open');
         });
       }
@@ -1808,7 +1810,7 @@ function diff(binding) {
     versions(e);
     check(
       !e.editor &&
-        shows(e, 'Version history', 'Working copy', '10 lines  ·  Current') &&
+        shows(e, 'Version history', '10 lines', 'Current') &&
         e.view.some((n) => n.includes(' UTC   run, 10 lines,')) &&
         e.view.some((n) => n.includes(' UTC   manual, 10 lines  ·  Current,')),
       'Missing original run or current saved version',

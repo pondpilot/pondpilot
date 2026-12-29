@@ -330,8 +330,7 @@ priv fn menu_toggle(key: str, label: str, on: bool, move msg: Msg, hint: str = "
 
 priv fn editor_menu(s: State) -> Vec<MenuItem> {
     let t = s.tabs[s.active]
-    let disable = editor_lint_at(t, t.selection.caret).is_some()
-    [
+    let items: Vec<MenuItem> = [
         menu_command("undo", "Undo", editor_action_key('z'), "Ctrl Z"),
         menu_command("redo", "Redo", editor_action_key('y'), "Ctrl Y"),
         menu_command("cut", "Cut", editor_action_key('x'), "Ctrl X", true),
@@ -339,7 +338,6 @@ priv fn editor_menu(s: State) -> Vec<MenuItem> {
         menu_command("paste", "Paste", editor_action_key('v'), "Ctrl V"),
         menu_command("all", "Select all", editor_action_key('a'), "Ctrl A"),
         menu_command("comment", "Comment", editor_action_key('/'), "Ctrl /", true),
-        if disable { menu_command("disable", "Disable lint rule", .Edit { action: .Disable }) } else { menu_off("disable", "Disable lint rule") },
         menu_command("complete", "Complete", .Complete, "Ctrl Space"),
         menu_command("goto", "Go to line…", .Edit { action: .Open { panel: .GoTo } }, "", true),
         menu_command("outline", "Outline", .Edit { action: .Open { panel: .Outline } }),
@@ -350,6 +348,11 @@ priv fn editor_menu(s: State) -> Vec<MenuItem> {
         menu_toggle("wrap", "Wrap lines", s.prefs.wrap, .Edit { action: .Wrap }, "Alt Z"),
         menu_toggle("map", "Minimap", s.prefs.minimap, .Edit { action: .Minimap })
     ]
+    // After Comment, and only with the caret on a finding of the linter.
+    if editor_lint_at(t, t.selection.caret).is_some() {
+        items.insert(7, menu_command("disable", "Disable rule", .Edit { action: .Disable })) catch { std.NotFound { .. } => () }
+    }
+    move items
 }
 
 priv fn tab_menu(s: State) -> Vec<MenuItem> {

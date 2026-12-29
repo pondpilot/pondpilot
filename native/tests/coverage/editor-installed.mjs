@@ -90,7 +90,7 @@ const inputs = {
     { 'Probe.sql': batch },
     focus('ctrl+Home shift+End', { wait: 'Run selection' }),
     click('More'),
-    click('Run current by default'),
+    click('Run current by default', { flush: 'preferences' }),
     stop,
     start,
     focus('ctrl+Home shift+End', { wait: 'Run selection' }),
