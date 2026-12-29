@@ -112,7 +112,7 @@ test "scrolling saves once it rests or after five seconds, and doesn't hold up a
     let second: u64 = 1000000000
     let s = State { folder: "work", tabs: [tab("", "SELECT 1")] }
     save_view(mut s, second)
-    assert s.dirty && s.save_at == 2 * second
+    assert !s.dirty && unsaved(s) && s.save_at == 2 * second
     save_view(mut s, second * 19 / 10)
     assert s.save_at == second * 29 / 10
     save_view(mut s, second * 58 / 10)
@@ -121,4 +121,16 @@ test "scrolling saves once it rests or after five seconds, and doesn't hold up a
     let t = State { folder: "work", dirty: true, save_at: 2 * second }
     save_view(mut t, second * 19 / 10)
     assert t.save_at == 2 * second
+}
+
+test "a change after a scroll is saved as soon as any other" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = State { folder: "work", tabs: [tab("", "SELECT 1")] }
+        let cmds = ui.Cmds.new<Msg>()
+        view_moved(mut s)
+        assert unsaved(s) && !s.dirty
+        let now = std.sys.Clock.now()
+        update(mut s, .Theme, mut cmds)
+        assert s.dirty && s.moved_at == 0 && s.save_at < now + 600000000
+    }
 }

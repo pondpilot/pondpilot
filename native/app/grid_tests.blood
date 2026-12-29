@@ -928,3 +928,33 @@ test "manual file refresh keeps the next page through a later file watcher scan"
         }
     }
 }
+
+test "scrolling a search goes on after another tab has changed the table" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = State {}
+        s.grid.id = Duck.open()
+        let other = Grid { id: Duck.session(s.grid.id) }
+        defer Duck.close(s.grid.id)
+        defer Duck.close(other.id)
+        run_query(mut other, "", "CREATE TABLE facts AS SELECT i AS id, 'row ' || i AS label FROM range(1200000) t(i)")
+        grid_test_poll(mut other)
+        run_query(mut s.grid, "", "SELECT * FROM facts")
+        grid_test_poll(mut s.grid)
+        s.grid.filter = "row 11"
+        refresh(mut s.grid)
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 111111
+        for page in [40u64, 0, 41] {
+            run_query(mut other, "", "INSERT INTO facts VALUES (-1, 'new')")
+            grid_test_poll(mut other)
+            grid_page(mut s.grid, page)
+            for _ in 0..1500 {
+                if !s.grid.busy { break }
+                poll(mut s.grid)
+                std.time.sleep(std.time.millis(5))
+            }
+            assert !s.grid.busy && s.grid.error == "" && s.grid.offset == page * 100 && s.grid.total == 111111
+            assert s.grid.rows.len() == PAGE
+        }
+    }
+}

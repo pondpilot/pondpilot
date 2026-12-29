@@ -337,7 +337,7 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         if has_jobs(s) { v.text("jobs", "Query running", small) }
         if v.width() >= 500.0 { v.text("tables", if s.tables.len() == 1 { "1 object" } else { "${s.tables.len()} objects" }, small) }
         let saved = if s.folder.is_empty() { "Saving disabled" } else if s.save_error { "Save failed" }
-            else if s.dirty || s.saving { "Saving…" } else { "Saved locally" }
+            else if unsaved(s) || s.saving { "Saving…" } else { "Saved locally" }
         v.text("saved", saved, if warning { v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)) } else { small })
         if !s.storage_warning.is_empty() { v.describe(0, s.storage_warning) }
     }

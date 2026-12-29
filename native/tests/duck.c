@@ -1940,6 +1940,34 @@ static void write_file(const char *path, const char *text) {
     assert(file && fputs(text, file) >= 0 && !fclose(file));
 }
 
+// A checkpoint can merge what a DELETE left and number the rows again.
+static void test_checkpoint_elsewhere(const char *base) {
+    char *file = format("%s.checkpoint.duckdb", base);
+    uint64_t db = pond_workspace(file), a = pond_session(db), b = pond_session(db);
+    assert(db && a && b);
+    submit(b, "CREATE TABLE facts AS SELECT i AS id, (i % 1000) AS k FROM range(3000000) t(i)");
+    open_result(a, "SELECT * FROM facts");
+    page(a, "", "2", 500000, 3000000, "2000166");
+    submit(b, "DELETE FROM facts WHERE id % 4 <> 0");
+    for (int i = 0; i < 3; i++) {
+        page(a, "", "2", 500000, 750000, "2000664");
+        expect(a, 2, 0, 1, "664");
+        assert(pond_count(a, 2) == 12 && pond_count(a, 21));
+        assert(pond_inspect(a, "SELECT count(*) || ' ' || min(k) FROM temp.main.pond_numbered WHERE pond_number BETWEEN 500000 AND 500099"));
+        finished(a);
+        expect(a, 12, 0, 0, "100 664");
+        uint64_t writes = pond_count(a, 23);
+        submit(db, i ? "VACUUM" : "CHECKPOINT pondpilot");
+        // The app checkpoints after writes. This isn't one, or it never stops.
+        assert(!pond_count(a, 21) && pond_count(a, 23) == writes);
+    }
+    pond_close(b);
+    pond_close(a);
+    pond_close(db);
+    unlink(file);
+    free(file);
+}
+
 // Files leave together or not at all.
 static void test_remove_batch(const char *base) {
     uint64_t a = pond_open();
@@ -2238,6 +2266,7 @@ int main(int argc, char **argv) {
     test_stored();
     test_import_elsewhere(csv);
     test_remove_batch(argv[1]);
+    test_checkpoint_elsewhere(argv[1]);
     phase("sources, attachments and batches");
     test_private_files(argv[1]);
     test_source_changes(argv[1]);

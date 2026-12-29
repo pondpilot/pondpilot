@@ -122,7 +122,9 @@ typedef struct {
     PondFileId ca_id;
     // SQL commits invalidate snapshots without waiting on metadata readers.
     // Source registry swaps still hold the catalog write lock.
-    _Atomic uint64_t revision, writes;
+    // A write changes the rows of live results. A checkpoint can also give the
+    // rows of a table other numbers, so it counts as one for an index.
+    _Atomic uint64_t revision, writes, checkpoints;
     uint64_t next_detach;
     pthread_mutex_t loading;
     // Queries share it. Only a nested extension load takes it alone.
@@ -926,7 +928,8 @@ static bool prepare_sources(Query *q) {
 }
 
 static bool prepare_result(Query *q) {
-    // Final SQL results are immutable. File previews still read through data.
+    // A stored result never changes. A live one, or a large file, is read again
+    // for every page.
     Workspace *w = q->workspace;
     if (atomic_load(&w->writers) || pthread_rwlock_tryrdlock(&w->catalog)) {
         // Another tab is importing. Nothing that this result needs has changed
@@ -1268,7 +1271,7 @@ uint64_t pond_count(uint64_t id, uint32_t kind) {
         case 0: return q->total;
         case 21: return has_index(q);
         case 22: return q->workspace->revision;
-        case 23: return atomic_load(&q->workspace->writes);
+        case 23: return atomic_load(&q->workspace->writes) - atomic_load(&q->workspace->checkpoints);
         case 24: return q->catalog.revision;
         case 17: return q->failure.start;
         case 18: return q->failure.end;

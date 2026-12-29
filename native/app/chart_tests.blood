@@ -1150,3 +1150,18 @@ test "pie wedges share one circular stroke and cover their original area at any 
         }
     }
 }
+
+test "a result column with the name of the row number keeps the order of a chart" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT (1000 - i) AS Pond_Number, i AS v FROM range(1000) t(i)")
+        Duck.wait(g.id)
+        poll(mut g)
+        let c = ChartConfig { x: "v", y: "Pond_Number", aggregation: .Sum, configured: true }
+        assert inspect(g.id, chart_sql(c, g.headers))
+        Duck.wait(g.id)
+        let buf = Vec.filled<u8>(CELL_BYTES, 0)
+        assert read_value(g.id, 12, 0, 0, mut buf) == .Some("0") && read_value(g.id, 12, 999, 0, mut buf) == .Some("999")
+    }
+}

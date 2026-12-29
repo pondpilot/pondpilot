@@ -88,7 +88,7 @@ priv fn chart_reload_for(mut chart: ChartState, c: ChartConfig, grid: Grid) need
         return
     }
     if c.x.is_empty() || c.y.is_empty() { return }
-    chart_inspect(mut chart, grid.id, chart_sql(c), .Data)
+    chart_inspect(mut chart, grid.id, chart_sql(c, grid.headers), .Data)
 }
 
 priv fn chart_reload(mut s: State) needs { Duck, std.sys.Clock } {

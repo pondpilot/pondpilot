@@ -184,6 +184,11 @@ static bool run_ddl(Query *q, const PondStatement *statement) {
     return ok;
 }
 
+static void note_checkpoint(Workspace *w) {
+    atomic_fetch_add(&w->checkpoints, 1);
+    atomic_fetch_add(&w->writes, 1);
+}
+
 static bool finish_transaction(Query *q, bool ok, bool catalog_change) {
     if (ok) ok = execute(q, "COMMIT", NULL);
     bool committed = ok;
@@ -270,7 +275,11 @@ static bool script(Query *q) {
             transaction = ok = execute(q, "BEGIN TRANSACTION", NULL);
         }
         bool last = i + 1 == count;
+        // Before as well: a page that starts now must not keep its index.
+        bool renumbers = s->kind == POND_CHECKPOINT || s->kind == POND_UTILITY;
+        if (ok && renumbers) note_checkpoint(q->workspace);
         if (ok) ok = catalog_change ? run_ddl(q, s) : run_statement(q, s, last);
+        if (renumbers) note_checkpoint(q->workspace);
         // A presence bit lets a reopened tab explain a fresh session without
         // persisting any temporary object names, values or replayable SQL.
         if (ok && s->session_local) q->used_session_state = true;
@@ -566,6 +575,8 @@ static bool make_views(Query *q, const char *match, const char *order) {
         // Only one thread can count the rows.
         ok = execute(q, "CREATE OR REPLACE TEMP VIEW pond_ranked AS "
                         "SELECT *, row_number() OVER () AS pond_number FROM temp.main.pond_visible", NULL);
+    // Without an index, the row numbers of an old one must not answer.
+    if (ok && !indexed) ok = execute(q, "DROP VIEW IF EXISTS temp.main.pond_numbered", NULL);
     if (ok && indexed)
         ok = execute(q, "CREATE OR REPLACE TEMP VIEW pond_numbered AS "
                         "SELECT s.* EXCLUDE (pond_rowid), r.rowid AS pond_number " POND_JOINED, NULL);
@@ -583,7 +594,7 @@ static bool refresh_views(Query *q) {
     return ok;
 }
 
-static bool fetch(Query *q) {
+static bool fetch_page(Query *q, bool again) {
     if (!q->has_result) return fail(q, "Run a query before requesting results.");
     char *match = match_sql(q);
     char *order = order_sql(q);
@@ -603,11 +614,17 @@ static bool fetch(Query *q) {
         free(wanted);
     }
     if (ok && search && !q->indexed)
-        // A new query has already used the preview for its own first rows.
-        ok = *order || q->op == RUN ? build_index(q, match, order) : search_index(q, match);
+        // The preview can only show the first page, and only once.
+        ok = *order || q->offset || pond_partial_count(q->partial, 1) ? build_index(q, match, order) : search_index(q, match);
     else if (ok && q->keyed && !q->indexed && q->offset >= POND_INDEX_FROM && (q->selective || *order))
         ok = build_index(q, match, order);
     if (ok) ok = make_views(q, match, order) && page_cells(q);
+    if (ok && q->live && q->indexed && !has_index(q) && !again) {
+        // Another tab wrote to the table while this page was read.
+        free(match);
+        free(order);
+        return fetch_page(q, true);
+    }
     // Show the page while DuckDB counts the rest of the rows.
     if (ok && ((q->op == RUN && (q->preview || q->live)) || !q->counted) && !q->offset && q->page.rows)
         atomic_store(&q->first_page, true);
@@ -630,6 +647,8 @@ static bool fetch(Query *q) {
     free(order);
     return ok;
 }
+
+static bool fetch(Query *q) { return fetch_page(q, false); }
 
 static bool inspect(Query *q) {
     duckdb_extracted_statements extracted = NULL;

@@ -1487,8 +1487,9 @@ struct ExportSource : GlobalTableFunctionState {
 };
 
 struct ExportGroup : LocalTableFunctionState {
-    // As many rows as DuckDB puts in a row group.
-    static constexpr idx_t ROWS = 122880;
+    // As many rows as DuckDB puts in a row group, unless they are large. No
+    // memory limit applies to them until DuckDB has copied them.
+    static constexpr idx_t ROWS = 122880, BYTES = 32ULL << 20;
     vector<duckdb_data_chunk> chunks;
     idx_t at = 0, batch = 0;
     void clear() {
@@ -1524,12 +1525,13 @@ void read_export(ClientContext &, TableFunctionInput &input, DataChunk &out) {
     if (group.at == group.chunks.size()) {
         group.clear();
         std::lock_guard<std::mutex> guard(source.lock);
-        idx_t rows = 0;
+        idx_t rows = 0, bytes = 0;
         const char *error = nullptr;
-        while (!source.done && rows < ExportGroup::ROWS) {
+        while (!source.done && rows < ExportGroup::ROWS && bytes < ExportGroup::BYTES) {
             auto chunk = info.next(info.data, &error);
             if (!chunk) { source.done = true; break; }
             rows += duckdb_data_chunk_get_size(chunk);
+            bytes += reinterpret_cast<DataChunk *>(chunk)->GetAllocationSize();
             group.chunks.push_back(chunk);
         }
         if (error) throw InvalidInputException("%s", error);

@@ -31,7 +31,7 @@ priv fn saved_result(mut s: State, ok: bool) needs { std.sys.Clock } {
 }
 
 priv fn autosave(mut s: State, jobs: std.sync.Channel<SaveJob>) needs { std.sys.Clock } {
-    if s.saving || !s.dirty || s.folder.is_empty() || s.block || s.discard || !s.clear.is_empty() ||
+    if s.saving || !unsaved(s) || s.folder.is_empty() || s.block || s.discard || !s.clear.is_empty() ||
         s.dialog.kind == "discard" || std.sys.Clock.now() < s.save_at { return }
     prepare_versions(mut s)
     let job = SaveJob { folder: s.folder.clone(), session: snapshot(s) }

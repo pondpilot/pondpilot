@@ -130,7 +130,7 @@ priv fn chart_aggregate(agg: ChartAggregation, col: str) -> str {
 // with one extra row so the controller can reject results over the point
 // budget before materializing chart marks. Matches the web adapter's first
 // 1,000 sorted rows for the preview, and records any clipping for the UI.
-priv fn chart_sql(c: ChartConfig) -> str {
+priv fn chart_sql(c: ChartConfig, headers: Vec<str> = []) -> str {
     let grouped = chart_grouped(c)
     let axes = chart_metrics(c)
     let source = "${sql_name(c.x)} AS cx"
@@ -167,6 +167,9 @@ priv fn chart_sql(c: ChartConfig) -> str {
     // Numbering the rows can take a pass on one thread. Points in the order of
     // the grid don't need it, and neither do groups that never tie.
     let rows = "(SELECT $source, pond_number AS ord FROM temp.main.pond_ranked)"
+    if (headers.any { name => flowscope.lower(name) == "pond_number" }) {
+        rows = "(SELECT $source, row_number() OVER () AS ord FROM temp.main.pond_visible)"
+    }
     let sorted = " ORDER BY $sort$ordinal"
     if c.aggregation == .None && c.sort == .Default {
         rows = "(SELECT $source FROM temp.main.pond_visible)"

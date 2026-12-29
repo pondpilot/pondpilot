@@ -148,7 +148,7 @@ priv fn quit_window(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, st
             }
         }
     }
-    if !s.block && !s.discard && s.dirty && !flush(mut s) {
+    if !s.block && !s.discard && unsaved(s) && !flush(mut s) {
         show_dialog(mut s, "discard")
         return
     }
@@ -540,17 +540,21 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         let duration: u64 = if s.status is "Version saved" | "Version restored" { 3000000000 } else { 5000000000 }
         s.notice_until = std.sys.Clock.now() + duration
     }
-    if s.dirty && s.save_at == 0 && !s.folder.is_empty() { s.save_at = std.sys.Clock.now() + 300000000 }
+    if s.dirty && (s.save_at == 0 || s.moved_at != 0) && !s.folder.is_empty() {
+        s.save_at = std.sys.Clock.now() + 300000000
+        s.moved_at = 0
+    }
 }
+
+priv fn unsaved(s: State) -> bool { s.dirty || s.moved_at != 0 }
 
 // Saving writes the whole workspace. Wait until a scroll or the caret rests,
 // but not for longer than five seconds. Other changes don't wait.
 priv fn view_moved(mut s: State) needs { std.sys.Clock } { save_view(mut s, std.sys.Clock.now()) }
 
 priv fn save_view(mut s: State, now: u64) {
-    if s.dirty && s.moved_at == 0 { return }
-    if !s.dirty { s.moved_at = now }
-    s.dirty = true
+    if s.dirty { return }
+    if s.moved_at == 0 { s.moved_at = now }
     s.save_at = std.num.min(now + 1000000000, s.moved_at + 5000000000)
 }
 
@@ -590,7 +594,7 @@ priv fn working(s: State) -> bool {
 
 priv fn grid_news(g: Grid) -> bool needs { Duck } {
     g.busy && (g.handoff || Duck.ready(g.id) ||
-        (!g.streaming && g.job is "query" | "sort" && Duck.count(g.id, 14) > 0))
+        (!g.streaming && g.job is "query" | "sort" | "page" && Duck.count(g.id, 14) > 0))
 }
 
 // A query only needs a new frame when it has rows, or for its progress.
@@ -635,7 +639,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     if s.tabs[s.active].meta.info.kind == "script" && editor_pending(s) {
         sh.every("editor", std.time.millis(125), .Edit { action: .Tick })
     }
-    if s.host != 0 && !s.saving && s.dialog.kind != "discard" && s.dirty && s.save_at > 0 && !s.folder.is_empty() {
+    if s.host != 0 && !s.saving && s.dialog.kind != "discard" && unsaved(s) && s.save_at > 0 && !s.folder.is_empty() {
         sh.at("autosave", s.save_at, .Flush)
     }
 }
@@ -788,7 +792,7 @@ priv fn run_workspace(folder: str, exe: str, args: [str], opening: bool) -> u8
     // Launch documents can dirty the session before a window opens. Preserve
     // the previous workspace if startup fails before the user can see them.
     let opened = code == 0 || s.host != 0
-    if opened && !s.discard && s.clear.is_empty() && !s.folder.is_empty() && s.dirty && !flush(mut s) {
+    if opened && !s.discard && s.clear.is_empty() && !s.folder.is_empty() && unsaved(s) && !flush(mut s) {
         std.sys.Stdio.eprintln("Could not save PondPilot workspace.")
     }
     release_grids(mut s)
