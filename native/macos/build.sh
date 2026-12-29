@@ -48,6 +48,10 @@ export MACOSX_DEPLOYMENT_TARGET=15.0
 source packaging/fetch.sh
 source macos/inputs.sh
 fetch_sdk "$POND_PACKAGE_CACHE" "$stage/sdk"
+# Drop the local symbols that upstream leaves in, and renew the signature that
+# this breaks. Everything below tests the library as shipped.
+strip -x "$stage/sdk/lib/libduckdb.dylib"
+codesign --force --sign - "$stage/sdk/lib/libduckdb.dylib"
 fetch_tools "$POND_PACKAGE_CACHE" "$stage/tools"
 export PATH="$stage/tools:$PATH"
 export BLOOD_DB=$stage/store BLOOD_CACHE_DIR=$stage/blood-cache

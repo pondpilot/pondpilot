@@ -10,8 +10,8 @@ export function provenanceFixture(library, binary, launchPids = [[101], [102]]) 
   const version = release + '-native.' + source.slice(0, 12) + '\n';
   const mapped = {
     'bin/pondpilot': binary,
-    'lib/libduckdb.so': '8c21ed8e6016bda56658332f00cc3c36c9fe37950a18ce5fd25d963d848e2b8b',
-    'lib/libwgpu_native.so': 'be0d8270dd9d78e1039eeb413ee21be8a89776a752e56d6b0f57eefbbc2d749c',
+    'lib/libduckdb.so': 'a32e4b51fec66a8ffbd4279287af3179aeb7aeb1378af8490f0888f9bff6d138',
+    'lib/libwgpu_native.so': '1a6dfef9984fc6b7ddc871bfbf659cdcf9b7d79bc5870cea3b4615181b767575',
   };
   const pins = Object.fromEntries(
     read('native/duck-extensions.sha256')

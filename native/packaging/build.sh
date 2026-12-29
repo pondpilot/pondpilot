@@ -62,6 +62,9 @@ fetch_checked https://github.com/NixOS/patchelf/releases/download/0.19.3/patchel
 tar -xzf "$cache/patchelf.tar.gz" -C "$stage" ./bin/patchelf
 tar -xOzf "$cache/duckdb.tar.gz" libduckdb.so > "$root/lib/libduckdb.so"
 unzip -p "$cache/wgpu.zip" lib/libwgpu_native.so > "$root/lib/libwgpu_native.so"
+# Upstream leaves its symbol tables in. The exported symbols, which the app and
+# the extensions use, stay. Everything below tests the libraries as shipped.
+strip --strip-unneeded "$root/lib/libduckdb.so" "$root/lib/libwgpu_native.so"
 mkdir "$stage/include"
 tar -xzf "$cache/duckdb-headers.tar.gz" --strip-components=3 -C "$stage/include" duckdb-2.0.1/src/include
 unzip -q "$cache/wgpu.zip" 'include/*' -d "$stage"

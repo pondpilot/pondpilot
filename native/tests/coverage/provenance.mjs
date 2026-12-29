@@ -22,10 +22,11 @@ const names = (object) => Object.keys(object).sort();
 const exact = (object, keys) => object && equal(names(object), keys.split(' ').sort());
 const diagnostic = 'Package contents changed. Extract a fresh copy.';
 
-// Extracted members of the two upstream Linux archives pinned in packaging/build.sh.
+// Members of the two upstream Linux archives pinned in packaging/build.sh, after
+// GNU Binutils 2.47 stripped them there.
 const bundled = {
-  [engine]: '8c21ed8e6016bda56658332f00cc3c36c9fe37950a18ce5fd25d963d848e2b8b',
-  [renderer]: 'be0d8270dd9d78e1039eeb413ee21be8a89776a752e56d6b0f57eefbbc2d749c',
+  [engine]: 'a32e4b51fec66a8ffbd4279287af3179aeb7aeb1378af8490f0888f9bff6d138',
+  [renderer]: '1a6dfef9984fc6b7ddc871bfbf659cdcf9b7d79bc5870cea3b4615181b767575',
 };
 
 function contents(record, binary) {

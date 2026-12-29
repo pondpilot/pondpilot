@@ -13,7 +13,7 @@ const binary = sha256('installed binary');
 const seed = sha256('SELECT 0 AS waiting');
 const frames = ['pre-row.png', 'first-batch.png', 'frame.png'];
 const engine = {
-  libraries: ['8c21ed8e6016bda56658332f00cc3c36c9fe37950a18ce5fd25d963d848e2b8b'],
+  libraries: ['a32e4b51fec66a8ffbd4279287af3179aeb7aeb1378af8490f0888f9bff6d138'],
   extensions: {
     mapped: ['avro', 'httpfs'].map(
       (name) => name + '.duckdb_extension',

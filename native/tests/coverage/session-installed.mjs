@@ -239,7 +239,7 @@ export function sessionInputs(ids = sessionIds) {
 // strings only. Neither the reference nor the installed app fetches a bundle.
 const bundleFile = 'src/features/duckdb-context/duckdb-bundles.ts';
 const bundleHash = '50d6b3242dc513dfc6a614d9f89776a38b8f33c69b5a6f115f7abb1ec22df598';
-const library = '8c21ed8e6016bda56658332f00cc3c36c9fe37950a18ce5fd25d963d848e2b8b';
+const library = 'a32e4b51fec66a8ffbd4279287af3179aeb7aeb1378af8490f0888f9bff6d138';
 const dist = 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.33.1-dev110.0/dist/';
 const base = {
   mainModule: dist + 'duckdb-base.wasm',
