@@ -34,7 +34,7 @@ Each script has its own DuckDB connection. You can use temporary tables, change 
 
 Filter, sort and copy typed results in the grid. Use **Export** for CSV, TSV, Excel, SQL, XML, Markdown or Parquet. Charts use the filtered result and support image export. If a chart exceeds 10,000 points, filter the rows or group by fewer categories. Open **Schema** to explore columns and relationships.
 
-**Comparison** accepts tables or SQL queries. Choose keys, map columns and inspect added, removed and modified rows. **Auto** chooses between **Full outer join** and **Hash diff** using input sizes and column counts. **Random sampling** samples keys from source A, so additions only present in B are omitted. The comparison controls have no left, right or inner join selector. Write those joins in the SQL editor.
+**Comparison** accepts tables or SQL queries. Choose keys, map columns and inspect added, removed and modified rows. **Auto** runs one **Full outer join** at every size. DuckDB moves a large join to disk. **Hash diff** compares one bucket at a time, so you can finish a long comparison early and see partial results. **Random sampling** samples keys from source A, so additions only present in B are omitted. The comparison controls have no left, right or inner join selector. Write those joins in the SQL editor.
 
 ## Keyboard controls
 

@@ -25,7 +25,7 @@ The latter registers two temporary CSV files containing the rows from
   same four changed rows. Random sampling selects keys from A, so the
   reference sample omits Eve and includes the two modifications and Dan.
   Check the sample warning in both the UI and exported HTML.
-- On the million-row fixture, finish early during the first hash bucket.
+- On the million-row fixture, choose Hash diff and finish early during the first hash bucket.
   Verify a partial summary. Cancel a refresh and verify the prior partial
   result remains. Complete a refresh and verify 1,000 modified, one added
   and one removed. The worker tests also interrupt a completed bucket

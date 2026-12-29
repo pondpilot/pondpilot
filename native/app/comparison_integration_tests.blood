@@ -139,11 +139,11 @@ test "comparison registers both reference CSV inputs, runs all methods, restores
     }
 }
 
-test "comparison auto hash handles a million rows, early finish, cancellation, cleanup and successful refresh" {
+test "comparison hash diff handles a million rows, early finish, cancellation, cleanup and successful refresh" {
     provide { std.sys.Host, Duck } {
         let s = cmp_test_workspace()
         defer release_grids(mut s)
-        s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true,
+        s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true, algorithm: "hash-bucket",
             left: "SELECT i AS id, i AS n FROM range(1000001) t(i)",
             right: "SELECT i AS id, i + (i % 1000 = 0)::INT AS n FROM range(1, 1000002) t(i)" }
         comparison_update(mut s, .Run)

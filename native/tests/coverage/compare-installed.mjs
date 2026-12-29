@@ -425,6 +425,8 @@ function plan(id) {
     case 'compare.stop':
       launch();
       queries(narrow(1000001));
+      scroll();
+      click(methods[2]);
       click('Run Comparison');
       click('Run comparison', { dialog: runPrompt });
       send('progress', { action: 'finish', prompt: 'finish-confirm.png' });
@@ -915,7 +917,7 @@ function largeFixture(n, algorithm, subset) {
     query: true,
     sizes: [n, n],
     algorithm,
-    actual: algorithm || (n === 500000 ? 1 : 2),
+    actual: algorithm || 1,
     partial: !!subset,
   });
 }
@@ -1743,8 +1745,8 @@ function compareControls(id, events, marks, artifacts, expect) {
     case 'compare.stop': {
       const [, ...partial] = tsv(artifacts.get('partial.tsv'));
       const subset = new Set(partial.map((r) => r[1]));
-      const first = largeFixture(1000001, 0, subset),
-        full = largeFixture(1000001, 0);
+      const first = largeFixture(1000001, 2, subset),
+        full = largeFixture(1000001, 2);
       expect(subset.size > 0 && subset.size < 1002, 'early result is not a proper subset');
       result('partial', first);
       copied('partial', first);
