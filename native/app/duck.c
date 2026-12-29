@@ -176,7 +176,8 @@ typedef struct {
     // A live result reads its rows again for every page. Writes by any tab
     // can change how many there are.
     bool live, keyed, selective;
-    uint64_t writes;
+    uint64_t writes, rows;
+    bool numbered, sorted;
     char *indexed; // the filter and order that pond_rows was built for
     PondLocation failure;
     bool used_session_state;

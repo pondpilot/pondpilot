@@ -1912,6 +1912,64 @@ static void write_file(const char *path, const char *text) {
     assert(file && fputs(text, file) >= 0 && !fclose(file));
 }
 
+// A join or an aggregate is stored. Its pages, sorts and searches must agree
+// with DuckDB's own answer, wherever the rows are in the store.
+static void test_stored(void) {
+    uint64_t a = pond_open();
+    Query *q = (Query *)(uintptr_t)a;
+    assert(a);
+    for (int small = 0; small < 2; small++) {
+        const uint64_t rows = small ? 5000 : 150000;
+        char *sql = format("SELECT i AS id, (i %% 3)::INTEGER AS grp, CASE WHEN i %% 7 = 0 THEN NULL ELSE 'row ' || i END AS label, "
+                           "{'a': i, 'b': ['x' || i, NULL]} AS deep, i AS id FROM range(%llu) t(i) ORDER BY i", (unsigned long long)rows);
+        open_result(a, sql);
+        assert(!q->live && q->numbered && q->keyed == !small && pond_count(a, 0) == rows && pond_count(a, 1) == 5);
+        expect(a, 1, 0, 4, "id");
+        // 2048 rows are stored together. Cross that edge, and the end.
+        const uint64_t at[] = {0, 2040, 2047, 2048, 4090, rows - 5};
+        for (size_t i = 0; i < sizeof(at) / sizeof(*at); i++) {
+            char first[32], deep[96];
+            snprintf(first, sizeof(first), "%llu", (unsigned long long)at[i]);
+            page(a, "", "", at[i], rows, first);
+            assert(pond_count(a, 2) == (at[i] == rows - 5 ? 5 : 12));
+            snprintf(deep, sizeof(deep), "{'a': %llu, 'b': [x%llu, NULL]}", (unsigned long long)at[i] + 4, (unsigned long long)at[i] + 4);
+            expect(a, 5, 4, 3, deep);
+            uint64_t empty = (7 - at[i] % 7) % 7;
+            if (empty < 5) assert(pond_read(a, 2, empty, 2, NULL, 0) == -1);
+        }
+        page(a, "", "", rows + 10, rows, NULL);
+        assert(!pond_count(a, 2));
+        page(a, "", "-2", 0, rows, "2");
+        page(a, "", "-2", 12, rows, "38");
+        page(a, "", "2,-1", 0, rows, small ? "4998" : "149997");
+        page(a, "row 4999", "", 0, small ? 1 : 10, "4999");
+        page(a, "4998", "-1", 0, small ? 1 : 35, small ? "4998" : "149989");
+        page(a, "nowhere", "", 0, 0, NULL);
+        if (!small) {
+            page(a, "", "-2", 100000, rows, "0");
+            assert(q->indexed);
+            page(a, "", "-2", 100012, rows, "36");
+            page(a, "", "-2", 12, rows, "38");
+            page(a, "row 1", "", 40000, 52381, "135556");
+        }
+        assert(pond_inspect(a, "SELECT count(*), sum(id) FROM temp.main.pond_visible"));
+        finished(a);
+        expect(a, 12, 0, 0, small ? "0" : "52381");
+        free(sql);
+    }
+    const char *names[] = {"rowid", "pond_rowid"};
+    for (size_t i = 0; i < 2; i++) {
+        char *sql = format("SELECT i %% 3 AS %s, i AS id FROM range(150000) t(i) ORDER BY i", names[i]);
+        open_result(a, sql);
+        free(sql);
+        assert(!q->numbered && !q->keyed);
+        page(a, "", "", 2050, 150000, "1");
+        page(a, "", "-1", 100000, 150000, "0");
+        expect(a, 2, 0, 1, "0");
+    }
+    pond_close(a);
+}
+
 // A download only becomes an extension when every byte is the pinned one.
 static void test_plugins(const char *base) {
     char *home = format("%s.home", base), *part, *file;
@@ -2088,6 +2146,7 @@ int main(int argc, char **argv) {
     test_prepared();
     test_script_statements();
     test_live();
+    test_stored();
     phase("sources, attachments and batches");
     test_private_files(argv[1]);
     test_source_changes(argv[1]);

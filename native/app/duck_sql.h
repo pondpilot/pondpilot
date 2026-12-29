@@ -38,6 +38,8 @@ static bool make_live(Query *q, const PondLive *live) {
     return false;
 }
 
+#define POND_KEYED_FROM 100000
+
 // Stream the final read once. Only its connection can see its typed snapshot.
 // The UI may read an independent bounded preview during collection.
 static bool capture(Query *q, const char *sql) {
@@ -60,11 +62,21 @@ static bool capture(Query *q, const char *sql) {
         if (!name || !(q->names[i] = strdup(name))) return fail(q, "Could not allocate column headings.");
     }
     if (q->live) return true;
+    q->rows = pond_partial_count(q->partial, 14);
     if (!*q->filter) {
-        q->total = pond_partial_count(q->partial, 14);
+        q->total = q->rows;
         q->counted = true;
     }
-    return execute(q, "CREATE TEMP VIEW pond_result AS SELECT * FROM system.main.pond_snapshot()", NULL);
+    // The stored rows have numbers too, unless a column has taken the name.
+    q->numbered = true;
+    for (uint64_t i = 0; i < q->width; i++)
+        if (!strcasecmp(q->names[i], "rowid") || !strcasecmp(q->names[i], "pond_rowid")) q->numbered = false;
+    // Number the rows of a sort or a search once if finding them takes a while.
+    q->keyed = q->numbered && q->rows >= POND_KEYED_FROM;
+    return execute(q, "CREATE TEMP VIEW pond_result AS SELECT * FROM system.main.pond_snapshot()", NULL) &&
+        (!q->keyed || (execute(q, "CREATE OR REPLACE TEMP VIEW pond_live AS "
+                                  "SELECT *, rowid AS pond_rowid FROM system.main.pond_snapshot()", NULL) &&
+                       execute(q, "CREATE OR REPLACE TEMP VIEW pond_source AS SELECT * FROM temp.main.pond_live", NULL)));
 }
 
 static bool result_schema(Query *q) {
@@ -299,7 +311,7 @@ static bool materialize(Query *q) {
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_result", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_live", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_source", NULL) || !drop_index(q)) return false;
-    q->live = q->keyed = q->selective = false;
+    q->live = q->keyed = q->selective = q->numbered = false;
     pond_forget_snapshot(q->conn);
     q->preview = !*q->sql;
     if (!restore_session(q)) return false;
@@ -342,6 +354,22 @@ bool pond_nested_type(const char *type) {
            !strncmp(type, "MAP(", 4) || !strncmp(type, "UNION(", 6);
 }
 
+// Which stored rows are on this page, as a list for pond_snapshot_rows.
+static char *page_rows(Query *q) {
+    uint64_t end = q->offset + q->limit;
+    if (!q->indexed)
+        return format("range(%llu::BIGINT, %llu::BIGINT)", (unsigned long long)q->offset,
+                      (unsigned long long)(end < q->rows ? end : q->rows));
+    Rows list = {0};
+    char *text = NULL;
+    if (query(q, &list, "SELECT list(id ORDER BY rowid)::VARCHAR FROM temp.main.pond_rows WHERE rowid >= %llu AND rowid < %llu",
+              (unsigned long long)q->offset, (unsigned long long)end)) text = cell_string(&list, 0, 0);
+    release(&list);
+    char *rows = format("%s::BIGINT[]", text ? text : "NULL");
+    free(text);
+    return rows;
+}
+
 // Keep the original DuckDB text for the inspector. Serialize nested values
 // from the typed snapshot, where string quoting and nested NULLs are unambiguous.
 static bool page_cells(Query *q) {
@@ -372,7 +400,11 @@ static bool page_cells(Query *q) {
             at += (size_t)len;
         }
     }
-    bool ok = q->indexed ?
+    char *rows = NULL;
+    bool ok = !q->numbered || (!q->indexed && (*q->filter || q->sorted)) || (rows = page_rows(q)) != NULL;
+    if (!ok) { free(extra); free(display); return fail(q, "Could not find the rows of this page."); }
+    ok = rows ? query(q, &q->page, "SELECT COLUMNS(*)::VARCHAR%s FROM system.main.pond_snapshot_rows(%s)", extra ? extra : "", rows) :
+        q->indexed ?
         query(q, &q->page, "SELECT COLUMNS(*)::VARCHAR%s FROM (SELECT s.* EXCLUDE (pond_rowid) FROM temp.main.pond_source s "
               "JOIN (SELECT id, rowid AS n FROM temp.main.pond_rows WHERE rowid >= %llu AND rowid < %llu) r "
               "ON s.pond_rowid = r.id ORDER BY r.n)", extra ? extra : "", (unsigned long long)q->offset,
@@ -380,6 +412,7 @@ static bool page_cells(Query *q) {
         query(q, &q->page, "SELECT COLUMNS(*)::VARCHAR%s FROM temp.main.pond_visible "
               "LIMIT %llu OFFSET %llu", extra ? extra : "", (unsigned long long)q->limit,
               (unsigned long long)q->offset);
+    free(rows);
     free(extra);
     q->page.display = display;
     return ok;
@@ -415,9 +448,9 @@ static bool build_index(Query *q, const char *match, const char *order) {
 static bool search_index(Query *q, const char *match) {
     char *sql = format("SELECT * FROM temp.main.pond_live%s", match);
     bool ok = sql && pond_collect_rows(q->conn, sql, q->partial, q->limit, q->error, sizeof(q->error)) &&
-              execute(q, "CREATE OR REPLACE TEMP TABLE pond_rows AS SELECT id FROM system.main.pond_snapshot()", NULL);
+              execute(q, "CREATE OR REPLACE TEMP TABLE pond_rows AS SELECT id FROM system.main.pond_found()", NULL);
     free(sql);
-    pond_forget_snapshot(q->conn);
+    pond_forget_found(q->conn);
     return ok && use_index(q, match, "");
 }
 
@@ -467,6 +500,7 @@ static bool fetch(Query *q) {
     if (!q->has_result) return fail(q, "Run a query before requesting results.");
     char *match = match_sql(q);
     char *order = order_sql(q);
+    q->sorted = order && *order;
     release(&q->page);
     bool ok = order && match;
     if (!ok) fail(q, "The sort column is unavailable.");
@@ -491,14 +525,15 @@ static bool fetch(Query *q) {
         ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS SELECT * EXCLUDE (pond_rowid) "
                    "FROM temp.main.pond_live%s%s%s", match, order, *order ? ", pond_rowid" : "");
     } else if (ok) {
-        char *tie = strdup(*order && !q->live ? ", row_number() OVER () ASC" : "");
+        char *tie = strdup(!*order || q->live ? "" : q->numbered ? ", rowid" : ", row_number() OVER () ASC");
         for (uint64_t i = 1; tie && *order && q->live && i <= q->width; i++) {
             char *next = format("%s, %llu", tie, (unsigned long long)i);
             free(tie);
             tie = next;
         }
         ok = tie && query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS "
-                        "SELECT * FROM temp.main.pond_result%s%s%s", match, order, tie);
+                        "SELECT * FROM %s%s%s%s", q->numbered ? "system.main.pond_snapshot()" : "temp.main.pond_result",
+                        match, order, tie);
         free(tie);
     }
     if (ok && search && !q->indexed)

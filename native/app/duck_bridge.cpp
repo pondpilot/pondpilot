@@ -26,6 +26,8 @@
 #include <duckdb/common/memory_mapped_file.hpp>
 #include <duckdb/common/multi_file/multi_file_list.hpp>
 #include <duckdb/common/type_visitor.hpp>
+#include <duckdb/common/types/column/column_data_collection_segment.hpp>
+#include <duckdb/execution/partition_info.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <duckdb/execution/operator/helper/physical_set.hpp>
 #include <duckdb/main/client_data.hpp>
@@ -786,6 +788,7 @@ bool pond_stream(duckdb_connection conn, const char *sql, duckdb_result *out) {
 // manager can evict chunks to the workspace spill directory under pressure.
 namespace {
 constexpr auto snapshot_key = "pondpilot.result";
+constexpr auto found_key = "pondpilot.found";
 
 struct Snapshot : ClientContextState {
     vector<Identifier> names;
@@ -802,13 +805,27 @@ struct SnapshotBind : FunctionData {
     bool SupportStatementCache() const override { return false; }
 };
 
+// Results can have millions of rows. Read them on all threads and only the
+// columns that a query needs, like a table. The batches keep the row order.
 struct SnapshotScan : GlobalTableFunctionState {
-    ColumnDataScanState state;
+    struct Entry { idx_t chunk, segment, row; };
+    static constexpr idx_t BATCH = 60;
+    ColumnDataParallelScanState state;
+    vector<Entry> entries;
+    // Where each column of the output comes from. Row numbers aren't stored.
+    vector<optional_idx> sources;
+    std::atomic<idx_t> next {0};
+    idx_t MaxThreads() const override { return entries.size() / BATCH + 1; }
 };
 
-unique_ptr<FunctionData> bind_result(ClientContext &ctx, TableFunctionBindInput &,
-                                     vector<LogicalType> &types, vector<Identifier> &names) {
-    auto snapshot = ctx.registered_state->Get<Snapshot>(snapshot_key);
+struct SnapshotReader : LocalTableFunctionState {
+    ColumnDataLocalScanState state;
+    DataChunk data;
+    idx_t batch = 0, at = 0, end = 0;
+};
+
+unique_ptr<FunctionData> bind_state(ClientContext &ctx, const char *key, vector<LogicalType> &types, vector<Identifier> &names) {
+    auto snapshot = ctx.registered_state->Get<Snapshot>(key);
     if (!snapshot || !snapshot->values) throw InvalidInputException("This session has no result.");
     types = snapshot->values->Types();
     names = snapshot->names;
@@ -816,28 +833,167 @@ unique_ptr<FunctionData> bind_result(ClientContext &ctx, TableFunctionBindInput 
     return make_uniq<SnapshotBind>(snapshot->values);
 }
 
+unique_ptr<FunctionData> bind_result(ClientContext &ctx, TableFunctionBindInput &,
+                                     vector<LogicalType> &types, vector<Identifier> &names) {
+    return bind_state(ctx, snapshot_key, types, names);
+}
+
+unique_ptr<FunctionData> bind_found(ClientContext &ctx, TableFunctionBindInput &,
+                                    vector<LogicalType> &types, vector<Identifier> &names) {
+    return bind_state(ctx, found_key, types, names);
+}
+
 unique_ptr<GlobalTableFunctionState> init_result(ClientContext &, TableFunctionInitInput &input) {
     auto scan = make_uniq<SnapshotScan>();
-    const auto &values = input.bind_data->Cast<SnapshotBind>().values;
-    values->InitializeScan(scan->state);
+    const auto &values = *input.bind_data->Cast<SnapshotBind>().values;
+    vector<column_t> stored;
+    for (auto id : input.column_ids) {
+        if (IsVirtualColumn(id)) { scan->sources.emplace_back(); continue; }
+        scan->sources.emplace_back(stored.size());
+        stored.push_back(id);
+    }
+    values.InitializeScan(scan->state, std::move(stored));
+    scan->entries.reserve(values.ChunkCount());
+    SnapshotScan::Entry e;
+    while (values.NextScanIndex(scan->state.scan_state, e.chunk, e.segment, e.row)) scan->entries.push_back(e);
     return std::move(scan);
+}
+
+unique_ptr<LocalTableFunctionState> init_reader(ExecutionContext &, TableFunctionInitInput &input,
+                                                GlobalTableFunctionState *global) {
+    auto reader = make_uniq<SnapshotReader>();
+    auto &scan = global->Cast<SnapshotScan>().state.scan_state;
+    if (!scan.column_ids.empty()) input.bind_data->Cast<SnapshotBind>().values->InitializeScanChunk(scan, reader->data);
+    return std::move(reader);
 }
 
 void read_result(ClientContext &, TableFunctionInput &input, DataChunk &out) {
     auto &scan = input.global_state->Cast<SnapshotScan>();
-    const auto &values = input.bind_data->Cast<SnapshotBind>().values;
-    values->Scan(scan.state, out);
+    auto &reader = input.local_state->Cast<SnapshotReader>();
+    const auto &values = *input.bind_data->Cast<SnapshotBind>().values;
+    if (reader.at == reader.end) {
+        reader.batch = scan.next.fetch_add(1);
+        reader.at = std::min(reader.batch * SnapshotScan::BATCH, scan.entries.size());
+        reader.end = std::min(reader.at + SnapshotScan::BATCH, scan.entries.size());
+        if (reader.at == reader.end) return;
+    }
+    const auto &e = scan.entries[reader.at++];
+    const idx_t count = values.GetSegments()[e.segment]->chunk_data[e.chunk].count;
+    if (reader.data.ColumnCount()) {
+        reader.data.Reset();
+        values.ScanAtIndex(scan.state, reader.state, reader.data, e.chunk, e.segment, e.row);
+    }
+    for (idx_t i = 0; i < scan.sources.size(); i++) {
+        if (scan.sources[i].IsValid()) out.data[i].Reference(reader.data.data[scan.sources[i].GetIndex()]);
+        else if (out.data[i].GetType().id() == LogicalTypeId::BIGINT) out.data[i].Sequence(NumericCast<int64_t>(e.row), 1, count);
+    }
+    out.SetChildCardinality(count);
+}
+
+OperatorPartitionData result_batch(ClientContext &, TableFunctionGetPartitionInput &input) {
+    if (input.partition_info.RequiresPartitionColumns()) throw InternalException("A result has no partitions.");
+    return OperatorPartitionData(input.local_state->Cast<SnapshotReader>().batch);
+}
+
+unique_ptr<NodeStatistics> result_size(ClientContext &, const FunctionData *data) {
+    const auto count = data->Cast<SnapshotBind>().values->Count();
+    return make_uniq<NodeStatistics>(count, count);
+}
+
+virtual_column_map_t result_numbers(ClientContext &, optional_ptr<FunctionData>) {
+    virtual_column_map_t columns;
+    columns.emplace(COLUMN_IDENTIFIER_ROW_ID, TableColumn(Identifier("rowid"), LogicalType::BIGINT));
+    columns.emplace(COLUMN_IDENTIFIER_EMPTY, TableColumn(Identifier(""), LogicalType::BOOLEAN));
+    return columns;
+}
+
+// Fetches rows by their numbers and in that order, for a page of a result.
+struct RowsBind : SnapshotBind {
+    vector<idx_t> rows;
+    RowsBind(shared_ptr<ColumnDataCollection> data, vector<idx_t> list) : SnapshotBind(std::move(data)), rows(std::move(list)) {}
+    unique_ptr<FunctionData> Copy() const override { return make_uniq<RowsBind>(values, rows); }
+    bool Equals(const FunctionData &other) const override {
+        return SnapshotBind::Equals(other) && other.Cast<RowsBind>().rows == rows;
+    }
+};
+
+struct RowsScan : GlobalTableFunctionState {
+    ColumnDataScanState state;
+    DataChunk data;
+    idx_t at = 0;
+};
+
+unique_ptr<FunctionData> bind_rows(ClientContext &ctx, TableFunctionBindInput &input,
+                                   vector<LogicalType> &types, vector<Identifier> &names) {
+    auto bound = bind_result(ctx, input, types, names);
+    auto &values = bound->Cast<SnapshotBind>().values;
+    vector<idx_t> rows;
+    if (!input.inputs[0].IsNull()) {
+        for (const auto &value : ListValue::GetChildren(input.inputs[0])) {
+            const auto row = value.GetValue<int64_t>();
+            if (row >= 0 && NumericCast<idx_t>(row) < values->Count()) rows.push_back(NumericCast<idx_t>(row));
+        }
+    }
+    return make_uniq<RowsBind>(values, std::move(rows));
+}
+
+unique_ptr<GlobalTableFunctionState> init_rows(ClientContext &, TableFunctionInitInput &input) {
+    auto scan = make_uniq<RowsScan>();
+    const auto &values = *input.bind_data->Cast<RowsBind>().values;
+    values.InitializeScan(scan->state);
+    values.InitializeScanChunk(scan->state, scan->data);
+    return std::move(scan);
+}
+
+void read_rows(ClientContext &, TableFunctionInput &input, DataChunk &out) {
+    auto &scan = input.global_state->Cast<RowsScan>();
+    const auto &bound = input.bind_data->Cast<RowsBind>();
+    idx_t count = 0;
+    while (scan.at < bound.rows.size() && count < STANDARD_VECTOR_SIZE) {
+        const auto row = bound.rows[scan.at];
+        const bool loaded = scan.data.size() && row >= scan.state.current_row_index && row < scan.state.next_row_index;
+        if (!loaded && !bound.values->Seek(row, scan.state, scan.data)) throw InternalException("A row of the result is missing.");
+        // Take neighbours together.
+        const auto first = row - scan.state.current_row_index;
+        idx_t n = 1;
+        while (scan.at + n < bound.rows.size() && count + n < STANDARD_VECTOR_SIZE &&
+               bound.rows[scan.at + n] == row + n && row + n < scan.state.next_row_index) n++;
+        for (idx_t col = 0; col < out.ColumnCount(); col++)
+            VectorOperations::Copy(scan.data.data[col], out.data[col], first + n, first, count);
+        count += n;
+        scan.at += n;
+    }
+    out.SetChildCardinality(count);
 }
 }
 
 bool pond_add_snapshot_scan(duckdb_connection conn) {
     try {
-        TableFunction fn("pond_snapshot", {}, read_result, bind_result, init_result);
-        CreateTableFunctionInfo info(std::move(fn));
-        reinterpret_cast<Connection *>(conn)->context->RegisterFunction(info);
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        for (auto found : {false, true}) {
+            TableFunction fn(found ? "pond_found" : "pond_snapshot", {}, read_result, found ? bind_found : bind_result,
+                             init_result, init_reader);
+            fn.projection_pushdown = true;
+            fn.cardinality = result_size;
+            fn.get_partition_data = result_batch;
+            fn.get_virtual_columns = result_numbers;
+            CreateTableFunctionInfo info(std::move(fn));
+            ctx.RegisterFunction(info);
+        }
+        TableFunction rows("pond_snapshot_rows", {LogicalType::LIST(LogicalType::BIGINT)}, read_rows, bind_rows, init_rows);
+        CreateTableFunctionInfo info(std::move(rows));
+        ctx.RegisterFunction(info);
         return true;
     } catch (...) {
         return false;
+    }
+}
+
+void pond_forget_found(duckdb_connection conn) {
+    try {
+        reinterpret_cast<Connection *>(conn)->context->registered_state->Remove(found_key);
+    } catch (...) {
+        // Like the result, the connection also releases this.
     }
 }
 
@@ -1251,7 +1407,7 @@ bool pond_collect_rows(duckdb_connection conn, const char *sql, PondPreview *p, 
             chunk = stream.Fetch();
         }
         if (stream.HasError()) { snprintf(error, error_length, "%s", stream.GetError().c_str()); return false; }
-        ctx.registered_state->Insert(snapshot_key, snapshot);
+        ctx.registered_state->Insert(found_key, snapshot);
         return true;
     } catch (const std::exception &e) {
         try { snprintf(error, error_length, "%s", ErrorData(e).Message().c_str()); }

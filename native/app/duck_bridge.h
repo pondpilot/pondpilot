@@ -22,6 +22,7 @@ bool pond_stream(duckdb_connection conn, const char *sql, duckdb_result *out);
 typedef struct PondPreview PondPreview;
 bool pond_add_snapshot_scan(duckdb_connection conn);
 void pond_forget_snapshot(duckdb_connection conn);
+void pond_forget_found(duckdb_connection conn);
 // Never raises a limit that is already lower.
 bool pond_limit_memory(duckdb_connection conn);
 uint64_t pond_memory_goal(void);
