@@ -1463,7 +1463,7 @@ function verifyControls(run, e, command, expected) {
   const present = (text) => visible.some((s) => s.startsWith(text));
   const enabled = (name) => buttons[name]?.[0] === true;
   const disabled = (name) => buttons[name]?.[0] === false;
-  const add = Object.hasOwn(buttons, 'Reconnect') ? 'Reconnect' : 'Connect';
+  const add = ['Reconnect', download].find((name) => Object.hasOwn(buttons, name)) ?? 'Connect';
   const require = (ok, reason) => checkObserved(run, op + ' ' + reason, ok);
   require(Object.entries(e.private ?? {}).every(
     ([name, value]) => Object.hasOwn(privateNames, name) && ['Empty', 'Hidden'].includes(value),
@@ -1508,7 +1508,7 @@ function verifyControls(run, e, command, expected) {
         position(e.at) &&
         visible.includes(command.name) &&
         disabled(test) &&
-        disabled('Connect') &&
+        disabled(add) &&
         Object.values(e.private).every(
           (value) => value === 'Empty',
         ), 'wrong mode, stale credentials or active empty submit');
@@ -2762,7 +2762,10 @@ export function verifyRemoteTrace(id, events, platform, binary, artifacts) {
         'Remote input outside the installed session',
       );
     if (run.extension !== undefined && ['launch', 'quit'].includes(e.event)) {
-      require(equal(e.extension?.mapped, run.extension === approvedQuack ? [approvedQuack] : []) &&
+      require(equal(
+        e.extension?.mapped,
+        e.event === 'quit' && run.extension === approvedQuack ? [approvedQuack] : [],
+      ) &&
         e.extension?.installed === true &&
         equal(e.extension?.cache, [obsoleteQuack]), 'Unreviewed or downloaded Quack extension');
     }

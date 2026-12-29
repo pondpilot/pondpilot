@@ -700,7 +700,7 @@ def reveal_field(app, name, usable=lambda n: n.get_text_iface()):
     node = app.find(name, usable)
     if X11:
         # The buttons stay below the scrolling fields.
-        submit = app.find(lambda n: n in ("Connect", "Reconnect", "Disconnect"))
+        submit = app.find(lambda n: n in ("Connect", "Download and connect", "Reconnect", "Disconnect"))
         limit = bounds(submit)[1] - 56
 
         def visible(n):
@@ -908,7 +908,9 @@ def control_operation(app, service, cmd, device):
         app.find(EDITOR)
         return dict(key="Escape", saved=state_summary())
     if op == "blocked":
-        targets = [coords(bounds(app.find(button))) for button in (TEST, "Reconnect" if "Reconnect" in labels(app) else "Connect")]
+        shown = labels(app)
+        submit = next(b for b in ("Reconnect", "Download and connect", "Connect") if b in shown)
+        targets = [coords(bounds(app.find(button))) for button in (TEST, submit)]
         for position in targets:
             point(device, position)
         time.sleep(0.1)

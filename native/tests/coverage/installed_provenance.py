@@ -99,8 +99,9 @@ class CleanInstall:
             assert digest(self.root / "SHA256SUMS") == manifest_id
             assert digest(self.binary) == self.files[APP]
             self.downloads = data / "pondpilot/extensions"
+            # Reading Iceberg data exercises the bundled Avro reader too.
+            shutil.copytree(self.work / "connectors", self.downloads)
             if self.connector:
-                shutil.copytree(self.work / "connectors", self.downloads)
                 self.files[self.dependency] = digest(self.path())
             assert digest(self.path()) == self.files[self.dependency]
             assert digest(self.root / ABI) == self.files[ABI]
@@ -167,7 +168,12 @@ class CleanInstall:
             assert path.stat().st_ino == int(fields[4])
             if relative not in mapped:
                 mapped[relative] = digest(path)
-        assert all(self.files.get(file) == value for file, value in mapped.items())
+        for file, value in mapped.items():
+            if file.startswith("downloads/") and file != self.dependency:
+                assert value == digest(self.work / "connectors" / file.removeprefix("downloads/"))
+            else:
+                assert self.files.get(file) == value
+        mapped = {file: value for file, value in mapped.items() if file in self.files}
         assert DUCK in mapped and "lib/libwgpu_native.so" in mapped
         return mapped
 
@@ -234,6 +240,7 @@ class CleanInstall:
             self.reset()
         assert self.launcher.samefile(self.outer) and digest(self.outer) == self.files[APP]
         assert digest(self.archive / "SHA256SUMS") == self.record["manifest"]
-        assert digest(self.archive / self.dependency) == self.files[self.dependency]
-        assert digest(self.outer.parent.parent / self.dependency) == self.files[self.dependency]
+        if not self.connector:
+            assert digest(self.archive / self.dependency) == self.files[self.dependency]
+            assert digest(self.outer.parent.parent / self.dependency) == self.files[self.dependency]
 
