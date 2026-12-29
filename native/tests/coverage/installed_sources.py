@@ -310,7 +310,19 @@ class ImportCase:
         self.emit("frame", name=name, sha256=screenshot(self.folder / name))
 
     def record(self, step, **details):
-        self.emit("state", step=step, **registration(workspace()), tree=tree(labels(self.app)), **details)
+        # The workspace is saved before the explorer draws its rows. Record what
+        # it settles on. An empty tree is still a valid observation.
+        saved = registration(workspace())
+        rows, steady = None, 0
+        deadline = time.monotonic() + 4
+        while steady < 3 and time.monotonic() < deadline:
+            names = labels(self.app)
+            seen = tree(names)
+            busy = (saved["sources"] and not seen) or any(n.startswith("Updating sources") for n in names)
+            steady = steady + 1 if seen == rows and not busy else 0
+            rows = seen
+            time.sleep(0.06)
+        self.emit("state", step=step, **saved, tree=rows, **details)
 
     def add(self, path):
         self.click("Add data source")
