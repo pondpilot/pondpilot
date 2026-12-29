@@ -99,6 +99,28 @@ static void rich_text(NSPasteboard *board) {
     assert([[board dataForType:NSPasteboardTypeString] isEqualToData:plain]);
 }
 
+static void titlebar(void) {
+    // Until the app reports its controls, every press belongs to it.
+    assert(pond_control_at(5, 5));
+    const float rects[] = {400, 9, 200, 36, 1100, 14, 120, 26};
+    pond_desktop_titlebar(rects, 8);
+    assert(pond_control_at(400, 9) && pond_control_at(599, 44) && pond_control_at(1100, 14));
+    assert(!pond_control_at(399, 20) && !pond_control_at(600, 20) && !pond_control_at(500, 45));
+    pond_desktop_titlebar(NULL, 0);
+    assert(!pond_control_at(500, 20));
+    pond_desktop_titlebar(rects, 3);
+    assert(pond_control_at(5, 5));
+
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1260, 820)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
+        backing:NSBackingStoreBuffered defer:YES];
+    window.releasedWhenClosed = NO;
+    window.toolbar = [[NSToolbar alloc] initWithIdentifier:@"test"];
+    window.toolbarStyle = NSWindowToolbarStyleUnified;
+    assert(pond_in_titlebar(window, NSMakePoint(5, 45)) && !pond_in_titlebar(window, NSMakePoint(5, 60)));
+    assert(!pond_in_titlebar(nil, NSMakePoint(5, 5)));
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2 && [NSThread isMainThread]);
     @autoreleasepool {
@@ -110,6 +132,7 @@ int main(int argc, char **argv) {
         NSURL *second = [NSURL fileURLWithPath:[base stringByAppendingPathComponent:@"Review's draft.sql"]];
         paths(first, second, board);
         panels(first, second);
+        titlebar();
         NSData *png = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
         assert(pond_write_png(board, png.bytes, png.length));
         assert(!pond_write_png(board, NULL, 0));

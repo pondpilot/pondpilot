@@ -186,6 +186,8 @@ priv struct State {
     seen_release: str = ""
     host: u64 = 0
     file_drag: bool = false
+    // What the Mac title bar was told last.
+    titlebar: Vec<f32> = []
     focused: bool = false
     editor_cursor_pending: bool = false
     dragging: bool = false

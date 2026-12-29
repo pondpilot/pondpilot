@@ -34,7 +34,7 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
     let width = std.num.clamp(v.width() * 0.32, 210.0, 400.0)
     let side = (v.width() - width - 44.0) / 2.0
     // The content reaches under the title bar on a Mac. Clear its window buttons.
-    let lights = if std.os.target_os() == 1 { 66.0f32 } else { 0.0f32 }
+    let lights = if std.os.target_os() == 1 { 76.0f32 } else { 0.0f32 }
     v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, pad: ui.Insets { left: 15.0 + lights, right: 15.0 }, align: .Center,
         gap: 7.0, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, ..background(p.surface) }) }) { mut v =>
         if blocked { stretch(mut v); return }
@@ -63,6 +63,21 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
             if s.settings.open { v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close }) }
         }
     }
+}
+
+// A Mac title bar takes every press on the header to drag the window. Name the
+// parts that belong to the app, as x, y, width and height of each. Whatever
+// covers the header takes all of it.
+priv fn titlebar_controls(s: State, scene: ui.Scene<Msg>) -> Vec<f32> {
+    if !s.dialog.kind.is_empty() || !s.picker.kind.is_empty() || s.exporting.open || s.remote.open || s.chart.fullscreen || s.file_drag {
+        return [0.0, 0.0, 100000.0, 100000.0]
+    }
+    let header = ui.key("root").child("header")
+    let controls: Vec<f32> = []
+    for id in [header.child("explorer"), header.child("spotlight"), header.child("close"), header.child("actions").child("close")] {
+        if scene.rect_of(id) is .Some(r) { for n in [r.x, r.y, r.w, r.h] { controls.push(n) } }
+    }
+    move controls
 }
 
 priv fn tab_mark(kind: str) -> str {

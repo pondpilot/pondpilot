@@ -729,6 +729,11 @@ priv fn run_window(mut s: State) -> u8
                     if moved { runner.invalidate(1) }
                 }
             }
+            if std.os.target() is .MacOs && runner.find_slot(1) is .Some(slot) && runner.take_slot(slot) is .Some(window) {
+                let controls = titlebar_controls(s, window.session.scene)
+                runner.restore_slot(slot, move window)
+                if controls != s.titlebar { Duck.titlebar(controls); s.titlebar = move controls }
+            }
             if handle != 0 && s.editor_cursor_pending {
                 let cursor: Option<ui.ImeCursor> = .None
                 let _ = runner.with_window(1, |mut window| { cursor = editor_frame_cursor(mut s, window) })

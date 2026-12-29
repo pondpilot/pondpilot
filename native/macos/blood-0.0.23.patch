@@ -30,7 +30,39 @@
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
-@@ -1942,6 +1952,17 @@
+@@ -1443,14 +1453,20 @@
+ }
+ #endif
+ 
++// In the title bar, a press on a control belongs to the app only and one on empty space to the
++// window only. NSView would let AppKit drag the window from both.
++- (BOOL)mouseDownCanMoveWindow { return NO; }
+ - (void)mouseDown:(NSEvent *)e {
++    bool in_titlebar = pond_in_titlebar(self.window, [self convertPoint:e.locationInWindow fromView:nil]);
++    bool drag = false;
+     {
+         BORROW_SHELL(s, self.shellHandle);
+         if (s && !s->is_panel) {
+             s->pointer_on_sibling = false;
+             double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+             NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+-            inbox_push(s, (HostEvent){
++            drag = in_titlebar && !pond_control_at(pt.x * inv_ui, pt.y * inv_ui);
++            if (!drag) inbox_push(s, (HostEvent){
+                 .kind = 4u,
+                 .mods = translate_mods(e.modifierFlags),
+                 .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+@@ -1459,7 +1475,8 @@
+             });
+         }
+     }
+-    [super mouseDown:e];
++    if (drag) pond_titlebar_press(self.window, e);
++    if (!in_titlebar) [super mouseDown:e];
+ }
+ 
+ - (void)updateTrackingAreas {
+@@ -1942,6 +1959,17 @@
  @end
  
  @implementation UiAppDelegate
@@ -48,7 +80,7 @@
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
      // shell_mac.m pumps AppKit with nextEventMatchingMask: rather than [NSApp run], so returning
-@@ -2614,6 +2635,7 @@
+@@ -2614,6 +2642,7 @@
          // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
          UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
          mv.shellHandle = handle;
@@ -56,7 +88,7 @@
          mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
          mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
          mv.wantsLayer = YES;
-@@ -2884,18 +2906,17 @@
+@@ -2884,14 +2913,13 @@
      }
      bool waited = false;
      if (!ui_shell_core_is_closing(&s->core) && s->inbox_head == s->inbox_tail && !s->fd_overflow && !s->quit_pending) {
@@ -75,10 +107,6 @@
              ev_buf[0] = (HostEvent){ .kind = 10u, .t_ns = quit_ts };
              return 1u;
          }
-         if (wait_ms > 0 && !s->wake_pending) {
-             uint64_t cap_ms = wait_ms > 2000u ? 2000u : wait_ms;
-             struct timespec rel = { .tv_sec = (time_t)(cap_ms / 1000u), .tv_nsec = (long)((cap_ms % 1000u) * 1000000u) };
-             (void)pthread_cond_timedwait_relative_np(&s->cv, &s->mu, &rel);
 --- a/a11y_mac.m
 +++ b/a11y_mac.m
 @@ -11,7 +11,7 @@

@@ -61,6 +61,47 @@ int64_t pond_desktop_theme(void) {
     }
 }
 
+// The header of the app lies under a transparent title bar, where AppKit would
+// turn every press into a window drag. The app reports its controls there as x,
+// y, width and height. Until it does, all presses belong to the app.
+enum { POND_MAX_CONTROLS = 32 };
+static float pond_controls[POND_MAX_CONTROLS];
+static uint64_t pond_control_count = UINT64_MAX;
+
+void pond_desktop_titlebar(const float *rects, uint64_t count) {
+    if (![NSThread isMainThread]) return;
+    if (count > POND_MAX_CONTROLS || count % 4 || (count && !rects)) {
+        pond_control_count = UINT64_MAX;
+        return;
+    }
+    if (count) memcpy(pond_controls, rects, count * sizeof(float));
+    pond_control_count = count;
+}
+
+static BOOL pond_control_at(double x, double y) {
+    if (pond_control_count == UINT64_MAX) return YES;
+    for (uint64_t i = 0; i < pond_control_count; i += 4) {
+        const float *r = pond_controls + i;
+        if (x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) return YES;
+    }
+    return NO;
+}
+
+// The point has its origin at the top left of the content view.
+static BOOL pond_in_titlebar(NSWindow *window, NSPoint point) {
+    if (!window || (window.styleMask & NSWindowStyleMaskFullScreen)) return NO;
+    return point.y < NSHeight(window.contentView.bounds) - NSMaxY(window.contentLayoutRect);
+}
+
+static void pond_titlebar_press(NSWindow *window, NSEvent *event) {
+    if (event.clickCount == 1) { [window performWindowDragWithEvent:event]; return; }
+    if (event.clickCount != 2) return;
+    // The user chooses this in System Settings, Desktop & Dock.
+    NSString *action = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+    if ([action isEqualToString:@"Minimize"]) [window performMiniaturize:nil];
+    else if (![action isEqualToString:@"None"]) [window performZoom:nil];
+}
+
 static NSDictionary *pond_drag_options(void) {
     return @{NSPasteboardURLReadingFileURLsOnlyKey: @YES};
 }
