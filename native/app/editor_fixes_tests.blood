@@ -104,11 +104,11 @@ test "disable rule uses the active lint marker, persists and rechecks all open s
         let code = s.tabs[0].issues[index].code.clone()
         assert !s.prefs.disabled.contains(code)
         scene_test_input(mut scene, mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } })
-        let controls = editor_id().child("commands")
-        let .Some(area) = scene.rect_of(controls) else { assert false; return }
-        let .Some(close) = scene.rect_of(controls.child("dismiss")) else { assert false; return }
-        assert close.right() <= area.right() && area.right() <= s.live_width
-        scene_test_click(mut scene, mut s, controls.child("disable"))
+        // The whole menu fits a small window, over the closed panel.
+        assert s.dialog.kind == "editor" && s.tabs[0].panel == .None
+        let .Some(menu) = scene.rect_of(menu_panel("main")) else { assert false; return }
+        assert menu.right() <= s.live_width && menu.y >= 0.0 && menu.y + menu.h <= s.live_height
+        scene_test_click(mut scene, mut s, menu_item("disable"))
         assert s.tabs[0].panel == .None && s.tabs[0].issues.is_empty() && s.tabs[0].doc.text() == sql
         assert s.tabs[1].dirty && s.tabs[1].ticket == 0 && s.prefs.disabled.contains(code)
         assert s.dirty && snapshot(s).prefs.disabled.contains(code)

@@ -25,7 +25,7 @@ priv struct MenuState {
 }
 
 priv enum MenuTarget {
-    Query, Selected, Types, Results
+    Query, Selected, Types, Results, Editor
     Script { id: u64 }
     Tab { index: u64 }
     Source { key: str }
@@ -52,7 +52,7 @@ priv struct MenuItem {
     checked: bool = false
 }
 
-priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" | "results" }
+priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" | "results" | "editor" }
 
 priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group: bool = false, danger: bool = false) -> MenuItem {
     MenuItem { key: key.clone(), label: label.clone(), hint: shortcut_label(hint), msg: .Some(move msg), group, danger }
@@ -63,7 +63,7 @@ priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group:
 priv fn menu_background(msg: Msg) -> bool {
     // The control that had the focus reports that it lost it to the menu.
     (msg is .Grid { .. } && passing(msg)) || msg is .Popup { .. } | .Menu { .. } | .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab | .Dismiss | .Files { action: .FileType { .. } } ||
-        (msg is .Edit { action } && !(action is .Format))
+        (msg is .Edit { action } && action is .Input { .. } | .PickerCaret { .. } | .SyncCursor | .Tick | .Background)
 }
 
 priv fn open_menu(mut s: State, move target: MenuTarget, at: MenuAnchor) needs { Duck, std.sys.Clock } {
@@ -87,6 +87,7 @@ priv fn open_menu(mut s: State, move target: MenuTarget, at: MenuAnchor) needs {
         }
         .Selected => show_dialog(mut s, "multiple")
         .Results => show_dialog(mut s, "results")
+        .Editor => show_dialog(mut s, "editor")
         .Types => { s.tree.files = "files"; show_dialog(mut s, "types") }
         .Schema { catalog, schema } => {
             show_dialog(mut s, "schema-menu")
@@ -309,6 +310,7 @@ priv fn menu_items(s: State) -> Vec<MenuItem> {
         "multiple" => selection_menu(s)
         "source" => source_menu(s)
         "types" => type_menu(s)
+        "editor" => editor_menu(s)
         "results" => [
             menu_command("csv", "CSV", .Export { action: .QuickCsv }),
             menu_command("advanced", "Advanced…", .Export { action: .Open }, "", true)
@@ -320,6 +322,34 @@ priv fn menu_items(s: State) -> Vec<MenuItem> {
         ]
         _ => []
     }
+}
+
+priv fn menu_toggle(key: str, label: str, on: bool, move msg: Msg, hint: str = "", group: bool = false) -> MenuItem {
+    MenuItem { checked: on, ..menu_command(key, label, move msg, hint, group) }
+}
+
+priv fn editor_menu(s: State) -> Vec<MenuItem> {
+    let t = s.tabs[s.active]
+    let disable = editor_lint_at(t, t.selection.caret).is_some()
+    [
+        menu_command("undo", "Undo", editor_action_key('z'), "Ctrl Z"),
+        menu_command("redo", "Redo", editor_action_key('y'), "Ctrl Y"),
+        menu_command("cut", "Cut", editor_action_key('x'), "Ctrl X", true),
+        menu_command("copy", "Copy", editor_action_key('c'), "Ctrl C"),
+        menu_command("paste", "Paste", editor_action_key('v'), "Ctrl V"),
+        menu_command("all", "Select all", editor_action_key('a'), "Ctrl A"),
+        menu_command("comment", "Comment", editor_action_key('/'), "Ctrl /", true),
+        if disable { menu_command("disable", "Disable lint rule", .Edit { action: .Disable }) } else { menu_off("disable", "Disable lint rule") },
+        menu_command("complete", "Complete", .Complete, "Ctrl Space"),
+        menu_command("goto", "Go to line…", .Edit { action: .Open { panel: .GoTo } }, "", true),
+        menu_command("outline", "Outline", .Edit { action: .Open { panel: .Outline } }),
+        menu_command("refs", "References", .Edit { action: .Key { key: .F { n: 12 }, mods: ui.Mods { shift: true } } }, "Shift F12"),
+        menu_command("rename", "Rename symbol", .Edit { action: .Open { panel: .Rename } }, "F2"),
+        menu_command("commands", "All commands", .Edit { action: .Open { panel: .Commands } }, "F1"),
+        menu_toggle("mode", "Run current by default", s.prefs.run_current, .Edit { action: .DefaultRun }, "", true),
+        menu_toggle("wrap", "Wrap lines", s.prefs.wrap, .Edit { action: .Wrap }, "Alt Z"),
+        menu_toggle("map", "Minimap", s.prefs.minimap, .Edit { action: .Minimap })
+    ]
 }
 
 priv fn tab_menu(s: State) -> Vec<MenuItem> {

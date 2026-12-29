@@ -147,46 +147,10 @@ priv fn editor_action_key(ch: u32) -> Msg {
     .Edit { action: .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } } }
 }
 
-priv fn editor_action_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
-    let btn = v.style(editor_button(p, false))
-    let bar = ui.Box { style: v.style(background(p.panel)), ..editor_bar() }
-    v.row("commands", bar) { mut v =>
-        v.button_styled("undo", "Undo", btn, editor_action_key('z'))
-        v.button_styled("redo", "Redo", btn, editor_action_key('y'))
-        v.button_styled("cut", "Cut", btn, editor_action_key('x'))
-        v.button_styled("copy", "Copy", btn, editor_action_key('c'))
-        v.button_styled("paste", "Paste", btn, editor_action_key('v'))
-        v.button_styled("all", "Select all", btn, editor_action_key('a'))
-        v.button_styled("comment", "Comment", btn, editor_action_key('/'))
-        let t = s.tabs[s.active]
-        if editor_lint_at(t, t.selection.caret).is_some() {
-            v.button_styled("disable", "Disable rule", btn, .Edit { action: .Disable })
-            v.describe(0, "Disable lint rule")
-        }
-        stretch(mut v)
-        let mode = if s.prefs.run_current { "Default run · Current" } else { "Default run · All" }
-        v.button_styled("mode", mode, btn, .Edit { action: .DefaultRun })
-        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
-        v.describe(0, "Dismiss")
-    }
-    v.row("navigate", bar) { mut v =>
-        v.button_styled("commands", "Commands", btn, .Edit { action: .Open { panel: .Commands } })
-        v.button_styled("goto", "Go to", btn, .Edit { action: .Open { panel: .GoTo } })
-        v.button_styled("outline", "Outline", btn, .Edit { action: .Open { panel: .Outline } })
-        v.button_styled("replace", "Replace", btn, .Edit { action: .Open { panel: .Replace } })
-        v.button_styled("rename", "Rename", btn, .Edit { action: .Open { panel: .Rename } })
-        v.button_styled("refs", "References", btn, .Edit { action: .Key { key: .F { n: 12 }, mods: ui.Mods { shift: true } } })
-        stretch(mut v)
-        v.button_styled("wrap", "Wrap", v.style(editor_button(p, s.prefs.wrap)), .Edit { action: .Wrap })
-        v.button_styled("map", "Minimap", v.style(editor_button(p, s.prefs.minimap)), .Edit { action: .Minimap })
-    }
-}
-
 priv fn editor_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
     let t = s.tabs[s.active]
     match t.panel {
-        .None => ()
-        .Actions => editor_action_panel(s, p, mut v)
+        .None | .Actions => ()
         .Commands | .Outline => editor_picker_panel(s, p, mut v)
         .Issues => editor_problem_panel(t, p, mut v)
         .References => editor_reference_panel(s, p, mut v)
@@ -457,12 +421,11 @@ priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) 
             v.text("shortcut", shortcut_label(shortcut), v.style(ink(p.muted, 11.0, ui.FACE_REGULAR)))
         }
         stretch(mut v)
-        if area >= 510.0 { v.button_styled("complete", "Complete", btn, .Complete) }
-        v.button_styled("find", "Find", btn, .Edit { action: .Panel { panel: .Find, owner } })
-        if area >= 410.0 { v.button_styled("format", "Format", btn, .Edit { action: .Format }) }
-        if t.panel == .Actions {
-            v.button_styled("more", "More", v.style(editor_button(p, true)), .Edit { action: .Close })
-        } else { v.button_styled("more", "More", btn, .Edit { action: .Panel { panel: .Actions, owner } }) }
+        // The text of the bar above ends where its icons do.
+        side_icon(s, p, mut v, "find", .Search, "Find", .Edit { action: .Panel { panel: .Find, owner } }, editor_searching(t))
+        side_icon(s, p, mut v, "format", .Wand, "Format", .Edit { action: .Format }, false, false, false, true)
+        let id = v.scope_id().child("more").child("button")
+        side_icon(s, p, mut v, "more", .Dots, "More", .Popup { target: .Editor, at: MenuAnchor { id } }, false, false, false, true)
     }
 }
 

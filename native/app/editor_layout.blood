@@ -12,7 +12,7 @@ priv fn editor_line_height(prefs: EditorPrefs) -> f32 {
 priv fn editor_panel_height(t: Tab) -> f32 {
     if t.panel == .None { return 0.0 }
     if t.panel is .Commands | .References | .Outline { return 3.0 * EDITOR_FIND }
-    if t.panel is .Replace | .Actions | .Issues | .QuickFix { return 2.0 * EDITOR_FIND }
+    if t.panel is .Replace | .Issues | .QuickFix { return 2.0 * EDITOR_FIND }
     EDITOR_FIND
 }
 

@@ -169,7 +169,7 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
     let narrow = area < 770.0
     let small = v.style(compact(p, false))
     v.row("session", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0),
-        gap: 5.0, style: v.style(background(p.surface)) }) { mut v =>
+        gap: 5.0 }) { mut v =>
         v.button_styled("database", "${short(db, if area < 450.0 { 12 } else if narrow { 18 } else { 33 })}  ▾", small, .Show { kind: "defaults" })
         v.describe(0, "Session database and schema $db")
         v.button_styled("binding", "${short(binding, if area < 450.0 { 8 } else if narrow { 15 } else { 33 })}  ▾", small, .Show { kind: "bind" })
@@ -184,9 +184,11 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.button_styled("transient", "Session reset", v.style(ui.Style { color: .Some(p.gold), ..compact(p, false) }), .Show { kind: "defaults" })
         }
         stretch(mut v)
-        if !narrow { v.button_styled("share", "Share", small, .Library { action: .Share }) }
-        v.button_styled("save", "Save", small, .Save)
-        if area >= 450.0 && !t.meta.info.versions.is_empty() { v.button_styled("history", "History", small, .Library { action: .History }) }
+        if area >= 450.0 { side_icon(s, p, mut v, "share", .Share, "Share", .Library { action: .Share }, false, false, false, true) }
+        side_icon(s, p, mut v, "save", .Save, "Save", .Save, false, false, false, true)
+        if !t.meta.info.versions.is_empty() {
+            side_icon(s, p, mut v, "history", .History, "History", .Library { action: .History }, s.history.open, false, false, true)
+        }
         dots_menu(mut v, p, "more", .Query)
         v.describe(0, "Query actions")
     }

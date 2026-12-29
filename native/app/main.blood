@@ -524,7 +524,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let revision = s.tabs[s.active].doc.rev()
     let caret = s.tabs[s.active].selection
     let before = s.dialog.kind.clone()
-    let opener = if msg is .Dismiss && menu_kind(before) { s.dialog.menu.anchor.id } else { ui.Id.none() }
+    let opener = if msg is .Dismiss && menu_kind(before) && before != "editor" { s.dialog.menu.anchor.id } else { ui.Id.none() }
     let notice = s.status.clone()
     let picked = grid_picked(s.grid.selection)
     let forwarding = msg is .Spotlight { .. } | .SpotlightNav { action: .Shortcut { .. } }
@@ -534,7 +534,18 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let picking = !s.picker.kind.is_empty()
     let manual = s.picker.manual
     let reveal_tab = msg is .Switch { .. } | .Tab { action: .Focus { .. } } | .Run | .RunCurrent
+    // The menu of the editor opens at the pointer, or at its button.
+    let at = match msg {
+        .Edit { action: .Input { event, .. } } if event.kind is .Down { button: .Right, .. } => menu_point(event)
+        _ => MenuAnchor { id: editor_id().child("actions").child("more").child("button") }
+    }
+    let panel = s.tabs[s.active].panel
+    let opening = msg is .Edit { action: .Open { .. } }
     dispatch(mut s, move msg, mut cmds)
+    if s.tabs[s.active].panel == .Actions {
+        s.tabs[s.active].panel = if panel == .Actions { .None } else { panel }
+        open_menu(mut s, .Editor, at)
+    }
     if s.wide_sidebar.is_some() && (reveal_tab || id != s.tabs[s.active].meta.info.id) {
         s.sidebar = 0.0
     }
@@ -566,7 +577,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         s.dialog.error = ""
     }
     if !opener.is_none() && s.dialog.kind.is_empty() { cmds.focus(opener) }
-    else if !forwarding { navigate_finish(mut s, mut cmds, id, before) }
+    else if !forwarding && !(opening && before == "editor") { navigate_finish(mut s, mut cmds, id, before) }
     // A new selection takes the place of a message that goes away by itself.
     if s.notice_until > 0 && s.status == s.notice && s.status == notice && !s.grid.selection.kind.is_empty() &&
         grid_picked(s.grid.selection) != picked {

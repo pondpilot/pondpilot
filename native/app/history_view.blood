@@ -1,5 +1,7 @@
 namespace pond
 
+priv const HISTORY_BAR: f32 = 42.0
+
 priv fn history_type(version: Version) -> str {
     match version.kind {
         "manual" => "Saved"
@@ -19,48 +21,94 @@ priv fn history_title(h: History, versions: [Version], i: u64) -> str {
     history_type(item)
 }
 
+priv fn history_icon(kind: str) -> AppIcon {
+    match kind {
+        "run" => .Play
+        "named" | "manual" => .Tag
+        "restored" | "before restore" => .Restore
+        _ => .Clock
+    }
+}
+
+priv fn history_width(narrow: bool) -> f32 { if narrow { 196.0 } else { 260.0 } }
+
+// The versions stand at the right with their own commands, as in the web app.
 priv fn history_list(s: State, p: Palette, mut v: ui.View<Msg>, narrow: bool) {
     let versions = s.tabs[s.active].meta.info.versions
     let h = s.history
-    let width = if narrow { 160.0 } else { 226.0 }
-    let limit: u64 = if narrow { 19 } else { 29 }
-    v.scroll("historyList", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
-        v.col("entries", ui.Box { gap: 4.0, pad: ui.Insets.all(7.0) }) { mut v =>
-            let day = ""
-            for row in 0..versions.len() {
-                let i = versions.len() - row - 1
-                let item = versions[i]
-                let stamp = if i < h.dates.len() { h.dates[i].group.clone() } else { "Today" }
-                if day != stamp {
-                    day = stamp.clone()
-                    v.text("day$i", day, v.style(ink(p.muted, 11.5, ui.FACE_SEMIBOLD)))
-                }
-                let primary = h.selected && h.index == i
-                let selected = primary || h.other == .Some(i)
-                let bg = if selected { p.active } else { ui.Color.clear() }
-                let title = history_title(h, versions, i)
-                let lines = if i < h.dates.len() { h.dates[i].size.lines } else { version_size(item).lines }
-                let latest = if row == 0 { "  ·  Current" } else { "" }
-                let label = if lines == 1 { "1 line$latest" } else { "$lines lines$latest" }
-                let style = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(p.border), radius: 5.0,
-                    border: if primary && h.comparing { .Some(p.accent) } else { .None }, border_w: 1.0 })
-                v.col("entry$i", ui.Box { gap: 3.0, pad: ui.Insets.xy(7.0, 7.0), style }) { mut v =>
-                    let face = text_face(s.fonts, title, ui.FACE_MEDIUM)
-                    v.text_box("title", short(title, limit), .Fill, .Hug, v.style(ink(if selected { p.accent } else { p.ink }, 12.0, face)))
-                    if !item.name.is_empty() && i < h.dates.len() {
-                        v.text("stamp", "${h.dates[i].time}  ·  ${history_type(item)}", v.style(ink(p.muted, 11.0, ui.FACE_REGULAR)))
+    let limit: u64 = if narrow { 17 } else { 25 }
+    v.col("side", ui.Box { w: .Fixed { pt: history_width(narrow) }, h: .Fill }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: HISTORY_BAR }, align: .Center, gap: 1.0, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
+            v.text_box("title", "Version history", .Fill, .Hug, v.style(ink(p.ink, 13.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
+            side_icon(s, p, mut v, "save", .Save, "Save named version", .Library { action: .SaveVersion }, false, false, false, true)
+            if versions.len() > 1 {
+                side_icon(s, p, mut v, "compare", .GitCompare, if h.comparing { "End comparison" } else { "Compare" },
+                    .Library { action: .CompareVersions }, h.comparing, false, false, true)
+            }
+            if !versions.is_empty() {
+                side_icon(s, p, mut v, "clear", .Trash, "Clear all", .Library { action: .ClearVersions }, false, false, false, true)
+            }
+        }
+        if h.comparing && h.other.is_none() {
+            v.row("hint", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(background(p.active)) }) { mut v =>
+                v.text("text", if narrow { "Choose another version." } else { "Choose another version to compare." }, v.style(ink(p.accent, 12.0, ui.FACE_REGULAR)))
+            }
+        }
+        v.scroll("historyList", ui.Box { h: .Fill }) { mut v =>
+            v.col("entries", ui.Box { gap: 2.0, pad: ui.Insets { left: 6.0, right: 6.0, bottom: 8.0 } }) { mut v =>
+                let day = ""
+                for row in 0..versions.len() {
+                    let i = versions.len() - row - 1
+                    let stamp = if i < h.dates.len() { h.dates[i].group.clone() } else { "Today" }
+                    if day != stamp {
+                        day = stamp.clone()
+                        v.col("day$i", ui.Box { pad: ui.Insets { left: 6.0, top: if row == 0 { 4.0 } else { 12.0 }, bottom: 4.0 } }) { mut v =>
+                            v.text("text", day, v.style(ink(p.muted, 11.5, ui.FACE_SEMIBOLD)))
+                        }
                     }
-                    if !item.description.is_empty() {
-                        let desc = short(item.description.replace("\n", " "), limit)
-                        v.text_box("description", desc, .Fill, .Hug, v.style(ink(p.muted, 11.5, text_face(s.fonts, desc, ui.FACE_REGULAR))))
-                    }
-                    v.text_box("size", label, .Fill, .Hug, v.style(ink(if row == 0 { p.accent } else { p.muted }, 11.0, ui.FACE_REGULAR)))
+                    history_entry(s, p, mut v, i, limit)
                 }
-                v.on_click(.Library { action: .Version { index: i } })
-                v.describe(if selected { ui.SELECTED } else { 0 }, "${version_label(item)}, $label, ${item.description}")
             }
         }
     }
+}
+
+priv fn history_entry(s: State, p: Palette, mut v: ui.View<Msg>, i: u64, limit: u64) {
+    let h = s.history
+    let versions = s.tabs[s.active].meta.info.versions
+    let item = versions[i]
+    let current = i + 1 == versions.len()
+    let primary = h.selected && h.index == i
+    let selected = primary || h.other == .Some(i)
+    let time = if i < h.dates.len() { h.dates[i].time.clone() } else { "" }
+    let lines = if i < h.dates.len() { h.dates[i].size.lines } else { version_size(item).lines }
+    let size = if lines == 1 { "1 line" } else { "$lines lines" }
+    let label = if current { "$size  ·  Current" } else { size.clone() }
+    let muted = v.style(ink(p.muted, 11.5, ui.FACE_REGULAR))
+    let style = v.style(ui.Style { bg: .Some(if selected { p.active } else { ui.Color.clear() }), hover_bg: .Some(if selected { p.active } else { row_hover(p) }),
+        pressed_bg: .Some(p.active), radius: 6.0, ..control_edge(p) })
+    v.row("entry$i", ui.Box { gap: 9.0, align: .Start, pad: ui.Insets.xy(8.0, 7.0), style }) { mut v =>
+        sized_icon(mut v, "kind", history_icon(item.kind), if selected { p.accent } else { p.muted }, 15.0)
+        v.col("text", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("line", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+                let title = if item.name.is_empty() { time.clone() } else { item.name.clone() }
+                v.text("title", short(title, limit), v.style(ink(p.ink, 12.5, text_face(s.fonts, title, ui.FACE_MEDIUM))))
+                if item.name.is_empty() { v.text("type", history_type(item), muted) }
+            }
+            if !item.name.is_empty() { v.text("stamp", "$time  ·  ${history_type(item)}", muted) }
+            if !item.description.is_empty() {
+                let desc = short(item.description.replace("\n", " "), limit)
+                v.text_box("description", desc, .Fill, .Hug, v.style(ink(p.muted, 11.5, text_face(s.fonts, desc, ui.FACE_REGULAR))))
+            }
+            v.row("size", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+                v.text("lines", size, muted)
+                if current { v.text("current", "Current", v.style(ink(p.accent, 11.5, ui.FACE_SEMIBOLD))) }
+            }
+        }
+    }
+    v.on_click(.Library { action: .Version { index: i } })
+    v.describe(if selected { ui.SELECTED } else { 0 }, "${version_label(item)}, $label, ${item.description}")
 }
 
 priv fn history_cell(s: State, p: Palette, mut v: ui.View<Msg>, lines: [str], number: u64, added: bool, changed: bool) {
@@ -80,60 +128,88 @@ priv fn history_cell(s: State, p: Palette, mut v: ui.View<Msg>, lines: [str], nu
     }
 }
 
-priv fn history_diff(s: State, p: Palette, mut v: ui.View<Msg>, narrow: bool) {
+// What is compared, how much differs and the way through it, in one line.
+priv fn history_heading(s: State, p: Palette, mut v: ui.View<Msg>, narrow: bool) {
     let h = s.history
     let versions = s.tabs[s.active].meta.info.versions
     let (left, right) = history_pair(h, versions)
     let r = if right is .Some(i) { history_title(h, versions, i) } else { "Working copy" }
-    let limit: u64 = if narrow { 23 } else { 35 }
+    let limit: u64 = if narrow { 21 } else { 35 }
     let d = h.diff
     let count = d.changes.len()
     let end = std.num.min(h.first + HISTORY_CHUNK, d.rows.len())
-    let tool = v.style(compact(p, false))
-    v.row("progress", ui.Box { align: .Center, gap: 5.0, pad: ui.Insets.xy(8.0, 0.0), h: .Fixed { pt: 31.0 } }) { mut v =>
-        if count == 0 {
-            let message = if right.is_some() { "These versions are identical." } else { "This version matches the working copy." }
-            v.text_box("same", message, .Fill, .Hug, v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
-        } else {
-            v.text("added", "+${d.added}", v.style(ink(p.green, 12.0, ui.FACE_MONO)))
-            v.text("removed", "−${d.removed}", v.style(ink(p.red, 12.0, ui.FACE_MONO)))
-            let progress = if h.change == 0 { if count == 1 { "1 change" } else { "$count changes" } }
-                else { "${h.change} of $count" }
-            v.text_box("change", progress, .Fill, .Hug, v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
-            v.button_styled("previous", "↑", tool, .Library { action: .HistoryChange { next: false } })
-            v.describe(0, "Previous change")
-            v.button_styled("next", "↓", tool, .Library { action: .HistoryChange { next: true } })
-            v.describe(0, "Next change")
+    let muted = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
+    v.row("headings", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 1.0, style: v.style(background(p.panel)) }) { mut v =>
+        v.row("left", ui.Box { w: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            let l = history_title(h, versions, left)
+            v.text("name", short(l, limit), v.style(ink(p.ink, 12.0, text_face(s.fonts, l, ui.FACE_SEMIBOLD))))
+            let size = if left < h.dates.len() { h.dates[left].size } else { version_size(versions[left]) }
+            let lines = if size.lines == 1 { "1 line" } else { "${size.lines} lines" }
+            let chars = if size.characters == 1 { "1 character" } else { "${size.characters} characters" }
+            if !narrow { v.text("size", "$lines  ·  $chars", muted) }
         }
-        if h.first != 0 || end < d.rows.len() {
-            if h.first != 0 {
-                icon_button(mut v, p, "up", .ChevronLeft, .Library { action: .HistoryPage { next: false } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
-                v.describe(0, "Previous lines")
+        v.row("right", ui.Box { w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
+            if count == 0 {
+                v.text("same", if right.is_some() { "These versions are identical." } else { "This version matches the working copy." }, muted)
+            } else {
+                v.text("name", short(r, limit), v.style(ink(p.ink, 12.0, text_face(s.fonts, r, ui.FACE_SEMIBOLD))))
+                stretch(mut v)
+                v.text("added", "+${d.added}", v.style(ink(p.green, 12.0, ui.FACE_MONO)))
+                v.text("removed", "−${d.removed}", v.style(ink(p.red, 12.0, ui.FACE_MONO)))
+                if !narrow {
+                    let progress = if h.change == 0 { if count == 1 { "1 change" } else { "$count changes" } } else { "${h.change} of $count" }
+                    v.text("change", progress, muted)
+                }
+                history_step(mut v, p, "previous", .ArrowUp, "Previous change", .HistoryChange { next: false })
+                history_step(mut v, p, "next", .ArrowDown, "Next change", .HistoryChange { next: true })
             }
-            v.text("range", "${h.first + 1}–$end", v.style(ink(p.muted, 11.5, ui.FACE_REGULAR)))
-            if end < d.rows.len() {
-                icon_button(mut v, p, "down", .ChevronRight, .Library { action: .HistoryPage { next: true } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
-                v.describe(0, "Next lines")
+            if h.first != 0 || end < d.rows.len() {
+                if count == 0 { stretch(mut v) }
+                if h.first != 0 { history_step(mut v, p, "up", .ChevronLeft, "Previous lines", .HistoryPage { next: false }) }
+                v.text("range", "${h.first + 1}–$end", muted)
+                if end < d.rows.len() { history_step(mut v, p, "down", .ChevronRight, "Next lines", .HistoryPage { next: true }) }
             }
         }
     }
-    v.row("headings", ui.Box { gap: 9.0, pad: ui.Insets.xy(11.0, 6.0), style: v.style(background(p.panel)) }) { mut v =>
-        let l = history_title(h, versions, left)
-        v.text_box("left", short(l, limit), .Fill, .Hug, v.style(ink(p.ink, 12.0, text_face(s.fonts, l, ui.FACE_SEMIBOLD))))
-        v.text_box("right", short(r, limit), .Fill, .Hug, v.style(ink(p.ink, 12.0, text_face(s.fonts, r, ui.FACE_SEMIBOLD))))
-    }
+}
+
+priv fn history_step(mut v: ui.View<Msg>, p: Palette, key: str, icon: AppIcon, label: str, move action: LibraryAction) {
+    icon_button(mut v, p, key, icon, .Library { action: move action }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+    v.describe(0, label)
+}
+
+priv fn history_diff(s: State, p: Palette, mut v: ui.View<Msg>, narrow: bool) {
+    let h = s.history
+    let versions = s.tabs[s.active].meta.info.versions
+    let (left, right) = history_pair(h, versions)
+    let d = h.diff
+    let end = std.num.min(h.first + HISTORY_CHUNK, d.rows.len())
+    // Equal texts need no second column.
+    let one = d.changes.is_empty()
+    history_heading(s, p, mut v, narrow)
     let key = "diff${h.owner}-$left-${right ?? versions.len()}-${h.first}"
     v.scroll(key, ui.Box { h: .Fill }) { mut v =>
-        v.col("text", ui.Box { style: v.style(background(p.border)) }) { mut v =>
+        v.col("text", ui.Box { style: v.style(background(if one { p.surface } else { p.border })) }) { mut v =>
             for i in h.first..end {
                 let row = d.rows[i]
                 v.row_ix(i, ui.Box { gap: 1.0, style: v.style(background(p.surface)) }) { mut v =>
                     history_cell(s, p, mut v, d.left, row.left, false, row.changed)
-                    history_cell(s, p, mut v, d.right, row.right, true, row.changed)
+                    if !one { history_cell(s, p, mut v, d.right, row.right, true, row.changed) }
                 }
             }
         }
     }
+}
+
+priv fn history_actions(s: State, p: Palette, mut v: ui.View<Msg>, item: Version, narrow: bool) {
+    side_icon(s, p, mut v, "copy", .Copy, "Copy version", file_msg(.Copy { text: item.content.clone() }), false, false, false, true)
+    side_icon(s, p, mut v, "open", .FilePlus, "Open as new query", .Library { action: .VersionCopy { index: s.history.index } }, false, false, false, true)
+    side_icon(s, p, mut v, "name", .Pencil, if item.name.is_empty() { "Name" } else { "Rename" }, .Library { action: .NameVersion }, false, false, false, true)
+    side_icon(s, p, mut v, "delete", .Trash, "Delete", .Library { action: .DeleteVersion }, false, false, false, true)
+    v.spacer("gap", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+    let style = ui.Style { pad: ui.Insets.xy(9.0, 5.0), border: .Some(p.border), border_w: 1.0, radius: 14.0, ..compact(p, false) }
+    icon_label(mut v, p, "restore", IconLabel { name: "Restore", text: "Restore", icon: .Some(.Restore), tint: .Some(p.ink) }, .Fixed { pt: 88.0 }, 28.0, style,
+        .Library { action: .Restore }) { mut v => }
 }
 
 priv fn history_view(s: State, p: Palette, mut v: ui.View<Msg>) {
@@ -141,67 +217,36 @@ priv fn history_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     let h = s.history
     let index = h.index
     let narrow = v.width() - s.sidebar < 810.0
-    let action = v.style(compact(p, false))
-    v.row("historyTools", ui.Box { h: .Fixed { pt: 43.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
-        v.text_box("title", "Version history", .Fill, .Hug, v.style(ink(p.ink, 15.0, ui.FACE_SEMIBOLD)))
-        v.describe_heading()
-        v.button_styled("save", "Save named version", action, .Library { action: .SaveVersion })
-        if versions.len() > 1 {
-            v.button_styled("compare", if h.comparing { "End comparison" } else { "Compare" },
-                v.style(compact(p, h.comparing)), .Library { action: .CompareVersions })
-            v.describe(if h.comparing { ui.SELECTED } else { 0 }, "Compare two saved versions")
-        }
-        if !versions.is_empty() {
-            v.button_styled("clear", "Clear all", action, .Library { action: .ClearVersions })
-            v.describe(0, "Clear version history")
-        }
-        icon_button(mut v, p, "close", .Close, .Library { action: .History }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
-        v.describe(0, "Close version history")
-    }
-    rule(mut v, "historyRule", p)
-    if versions.is_empty() {
-        v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-            v.text("title", "No versions yet", v.style(ink(p.ink, 15.0, ui.FACE_SEMIBOLD)))
-            help_line(mut v, p, "hint", "Saved versions of this query will appear here.")
-        }
-        return
-    }
-    v.row("versions", ui.Box { h: .Fill }) { mut v =>
-        history_list(s, p, mut v, narrow)
-        v.col("diff", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
-            if !valid_history(s) {
-                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    help_line(mut v, p, "select", "Select a version to view changes.")
+    v.row("history", ui.Box { h: .Fill }) { mut v =>
+        v.col("version", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+            let shown = !versions.is_empty() && valid_history(s)
+            v.row("historyTools", ui.Box { h: .Fixed { pt: HISTORY_BAR }, align: .Center, gap: 2.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                let back = IconLabel { name: "Close version history", text: "Exit history", icon: .Some(.ArrowLeft) }
+                icon_label(mut v, p, "close", back, .Fixed { pt: 118.0 }, 28.0, ui.Style { pad: ui.Insets.xy(6.0, 5.0), ..compact(p, false) },
+                    .Library { action: .History }) { mut v => }
+                stretch(mut v)
+                if shown { history_actions(s, p, mut v, versions[index], narrow) }
+            }
+            rule(mut v, "historyRule", p)
+            if !shown {
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                    if versions.is_empty() {
+                        v.text("title", "No versions yet", v.style(ink(p.ink, 15.0, ui.FACE_SEMIBOLD)))
+                        help_line(mut v, p, "hint", "Saved versions of this query will appear here.")
+                    } else { help_line(mut v, p, "select", "Select a version to view changes.") }
                 }
                 return
             }
-            let item = versions[index]
-            let size = if index < h.dates.len() { h.dates[index].size } else { version_size(item) }
-            v.row("actions", ui.Box { h: .Fixed { pt: 39.0 }, gap: 3.0, pad: ui.Insets.xy(7.0, 0.0), align: .Center }) { mut v =>
-                let title = history_title(h, versions, index)
-                v.text_box("selection", short(title, if narrow { 17 } else { 29 }), .Fill, .Hug,
-                    v.style(ink(p.ink, 13.0, text_face(s.fonts, title, ui.FACE_SEMIBOLD))))
-                v.button_styled("name", if item.name.is_empty() { "Name" } else { "Rename" }, action, .Library { action: .NameVersion })
-                v.button_styled("delete", "Delete", action, .Library { action: .DeleteVersion })
-                v.button_styled("copy", if narrow { "Copy" } else { "Open as new query" }, action, .Library { action: .VersionCopy { index } })
-                v.describe(0, "Open version as new query")
-                v.button_styled("restore", "Restore", v.style(compact(p, true)), .Library { action: .Restore })
-            }
-            v.col("metadata", ui.Box { gap: 5.0, pad: ui.Insets.xy(11.0, 3.0) }) { mut v =>
-                let lines = if size.lines == 1 { "1 line" } else { "${size.lines} lines" }
-                let chars = if size.characters == 1 { "1 character" } else { "${size.characters} characters" }
-                let meta = if h.comparing && h.other.is_none() { "Choose another version to compare." }
-                    else { "$lines  ·  $chars" }
-                v.text_box("size", meta, .Fill, .Hug, v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
-                if !item.description.is_empty() {
-                    let face = text_face(s.fonts, item.description, ui.FACE_REGULAR)
-                    v.scroll("notes$index", ui.Box { h: .Fixed { pt: 40.0 } }) { mut v =>
-                        v.text_box("description", item.description, .Fill, .Hug, v.style(ink(p.ink, 13.0, face)))
-                    }
+            if !versions[index].description.is_empty() {
+                let face = text_face(s.fonts, versions[index].description, ui.FACE_REGULAR)
+                v.scroll("notes$index", ui.Box { h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+                    v.text_box("description", versions[index].description, .Fill, .Hug, v.style(ink(p.ink, 13.0, face)))
                 }
             }
             history_diff(s, p, mut v, narrow)
         }
+        v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(background(p.border)) })
+        history_list(s, p, mut v, narrow)
     }
     if s.dialog.kind.is_empty() {
         v.key(.PageUp, ui.Mods {}, .Library { action: .HistoryPage { next: false } })

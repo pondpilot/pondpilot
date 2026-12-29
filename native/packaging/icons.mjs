@@ -84,6 +84,7 @@ const icons = {
   RemoveTabs: 'LayoutGridRemove',
   Restore: '',
   Rows: 'LayoutRows',
+  Save: 'DeviceFloppy',
   Schema: '',
   Search: '',
   Selector: '',
@@ -100,6 +101,7 @@ const icons = {
   Trash: '',
   Upload: '',
   Vertical: 'LayoutDistributeVertical',
+  Wand: '',
 };
 
 const round = (n) => Math.round(n * 100) / 100;

@@ -210,6 +210,39 @@ priv fn gallery_grid(mut g: Gallery, mut s: State)
         close_dialog(mut s)
     }
     gallery_action(mut s, .Library { action: .History })
+    gallery_versions(mut g, mut s)
+}
+
+// Every kind of version, a change to read and two versions side by side.
+priv fn gallery_versions(mut g: Gallery, mut s: State)
+    needs { std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, Duck, Exporter, RemoteDriver } {
+    let i = s.active
+    let saved = s.tabs[i].meta.info.versions.clone()
+    let first = "SELECT region,\n       total_revenue\nFROM regional_sales_metrics_2024"
+    let second = "SELECT region,\n       sum(total_revenue) AS revenue\nFROM regional_sales_metrics_2024\nGROUP BY region"
+    let list: Vec<Version> = [
+        Version { kind: "auto", time: 1709112000000000000, content: "SELECT 1" },
+        Version { kind: "named", name: "Before the rewrite", description: "Every order, without totals", time: 1709199000000000000, content: first.clone() },
+        Version { kind: "auto", time: 1709199300000000000, content: second.clone() },
+        Version { kind: "manual", time: 1709199600000000000, content: second },
+        Version { kind: "run", time: 1709199667000000000, content: s.tabs[i].doc.to_str() }
+    ]
+    s.tabs[i].meta.info.versions = move list
+    gallery_action(mut s, .Library { action: .History })
+    let times = ["18:20:00", "09:30:00", "09:35:00", "09:40:00", "09:41:07"]
+    for j in 0..times.len() {
+        s.history.dates[j].group = if j == 0 { "Yesterday" } else { "Today" }
+        s.history.dates[j].time = times[j].clone()
+    }
+    gallery_action(mut s, .Library { action: .Version { index: 1 } })
+    capture(mut g, s, "version-changes")
+    gallery_action(mut s, .Library { action: .CompareVersions })
+    capture(mut g, s, "version-choose")
+    gallery_action(mut s, .Library { action: .Version { index: 3 } })
+    assert s.history.other.is_some()
+    capture(mut g, s, "version-compare")
+    gallery_action(mut s, .Library { action: .History })
+    s.tabs[i].meta.info.versions = move saved
 }
 
 priv fn gallery_editor(mut g: Gallery, mut s: State)
@@ -249,12 +282,16 @@ priv fn gallery_editor(mut g: Gallery, mut s: State)
     assert s.grid.error.contains("missing_sales")
     capture(mut g, s, "query-error")
     new_script(mut s, "Quarterly revenue", "WITH sales AS (\n  SELECT region, total_revenue\n  FROM regional_sales_metrics_2024\n)\nSELECT region, SUM(total_revenue) AS revenue\nFROM sales\nGROUP BY region")
-    let labels = ["find", "replace", "issues", "outline", "actions", "goto"]
-    let panels: Vec<EditorPanel> = [.Find, .Replace, .Issues, .Outline, .Actions, .GoTo]
+    let labels = ["find", "replace", "issues", "outline", "goto"]
+    let panels: Vec<EditorPanel> = [.Find, .Replace, .Issues, .Outline, .GoTo]
     for j in 0..panels.len() {
         gallery_action(mut s, .Edit { action: .Open { panel: panels[j] } })
         capture(mut g, s, "editor-${labels[j]}")
     }
+    s.tabs[s.active].panel = .None
+    gallery_menu(mut s, editor_id().child("actions").child("more").child("button"))
+    capture(mut g, s, "editor-actions")
+    close_dialog(mut s)
     new_script(mut s, "都市 🌱", "SELECT '東京' AS 都市, '안녕' AS 例, '👩🏽‍💻' AS emoji,\n       'Καλημέρα' AS greeting, 'مرحبا' AS message")
     gallery_action(mut s, .Run)
     gallery_wait(mut s)

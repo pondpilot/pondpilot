@@ -90,13 +90,13 @@ const inputs = {
     { 'Probe.sql': batch },
     focus('ctrl+Home shift+End', { wait: 'Run selection' }),
     click('More'),
-    click('Default run · All', { wait: 'Default run · Current' }),
+    click('Run current by default'),
     stop,
     start,
     focus('ctrl+Home shift+End', { wait: 'Run selection' }),
     { op: 'run', target: 'Run selection', ...frame },
     { op: 'run', target: 'Run all', frame: 'all.png' },
-    click('More', { wait: 'Default run · Current' }),
+    click('More', { wait: 'Run current by default' }),
   ),
   'editor.find': edit(
     { 'Probe.sql': search },
@@ -339,7 +339,7 @@ function runMode(events) {
   const span = [0, first.length + 1];
   check(
     !open.state.current &&
-      shows(toggle, 'Default run · Current') &&
+      toggle.state.current &&
       [initial, selection, one, all].every(
         (e) => equal(e.editor.selection, span) && e.editor.text === batch,
       ) &&
@@ -367,7 +367,7 @@ function runMode(events) {
   check(
     active(selection).recent !== active(one).recent &&
       active(one).recent !== active(all).recent &&
-      shows(menu, 'Default run · Current') &&
+      shows(menu, 'Run current by default') &&
       equal(active(close).rows, [['2']]) &&
       versions(active(close), ['run', batch]),
     'Run all changed the preference or appended a duplicate version',
@@ -630,7 +630,7 @@ function diffClose(events) {
     'Closing or reopening a diff altered the working copy, its ID or versions',
   );
   check(
-    shows(neighbor, 'Working copy', other.sql, 'This version matches the working copy.') &&
+    shows(neighbor, other.sql, 'This version matches the working copy.') &&
       !neighbor.view.some((v) => [first, second, '1 change'].includes(v)) &&
       sameScript(active(quit), other) &&
       sameScript(quit.state.tabs[1], original),

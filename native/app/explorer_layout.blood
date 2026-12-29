@@ -174,7 +174,7 @@ priv fn explorer_search_id() -> ui.Id {
 // An icon of the sidebar. Its name appears once the pointer rests on it. With
 // "quiet" the icon itself appears only while the pointer is in its row.
 priv fn side_icon(s: State, p: Palette, mut v: ui.View<Msg>, key: str, icon: AppIcon, label: str, move msg: Msg,
-    active: bool = false, quiet: bool = false, above: bool = false) {
+    active: bool = false, quiet: bool = false, above: bool = false, left: bool = false) {
     let id = v.scope_id().child(key)
     let button = id.child("button")
     let hovered = v.is_hovered(button)
@@ -187,7 +187,7 @@ priv fn side_icon(s: State, p: Palette, mut v: ui.View<Msg>, key: str, icon: App
         let known = s.tip == button
         v.on_input { move e => if e.kind is .Move && !known { .Send(.Tip { id: button }) } else { .Pass } }
         v.describe(if active { ui.SELECTED } else { 0 }, label)
-        if hovered && s.tip_shown && known { side_tip(mut v, p, label, above, key is "find" | "add" | "refresh" | "tableCopy" | "query" | "compare" | "import" | "schema" | "collapse" | "diagram") }
+        if hovered && s.tip_shown && known { side_tip(mut v, p, label, above, left || key is "find" | "add" | "refresh" | "tableCopy" | "query" | "compare" | "import" | "schema" | "collapse" | "diagram") }
     }
 }
 

@@ -160,7 +160,7 @@ test "every menu choice closes the menu or opens the dialog it names" {
         let temp = std.r#test.TempDir.with_prefix("pond-choices")?
         defer std.r#test.TempDir.close_quiet(move temp)
         for name in ["a", "b"] { std.sys.write_text(temp.join("$name.csv")?, "id\n1\n")? }
-        let targets: Vec<MenuTarget> = [.Query, .Tab { index: 0 }, .Source { key: "a" }, .Selected, .Results,
+        let targets: Vec<MenuTarget> = [.Query, .Tab { index: 0 }, .Source { key: "a" }, .Selected, .Results, .Editor,
             .Schema { catalog: "pondpilot", schema: "main" }]
         for target in targets {
             let count: u64 = 1
