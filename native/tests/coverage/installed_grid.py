@@ -30,7 +30,7 @@ GRID = "Result grid."
 
 
 def scores(case, count):
-    assert count in (3, 300)
+    assert count in (3, 1000300)
     directory = ROOT / case
     directory.mkdir()
     csv = directory / "scores.csv"

@@ -869,18 +869,20 @@ const busyRows = {
   names: ['i', ...busyColumns],
   types: ['BIGINT', ...busyColumns.map(() => 'VARCHAR')],
   total: 160000,
-  row: (i) => [String(i), ...busyColumns.map(() => 'Å'.repeat(40) + 'z')],
+  row: (i) => [String(159999 - i), ...busyColumns.map(() => 'Å'.repeat(40) + 'z')],
 };
+// A stored result has its next page at once. A sorted part of a large table is
+// read again for each one, and hashing every row makes that take a while.
+const slowRows = " FROM numbers WHERE i < 160000 AND sha256(repeat(i::VARCHAR, 8000)) <> '' ORDER BY i DESC";
 plans['grid.cancel'] = reset(
   query('select 42 as answer', relation(['answer'], ['INTEGER'], [[42]])),
   tab('Create new query'),
   query(
-    'SELECT i, ' +
+    'CREATE TABLE numbers AS SELECT i FROM range(1200000) t(i); SELECT i, ' +
       busyColumns.map((n) => "repeat('Å',40)||'z' AS " + n).join(',') +
-      ' FROM range(160000)t(i)',
+      slowRows,
     busyRows,
   ),
-  ...filteredSort('z', busyRows),
   column(1, exact(160000, 12799920000, '79999.5', 0, 159999)),
   frame(step('close_busy', { sentinel: 'old-grid' })),
   cell(1, 1),
@@ -892,6 +894,13 @@ const scoreRows = (count) =>
     ['id', 'amount'],
     range(count, (i) => [i + 1, String(9007199254740993n + BigInt(i))]),
   );
+// Large enough to be read from the file again for each page.
+const manyScores = {
+  names: ['id', 'amount'],
+  types: ['BIGINT', 'BIGINT'],
+  total: 1000300,
+  row: (i) => [String(i + 1), String(9007199254740993n + BigInt(i))],
+};
 const scoreHash = (table) =>
   sha256('id,amount\n' + range(table.total, (i) => table.row(i).join(',') + '\n').join(''));
 const scores = scoreRows(3);
@@ -922,7 +931,7 @@ plans['duck.count'] = reset(
   query(shadow, fiveScores),
 );
 plans['grid.partial'] = [
-  launch({ csv: 300 }, { table: scoreRows(300) }),
+  launch({ csv: manyScores.total }, { table: manyScores }),
   tab('Create new query'),
   query(audit + 'SELECT count(*) AS calls FROM audit', multi(['calls'], [[1]])),
   tab('scores'),

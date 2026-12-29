@@ -309,7 +309,30 @@ class ImportCase:
     def frame(self, name="frame.png"):
         self.emit("frame", name=name, sha256=screenshot(self.folder / name))
 
-    def record(self, step, **details):
+    def scrolled_tree(self, last):
+        """Every row of a long explorer. Only those near the screen exist at a time."""
+        from installed_grid import WaylandPointer, bounds, coords
+        rows = tree(labels(self.app))
+        start = coords(bounds(self.app.find("⌄  tail")))
+        device = None if X11 else WaylandPointer()
+        try:
+            for _ in range(120):
+                if last in rows:
+                    return rows
+                if X11:
+                    run("xdotool", "mousemove", str(start[0]), str(start[1]))
+                    subprocess.run(["xdotool", "click", "--repeat", "12", "--delay", "4", "5"], check=True, timeout=5)
+                else:
+                    device.move(*start)
+                    device.deliver(3, 0, (400 * 256) & 0xffffffff)
+                time.sleep(0.25)
+                rows += [n for n in tree(labels(self.app)) if n not in rows]
+        finally:
+            if device:
+                device.close()
+        raise AssertionError("The explorer ended before " + last)
+
+    def record(self, step, complete=None, **details):
         # The workspace is saved before the explorer draws its rows. Record what
         # it settles on. An empty tree is still a valid observation.
         saved = registration(workspace())
@@ -322,7 +345,7 @@ class ImportCase:
             steady = steady + 1 if seen == rows and not busy else 0
             rows = seen
             time.sleep(0.06)
-        self.emit("state", step=step, **saved, tree=rows, **details)
+        self.emit("state", step=step, **saved, tree=complete or rows, **details)
 
     def add(self, path):
         self.click("Add data source")
@@ -891,8 +914,8 @@ class ImportCase:
         self.record("collapsed")
         self.click("›  wide")
         self.app.find("⌄  tail")
-        self.app.find("Toggle columns for t1024")
-        self.record("expanded", mode=path.stat().st_mode & 0o777,
+        everything = self.scrolled_tree("Toggle columns for t1024")
+        self.record("expanded", everything, mode=path.stat().st_mode & 0o777,
                     columns=[n for n in labels(self.app) if n.startswith("Copy col_")])
         self.edit("t1024", "Filter by name")
         self.click("Toggle columns for t1024")
