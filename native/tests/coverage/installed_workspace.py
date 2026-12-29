@@ -218,7 +218,7 @@ class Trial:
             names = labels(app)
             self.emit("window", pid=app.process.pid, requested=requested, actual=actual, minimum=minimum,
                       run=control(app, "Run all"), rects=[bounds(app.find(EDITOR)), bounds(button), bounds(table)],
-                      explorer=[n for n in names if n in ("Show explorer", "Hide explorer")],
+                      explorer=[n for n in names if n in ("Show explorer", "Collapse sidebar", "Expand sidebar")],
                       warnings=[name for name in names if re.search(r"mobile|not supported on|unsupported device", name, re.I)])
             self.frame(app, ("initial.png", "compact.png", "frame.png")[index])
         self.close(app)
@@ -636,7 +636,7 @@ class Trial:
             keys(f"ctrl+{index}")
             app.text(MARKER)
             keys("ctrl+b")
-            app.find("Show explorer")
+            app.find("Expand sidebar")
         else:
             app.click("Settings")
             app.click("Light")
@@ -664,7 +664,7 @@ class Trial:
             app = self.launch(boundary=boundary)
             app.text(ACK)
             app.find("●   DuckDB")
-            app.find("Show explorer")
+            app.find("Expand sidebar")
             self.emit("restored", pid=app.process.pid, state=saved_summary(workspace()), file=digest(csv),
                       leftovers=[p.name for p in FOLDER.glob("*.reset")] + [p.name for p in FOLDER.glob(".*.blood-tmp-*")])
             if index == 1:

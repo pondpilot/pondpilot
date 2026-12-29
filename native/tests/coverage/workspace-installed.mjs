@@ -295,7 +295,7 @@ function replay(mode, events) {
         'Unexpected requested or displayed window geometry',
       );
       check(
-        equal(e.explorer, [w < 700 ? 'Show explorer' : 'Hide explorer']),
+        equal(e.explorer, [w < 700 ? 'Show explorer' : 'Collapse sidebar']),
         'Explorer obscured the compact workspace or did not return',
       );
       control(e.run, 'Run all');

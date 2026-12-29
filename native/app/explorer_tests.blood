@@ -423,12 +423,35 @@ test "a narrow tiling window borrows the explorer width without changing the sav
             assert s.sidebar == 362.0 && scene.rect_of(body.child("workspace")).is_none()
             assert scene.rect_of(body.child("explorer")).is_some()
             assert (snapshot(s).sidebar == 0) == collapsed
-            scene_test_click(mut scene, mut s, toggle)
+            assert scene.rect_of(toggle).is_none() && scene.rect_of(ui.key("root").child("status")).is_some()
+            scene_test_click(mut scene, mut s, body.child("explorer").child("footer").child("collapse"))
             assert s.sidebar == 0.0 && scene.rect_of(editor_id().child("code")).is_some()
             assert (snapshot(s).sidebar == 0) == collapsed
             s.live_width = 1280.0
             fit_explorer(mut s)
             assert s.sidebar == original && s.wide_sidebar.is_none()
+        }
+    }
+}
+
+test "the sidebar reaches the bottom of the window beside the status bar" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for kind in ["guide", "script", "history", "comparison", "schema"] {
+            let s = restore("", "")
+            s.seen_release = SETTINGS_VERSION
+            if kind != "guide" { new_script(mut s, "Totals", "SELECT 1") }
+            if kind == "history" { s.history.open = true }
+            if kind == "comparison" { open_comparison(mut s) }
+            if kind == "schema" { open_diagram(mut s, "", []) }
+            let scene = explorer_scene(mut s)
+            let body = ui.key("root").child("body")
+            for pane in ["explorer", "rail"] {
+                let .Some(side) = scene.rect_of(body.child(pane)) else { assert false; return }
+                let .Some(status) = scene.rect_of(body.child("workspace").child("status")) else { assert false; return }
+                assert side.y + side.h == s.live_height && status.y + status.h == s.live_height
+                assert status.x == s.sidebar + 4.0 && status.x + status.w == s.live_width
+                if pane == "explorer" { scene_test_click(mut scene, mut s, body.child("explorer").child("footer").child("collapse")) }
+            }
         }
     }
 }
@@ -453,25 +476,25 @@ test "explorer sections resize by pointer and arrows, persist and reopen without
         scene_test_input(mut scene, mut s, .Move { x, y: y + 20.0 })
         scene_test_input(mut scene, mut s, .Move { x, y: y + 40.0 })
         scene_test_input(mut scene, mut s, .Up { x, y: y + 40.0 })
-        assert s.tree.layout.split == 251 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 251.0
+        assert s.tree.layout.split == 266 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 266.0
         scene_test_input(mut scene, mut s, .Focus { id: split })
         scene_test_input(mut scene, mut s, .Key { key: .Up })
-        assert s.tree.layout.split == 241 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 241.0
+        assert s.tree.layout.split == 256 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 256.0
         scene_test_input(mut scene, mut s, .Key { key: .Down })
-        assert s.tree.layout.split == 251
+        assert s.tree.layout.split == 266
         scene_test_click(mut scene, mut s, tree.child("footer").child("collapse"))
         assert s.sidebar == EXPLORER_RAIL && scene.rect_of(data).is_none()
         let saved = std.json.decode<Session>(std.json.encode(snapshot(s)))?
         assert saved.sidebar == 0 && saved.sidebar_width == 280
         let next = State {}
         restore_saved(mut next, move saved)
-        assert next.sidebar == EXPLORER_RAIL && next.tree.layout.split == 251
+        assert next.sidebar == EXPLORER_RAIL && next.tree.layout.split == 266
         tab_update(mut next, .Sidebar)
         assert next.sidebar == 280.0
         scene_test_click(mut scene, mut s, root.child("rail").child("restore"))
-        assert s.sidebar == 265.0 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 251.0
+        assert s.sidebar == 265.0 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 266.0
         scene_test_click(mut scene, mut s, queries.child("head").child("toggle"))
-        assert scene.rect_of(split).is_none() && (scene.rect_of(data) ?? ui.Rect.zero()).h == 393.0
+        assert scene.rect_of(split).is_none() && (scene.rect_of(data) ?? ui.Rect.zero()).h == 423.0
         scene_test_click(mut scene, mut s, data.child("head").child("toggle"))
         assert !s.tree.layout.data && !s.tree.layout.queries && scene.rect_of(data.child("filter")).is_none()
         let folded = State {}
@@ -484,8 +507,8 @@ test "explorer sections resize by pointer and arrows, persist and reopen without
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         assert (scene.rect_of(data) ?? ui.Rect.zero()).h == (scene.rect_of(queries) ?? ui.Rect.zero()).h
         s.tree.layout.split = 800
-        assert explorer_height(s, 550.0, 800.0) == 293.0
-        assert explorer_height(s, 1000.0, 800.0) == 743.0
+        assert explorer_height(s, 550.0, 800.0) == 323.0
+        assert explorer_height(s, 1000.0, 800.0) == 773.0
         assert s.tree.layout.split == 800
         gallery_action(mut s, .Size { width: 1250.0, height: 900.0 })
         assert s.sidebar == 280.0

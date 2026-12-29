@@ -51,7 +51,8 @@ priv fn toggle_explorer(mut s: State) {
 
 priv fn explorer_height(s: State, height: f32, desired: f32) -> f32 {
     let alert = if !s.tabs.is_empty() && s.tabs[s.active].meta.info.kind == "guide" && settings_release_unread(s) { 50.0 } else { 0.0 }
-    let room = height - 54.0 - 30.0 - 36.0 - EXPLORER_GRIP - alert
+    let status = if s.wide_sidebar.is_some() { 30.0 } else { 0.0 }
+    let room = height - 54.0 - status - 36.0 - EXPLORER_GRIP - alert
     let target = if desired == 0.0 { room * 0.5 } else { desired }
     // Leave space below the two toolbars for at least one full row. The
     // vertical lists consume the rest independently, including the picker.

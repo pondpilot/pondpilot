@@ -107,21 +107,21 @@ test "an unfinished connection stays open after a press outside" {
     }
 }
 
-test "the header holds only the explorer toggle and search, and the sidebar keeps the other actions" {
+test "the header holds only the search, and the sidebar keeps the other actions" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
         let s = restore("", "")
         s.onboarded = true
         new_script(mut s, "query", "select 1")
         let scene = dialog_scene(mut s, 1260.0, 820.0)
         let root = ui.key("root")
-        assert scene.rect_of(root.child("header").child("home")).is_none()
+        for key in ["home", "explorer"] { assert scene.rect_of(root.child("header").child(key)).is_none() }
         let actions = root.child("header").child("actions")
         for key in ["theme", "report", "settings", "open"] { assert scene.rect_of(actions.child(key)).is_none() }
         let .Some(search) = scene.rect_of(root.child("header").child("spotlight")) else { assert false; return }
         assert std.f32.abs(search.x + search.w / 2.0 - 630.0) <= 1.0
         let body = root.child("body")
         for key in ["preferences", "report"] { assert scene.rect_of(body.child("explorer").child("footer").child(key)).is_some() }
-        scene_test_click(mut scene, mut s, root.child("header").child("explorer"))
+        scene_test_click(mut scene, mut s, body.child("explorer").child("footer").child("collapse"))
         for key in ["add", "preferences", "report"] { assert scene.rect_of(body.child("rail").child(key)).is_some() }
         scene_test_click(mut scene, mut s, body.child("rail").child("add"))
         assert s.dialog.kind == "wizard"

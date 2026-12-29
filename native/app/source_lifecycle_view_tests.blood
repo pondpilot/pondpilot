@@ -217,7 +217,7 @@ test "an inaccessible choice shows the filename before the full path and leaves 
         assert s.status == "Cannot read 東京 orders.csv. Check the path and permissions.\n$path"
         assert s.sources.is_empty() && s.catalog.queue.is_empty() && s.catalog.registered.is_empty()
         let scene = source_scene(mut s)
-        let notice = ui.key("root").child("status").child("notice")
+        let notice = ui.key("root").child("body").child("workspace").child("status").child("notice")
         assert scene_test_label(scene, notice).starts_with("Cannot read 東京 orders.csv. Check the path and permissions.")
     }
 }
@@ -248,7 +248,7 @@ test "an invalid binary CSV is rejected with Cannot add files and other batch me
         assert std.sys.Fs.read(bad)? == bytes && !protected_path(s.db, bad)
         let scene = source_scene(mut s)
         let root = ui.key("root")
-        let notice = root.child("status").child("notice")
+        let notice = root.child("body").child("workspace").child("status").child("notice")
         assert scene.a11y.speak(notice).contains("Cannot add files")
         assert scene.rect_of(source_nodes().child("obj_invalid")).is_none()
         scene_test_click(mut scene, mut s, notice)
