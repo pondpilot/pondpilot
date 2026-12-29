@@ -108,7 +108,9 @@ def check_explorer(item, controls, errors, *, native):
             # drags 40 pt downward from equal heights, independent of width.
             if gap < 164 or item["height"] - queries["y"] < 130:
                 errors.append("Resize left an unusable panel")
-            if native and not 30 <= queries["y"] - item["height"] / 2 <= 50:
+            # The sidebar lies between the 54 pt header and its 36 pt footer.
+            middle = (54 + item["height"] - 36) / 2
+            if native and not 36 <= queries["y"] - middle <= 56:
                 errors.append("Resize did not move the divider by 40 pt")
         if native:
             visible = {n["value"] for n in item["nodes"] if n["hit"]}
