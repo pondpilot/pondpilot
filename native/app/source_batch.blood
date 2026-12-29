@@ -34,7 +34,7 @@ priv fn begin_removals(mut s: State) -> bool needs { Duck } {
     true
 }
 
-priv fn finish_removals(mut s: State, error: str) needs { Duck, std.sys.Clock } {
+priv fn finish_removals(mut s: State, error: str) needs { Duck } {
     if !error.is_empty() { split_batch(mut s); return }
     let count = s.catalog.batch.len()
     let batch = std.mem.replace(mut s.catalog.batch, [])
