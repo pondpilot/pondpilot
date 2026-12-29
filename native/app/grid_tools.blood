@@ -149,7 +149,7 @@ priv fn grid_starting(g: Grid) -> bool { g.busy && !g.streaming && g.job == "que
 
 priv struct GridPager { columns: str = "", rows: str = "", pages: bool = false, jump: bool = false, width: f32 = 0.0 }
 
-priv const GRID_JUMP: f32 = 64.0
+priv const GRID_JUMP: f32 = 54.0
 
 priv fn grid_pager(s: State, w: f32, mut v: ui.View<Msg>) -> GridPager {
     let g = s.grid
@@ -216,7 +216,7 @@ priv fn grid_selection_text(s: State, p: Palette, room: f32, mut v: ui.View<Msg>
     let named = used <= room && (!totals || room >= used + 180.0)
     if named { v.text("selection", label, v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM))) }
     if !totals { return }
-    let text = grid_clean(short(g.summary, 1024).replace("\n", "   "))
+    let text = grid_clean(short(g.summary, 1024).replace("\n", "  "))
     let width = if named { room - used - 12.0 } else { room }
     grid_label(mut v, "summary", text, std.num.min(width, v.measure_text(text, font) + 2.0), 17.0, p.ink, grid_font(s.fonts, text, 12.0, ui.FACE_MEDIUM), false)
     v.on_click(.Grid { action: .Inspect })

@@ -530,6 +530,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let forwarding = msg is .Spotlight { .. } | .SpotlightNav { action: .Shortcut { .. } }
     let leaving = (s.tree.searching || s.tree.rename.is_some()) &&
         msg is .Dismiss | .Explorer { action: .RenameDone } | .Files { action: .ResetFilter }
+    let exporting = s.exporting.open
     let picking = !s.picker.kind.is_empty()
     let manual = s.picker.manual
     let reveal_tab = msg is .Switch { .. } | .Tab { action: .Focus { .. } } | .Run | .RunCurrent
@@ -542,8 +543,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         s.exporting.open || !s.picker.kind.is_empty() || s.chart.fullscreen) { s.tab_drag_id = 0 }
     // Enter and Escape in a field of the sidebar go back to the work beside it.
     if leaving && !s.tree.searching && s.tree.rename.is_none() {
-        if grid_kind(s) == "file" { cmds.focus(ui.key("root").child("body").child("workspace").child("grid")) }
-        else { focus_script(mut s, mut cmds) }
+        if grid_kind(s) == "file" { cmds.focus(grid_id(s)) } else { focus_script(mut s, mut cmds) }
+    }
+    // The export dialog belongs to the table, or to a source of the sidebar.
+    if exporting && !s.exporting.open && s.dialog.kind.is_empty() && s.picker.kind.is_empty() {
+        if grid_on_screen(s) { cmds.focus(grid_id(s)) } else { focus_script(mut s, mut cmds) }
     }
     if !manual && s.picker.manual { cmds.focus(dialog_panel("picker").child("value")) }
     if picking && s.picker.kind.is_empty() {

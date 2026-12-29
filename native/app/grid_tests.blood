@@ -1058,5 +1058,7 @@ test "the status bar carries counts, pages and totals without overlap at every w
         assert s.dialog.kind == "results" && menu_items(s).len() == 2
         scene_test_click(mut scene, mut s, menu_item("advanced"))
         assert s.dialog.kind.is_empty() && s.exporting.open && s.exporting.format == "csv"
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.exporting.open && scene.focused() == grid_id(s)
     }
 }

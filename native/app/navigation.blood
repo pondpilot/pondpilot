@@ -127,6 +127,11 @@ priv fn editor_id() -> ui.Id {
     ui.Id.root().child("root").child("body").child("workspace").child("sql-editor")
 }
 
+priv fn grid_id(s: State) -> ui.Id {
+    let workspace = ui.key("root").child("body").child("workspace")
+    if grid_kind(s) == "comparison" { workspace.child("comparison").child("grid").child("grid") } else { workspace.child("grid") }
+}
+
 priv fn focus_script(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.tabs[s.active].meta.info.kind != "script" || s.history.open || s.settings.open || s.remote.open || s.exporting.open || (s.chart.open && !chart_with_editor(s, s.live_height)) || !s.dialog.kind.is_empty() { return }
     let owner = editor_id()
