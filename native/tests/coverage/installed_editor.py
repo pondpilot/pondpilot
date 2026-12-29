@@ -509,6 +509,8 @@ def act(app, command, peers):
         option = command.get("target")
         if option == "Minimap":
             target["minimap"] = not target["minimap"]
+        elif option == "Run current by default":
+            target["run_current"] = not previous["run_current"]
         elif option == "Format on run":
             target["format_on_run"] = not previous["format_on_run"]
         elif option in ("Errors only", "Errors & Warnings", "All"):

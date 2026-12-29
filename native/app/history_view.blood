@@ -223,7 +223,10 @@ priv fn history_button(p: Palette, mut v: ui.View<Msg>, key: str, name: str, tex
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0,
         style: v.style(ui.Style { pad: ui.Insets.xy(if frame { 11.0 } else { 7.0 }, 0.0), ..edge }) }) { mut v =>
         sized_icon(mut v, "icon", icon, p.ink, 15.0)
-        if !text.is_empty() { v.text("text", text, v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM))) }
+        if !text.is_empty() {
+            v.text("text", text, v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM)))
+            v.decorative()
+        }
     }
     v.on_click(move msg)
     v.describe(0, name)

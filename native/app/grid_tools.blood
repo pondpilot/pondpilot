@@ -80,6 +80,7 @@ priv fn grid_export(p: Palette, mut v: ui.View<Msg>) {
     v.row("export", ui.Box { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, gap: 5.0,
         style: v.style(export_style(p, 12.0)) }) { mut v =>
         v.text("label", "Export", v.style(ink(rgb(0xffffff), 12.0, ui.FACE_MEDIUM)))
+        v.decorative()
         sized_icon(mut v, "arrow", .ChevronDown, rgb(0xffffff), 13.0)
     }
     v.on_click(.Popup { target: .Results, at: MenuAnchor { id } })

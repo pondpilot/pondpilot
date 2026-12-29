@@ -249,15 +249,19 @@ export function displayScenarios({ active, shows, receipt }) {
     );
     const label = 'Disable rule';
     const disabled = ['LINT_AM_004', 'LINT_AL_001'];
+    // An open menu hides the editor and its counts from the accessibility tree.
+    // Read them from the step after it, which closes the menu.
+    const after = (menu) => events[events.indexOf(menu) + 1];
     check(
-      shows(normal, label, '1 warning · 1 info') &&
-        shows(repeat, '1 info') &&
+      shows(normal, label) &&
+        shows(after(normal), '1 info') &&
         !shows(repeat, label) &&
+        shows(after(repeat), '1 info') &&
         events.some((e) => e.view?.includes('No lint rule here')) &&
-        shows(other, '1 info') &&
         !shows(other, label) &&
-        shows(parser, '1 error') &&
+        shows(after(other), '1 info') &&
         !shows(parser, label) &&
+        shows(after(parser), '1 error') &&
         events.some(
           (e) =>
             e.view?.includes('PARSE_ERROR') &&
@@ -271,7 +275,7 @@ export function displayScenarios({ active, shows, receipt }) {
       [events[3], repeat, other, parser, launches[1]].every((e) =>
         equal(e.state.prefs.disabled, disabled),
       ) &&
-        [again, target].every((e) => shows(e, label, '1 warning · 1 info')) &&
+        [again, target].every((e) => shows(e, label) && shows(after(e), '1 warning · 1 info')) &&
         [again, target, launches[2], events.at(-1)].every((e) =>
           equal(e.state.prefs.disabled, initial.disabled),
         ) &&

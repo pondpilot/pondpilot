@@ -379,12 +379,17 @@ function move(binding) {
             ['Cut', 'Copy', 'Paste', 'Undo'].every((s) => present(e, s)),
             'Editor context menu incomplete',
           );
-        });
-        p.key('Escape', (e) => {
-          inside(e);
-          samePosition(e, before);
-          check(!present(e, 'Cut'), 'Editor context menu stayed open');
-        });
+        }, '');
+        p.key(
+          'Escape',
+          (e) => {
+            inside(e);
+            samePosition(e, before);
+            check(!present(e, 'Cut'), 'Editor context menu stayed open');
+          },
+          {},
+          () => before.editor.text,
+        );
       }
     } else if (motion === 'editor.action.selectAll') {
       p.go(27);
@@ -1770,7 +1775,10 @@ function fix(binding) {
       (e) => {
         inside(e);
         caret(e, end);
-        check(shows(e, all ? 'No problems' : auto ? '1 info' : '2 info'), 'Fixed diagnostics were not refreshed');
+        check(
+          shows(e, all ? 'No problems' : auto ? '1 info' : '2 info'),
+          'Fixed diagnostics were not refreshed',
+        );
       },
       { settle: 540 },
       expected,
