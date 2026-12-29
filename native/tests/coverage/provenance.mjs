@@ -221,7 +221,7 @@ export function verifyProvenance(library, binary, records) {
   }
   check(failures > 0, 'Missing dependency path not exercised');
   const [, version, license] = connector
-    ? [, 'sha256 ' + files.get(dependency).slice(0, 12), 'MIT']
+    ? ['', 'sha256 ' + files.get(dependency).slice(0, 12), 'MIT']
     : records[0].components
         .split('\n')
         .find((row) => row.startsWith(component + '\t'))
