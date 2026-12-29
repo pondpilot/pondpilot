@@ -408,7 +408,11 @@ register('host.file-picker', {
   welcome(),
   key('ctrl+d', { ...atGuide, verify: (e) => {
     check(!e.handles.length && !e.state.folders.length, 'Denied picker retained a directory or document');
-    check(e.view.includes(e.picker.visible), 'Missing visible refusal after the chooser closed');
+    // The window regains its width as the chooser closes, so the room for the
+    // message can differ between the two observations. Both show its start.
+    const refusal = e.picker.notice.replaceAll('\n', ' ');
+    const shows = (text) => text.startsWith('Cannot read private.csv.') && refusal.startsWith(text.replace(/…$/, ''));
+    check(shows(e.picker.visible) && e.view.some(shows), 'Missing visible refusal after the chooser closed');
   } }, withPicker('deny', 'denied', { frame: 'refused.png' })),
   key('ctrl+d', { sources: [unicodeSale], result: { headers: ['id'], rows: [['83']] },
     verify: (e) => check(e.state.sources[0].file === unicodeSale + '.csv',
