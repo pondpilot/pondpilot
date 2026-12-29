@@ -30,7 +30,9 @@ import sys
 metrics = dict(field.split("=") for field in Path(sys.argv[1]).read_text().split() if "=" in field)
 assert int(metrics["rows"]) == 5_000_000 and int(metrics["cancellations"]) == 80, metrics
 for name, limit in {
-    "open_ms": 1000, "first_page_ms": 1000, "result_ms": 10000, "last_page_ms": 3000,
+    "open_ms": 1000, "first_page_ms": 1000, "result_ms": 10000, "last_page_ms": 100,
+    "browse_first_ms": 500, "browse_late_ms": 100, "browse_sort_ms": 60, "browse_next_ms": 60, "browse_deep_ms": 1500,
+    "browse_total_ms": 60, "browse_search_ms": 4000, "browse_found_ms": 60,
     "allocated_spill_mib": 300, "p95_ms": 250, "peak_rss_mib": 600,
 }.items():
     assert 0 < float(metrics[name]) < limit, f"Engine {name}={metrics[name]} outside (0,{limit})"

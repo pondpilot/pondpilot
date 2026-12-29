@@ -69,6 +69,61 @@ static int compare_times(const void *left, const void *right) {
     return (a > b) - (a < b);
 }
 
+static double page(uint64_t tab, const char *filter, const char *order, uint64_t offset, uint64_t total, const char *first) {
+    double start = milliseconds();
+    assert(pond_order(tab, order) && pond_start(tab, "", "", filter, 0, false, offset, 128));
+    pond_wait(tab);
+    double time = milliseconds() - start;
+    expect(tab, 0, 0, 0, "");
+    assert(pond_count(tab, 0) == total);
+    expect(tab, 2, 0, 0, first);
+    return time;
+}
+
+static double total(uint64_t tab, const char *sql, const char *expected) {
+    double start = milliseconds();
+    assert(pond_inspect(tab, sql));
+    pond_wait(tab);
+    double time = milliseconds() - start;
+    expect(tab, 0, 0, 0, "");
+    expect(tab, 12, 0, 0, expected);
+    return time;
+}
+
+// A table is read page by page, not copied, and a sort or a search is only done
+// once. The limits in performance.sh catch a copy, a scan for every page and a
+// second search. tests/duck.c checks that a sort doesn't read every column.
+static void browse(uint64_t root, uint64_t tab) {
+    char *file = format("%s/browse.duckdb", getenv("TMPDIR"));
+    duckdb_database db;
+    duckdb_connection conn;
+    assert(!duckdb_open(file, &db) && !duckdb_connect(db, &conn));
+    assert(!duckdb_query(conn, "CREATE TABLE items AS SELECT i AS id, hash(i) % 1000003 AS code, i * 1.5 AS price, 'item ' || i AS name, "
+                               "md5(i::VARCHAR) AS a, md5((i + 1)::VARCHAR) AS b, md5((i + 2)::VARCHAR) AS c, md5((i + 3)::VARCHAR) AS d "
+                               "FROM range(2000000) t(i)", NULL));
+    duckdb_disconnect(&conn);
+    duckdb_close(&db);
+    assert(pond_register(root, file, "shop", ""));
+    pond_wait(root);
+    expect(root, 0, 0, 0, "");
+    double start = milliseconds();
+    run(tab, "SELECT * FROM shop.main.items", "0");
+    double first = milliseconds() - start;
+    assert(pond_count(tab, 0) == 2000000);
+    double late = page(tab, "", "", 1999900, 2000000, "1999900");
+    double sorted = page(tab, "", "-3", 0, 2000000, "1999999");
+    double next = page(tab, "", "-3", 5000, 2000000, "1994999");
+    double deep = page(tab, "", "-3", 1500000, 2000000, "499999");
+    double column = total(tab, "SELECT sum(id) FROM temp.main.pond_set", "1999999000000");
+    double search = page(tab, "item 77777", "", 0, 11, "77777");
+    double found = total(tab, "SELECT count(*) FROM temp.main.pond_set", "11");
+    printf("browse_rows=2000000 browse_first_ms=%.2f browse_late_ms=%.2f browse_sort_ms=%.2f browse_next_ms=%.2f "
+           "browse_deep_ms=%.2f browse_total_ms=%.2f browse_search_ms=%.2f browse_found_ms=%.2f\n",
+           first, late, sorted, next, deep, column, search, found);
+    unlink(file);
+    free(file);
+}
+
 int main(void) {
     double start = milliseconds();
     uint64_t a = pond_open(), b = pond_session(a);
@@ -96,6 +151,8 @@ int main(void) {
     printf("rows=5000000 threads=2 memory_limit=64MB open_ms=%.2f first_page_ms=%.2f "
            "result_ms=%.2f last_page_ms=%.2f allocated_spill_mib=%.2f\n",
            opened - start, preview - opened, completed - opened, last_page, disk / 1048576.0);
+
+    browse(a, b);
 
     // Aggressive polling used to re-interrupt ROLLBACK. Verify the catalog
     // and committed rows in both the cancelled tab and an independent reader.

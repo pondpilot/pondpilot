@@ -130,10 +130,16 @@ macOS, Windows, a minimum hardware configuration or an installed release.
 
 The engine probe in the Radeon run opened in 388.58 ms, returned 128 rows in
 29.76 ms, finished collecting 5,000,000 rows in 420.96 ms, and sought
-the last five rows in 192.40 ms. The respective ceilings are 1,000,
-1,000, 10,000 and 3,000 ms. Cancellation p95 was 2.91 ms against a 250 ms
+the last five rows in 192.40 ms. Reading stored results by row number
+has since brought the last page to about 2 ms, with a ceiling of 100 ms.
+The other ceilings are 1,000, 1,000 and 10,000 ms. Cancellation p95 was 2.91 ms against a 250 ms
 ceiling. Peak RSS measured 175.68 MiB and allocated spill 95.06 MiB
 against limits of 600 and 300 MiB.
+
+The probe also browses a DuckDB file of 2,000,000 rows and eight columns
+with two threads and 64 MB. On this host the first page took 30 ms, the last
+4 ms, a sorted page 8 ms, a page in the middle of that sort 90 ms, a column
+total 3 ms, a search 480 ms and a total of what it found 4 ms.
 
 The host was shared with other builds. These are complete passing runs,
 with limited headroom for software rendering. The software run began
