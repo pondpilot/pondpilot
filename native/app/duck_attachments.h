@@ -151,8 +151,10 @@ static bool attach_script(Query *q, const PondStatement *s) {
         else {
             *slot = a->next;
             a->added = true;
+            pthread_mutex_lock(&w->registry);
             a->next = w->attachments;
             w->attachments = a;
+            pthread_mutex_unlock(&w->registry);
             q->changing_attachments = true;
         }
     }
@@ -179,6 +181,7 @@ static bool detach_script(Query *q, const char *alias) {
 static void settle_attachments(Query *q, bool committed, bool settled) {
     Workspace *w = q->workspace;
     write_catalog(w);
+    pthread_mutex_lock(&w->registry);
     for (Attachment **slot = &w->attachments; *slot;) {
         Attachment *a = *slot;
         // Keep protecting the file if DETACH cleanup needs a restart.
@@ -191,6 +194,7 @@ static void settle_attachments(Query *q, bool committed, bool settled) {
             slot = &a->next;
         }
     }
+    pthread_mutex_unlock(&w->registry);
     q->changing_attachments = false;
     pthread_rwlock_unlock(&w->catalog);
 }

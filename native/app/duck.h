@@ -137,6 +137,9 @@ bool pond_nested_type(const char *type);
 #define POND_JSON_CELL "system.main.to_json(#%llu)::VARCHAR"
 #define POND_CELL_SQL_BYTES 64
 bool pond_protected_path(uint64_t id, const char *path);
+// The same without waiting for an import that is still running. For the window
+// only: check with pond_protected_path before replacing a file.
+bool pond_known_path(uint64_t id, const char *path);
 bool pond_result_revoked(uint64_t id);
 
 #ifdef __cplusplus

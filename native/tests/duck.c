@@ -1940,6 +1940,31 @@ static void write_file(const char *path, const char *text) {
     assert(file && fputs(text, file) >= 0 && !fclose(file));
 }
 
+// An import holds the catalog until it is done. The window and the pages of
+// other tabs must not wait for it.
+static void test_import_elsewhere(const char *csv) {
+    uint64_t a = pond_open(), b = pond_session(a);
+    Workspace *w = ((Query *)(uintptr_t)a)->workspace;
+    assert(a && b && pond_register(a, csv, "regions", ""));
+    finished(a);
+    open_result(b, "SELECT i AS id FROM range(5000) t(i)");
+    page(b, "", "", 12, 5000, "12");
+    assert(!pthread_mutex_lock(&w->mutation) && !pthread_rwlock_wrlock(&w->catalog));
+    assert(pond_known_path(b, csv) && !pond_known_path(b, "elsewhere.csv"));
+    page(b, "", "", 24, 5000, "24");
+    page(b, "", "-1", 0, 5000, "4999");
+    assert(!pthread_rwlock_unlock(&w->catalog) && !pthread_mutex_unlock(&w->mutation));
+    // With another revision there is something to check, so the page waits.
+    w->revision++;
+    assert(!pthread_rwlock_wrlock(&w->catalog) && pond_order(b, "") && pond_start(b, "", "", "", 0, false, 36, 12));
+    usleep(50000);
+    assert(!pond_ready(b) && !pthread_rwlock_unlock(&w->catalog));
+    finished(b);
+    expect(b, 2, 0, 0, "36");
+    pond_close(b);
+    pond_close(a);
+}
+
 // A join or an aggregate is stored. Its pages, sorts and searches must agree
 // with DuckDB's own answer, wherever the rows are in the store.
 static void test_stored(void) {
@@ -2175,6 +2200,7 @@ int main(int argc, char **argv) {
     test_script_statements();
     test_live();
     test_stored();
+    test_import_elsewhere(csv);
     phase("sources, attachments and batches");
     test_private_files(argv[1]);
     test_source_changes(argv[1]);

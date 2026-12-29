@@ -215,7 +215,7 @@ static bool protected_target(Workspace *w, const char *path, PondFileId target) 
     return match;
 }
 
-bool pond_protected_path(uint64_t id, const char *path) {
+static bool protected_path(uint64_t id, const char *path, bool settled) {
     Query *q = (Query *)(uintptr_t)id;
     if (!q || !path || !*path) return true;
     Workspace *w = q->workspace;
@@ -223,12 +223,19 @@ bool pond_protected_path(uint64_t id, const char *path) {
     if (!resolved) return true;
     PondFileId target = {0};
     file_identity(resolved, &target);
-    pthread_rwlock_rdlock(&w->catalog);
+    // An import can hold the catalog for a long time. The lists themselves
+    // only change under both locks.
+    if (settled) pthread_rwlock_rdlock(&w->catalog);
+    else pthread_mutex_lock(&w->registry);
     bool match = protected_target(w, resolved, target);
-    pthread_rwlock_unlock(&w->catalog);
+    if (settled) pthread_rwlock_unlock(&w->catalog);
+    else pthread_mutex_unlock(&w->registry);
     free(resolved);
     return match;
 }
+
+bool pond_protected_path(uint64_t id, const char *path) { return protected_path(id, path, true); }
+bool pond_known_path(uint64_t id, const char *path) { return protected_path(id, path, false); }
 
 typedef struct {
     XML_Parser parser;
@@ -803,8 +810,10 @@ static bool change_source(Query *q, const char *path, PondFileId id, const Sourc
     }
     free_metadata(&q->catalog);
     q->catalog = next;
+    pthread_mutex_lock(&w->registry);
     free_sources(w->sources);
     w->sources = staged;
+    pthread_mutex_unlock(&w->registry);
     w->revision++;
     // Live results read the files too. Their counts and row numbers are old.
     atomic_fetch_add(&w->writes, 1);

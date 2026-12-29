@@ -38,7 +38,7 @@ priv extern service Duck {
     fn clear_batch(id: u64) = "pond_clear_batch"
     fn describe(id: u64) -> bool = "pond_describe"
     fn inspect(id: u64, sql: std.ffi.CStr) -> bool = "pond_inspect"
-    fn protected(id: u64, path: std.ffi.CStr) -> bool = "pond_protected_path"
+    fn protected(id: u64, path: std.ffi.CStr) -> bool = "pond_known_path"
     fn result_revoked(id: u64) -> bool = "pond_result_revoked"
     fn order(id: u64, sort: std.ffi.CStr) -> bool = "pond_order"
     fn restore(id: u64, catalog: std.ffi.CStr, schema: std.ffi.CStr, path: std.ffi.CStr) -> bool = "pond_restore"

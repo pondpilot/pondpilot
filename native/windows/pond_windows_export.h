@@ -51,7 +51,7 @@ static bool open_target(Export *e) {
     if (!target) return failure(e, "Choose an existing folder and a file name");
     free(e->path);
     e->path = target;
-    if (pond_protected_path(e->grid, target))
+    if (pond_known_path(e->grid, target))
         return failure(e, "Choose a different destination. This file belongs to the open workspace.");
     wchar_t *wide = pond_win_wide(target);
     if (!wide) return failure(e, "Invalid destination");

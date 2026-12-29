@@ -132,7 +132,7 @@ static bool open_target(Export *e) {
         e->path = NULL;
         return failure(e, "Out of memory");
     }
-    if (pond_protected_path(e->grid, e->path))
+    if (pond_known_path(e->grid, e->path))
         return failure(e, "Choose a different destination. This file belongs to the open workspace.");
     e->existed = lstat(e->path, &e->original) == 0;
     if (!e->existed && errno != ENOENT) return io_failure(e);

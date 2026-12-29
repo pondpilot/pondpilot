@@ -112,7 +112,7 @@ typedef struct {
     atomic_size_t owners;
     // Hold mutation before taking the catalog write lock. Per-tab reads
     // may collect metadata concurrently, but never across a registry swap.
-    pthread_mutex_t mutation;
+    pthread_mutex_t mutation, registry;
     pthread_rwlock_t catalog;
     atomic_uint writers;
     Source *sources;
@@ -170,6 +170,7 @@ typedef struct {
     char *restore_db, *restore_schema, *restore_path;
     char *binding;
     uint64_t binding_generation;
+    uint64_t checked; // one more than the revision that the defaults and the binding were valid for
     char **names, **types;
     uint64_t width, sort, offset, limit, total;
     bool descending, counted, preview, has_result, committed;
@@ -698,6 +699,7 @@ static void release_workspace(Workspace *w) {
         free(w->scratch);
     }
     pthread_mutex_destroy(&w->mutation);
+    pthread_mutex_destroy(&w->registry);
     pthread_rwlock_destroy(&w->catalog);
     free_sources(w->sources);
     free_attachments(w->attachments);
@@ -763,6 +765,7 @@ uint64_t pond_workspace(const char *db_path) {
     w->owners = 1;
     w->revision = 1;
     pthread_mutex_init(&w->mutation, NULL);
+    pthread_mutex_init(&w->registry, NULL);
     pthread_rwlock_init(&w->catalog, NULL);
     pthread_mutex_init(&w->idle, NULL);
     pthread_mutex_init(&w->loading, NULL);
@@ -924,9 +927,19 @@ static bool prepare_sources(Query *q) {
 
 static bool prepare_result(Query *q) {
     // Final SQL results are immutable. File previews still read through data.
-    if (!lock_catalog(q, false)) return false;
+    Workspace *w = q->workspace;
+    if (atomic_load(&w->writers) || pthread_rwlock_tryrdlock(&w->catalog)) {
+        // Another tab is importing. Nothing that this result needs has changed
+        // before that import publishes a new revision.
+        pthread_mutex_lock(&w->registry);
+        bool same = q->checked == w->revision + 1 && (!q->binding || binding_current(q));
+        pthread_mutex_unlock(&w->registry);
+        if (same) return true;
+        if (!lock_catalog(q, false)) return false;
+    }
     bool ok = ensure_defaults(q);
     bool current = binding_current(q);
+    if (ok && (current || !q->binding)) q->checked = w->revision + 1;
     if (ok && !current && q->binding) ok = unbind_source(q);
     pthread_rwlock_unlock(&q->workspace->catalog);
     if (ok && !current && q->preview)
