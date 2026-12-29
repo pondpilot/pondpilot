@@ -531,6 +531,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let leaving = (s.tree.searching || s.tree.rename.is_some()) &&
         msg is .Dismiss | .Explorer { action: .RenameDone } | .Files { action: .ResetFilter }
     let exporting = s.exporting.open
+    let reading = s.history.open
     let picking = !s.picker.kind.is_empty()
     let manual = s.picker.manual
     let reveal_tab = msg is .Switch { .. } | .Tab { action: .Focus { .. } } | .Run | .RunCurrent
@@ -556,6 +557,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     if leaving && !s.tree.searching && s.tree.rename.is_none() {
         if grid_kind(s) == "file" { cmds.focus(grid_id(s)) } else { focus_script(mut s, mut cmds) }
     }
+    if reading && !s.history.open { focus_script(mut s, mut cmds) }
     // The export dialog belongs to the table, or to a source of the sidebar.
     if exporting && !s.exporting.open && s.dialog.kind.is_empty() && s.picker.kind.is_empty() {
         if grid_on_screen(s) { cmds.focus(grid_id(s)) } else { focus_script(mut s, mut cmds) }
