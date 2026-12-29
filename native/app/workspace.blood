@@ -194,6 +194,8 @@ priv struct State {
     sidebar: f32 = 280.0
     dirty: bool = false
     save_at: u64 = 0
+    // When a scroll or a caret became the only thing to save.
+    moved_at: u64 = 0
     // When to send the next .Tick and .Poll. Zero while there is no reason to.
     tick_at: u64 = 0
     poll_at: u64 = 0
@@ -384,6 +386,7 @@ priv fn flush(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if s.folder.is_empty() || s.saving { return false }
     prepare_versions(mut s)
     s.save_at = 0
+    s.moved_at = 0
     let ok = save(s)
     s.dirty = false
     saved_result(mut s, ok)

@@ -185,7 +185,7 @@ priv fn grid_key(mut s: State, key: ui.KeyIn, mods: ui.Mods)
     grid_reveal(mut s.grid, row, col, layout.width, layout.body)
     grid_pick(mut s.grid, kind, row, col, ui.Mods { shift: mods.shift })
     grid_hover(mut s.grid, GridHit { kind: move kind, row, col })
-    s.dirty = true
+    view_moved(mut s)
 }
 
 priv fn grid_scroll(mut g: Grid, dx: f32, dy: f32, width: f32, height: f32) {
@@ -319,7 +319,7 @@ priv fn grid_input(mut s: State, move event: ui.InputEvent)
         .Wheel { dx, dy, .. } => {
             let pan = event.mods.shift && dx == 0.0
             grid_scroll(mut s.grid, if pan { dy } else { dx }, if pan { 0.0 } else { dy }, event.rect.w, event.rect.h)
-            s.dirty = true
+            view_moved(mut s)
         }
         _ => ()
     }

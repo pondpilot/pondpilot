@@ -107,3 +107,18 @@ test "private versions from old sessions never enter open or closed history" {
     let output = std.json.encode(snapshot(s))
     assert !output.contains("synthetic") && !output.contains("example")
 }
+
+test "scrolling saves once it rests or after five seconds, and doesn't hold up an edit" {
+    let second: u64 = 1000000000
+    let s = State { folder: "work", tabs: [tab("", "SELECT 1")] }
+    save_view(mut s, second)
+    assert s.dirty && s.save_at == 2 * second
+    save_view(mut s, second * 19 / 10)
+    assert s.save_at == second * 29 / 10
+    save_view(mut s, second * 58 / 10)
+    assert s.save_at == 6 * second
+    // With an edit to save, the caret must not push it back.
+    let t = State { folder: "work", dirty: true, save_at: 2 * second }
+    save_view(mut t, second * 19 / 10)
+    assert t.save_at == 2 * second
+}

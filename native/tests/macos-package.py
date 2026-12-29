@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import struct
 import subprocess
+import tarfile
 import sys
 import tempfile
 
@@ -76,7 +77,8 @@ def launch(app, work, env, state, metal):
     assert objects == (resources / "docs/MACOS-ABI.tsv").read_bytes()
     assert (resources / "PondPilot.icns").read_bytes().startswith(b"icns")
     assert (resources / "fonts/NotoEmoji.ttf").stat().st_size > 0
-    assert (resources / "licenses/resvg-0.51.0.tar.xz").is_file()
+    with tarfile.open(resources / "licenses/resvg-notices.tar.gz") as notices:
+        assert len(notices.getnames()) >= 100
     ext = contents / "Frameworks/extensions/v2.0.1/osx_arm64"
     assert {path.name for path in ext.iterdir()} == {
         f"{name}.duckdb_extension" for name in ("avro", "httpfs")

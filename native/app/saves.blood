@@ -36,6 +36,7 @@ priv fn autosave(mut s: State, jobs: std.sync.Channel<SaveJob>) needs { std.sys.
     prepare_versions(mut s)
     let job = SaveJob { folder: s.folder.clone(), session: snapshot(s) }
     s.save_at = 0
+    s.moved_at = 0
     if jobs.try_send(move job) is .Ok(_) {
         s.saving = true
         s.dirty = false

@@ -526,7 +526,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let i = s.active
     if id == s.tabs[i].meta.info.id && s.tabs[i].meta.info.kind == "script" {
         if revision != s.tabs[i].doc.rev() { document_changed(mut s) }
-        else if s.tabs[i].selection != caret { s.dirty = true }
+        else if s.tabs[i].selection != caret { view_moved(mut s) }
     }
     // A menu closes before its choice runs. Report a refused choice.
     if menu_kind(before) && s.dialog.kind.is_empty() && !s.dialog.error.is_empty() {
@@ -541,6 +541,17 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         s.notice_until = std.sys.Clock.now() + duration
     }
     if s.dirty && s.save_at == 0 && !s.folder.is_empty() { s.save_at = std.sys.Clock.now() + 300000000 }
+}
+
+// Saving writes the whole workspace. Wait until a scroll or the caret rests,
+// but not for longer than five seconds. Other changes don't wait.
+priv fn view_moved(mut s: State) needs { std.sys.Clock } { save_view(mut s, std.sys.Clock.now()) }
+
+priv fn save_view(mut s: State, now: u64) {
+    if s.dirty && s.moved_at == 0 { return }
+    if !s.dirty { s.moved_at = now }
+    s.dirty = true
+    s.save_at = std.num.min(now + 1000000000, s.moved_at + 5000000000)
 }
 
 // Every message redraws the whole window. The loop looks for work without one,

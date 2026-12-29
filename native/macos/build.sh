@@ -50,7 +50,7 @@ source macos/inputs.sh
 fetch_sdk "$POND_PACKAGE_CACHE" "$stage/sdk"
 fetch_tools "$POND_PACKAGE_CACHE" "$stage/tools"
 export PATH="$stage/tools:$PATH"
-export BLOOD_CPU=generic BLOOD_DB=$stage/store BLOOD_CACHE_DIR=$stage/blood-cache
+export BLOOD_DB=$stage/store BLOOD_CACHE_DIR=$stage/blood-cache
 export BLOOD_PKG_CACHE=$POND_PACKAGE_CACHE/blood-pkgs
 export CC=$PWD/.blood/clang CXX=$PWD/.blood/clang++ POND_SKIP_MOTHERDUCK=1
 mkdir -p .blood "$POND_PACKAGE_CACHE"/{extensions,fonts}
@@ -93,7 +93,7 @@ components=$res/docs/COMPONENTS.tsv
 sed -e '/^wgpu-native/d' -e "s/@VERSION@/$version/" \
     -e 's|lib/libduckdb.so|Frameworks/libduckdb.dylib|' -e 's|share/pondpilot/fonts|Resources/fonts|' \
     packaging/COMPONENTS.tsv > "$components"
-printf 'resvg\t0.51.0\tApache-2.0 OR MIT, bundled source and notices\tMacOS/resvg\n' >> "$components"
+printf 'resvg\t0.51.0\tApache-2.0 OR MIT, bundled notices\tMacOS/resvg\n' >> "$components"
 while read -r name rev; do
     file=$name.duckdb_extension
     checksum=$(awk -v file="osx_arm64/$file" '$2 == file {print $1}' duck-extensions.sha256)
@@ -113,13 +113,24 @@ install -m644 ../LICENSE "$licenses/PondPilot-LICENSE"
 install -m644 .blood/fonts/OFL.txt "$licenses/NotoEmoji-OFL.txt"
 install -m644 pkg/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$licenses/Blood/"
 install -m644 .blood/{ReadStat-LICENSE,Excel-LICENSE,minizip-ng-LICENSE} "$licenses/"
-# The official source release includes the vendored Cargo dependencies and
-# their individual notices, including fonts and Unicode data licenses.
+# The official source release includes the vendored Cargo dependencies. Keep
+# the notices of each, including fonts and Unicode data, without the sources.
+# A few have none. The manifest names the license of every one.
 fetch_checked "$resvg_url/resvg-0.51.0.tar.xz" \
     234bf9455fd378575d82e378cd776d3c08b9e9acf7e21f941c79ad2e069eec49 "$POND_PACKAGE_CACHE/resvg-0.51.0.tar.xz"
-install -m644 "$POND_PACKAGE_CACHE/resvg-0.51.0.tar.xz" "$licenses/"
+mkdir "$stage/resvg"
+tar -xf "$POND_PACKAGE_CACHE/resvg-0.51.0.tar.xz" -C "$stage/resvg"
+(
+    cd "$stage/resvg/resvg-0.51.0"
+    find . -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'copying*' -o -iname 'copyright*' \
+        -o -iname 'notice*' -o -iname 'unlicense*' -o -iname 'ofl*' \
+        -o -path './vendor/*/Cargo.toml' \) -print | LC_ALL=C sort > "$stage/resvg/notices"
+    # Every bundled dependency must still be accounted for.
+    (($(wc -l < "$stage/resvg/notices") >= 100))
+    tar -czf "$licenses/resvg-notices.tar.gz" -T "$stage/resvg/notices"
+)
 for license in LICENSE-APACHE LICENSE-MIT; do
-    tar -xOf "$licenses/resvg-0.51.0.tar.xz" "resvg-0.51.0/$license" > "$licenses/resvg-$license"
+    install -m644 "$stage/resvg/resvg-0.51.0/$license" "$licenses/resvg-$license"
 done
 
 bash tests/macos-link.sh "$app" > "$res/docs/MACOS-ABI.tsv"

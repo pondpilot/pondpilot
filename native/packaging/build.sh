@@ -11,7 +11,7 @@ if [[ $# != 1 || $1 != *.tar.gz ]]; then
 fi
 dest=$(realpath -m -- "$1")
 cd "$(dirname "$0")/.."
-for tool in blood just clang clang++ readelf unzip desktop-file-validate tar gzip curl sha256sum; do
+for tool in blood just clang clang++ readelf strip unzip desktop-file-validate tar gzip curl sha256sum; do
     command -v "$tool" >/dev/null || { echo "Missing builder dependency $tool" >&2; exit 1; }
 done
 cache=$(realpath -m -- "${POND_PACKAGE_CACHE:-$PWD/.blood/package-cache}")
@@ -62,6 +62,9 @@ fetch_checked https://github.com/NixOS/patchelf/releases/download/0.19.3/patchel
 tar -xzf "$cache/patchelf.tar.gz" -C "$stage" ./bin/patchelf
 tar -xOzf "$cache/duckdb.tar.gz" libduckdb.so > "$root/lib/libduckdb.so"
 unzip -p "$cache/wgpu.zip" lib/libwgpu_native.so > "$root/lib/libwgpu_native.so"
+# Their local symbol tables take 24 MB and are only read by a debugger. The
+# downloads were verified above. Extensions carry a signature: leave them.
+strip --strip-unneeded "$root"/lib/*.so
 mkdir "$stage/include"
 tar -xzf "$cache/duckdb-headers.tar.gz" --strip-components=3 -C "$stage/include" duckdb-2.0.1/src/include
 unzip -q "$cache/wgpu.zip" 'include/*' -d "$stage"
@@ -71,7 +74,9 @@ unzip -q "$cache/wgpu.zip" 'include/*' -d "$stage"
 # compiler wrapper or a store that belongs to a different workspace.
 (
     unset BLOOD_DAEMON BLOOD_TOOLCHAIN BLOOD_TARGET BLOOD_NATIVE_TARGET CPATH
-    export BLOOD_CPU=generic BLOOD_CC=clang POND_CC=clang CC=clang CXX="$PWD/.blood/clang++"
+    # Blood builds for x86-64-v3 unless told otherwise. The official DuckDB
+    # library needs that too, so an older CPU could not run the app anyway.
+    export BLOOD_CC=clang POND_CC=clang CC=clang CXX="$PWD/.blood/clang++"
     export BLOOD_DB="$stage/store" BLOOD_CACHE_DIR="$stage/blood-cache" BLOOD_PKG_CACHE="$cache/blood-pkgs"
     export C_INCLUDE_PATH="$stage/include" CPLUS_INCLUDE_PATH="$stage/include"
     export LIBRARY_PATH="$root/lib" LD_LIBRARY_PATH="$root/lib"

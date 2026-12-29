@@ -9,7 +9,7 @@ if [ "${0##*/}" = clang++ ]; then
     if [ "${PWD##*/}" = excel-objects ]; then
         set -- "-ffile-prefix-map=${PWD%/*}=third_party" "$@"
     fi
-    exec clang++ "-ffile-prefix-map=$CPLUS_INCLUDE_PATH=include" "$@"
+    exec clang++ -march=x86-64-v3 "-ffile-prefix-map=$CPLUS_INCLUDE_PATH=include" "$@"
 fi
-exec clang -DUI_LINUX_HAS_WGPU=1 -isystem "$native/.blood/include" \
+exec clang -march=x86-64-v3 -DUI_LINUX_HAS_WGPU=1 -isystem "$native/.blood/include" \
     -L"$native/.blood/lib" -ffile-prefix-map="$native"=native "$@"
