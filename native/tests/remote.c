@@ -450,10 +450,17 @@ int main(int argc, char **argv) {
     ducklake(endpoint);
     iceberg(endpoint);
     quack(argv[3]);
+    // Without its extension a connector stops before it contacts anyone.
+    char *extensions = strdup(getenv("POND_DUCKDB_EXTENSIONS")), *data = strdup(getenv("XDG_DATA_HOME") ?: "");
+    assert(!setenv("POND_DUCKDB_EXTENSIONS", "/nonexistent", 1) && !setenv("XDG_DATA_HOME", "/nonexistent", 1));
     uint64_t md = pond_remote_begin(db, true, "motherduck", "probe", "", "", "",
         "", "", "fake", "", "");
     wait_for(md, REMOTE_MOTHERDUCK);
     pond_remote_close(md);
+    setenv("POND_DUCKDB_EXTENSIONS", extensions, 1);
+    if (*data) setenv("XDG_DATA_HOME", data, 1); else unsetenv("XDG_DATA_HOME");
+    free(extensions);
+    free(data);
     clean();
     uint64_t h = file(endpoint, "private", false, true);
     online(h);

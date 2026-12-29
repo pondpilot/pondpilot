@@ -40,10 +40,28 @@ LEGACY_HTTPFS = "5bbd48f552870be4353c5ffb5eea58c7e430a6f469e557c281708dbc6b33aef
 
 
 def cli_args(cli, work):
-    extensions = str(work / "archive/bin/extensions").replace("'", "''")
+    extensions = "','".join(str(work / name).replace("'", "''") for name in ("archive/bin/extensions", "connectors"))
     setup = ("SET threads=2; SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; "
              f"SET extension_directories=['{extensions}'];")
     return [cli, "-no-agent", "-init", os.devnull, "-bail", "-csv", "-cmd", setup]
+
+
+CONNECTORS = ("iceberg", "ducklake", "quack")
+PLATFORM = "v2.0.1/linux_amd64"
+
+
+def connectors(work):
+    # The app downloads these on first use. Offline tests start from a user who
+    # already has them, with the same pinned bytes.
+    native = Path(__file__).resolve().parents[2]
+    pins = dict(reversed(line.split()) for line in (native / "duck-extensions.sha256").read_text().splitlines())
+    folder = work / "connectors" / PLATFORM
+    folder.mkdir(parents=True)
+    for name in CONNECTORS:
+        file = name + ".duckdb_extension"
+        shutil.copy(Path(os.getenv("POND_CONNECTORS") or native / ".blood/extensions") / PLATFORM / file, folder / file)
+        with (folder / file).open("rb") as stream:
+            assert hashlib.file_digest(stream, "sha256").hexdigest() == pins["linux_amd64/" + file], name
 
 
 def prepare(work, cli):
@@ -52,6 +70,7 @@ def prepare(work, cli):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from remote import iceberg, write_numbers_json
 
+    connectors(work)
     root = work / "fixtures"
     (root / "data").mkdir(parents=True)
     env = {"PATH": "/usr/bin:/bin", "HOME": str(work), "TMPDIR": str(work / "tmp")}
@@ -152,6 +171,7 @@ from gi.repository import Gio  # noqa: E402
 ROOT = Path.cwd()
 WORK = ROOT.parent
 FIXTURES = WORK / "fixtures"
+PLUGINS = Path(os.environ["XDG_DATA_HOME"]) / "pondpilot/extensions"
 LOCAL = ROOT / "Local.sql"
 SEED = ROOT / "Remote.sql"
 IDS = ROOT / "ids.csv"
@@ -1229,10 +1249,9 @@ def compare(app, cmd, folder):
 
 class QuackExtension:
     def __init__(self, folder):
-        binary = (Path.home() / ".local/bin/pondpilot").resolve()
-        self.path = binary.parent / "extensions/v2.0.1/linux_amd64/quack.duckdb_extension"
+        self.path = PLUGINS / PLATFORM / "quack.duckdb_extension"
         assert self.path.is_relative_to(Path.home())
-        self.vendor = WORK / "archive/bin/extensions/v2.0.1/linux_amd64/quack.duckdb_extension"
+        self.vendor = WORK / "connectors" / PLATFORM / "quack.duckdb_extension"
         self.old = WORK / "obsolete/quack.duckdb_extension"
         self.cache = Path.home() / ".duckdb/extensions/v1.5.2/linux_amd64/quack.duckdb_extension"
         self.backup = ROOT / (folder.name + "-reviewed")
@@ -1397,6 +1416,8 @@ def record(header, commands, device, listeners):
 
 def main():
     assert __debug__ and Path(os.environ["XDG_STATE_HOME"]) == FOLDER.parent
+    if not PLUGINS.exists():
+        shutil.copytree(WORK / "connectors", PLUGINS)
     assert Path.home() == WORK / "Offline User's 100%" and ROOT.name == MODE + "-remote"
     assert os.environ["AT_SPI_BUS_ADDRESS"] == "unix:path=/runtime/a11y.sock"
     assert not FOLDER.exists() and "LD_LIBRARY_PATH" not in os.environ
