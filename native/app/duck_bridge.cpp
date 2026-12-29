@@ -772,6 +772,18 @@ bool pond_parse_error_location(duckdb_connection conn, const char *sql, uint64_t
     }
 }
 
+uint64_t pond_stream_limit(duckdb_connection conn, uint64_t bytes) {
+    try {
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        auto &size = ClientConfig::GetConfig(ctx).max_streaming_buffer_size;
+        const auto before = size;
+        size = bytes ? bytes : std::clamp<idx_t>(BufferManager::GetBufferManager(ctx).GetMaxMemory() / 64, 10ULL << 20, 64ULL << 20);
+        return before;
+    } catch (...) {
+        return 0;
+    }
+}
+
 bool pond_stream(duckdb_connection conn, const char *sql, duckdb_result *out) {
     try {
         auto result = reinterpret_cast<Connection *>(conn)->Submit(sql);

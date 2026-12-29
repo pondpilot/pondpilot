@@ -36,6 +36,9 @@ typedef struct {
     char *key;
     duckdb_type kind;
     size_t width;
+    // Of the current chunk.
+    duckdb_string_t *data;
+    uint64_t *valid;
 } Column;
 
 typedef struct {
@@ -64,6 +67,12 @@ typedef struct {
     bool existed;
     FILE *file, *spool;
     struct archive *zip;
+    // A row is written in many small parts. Collect them for the file.
+    char *buffer;
+    size_t buffered;
+    uint64_t stream; // the connection's own limit for rows that wait here
+    bool special[256]; // bytes that a delimited value has to be quoted for
+    bool plain_numbers;
     Column *fields;
     size_t count;
     duckdb_result page;
@@ -213,13 +222,28 @@ static bool publish(Export *e) {
 
 #endif
 
+#define BUFFER_BYTES (1u << 20)
+
+static bool write_out(Export *e, const char *s, size_t n) {
+    if (!n) return true;
+    if (e->zip) return archive_write_data(e->zip, s, n) == (la_ssize_t)n || failure(e, archive_error_string(e->zip));
+    return fwrite(s, 1, n, e->file) == n || io_failure(e);
+}
+
+static bool flush(Export *e) {
+    size_t n = e->buffered;
+    e->buffered = 0;
+    return write_out(e, e->buffer, n);
+}
+
 static bool write_bytes(Export *e, const char *s, size_t n) {
     if (!n) return true;
-    if (e->zip) {
-        if (archive_write_data(e->zip, s, n) != (la_ssize_t)n)
-            return failure(e, archive_error_string(e->zip));
-    } else if (e->file) {
-        if (fwrite(s, 1, n, e->file) != n) return io_failure(e);
+    if (e->zip || e->file) {
+        if (!e->buffer && !(e->buffer = malloc(BUFFER_BYTES))) return failure(e, "Out of memory");
+        if (n > BUFFER_BYTES - e->buffered && !flush(e)) return false;
+        if (n >= BUFFER_BYTES) return write_out(e, s, n);
+        memcpy(e->buffer + e->buffered, s, n);
+        e->buffered += n;
     } else {
 #ifdef __linux__
         // Keep this in sync with the staged X11 and Wayland clipboard backends.
@@ -295,7 +319,22 @@ static bool has_delimiter(const char *s, size_t n, const char *delimiter) {
     return false;
 }
 
+static void find_special(Export *e) {
+    const char *delimiter = e->format == CSV ? e->option : "\t";
+    for (const char *p = "\"\n\r,\t"; *p; p++) e->special[(uint8_t)*p] = true;
+    e->special[0] = e->special[(uint8_t)delimiter[0]] = true;
+    // Digits, signs, exponents, inf and nan.
+    e->plain_numbers = !delimiter[0] || !strchr("0123456789+-.eEinfa", delimiter[0]);
+}
+
 static bool delimited(Export *e, const char *s, size_t n, duckdb_type type, bool header) {
+    // Most values need no quotes. One look at each byte is enough to tell.
+    if (n && !header && e->format != CLIPBOARD) {
+        if (is_number(type) && e->plain_numbers) return write_bytes(e, s, n);
+        size_t i = 0;
+        while (i < n && !e->special[(uint8_t)s[i]]) i++;
+        if (i == n && !strchr("=+-@", s[0])) return write_bytes(e, s, n);
+    }
     const char *delimiter = e->format == CSV ? e->option : "\t";
     bool wrap = memchr(s, '"', n) || memchr(s, '\n', n) || memchr(s, '\r', n) ||
                 (!header && (memchr(s, ',', n) || memchr(s, '\t', n))) ||
@@ -449,7 +488,7 @@ static bool excel_entry(Export *e, const char *path, const char *content) {
     archive_entry_set_pathname(entry, path);
     archive_entry_set_filetype(entry, AE_IFREG);
     archive_entry_set_perm(entry, 0600);
-    bool ok = archive_write_header(e->zip, entry) == ARCHIVE_OK;
+    bool ok = flush(e) && archive_write_header(e->zip, entry) == ARCHIVE_OK;
     archive_entry_free(entry);
     return ok ? put(e, content) : failure(e, archive_error_string(e->zip));
 }
@@ -548,15 +587,12 @@ static bool row(Export *e, idx_t at, bool header, bool measure) {
             s = c->name;
             len = strlen(s);
         } else {
-            duckdb_vector vector = duckdb_data_chunk_get_vector(e->chunk, i);
-            uint64_t *valid = duckdb_vector_get_validity(vector);
-            if (!valid || duckdb_validity_row_is_valid(valid, at)) {
-                duckdb_string_t *value = (duckdb_string_t *)duckdb_vector_get_data(vector) + at;
-                s = duckdb_string_t_data(value);
-                len = duckdb_string_t_length(*value);
+            if (!c->valid || c->valid[at / 64] >> (at % 64) & 1) {
+                s = duckdb_string_t_data(c->data + at);
+                len = duckdb_string_t_length(c->data[at]);
             }
         }
-        if (s && e->format != SQL && memchr(s, 0, len))
+        if (s && e->format != SQL && (header || !is_number(c->kind)) && memchr(s, 0, len))
             return failure(e, "This value contains a NUL byte. Export as Parquet or SQL.");
         duckdb_type kind = header ? DUCKDB_TYPE_VARCHAR : c->kind;
         switch (e->format) {
@@ -610,12 +646,14 @@ static bool begin_text(Export *e) {
 }
 
 static bool end_text(Export *e) {
+    bool ok = true;
     switch (e->format) {
-        case XLSX: return put(e, "</sheetData></worksheet>");
-        case XML: return put(e, "</") && put(e, e->option) && put(e, ">");
-        case SQL: return !atomic_load(&e->written) || put(e, ";\n\n");
-        default: return true;
+        case XLSX: ok = put(e, "</sheetData></worksheet>"); break;
+        case XML: ok = put(e, "</") && put(e, e->option) && put(e, ">"); break;
+        case SQL: ok = !atomic_load(&e->written) || put(e, ";\n\n"); break;
+        default: break;
     }
+    return ok;
 }
 
 static bool describe(Export *e) {
@@ -651,6 +689,8 @@ static void clear_page(Export *e) {
 // Projection uses DuckDB's positional references so selected columns alone
 // are converted and duplicate or quoted display names remain unambiguous.
 static bool open_result(Export *e) {
+    // DuckDB converts rows on every thread, and stops while too many wait.
+    e->stream = pond_stream_limit(e->source, 0);
     e->base = e->row_count ? e->rows[0] : 0;
     uint64_t span = e->row_count ? e->rows[e->row_count - 1] - e->base + 1 : 0;
     char *source = pond_result_sql(e->grid, e->base, span);
@@ -729,6 +769,11 @@ static duckdb_data_chunk next_chunk(Export *e) {
     duckdb_destroy_data_chunk(&e->chunk);
     e->chunk = duckdb_fetch_chunk(e->page);
     if (!e->chunk && duckdb_result_error(&e->page)) failure(e, duckdb_result_error(&e->page));
+    for (size_t i = 0; e->chunk && i < e->count; i++) {
+        duckdb_vector vector = duckdb_data_chunk_get_vector(e->chunk, i);
+        e->fields[i].data = duckdb_vector_get_data(vector);
+        e->fields[i].valid = duckdb_vector_get_validity(vector);
+    }
     return e->chunk;
 }
 
@@ -762,6 +807,7 @@ static bool aligned_markdown(Export *e, uint64_t rows) {
 static bool text_rows(Export *e) {
     uint64_t at = e->base, rows = 0;
     bool measure = e->spool != NULL;
+    find_special(e);
     if (!measure && !begin_text(e)) return false;
     if (measure && e->header && !row(e, 0, true, true)) return false;
     while (next_chunk(e)) {
@@ -909,6 +955,11 @@ static bool validate(Export *e) {
 
 static void complete(Export *e, bool ok) {
     clear_page(e);
+    if (e->stream) pond_stream_limit(e->source, e->stream);
+    // Every format ends here. The last part of the file is still in memory.
+    if (ok) ok = flush(e);
+    free(e->buffer);
+    e->buffer = NULL;
     if (e->spool && fclose(e->spool) != 0) ok = io_failure(e);
     if (e->zip) {
         if (archive_write_close(e->zip) != ARCHIVE_OK) ok = failure(e, archive_error_string(e->zip));

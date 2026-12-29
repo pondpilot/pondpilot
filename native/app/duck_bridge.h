@@ -18,6 +18,9 @@ duckdb_state pond_iceberg_query(duckdb_connection conn, const char *endpoint, co
                                 duckdb_result *out, int *http_status);
 #define POND_FILE_VIEW_TAG "io.pondpilot.file-view/v1"
 bool pond_create_file_view(duckdb_connection conn, const char *sql, duckdb_result *out);
+// Sets how many bytes of a streamed result can wait for the reader and returns
+// what it was before. Zero takes a share of the memory limit.
+uint64_t pond_stream_limit(duckdb_connection conn, uint64_t bytes);
 bool pond_stream(duckdb_connection conn, const char *sql, duckdb_result *out);
 typedef struct PondPreview PondPreview;
 bool pond_add_snapshot_scan(duckdb_connection conn);
