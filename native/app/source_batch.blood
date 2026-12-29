@@ -13,6 +13,47 @@ priv fn batchable(job: SourceJob) -> bool {
     (job.kind == "register" || job.kind == "restore") && job.old.is_empty() && job.batch_limit > 1 && extension(job.source.path) != "xlsx"
 }
 
+// Removing one file reads the whole catalog again. Take as many as there are.
+priv fn begin_removals(mut s: State) -> bool needs { Duck } {
+    let n: u64 = 0
+    let limit = if s.catalog.queue.is_empty() { 0 } else { s.catalog.queue[0].batch_limit }
+    for job in s.catalog.queue {
+        if n == limit || job.kind != "remove" || job.batch_limit != limit || worksheet(job.source) ||
+            is_database(job.source.path) || !s.catalog.registered.contains(job.source.alias) { break }
+        n += 1
+    }
+    if n < 2 { return false }
+    for i in 0..n {
+        if !(stage_source(s.db, s.catalog.queue[i].source) ?? false) { Duck.clear_batch(s.db); return false }
+    }
+    if !Duck.remove_batch(s.db) { Duck.clear_batch(s.db); return false }
+    s.catalog.current = SourceJob { kind: "removals" }
+    for i in 0..n {
+        if s.catalog.queue.try_remove(0) is .Some(job) { s.catalog.batch.push(move job) }
+    }
+    true
+}
+
+priv fn finish_removals(mut s: State, error: str) needs { Duck, std.sys.Clock } {
+    if !error.is_empty() { split_batch(mut s); return }
+    let count = s.catalog.batch.len()
+    let batch = std.mem.replace(mut s.catalog.batch, [])
+    for job in batch { remove_unbound(mut s, job.source.alias, true) }
+    s.catalog.failure = ""
+    rebuild_catalog(mut s)
+    s.status = "Removed $count files from this workspace"
+    s.dirty = true
+}
+
+// Find the file that failed by trying half as many.
+priv fn split_batch(mut s: State) {
+    let retry = std.mem.replace(mut s.catalog.batch, [])
+    let limit = (retry.len() + 1) / 2
+    for job in mut retry { job.batch_limit = limit }
+    retry.append_cloned(s.catalog.queue)
+    s.catalog.queue = move retry
+}
+
 priv fn begin_batch(mut s: State) -> bool needs { Duck, std.sys.Fs } {
     if s.catalog.queue.len() < 2 || !batchable(s.catalog.queue[0]) { return false }
     let limit = s.catalog.queue[0].batch_limit
@@ -40,11 +81,7 @@ priv fn begin_batch(mut s: State) -> bool needs { Duck, std.sys.Fs } {
 
 priv fn finish_batch(mut s: State, error: str) needs { Duck, std.sys.Clock } {
     if !error.is_empty() {
-        let retry = std.mem.replace(mut s.catalog.batch, [])
-        let limit = (retry.len() + 1) / 2
-        for job in mut retry { job.batch_limit = limit }
-        retry.append_cloned(s.catalog.queue)
-        s.catalog.queue = move retry
+        split_batch(mut s)
         return
     }
     s.catalog.failure = ""

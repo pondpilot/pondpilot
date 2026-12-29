@@ -35,6 +35,7 @@ priv extern service Duck {
     fn clear_attachments(id: u64) = "pond_clear_attachments"
     fn stage(id: u64, path: std.ffi.CStr, alias: std.ffi.CStr, sheet: std.ffi.CStr) -> bool = "pond_stage"
     fn register_batch(id: u64) -> bool = "pond_register_batch"
+    fn remove_batch(id: u64) -> bool = "pond_remove_batch"
     fn clear_batch(id: u64) = "pond_clear_batch"
     fn describe(id: u64) -> bool = "pond_describe"
     fn inspect(id: u64, sql: std.ffi.CStr) -> bool = "pond_inspect"

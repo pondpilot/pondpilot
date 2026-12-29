@@ -1940,6 +1940,42 @@ static void write_file(const char *path, const char *text) {
     assert(file && fputs(text, file) >= 0 && !fclose(file));
 }
 
+// Files leave together or not at all.
+static void test_remove_batch(const char *base) {
+    uint64_t a = pond_open();
+    Query *q = (Query *)(uintptr_t)a;
+    char *files[4], name[8];
+    assert(a);
+    for (int i = 0; i < 4; i++) {
+        files[i] = format("%s.batch%d.csv", base, i);
+        FILE *f = fopen(files[i], "w");
+        assert(f && fprintf(f, "id\n%d\n", i) > 0 && !fclose(f));
+        snprintf(name, sizeof(name), "f%d", i);
+        assert(pond_register(a, files[i], name, ""));
+        finished(a);
+    }
+    assert(!pond_remove_batch(a) && pond_count(a, 8) == 4);
+    assert(!duckdb_query(q->conn, "DROP VIEW pondpilot.main.f2", NULL));
+    for (int i = 1; i < 4; i++) {
+        snprintf(name, sizeof(name), "F%d", i);
+        assert(pond_stage(a, files[i], name, ""));
+    }
+    assert(pond_remove_batch(a));
+    failed(a, "changed outside the explorer");
+    for (int i = 0; i < 4; i++) assert(pond_protected_path(a, files[i]) && pond_known_path(a, files[i]));
+    submit(a, "SELECT id FROM f3");
+    expect(a, 2, 0, 0, "3");
+    assert(pond_stage(a, files[1], "f1", "") && pond_stage(a, files[3], "f3", "") && pond_remove_batch(a));
+    finished(a);
+    assert(pond_count(a, 8) == 2 && !pond_protected_path(a, files[1]) && !pond_known_path(a, files[3]));
+    assert(pond_protected_path(a, files[0]) && pond_start(a, "", "SELECT * FROM f1", "", 0, false, 0, 12));
+    failed(a, "f1");
+    submit(a, "SELECT id FROM f0");
+    expect(a, 2, 0, 0, "0");
+    for (int i = 0; i < 4; i++) { unlink(files[i]); free(files[i]); }
+    pond_close(a);
+}
+
 // An import holds the catalog until it is done. The window and the pages of
 // other tabs must not wait for it.
 static void test_import_elsewhere(const char *csv) {
@@ -2201,6 +2237,7 @@ int main(int argc, char **argv) {
     test_live();
     test_stored();
     test_import_elsewhere(csv);
+    test_remove_batch(argv[1]);
     phase("sources, attachments and batches");
     test_private_files(argv[1]);
     test_source_changes(argv[1]);

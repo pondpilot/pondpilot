@@ -139,7 +139,7 @@ typedef struct {
 } Workspace;
 
 typedef enum {
-    RUN, PAGE, REGISTER, REGISTER_BATCH, REMOVE, REMOVE_WORKBOOK, REPLACE, WORKBOOK, DESCRIBE, INSPECT
+    RUN, PAGE, REGISTER, REGISTER_BATCH, REMOVE, REMOVE_WORKBOOK, REPLACE, WORKBOOK, REMOVE_BATCH, DESCRIBE, INSPECT
 } Operation;
 typedef enum { Q_WORKING, Q_INTERRUPTING, Q_FINISHING, Q_DONE } QueryPhase;
 
@@ -890,7 +890,7 @@ static bool ensure_defaults(Query *q) {
 
 static bool source_operation(Operation op) {
     return op == REGISTER || op == REGISTER_BATCH || op == REMOVE ||
-           op == REMOVE_WORKBOOK || op == REPLACE || op == WORKBOOK;
+           op == REMOVE_WORKBOOK || op == REPLACE || op == WORKBOOK || op == REMOVE_BATCH;
 }
 
 static bool prepare_catalog(Query *q) {
@@ -1055,6 +1055,11 @@ bool pond_register_batch(uint64_t id) {
     return q && q->batch && start(q, REGISTER_BATCH, "", "", "", "", "");
 }
 
+bool pond_remove_batch(uint64_t id) {
+    Query *q = (Query *)(uintptr_t)id;
+    return q && q->batch && start(q, REMOVE_BATCH, "", "", "", "", "");
+}
+
 void pond_clear_batch(uint64_t id) {
     Query *q = (Query *)(uintptr_t)id;
     if (!q || q->running) return;
@@ -1137,7 +1142,7 @@ bool pond_ready(uint64_t id) {
     pthread_join(q->thread, NULL);
     q->running = false;
     pond_clear_attachments(id);
-    if (q->op == REGISTER_BATCH || q->op == WORKBOOK) pond_clear_batch(id);
+    if (q->op == REGISTER_BATCH || q->op == REMOVE_BATCH || q->op == WORKBOOK) pond_clear_batch(id);
     pond_preview_free(q->partial);
     q->partial = NULL;
     if (atomic_load(&q->cancelled) && q->error[0]) {

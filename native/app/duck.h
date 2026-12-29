@@ -64,6 +64,8 @@ bool pond_register(uint64_t id, const char *path, const char *alias, const char 
 // failure. Clear an unsubmitted batch explicitly before retrying.
 bool pond_stage(uint64_t id, const char *path, const char *alias, const char *sheet);
 bool pond_register_batch(uint64_t id);
+// Removes the staged files by their alias, all of them or none.
+bool pond_remove_batch(uint64_t id);
 void pond_clear_batch(uint64_t id);
 bool pond_remove(uint64_t id, const char *alias);
 // Pass any registered sheet alias. Remove all sheets at its registered

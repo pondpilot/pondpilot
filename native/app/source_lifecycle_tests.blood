@@ -1093,3 +1093,33 @@ test "picker and engine spellings keep one nested registration through repeated 
         assert std.sys.Fs.read_text(file)? == "units\n1\n"
     }
 }
+
+test "many files leave the workspace together, and a failure is narrowed down" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-removals")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("files")?
+        std.sys.Fs.make_dir_all(root)?
+        for i in 0..20 { std.sys.write_text("$root/part$i.csv", "id\n$i\n")? }
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        assert s.sources.len() == 20
+        source_dialog(mut s, "forget", root)
+        file_confirm(mut s)
+        step_catalog(mut s)
+        assert s.catalog.current.kind == "removals" && s.catalog.batch.len() == 20
+        wait_sources(mut s)
+        assert s.sources.is_empty() && s.folders.is_empty() && s.catalog.registered.is_empty()
+        for i in 0..20 {
+            assert !protected_path(s.db, "$root/part$i.csv")
+            assert std.sys.Fs.read_text("$root/part$i.csv")? == "id\n$i\n"
+        }
+        for i in 0..5 { s.catalog.batch.push(SourceJob { kind: "remove", source: LocalSource { alias: "a$i", path: "a$i.csv" } }) }
+        finish_removals(mut s, "The source view changed outside the explorer.")
+        assert s.catalog.batch.is_empty() && s.catalog.queue.len() == 5 && s.catalog.queue[4].batch_limit == 3
+        s.catalog.queue.clear()
+    }
+}

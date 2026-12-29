@@ -409,6 +409,7 @@ priv fn finish_source(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
     if error.is_empty() && job.kind != "describe" { schedule_checkpoint(mut s) }
     if error.is_empty() && job.kind is "batch" | "restore" | "register" | "workbook" | "replace" { collect_skipped_sheets(mut s) }
     if job.kind == "batch" { finish_batch(mut s, error); return }
+    if job.kind == "removals" { finish_removals(mut s, error); return }
     let source = job.source.clone()
     if job.kind == "paste" || job.kind == "materialize" || job.kind == "unpaste" {
         finish_paste(mut s, job, error)
@@ -519,7 +520,7 @@ priv fn step_catalog(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
         s.catalog.queue.push(SourceJob { kind: "describe" })
     }
     while !s.catalog.queue.is_empty() {
-        if begin_batch(mut s) { return }
+        if begin_batch(mut s) || begin_removals(mut s) { return }
         let .Some(job) = s.catalog.queue.try_remove(0) else { break }
         if book_removal(job.kind) {
             // Only use an alias still bound to this exact path. Earlier queued

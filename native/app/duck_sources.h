@@ -773,13 +773,21 @@ static bool check_sheets(Query *q, Source **added) {
 static bool change_source(Query *q, const char *path, PondFileId id, const Source *old, Source **bound) {
     Workspace *w = q->workspace;
     bool book = q->op == WORKBOOK || q->op == REMOVE_WORKBOOK;
+    bool several = q->op == REMOVE_BATCH;
     Source *staged = NULL;
     if (!clone_sources(w->sources, &staged, old, book)) return false;
+    for (Source **slot = &staged; several && *slot;) {
+        Source *s = *slot;
+        if (!find_source(q->batch, s->alias)) { slot = &s->next; continue; }
+        *slot = s->next;
+        s->next = NULL;
+        free_sources(s);
+    }
     Source **added = &staged;
     while (*added) added = &(*added)->next;
     bool ok = q->op == REGISTER_BATCH ? stage_batch(q, &staged) :
               !path || stage_file(q, &staged, path, id, q->alias, q->sheet, book ? old : NULL);
-    if (!ok || (!old && !*added)) {
+    if (!ok || (!old && !*added && !several)) {
         free_sources(staged);
         return ok;
     }
@@ -791,8 +799,8 @@ static bool change_source(Query *q, const char *path, PondFileId id, const Sourc
         return false;
     }
     ok = execute(q, "BEGIN TRANSACTION", NULL);
-    for (Source *s = w->sources; old && ok && s; s = s->next)
-        if (replaced(s, old, book)) ok = drop_source(q, s);
+    for (Source *s = w->sources; (old || several) && ok && s; s = s->next)
+        if (several ? find_source(q->batch, s->alias) != NULL : replaced(s, old, book)) ok = drop_source(q, s);
     if (ok && !has_sheets) ok = apply_grants(q, staged);
     for (Source *s = *added; ok && s; s = s->next) ok = install_source(q, s);
     // Stage the explorer's snapshot too. An interruption or failure while
@@ -824,7 +832,7 @@ static bool change_source(Query *q, const char *path, PondFileId id, const Sourc
 static bool resolve_source(Query *q, Source **bound) {
     Workspace *w = q->workspace;
     PondFileId id = {0};
-    if (q->op == REGISTER_BATCH) return change_source(q, NULL, id, NULL, NULL);
+    if (q->op == REGISTER_BATCH || q->op == REMOVE_BATCH) return change_source(q, NULL, id, NULL, NULL);
     Source *old = *q->old_alias ? find_source(w->sources, q->old_alias) : NULL;
     if (*q->old_alias && !old)
         return fail(q, "That source is no longer registered.");
