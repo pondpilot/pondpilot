@@ -322,8 +322,12 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         let dot = grid && s.db != 0 && !s.catalog.opening && width < if s.grid.selection.kind.is_empty() { 560.0 } else { 1100.0 }
         let color = if s.catalog.opening { p.gold } else if s.db == 0 { p.red } else { p.green }
         let sign = v.measure_text(if dot { "●" } else { label }, font)
-        v.row("db", ui.Box { w: .Fixed { pt: sign + 1.0 }, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            v.text_box("label", label, .Fixed { pt: v.measure_text(label, font) + 1.0 }, .Hug, v.style(ink(color, 12.0, ui.FACE_MEDIUM)))
+        let ready = v.style(ink(color, 12.0, ui.FACE_MEDIUM))
+        if dot {
+            v.row("db", ui.Box { w: .Hug, align: .Center }) { mut v => v.text("dot", "●", ready); v.decorative() }
+            v.describe(0, label)
+        } else {
+            v.text("db", label, ready)
             v.describe(0, if s.tables.len() == 1 { "1 object" } else { "${s.tables.len()} objects" })
         }
         let saved = if s.folder.is_empty() { "Saving disabled" } else if s.save_error { "Save failed" }
@@ -332,7 +336,7 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         let jobs = if has_jobs(s) { "Query running" } else { "" }
         let pager = if grid { grid_pager(s, width, mut v) } else { GridPager {} }
         // The middle has all of the room that the other labels leave.
-        let room = width - 27.0 - sign - 12.0 - if grid { pager.width + 12.0 } else { 0.0 }
+        let room = width - 26.0 - sign - 12.0 - if grid { pager.width + 12.0 } else { 0.0 }
         for other in [jobs.clone(), saved.clone()] { if !other.is_empty() { room -= v.measure_text(other, font) + 12.0 } }
         let message = workspace_notice(s)
         // A selection is more useful than progress in the background.
