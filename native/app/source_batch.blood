@@ -67,7 +67,7 @@ priv fn finish_batch(mut s: State, error: str) needs { Duck, std.sys.Clock } {
     }
     let count = s.catalog.batch.len()
     s.catalog.batch.clear()
-    if target is .Some(source) { open_source_tab(mut s, source) }
+    if target is .Some(source) { open_loaded(mut s, source) }
     if s.catalog.queue.is_empty() { s.status = "Loaded $count files" }
     s.dirty = true
 }

@@ -697,6 +697,33 @@ test "six same-stem ReadStat sources keep their schemas and values after folder 
     }
 }
 
+test "a load that finishes keeps the dialog that was opened meanwhile" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-load-dialog")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let first = temp.join("first.csv")?
+        let second = temp.join("second.csv")?
+        std.sys.write_text(first, "id\n54\n")?
+        std.sys.write_text(second, "id\n81\n")?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, first, true)
+        show_dialog(mut s, "path")
+        s.dialog.value = "/half/typed"
+        wait_sources(mut s)
+        assert s.dialog.kind == "path" && s.dialog.value == "/half/typed"
+        assert s.tabs[s.active].meta.info.binding == "first" && s.grid.rows[0][0] == .Some("54")
+        // This one belongs to the script that was active before.
+        close_dialog(mut s)
+        new_script(mut s, "", "")
+        import_path(mut s, second, true)
+        show_dialog(mut s, "version-name")
+        wait_sources(mut s)
+        assert s.dialog.kind.is_empty() && s.tabs[s.active].meta.info.binding == "second"
+    }
+}
+
 test "large CSV rows keep their full values in the file preview, inspector and SQL" {
     provide { std.sys.Host, Duck } {
         let temp = std.r#test.TempDir.with_prefix("pond-long-csv")?

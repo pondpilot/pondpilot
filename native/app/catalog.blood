@@ -347,6 +347,19 @@ priv fn open_source_tab(mut s: State, source: LocalSource) needs { Duck, std.sys
     reveal_preview(mut s, move t)
 }
 
+// A file can finish loading while the user is busy with something else. Show
+// its tab, but leave a dialog or menu that was opened since then alone.
+priv fn keep_dialog(mut s: State, move held: Dialog) {
+    let tied = held.kind is "version-name" | "version-clear" | "version-delete" | "restore"
+    if s.dialog.kind.is_empty() && !tied { s.dialog = move held }
+}
+
+priv fn open_loaded(mut s: State, source: LocalSource) needs { Duck, std.sys.Clock } {
+    let held = std.mem.replace(mut s.dialog, Dialog {})
+    open_source_tab(mut s, source)
+    keep_dialog(mut s, move held)
+}
+
 priv fn bind_registered(mut s: State, source: LocalSource, old: str) {
     for t in mut s.tabs {
         let rename = !old.is_empty() && t.meta.info.binding == old
@@ -450,7 +463,9 @@ priv fn finish_source(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
     if !job.old.is_empty() { follow_file(mut s, prior, source) }
     if job.kind == "describe" && !s.catalog.show.is_empty() {
         let qualified = std.mem.replace(mut s.catalog.show, "")
+        let held = std.mem.replace(mut s.dialog, Dialog {})
         open_object(mut s, qualified, true)
+        keep_dialog(mut s, move held)
         // Activating the new tab clears the previous tab's status. Publish
         // the clipboard notice once the table is visible in the catalog.
         if table_index(s, qualified) is .Some(n) {
@@ -470,7 +485,7 @@ priv fn finish_source(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
             observe_source(mut s.catalog, mut s.sources[i], stamp)
             bind_registered(mut s, actual, if actual.alias == source.alias { job.old } else { "" })
         }
-        if job.reveal && !open.alias.is_empty() { open_source_tab(mut s, open) }
+        if job.reveal && !open.alias.is_empty() { open_loaded(mut s, open) }
         if !open.alias.is_empty() { s.status = "Ready   ${open.alias}" }
     }
     s.dirty = true
@@ -530,7 +545,7 @@ priv fn step_catalog(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
             remove_unbound(mut s, job.source.alias, true)
             continue
         }
-        if job.kind == "show" { open_source_tab(mut s, job.source); continue }
+        if job.kind == "show" { open_loaded(mut s, job.source); continue }
         if job.kind is "restore" | "register" | "replace" | "workbook" {
             job.stamp = file_stamp(job.source.path)
             if job.stamp.file.is_none() {
