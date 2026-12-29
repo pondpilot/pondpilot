@@ -1700,12 +1700,17 @@ static void test_formats(const char *base) {
     write_column(f, 3200000);
     assert(fputs("'\n2,'small data'\n3,'", f) >= 0);
     write_column(f, 17 * 1024 * 1024);
-    assert(fputs("'\n", f) >= 0 && !fclose(f));
+    // This line begins in one 32 MiB read buffer and ends in the next.
+    assert(fputs("'\n4,'", f) >= 0);
+    write_column(f, 13 * 1024 * 1024);
+    assert(fputs("'\n5,last\n", f) >= 0 && !fclose(f));
     assert(pond_start(id, large, "", "", 0, false, 0, 12));
     finished(id);
     assert(pond_read(id, 5, 0, 1, NULL, 0) == 3200000);
     expect(id, 2, 1, 1, "small data");
     assert(pond_read(id, 5, 2, 1, NULL, 0) == 17 * 1024 * 1024);
+    assert(pond_read(id, 5, 3, 1, NULL, 0) == 13 * 1024 * 1024);
+    expect(id, 2, 4, 1, "last");
     free(large);
 
     char *over = format("%s.over.csv", base);

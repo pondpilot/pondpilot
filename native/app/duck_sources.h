@@ -417,11 +417,13 @@ static char *source_sql(const char *file, const char *ext, const char *sheet) {
     const char *header = !strncmp(sheet, "csv:header", 10) ? ", header=true" :
                          !strncmp(sheet, "csv:noheader", 12) ? ", header=false" : "";
     const char *errors = strstr(sheet, ":ignore_errors") ? ", ignore_errors=true" : "";
-    // Match createCSVView and CSV_MAX_LINE_SIZE in the web importer. Keep
-    // DuckDB's larger default read buffer so a long row can cross a block.
+    // Match createCSVView and CSV_MAX_LINE_SIZE in the web importer. DuckDB
+    // reads 16 of the longest lines at once unless it is told otherwise. That
+    // is 320 MB to look at the first rows. A line can cross into the next
+    // buffer, so each only has to be longer than one line.
     const char *options = !strcasecmp(ext, ".csv") ? ", strict_mode=false" :
                           !strcasecmp(ext, ".tsv") ? ", delim='\\t'" : "";
-    return format("read_csv(%s, max_line_size=20971520%s%s%s)", file, options, header, errors);
+    return format("read_csv(%s, max_line_size=20971520, buffer_size=33554432%s%s%s)", file, options, header, errors);
 }
 
 #define FILE_VIEW_NAMES "SELECT view_name FROM system.main.duckdb_views() " \
