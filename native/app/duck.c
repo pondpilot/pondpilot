@@ -987,8 +987,10 @@ bool pond_start_grid(uint64_t id, const char *path, const char *sql, const char 
     q->descending = descending;
     q->offset = offset;
     q->limit = limit;
-    if (*sql) q->partial = pond_preview_new(visible);
-    bool started = (!*sql || q->partial) && start(q, *path || *sql ? RUN : PAGE, path, "", "", "", sql);
+    // A search of a live table hands off its first page too.
+    bool streams = *sql || (*filter && q->keyed);
+    if (streams) q->partial = pond_preview_new(visible);
+    bool started = (!streams || q->partial) && start(q, *path || *sql ? RUN : PAGE, path, "", "", "", sql);
     if (!started) {
         pond_preview_free(q->partial);
         q->partial = NULL;

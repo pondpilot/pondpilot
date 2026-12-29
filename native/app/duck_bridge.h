@@ -117,6 +117,10 @@ bool pond_parse_error_location(duckdb_connection conn, const char *sql, uint64_t
 
 // Adapt only the owned type returned by duckdb_column_logical_type. Preserve
 // exact integers which DuckDB's default Parquet writer would round.
+// Read every row of a search once. The preview takes the first full page. The
+// last column of all rows becomes the session's snapshot.
+bool pond_collect_rows(duckdb_connection conn, const char *sql, PondPreview *p, uint64_t limit,
+                       char *error, size_t error_length);
 bool pond_parquet_type(duckdb_logical_type type);
 bool pond_parquet_vector(duckdb_vector source, duckdb_vector target, idx_t rows);
 

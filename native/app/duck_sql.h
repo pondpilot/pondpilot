@@ -388,11 +388,8 @@ static bool page_cells(Query *q) {
 // rows once instead. That also counts them.
 #define POND_INDEX_FROM 10000
 
-static bool build_index(Query *q, const char *match, const char *order) {
+static bool use_index(Query *q, const char *match, const char *order) {
     Rows count = {0};
-    // The order names columns by position, so it needs all of them in scope.
-    if (!query(q, NULL, "CREATE OR REPLACE TEMP TABLE pond_rows AS SELECT pond_rowid AS id FROM "
-               "(SELECT * FROM temp.main.pond_live%s%s%s)", match, order, *order ? ", pond_rowid" : "")) return false;
     bool ok = execute(q, "SELECT count(*) FROM temp.main.pond_rows", &count) && count.rows == 1;
     if (ok) {
         q->total = *(uint64_t *)duckdb_vector_get_data(duckdb_data_chunk_get_vector(count.chunks->data, 0));
@@ -405,15 +402,71 @@ static bool build_index(Query *q, const char *match, const char *order) {
     return ok;
 }
 
+static bool build_index(Query *q, const char *match, const char *order) {
+    // The order names columns by position, so it needs all of them in scope.
+    return query(q, NULL, "CREATE OR REPLACE TEMP TABLE pond_rows AS SELECT pond_rowid AS id FROM "
+                 "(SELECT * FROM temp.main.pond_live%s%s%s)", match, order, *order ? ", pond_rowid" : "") &&
+           use_index(q, match, order);
+}
+
+// One pass over the table finds the first page, the count and the index.
+static bool search_index(Query *q, const char *match) {
+    char *sql = format("SELECT * FROM temp.main.pond_live%s", match);
+    bool ok = sql && pond_collect_rows(q->conn, sql, q->partial, q->limit, q->error, sizeof(q->error)) &&
+              execute(q, "CREATE OR REPLACE TEMP TABLE pond_rows AS SELECT id FROM system.main.pond_snapshot()", NULL);
+    free(sql);
+    pond_forget_snapshot(q->conn);
+    return ok && use_index(q, match, "");
+}
+
+// Whether text of this type can contain every character of the search.
+static bool can_contain(const char *type, const char *text) {
+    static const struct { const char *type, *characters; } known[] = {
+        {"TINYINT", "-0123456789"}, {"SMALLINT", "-0123456789"}, {"INTEGER", "-0123456789"}, {"BIGINT", "-0123456789"},
+        {"HUGEINT", "-0123456789"}, {"UTINYINT", "0123456789"}, {"USMALLINT", "0123456789"},
+        {"UINTEGER", "0123456789"}, {"UBIGINT", "0123456789"}, {"UHUGEINT", "0123456789"},
+        {"FLOAT", "+-.0123456789aefinty"}, {"DOUBLE", "+-.0123456789aefinty"}, {"BOOLEAN", "aeflrstu"},
+        {"UUID", "-0123456789abcdef"},
+    };
+    const char *characters = !strncmp(type, "DECIMAL(", 8) && !strchr(type, '[') ? "-.0123456789" : NULL;
+    for (size_t i = 0; i < sizeof(known) / sizeof(*known); i++)
+        if (!strcmp(type, known[i].type)) characters = known[i].characters;
+    for (; characters && *text; text++)
+        if (!strchr(characters, tolower((unsigned char)*text))) return false;
+    return true;
+}
+
+// The filter searches all of a row as one text, with a space between columns.
+// Without a space it can only match inside of one column. Then each is searched
+// on its own, and those that can't match aren't read at all.
+static char *match_sql(Query *q) {
+    if (!*q->filter) return strdup("");
+    char *text = literal(q->filter), *sql = NULL;
+    if (text && strchr(q->filter, ' ')) {
+        sql = format(" WHERE contains(lower(concat_ws(' ', *COLUMNS(*%s))), lower(%s))",
+                     q->keyed ? " EXCLUDE (pond_rowid)" : "", text);
+    } else if (text) {
+        sql = strdup(" WHERE (false");
+        for (uint64_t i = 0; sql && i < q->width; i++) {
+            if (!can_contain(q->types[i], q->filter)) continue;
+            char *next = format("%s OR contains(lower(#%llu::VARCHAR), lower(%s))", sql, (unsigned long long)i + 1, text);
+            free(sql);
+            sql = next;
+        }
+        char *closed = sql ? format("%s)", sql) : NULL;
+        free(sql);
+        sql = closed;
+    }
+    free(text);
+    return sql;
+}
+
 static bool fetch(Query *q) {
     if (!q->has_result) return fail(q, "Run a query before requesting results.");
-    char *filter = literal(q->filter);
-    char *where = !*q->filter ? strdup("") : filter ?
-        format(" WHERE contains(lower(concat_ws(' ', *COLUMNS(*))), lower(%s))", filter) : NULL;
+    char *match = match_sql(q);
     char *order = order_sql(q);
-    free(filter);
     release(&q->page);
-    bool ok = order && where;
+    bool ok = order && match;
     if (!ok) fail(q, "The sort column is unavailable.");
     if (q->live && q->writes != atomic_load(&q->workspace->writes)) {
         q->writes = atomic_load(&q->workspace->writes);
@@ -426,14 +479,6 @@ static bool fetch(Query *q) {
     // Numbering a live result would read all of it for every page. Its table
     // already numbers the rows. Otherwise rows that tie on every column look
     // the same in any order.
-    char *match = NULL;
-    if (ok && q->keyed) {
-        char *needle = *q->filter ? literal(q->filter) : NULL;
-        match = !*q->filter ? strdup("") : needle ?
-            format(" WHERE contains(lower(concat_ws(' ', *COLUMNS(* EXCLUDE (pond_rowid)))), lower(%s))", needle) : NULL;
-        free(needle);
-        ok = match || fail(q, "Out of memory preparing the filter.");
-    }
     bool search = q->keyed && *q->filter;
     if (ok && q->indexed) {
         char *wanted = format("%s%s", match, order);
@@ -444,9 +489,9 @@ static bool fetch(Query *q) {
         free(wanted);
     }
     // Charts and exports read all of the rows through this view.
-    if (ok && q->keyed && *order) {
+    if (ok && q->keyed) {
         ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS SELECT * EXCLUDE (pond_rowid) "
-                   "FROM temp.main.pond_live%s%s, pond_rowid", match, order);
+                   "FROM temp.main.pond_live%s%s%s", match, order, *order ? ", pond_rowid" : "");
     } else if (ok) {
         char *tie = strdup(*order && !q->live ? ", row_number() OVER () ASC" : "");
         for (uint64_t i = 1; tie && *order && q->live && i <= q->width; i++) {
@@ -455,10 +500,12 @@ static bool fetch(Query *q) {
             tie = next;
         }
         ok = tie && query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_visible AS "
-                        "SELECT * FROM temp.main.pond_result%s%s%s", where, order, tie);
+                        "SELECT * FROM temp.main.pond_result%s%s%s", match, order, tie);
         free(tie);
     }
-    if (ok && q->keyed && !q->indexed && q->offset >= POND_INDEX_FROM && (q->selective || search || *order))
+    if (ok && search && !q->indexed)
+        ok = *order ? build_index(q, match, order) : search_index(q, match);
+    else if (ok && q->keyed && !q->indexed && q->offset >= POND_INDEX_FROM && (q->selective || *order))
         ok = build_index(q, match, order);
     if (ok) ok = page_cells(q);
     // Show the page while DuckDB counts the rest of the rows.
@@ -467,11 +514,10 @@ static bool fetch(Query *q) {
     if (ok && !q->counted) {
         if (!q->offset && q->page.rows < q->limit) {
             q->total = q->page.rows;
-        } else if (search) {
-            ok = build_index(q, match, order);
         } else {
             Rows count = {0};
-            ok = query(q, &count, "SELECT count(*) FROM temp.main.pond_result%s", where);
+            // A search of a live table has already counted its rows.
+            ok = query(q, &count, "SELECT count(*) FROM temp.main.pond_result%s", match);
             if (ok && count.rows == 1) {
                 duckdb_vector v = duckdb_data_chunk_get_vector(count.chunks->data, 0);
                 q->total = *(int64_t *)duckdb_vector_get_data(v);
@@ -482,7 +528,6 @@ static bool fetch(Query *q) {
     }
     free(match);
     free(order);
-    free(where);
     return ok;
 }
 

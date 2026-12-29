@@ -969,13 +969,16 @@ static string prefix(const char *data, size_t length) {
     return string(data, n);
 }
 
-static void first_rows(ClientContext &ctx, PondPreview &p, DataChunk &chunk, idx_t limit) {
-    uint64_t max_rows = std::max<uint64_t>(1, 16384 / std::max<size_t>(1, p.names.size()));
-    p.rows = std::min<idx_t>({chunk.size(), limit, 128, max_rows});
+// Returns whether the preview has all of the rows it can take.
+static bool first_rows(ClientContext &ctx, PondPreview &p, DataChunk &chunk, idx_t limit) {
+    const uint64_t max_rows = std::max<uint64_t>(1, 16384 / std::max<size_t>(1, p.names.size()));
+    const auto most = std::min<idx_t>({limit, 128, max_rows});
+    const auto rows = std::min<idx_t>(chunk.size(), most - p.rows);
+    p.rows += rows;
     p.cells.reserve(p.rows * p.names.size());
     chunk.Flatten();
     const auto json = LogicalType::JSON();
-    for (idx_t row = 0; row < p.rows; ++row) {
+    for (idx_t row = 0; row < rows; ++row) {
         for (idx_t col = 0; col < p.names.size(); ++col) {
             auto &v = chunk.data[col];
             if (FlatVector::IsNull(v, row)) {
@@ -998,6 +1001,15 @@ static void first_rows(ClientContext &ctx, PondPreview &p, DataChunk &chunk, idx
             }
         }
     }
+    return p.rows == most;
+}
+
+// Hand off the first page and wait until the reader has copied it.
+static void publish(PondPreview &p, idx_t count) {
+    p.count.store(count);
+    if (!p.visible) return;
+    std::unique_lock<std::mutex> lock(p.mutex);
+    p.next.wait(lock, [&] { return p.resumed; });
 }
 
 // Snapshots up to this size stay in memory and never change. A larger result
@@ -1146,9 +1158,7 @@ bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint6
             // Hand off a full first page with real lookahead before asking
             // DuckDB for another chunk. A short page can finish immediately.
             if (p->visible && p->rows > p->visible) {
-                p->count.store(chunk->size());
-                std::unique_lock<std::mutex> lock(p->mutex);
-                p->next.wait(lock, [&] { return p->resumed; });
+                publish(*p, chunk->size());
             }
         }
         bool probed = !live;
@@ -1183,6 +1193,65 @@ bool pond_capture(duckdb_connection conn, const char *sql, PondPreview *p, uint6
         catch (...) { snprintf(error, error_length, "%s", e.what()); }
     } catch (...) {
         snprintf(error, error_length, "Could not read DuckDB result.");
+    }
+    return false;
+}
+
+namespace {
+// Threads that search ahead of the reader park their matches. The default of
+// 10 MB fills up with a few thousand wide rows, and then only one thread works.
+struct StreamBuffer {
+    idx_t &size;
+    const idx_t before;
+    explicit StreamBuffer(ClientContext &ctx)
+        : size(ClientConfig::GetConfig(ctx).max_streaming_buffer_size), before(size) { size = 256ULL << 20; }
+    ~StreamBuffer() { size = before; }
+};
+}
+
+bool pond_collect_rows(duckdb_connection conn, const char *sql, PondPreview *p, uint64_t limit,
+                       char *error, size_t error_length) {
+    try {
+        auto &connection = *reinterpret_cast<Connection *>(conn);
+        auto &ctx = *connection.context;
+        StreamBuffer buffer(ctx);
+        auto result = connection.Submit(sql);
+        if (result->HasError()) { snprintf(error, error_length, "%s", result->GetError().c_str()); return false; }
+        QueryResultStream<> stream(std::move(result));
+        auto chunk = stream.Fetch();
+        if (stream.HasError()) { snprintf(error, error_length, "%s", stream.GetError().c_str()); return false; }
+        const auto width = stream.GetNames().size() - 1;
+        for (idx_t i = 0; i < width; i++) {
+            p->names.push_back(stream.GetNames()[i].GetIdentifierName());
+            p->types.push_back(stream.GetTypes()[i].ToString());
+        }
+        const vector<LogicalType> type {stream.GetTypes()[width]};
+        auto snapshot = make_shared_ptr<Snapshot>();
+        snapshot->names = {Identifier("id")};
+        snapshot->values = make_shared_ptr<ColumnDataCollection>(ctx, type);
+        ColumnDataAppendState append;
+        snapshot->values->InitializeAppend(append);
+        DataChunk ids;
+        ids.InitializeEmpty(type);
+        bool shown = false;
+        while (chunk) {
+            ids.data[0].Reference(chunk->data[width]);
+            ids.SetChildCardinality(chunk->size());
+            snapshot->values->Append(append, ids);
+            const auto count = snapshot->values->Count();
+            // Matches can be rare, so a page may take many chunks to fill.
+            if (!shown && first_rows(ctx, *p, *chunk, limit)) { shown = true; publish(*p, count); }
+            else if (shown) p->count.store(count);
+            chunk = stream.Fetch();
+        }
+        if (stream.HasError()) { snprintf(error, error_length, "%s", stream.GetError().c_str()); return false; }
+        ctx.registered_state->Insert(snapshot_key, snapshot);
+        return true;
+    } catch (const std::exception &e) {
+        try { snprintf(error, error_length, "%s", ErrorData(e).Message().c_str()); }
+        catch (...) { snprintf(error, error_length, "%s", e.what()); }
+    } catch (...) {
+        snprintf(error, error_length, "Could not search the result.");
     }
     return false;
 }

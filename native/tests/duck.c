@@ -1759,8 +1759,9 @@ static void test_formats(const char *base) {
 static void page(uint64_t id, const char *filter, const char *order, uint64_t offset, uint64_t total, const char *first) {
     assert(pond_order(id, order) && pond_start(id, "", "", filter, 0, false, offset, 12));
     finished(id);
+    if (pond_count(id, 0) != total) fprintf(stderr, "Expected %" PRIu64 " rows, got %" PRIu64 "\n", total, pond_count(id, 0));
     assert(pond_count(id, 0) == total);
-    expect(id, 2, 0, 0, first);
+    if (first) expect(id, 2, 0, 0, first);
 }
 
 static void open_result(uint64_t id, const char *sql) {
@@ -1800,6 +1801,12 @@ static void test_live(void) {
     assert(q->indexed);
     page(a, "", "-2,-1", 400000, 1200000, "1199998");
     page(a, "row 11", "", 0, 111111, "11");
+    // A search without a space looks at each column on its own.
+    page(a, "119999", "", 0, 12, "119999");
+    page(a, "119999", "2", 4, 12, "1199992");
+    page(a, "ROW", "", 1199999, 1200000, "1199999");
+    page(a, "2 row 1", "", 0, 103702, "11");
+    page(a, "nowhere", "", 0, 0, NULL);
     page(a, "row 11", "", 111099, 111111, "1199988");
     page(a, "row 11", "-1", 111110, 111111, "11");
     page(a, "", "", 600000, 1200000, "600000");
