@@ -560,6 +560,18 @@ priv fn desktop_news(s: State, now: u64) -> bool needs { Duck, std.sys.Fs } {
     !s.owner.is_empty() && (std.sys.Fs.exists("${s.folder}/workspace.open") ?? false)
 }
 
+// Scrolling repaints the last frame. Draw the tree again before it runs out of
+// rows that were drawn.
+priv fn tree_moved(mut s: State, scene: ui.Scene<Msg>) -> bool {
+    let id = ui.key("root").child("body").child("explorer").child("data").child("tree")
+    let .Some(area) = scene.rect_of(id) else { return false }
+    let top = scene.scroll_of(id)
+    if std.f32.abs(top - s.tree.top) < TREE_MARGIN / 2.0 && std.f32.abs(area.h - s.tree.height) < TREE_MARGIN / 2.0 { return false }
+    s.tree.top = top
+    s.tree.height = area.h
+    true
+}
+
 priv fn working(s: State) -> bool {
     has_jobs(s) || s.refresh_catalog || catalog_busy(s) || s.functions_job != 0 ||
         s.exporting.job != 0 || s.chart.busy || s.remote.busy
@@ -691,6 +703,13 @@ priv fn run_window(mut s: State) -> u8
                     runner.restore_slot(slot, move window)
                 }
                 if reply is .Some(msg) { let _ = runner.send(mut s, 1, move msg, update) }
+            }
+            if long_tree(s) && runner.find_slot(1) is .Some(slot) {
+                if runner.take_slot(slot) is .Some(window) {
+                    let moved = tree_moved(mut s, window.session.scene)
+                    runner.restore_slot(slot, move window)
+                    if moved { runner.invalidate(1) }
+                }
             }
             if handle != 0 && s.editor_cursor_pending {
                 let cursor: Option<ui.ImeCursor> = .None

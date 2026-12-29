@@ -63,6 +63,53 @@ priv fn tree_columns(s: State, p: Palette, mut v: ui.View<Msg>, table: CatalogTa
     }
 }
 
+// Drawing thousands of rows takes longer than a frame. In a long tree only
+// those near the screen are drawn, and one empty box stands in for each run of
+// the others. The rows that are drawn are the same as in a short one.
+priv const TREE_LONG: u64 = 300
+priv const TREE_MARGIN: f32 = 900.0
+
+@derive(Copy)
+priv struct TreeWindow {
+    long: bool = false
+    from: f32 = 0.0
+    to: f32 = 0.0
+    y: f32 = 0.0
+    gap: f32 = 1.0
+    skipped: f32 = 0.0
+    holes: u64 = 0
+}
+
+priv fn long_tree(s: State) -> bool { s.tables.len() + s.sources.len() > TREE_LONG }
+
+priv fn tree_window(s: State) -> TreeWindow {
+    let height = if s.tree.height > 0.0 { s.tree.height } else { s.live_height }
+    TreeWindow { long: long_tree(s), from: s.tree.top - TREE_MARGIN, to: s.tree.top + height + TREE_MARGIN }
+}
+
+// Draw the box for the rows skipped so far. Each container needs its own.
+priv fn tree_hole(mut w: TreeWindow, mut v: ui.View<Msg>) {
+    if w.skipped <= 0.0 { return }
+    v.spacer("hole${w.holes}", .Fill, .Fixed { pt: w.skipped - w.gap })
+    w.holes += 1
+    w.skipped = 0.0
+}
+
+// Whether to draw the next row.
+priv fn tree_near(mut w: TreeWindow, mut v: ui.View<Msg>, height: f32) -> bool {
+    let at = w.y
+    w.y += height + w.gap
+    if !w.long { return true }
+    if at + height < w.from || at > w.to { w.skipped += height + w.gap; return false }
+    tree_hole(mut w, mut v)
+    true
+}
+
+priv fn object_height(s: State, key: str, table: Option<u64>) -> f32 {
+    let .Some(index) = table else { return 30.0 }
+    if s.tree.expanded.contains(key) { 30.0 + 25.0 * s.tables[index].columns.len().to_f32() } else { 30.0 }
+}
+
 priv fn tree_object(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label: str, glyph: str, table: Option<u64>, indent: f32) {
     let selected = s.tree.selected.contains(key)
     let expanded = s.tree.expanded.contains(key)
@@ -150,12 +197,13 @@ priv fn visible_source(s: State, item: LocalSource, search: str) -> bool {
         (worksheet(item) && (explorer_match(item.sheet, search) || explorer_match(workbook_name(item), search)))
 }
 
-priv fn file_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) -> bool {
+priv fn file_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, mut w: TreeWindow) -> bool {
     let show = explorer_files(s, search)
     let lookup = Map.new<str, u64>()
     for i in 0..s.tables.len() { lookup.insert(s.tables[i].qualified.clone(), i) }
     if show.is_empty() && (s.folders.is_empty() || !search.is_empty() || !s.tree.files.is_empty()) { return false }
     tree_heading(mut v, s, p, "files", "Local Files", show.len(), file_msg(.Open))
+    w.y += 31.0
     if search.is_empty() && s.tree.collapsed.contains("files") { return true }
     for folder in s.folders {
         let open = !search.is_empty() || s.tree.expanded.contains(folder)
@@ -178,14 +226,20 @@ priv fn file_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) -> boo
                 menu_button(mut v, "actions", "…", v.style(compact(p, false)), .Source { key: folder.clone() })
                 v.describe(0, "Actions for $folder")
             }
-            if open { folder_files(s, p, mut v, folder, show, lookup, !search.is_empty()) }
+            w.y += 32.0
+            w.gap = 0.0
+            if open { folder_files(s, p, mut v, folder, show, lookup, !search.is_empty(), mut w) }
+            tree_hole(mut w, mut v)
+            w.gap = 1.0
         }
     }
     for row in show {
         let item = s.sources[row.index]
         if !item.folder.is_empty() && s.folders.contains(item.folder) { continue }
+        if !tree_near(mut w, mut v, file_height(s, row, lookup, !search.is_empty())) { continue }
         explorer_file(s, p, mut v, row, lookup, 0.0, !search.is_empty())
     }
+    tree_hole(mut w, mut v)
     true
 }
 
@@ -239,12 +293,14 @@ priv fn managed_group(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label
     expanded
 }
 
-priv fn managed_objects(s: State, p: Palette, mut v: ui.View<Msg>, search: str, views: Vec<u64>, comparisons: Vec<ScriptItem>) {
+priv fn managed_objects(s: State, p: Palette, mut v: ui.View<Msg>, search: str, views: Vec<u64>, comparisons: Vec<ScriptItem>, mut w: TreeWindow) {
     if !views.is_empty() && managed_group(s, p, mut v, "managed-views", "File Views", search) {
         for index in views {
             let t = s.tables[index]
+            if !tree_near(mut w, mut v, object_height(s, t.qualified, .Some(index))) { continue }
             tree_object(s, p, mut v, t.qualified, t.name, "VIEW", .Some(index), 13.0)
         }
+        tree_hole(mut w, mut v)
     }
     if !comparisons.is_empty() && managed_group(s, p, mut v, "managed-comparisons", "Comparisons", search) {
         for item in comparisons {
@@ -314,11 +370,12 @@ priv fn visible_source_keys(s: State) -> Vec<str> {
     move keys
 }
 
-priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) -> bool {
+priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, mut w: TreeWindow) -> bool {
     if !(s.tree.files is "" | "db" | "remote") { return false }
     let (catalogs, matched, views, comparisons) = explorer_databases(s, search)
     if !catalogs.is_empty() {
         tree_heading(mut v, s, p, "databases", "Databases", catalogs.len(), file_msg(.Open))
+        w.y += 31.0
         if !search.is_empty() || !s.tree.collapsed.contains("databases") {
             for name in catalogs {
                 let key = "catalog:$name"
@@ -327,6 +384,7 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) ->
                 let label = if source_index(s, name) is .Some(i) && is_database(s.sources[i].path) {
                     source_label(name, s.sources[i].path)
                 } else { name.clone() }
+                w.y += 31.0
                 v.col(key, ui.Box { gap: 1.0 }) { mut v =>
                     v.row("db", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
                         v.button_box("title", "$arrow  ${short(label, 26)}", .Fill, .Fixed { pt: 28.0 }, tree_label(s, p, label, false, mut v),
@@ -348,6 +406,8 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) ->
                                 let id = "${sql_name(name)}.${sql_name(schema)}"
                                 open_schema = !s.tree.collapsed.contains(id) || !search.is_empty()
                                 let mark = if open_schema { "⌄" } else { "›" }
+                                tree_hole(mut w, mut v)
+                                w.y += 27.0
                                 v.row("schema$index", ui.Box { align: .Center, pad: ui.Insets { left: 11.0 } }) { mut v =>
                                     v.button_box("expand", "$mark  $schema", .Fill, .Fixed { pt: 26.0 },
                                         tree_label(s, p, schema, false, mut v), file_msg(.Group { key: id.clone() }))
@@ -362,11 +422,13 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str) ->
                                 }
                             }
                             if open_schema {
+                                if !tree_near(mut w, mut v, object_height(s, t.qualified, .Some(index))) { continue }
                                 let glyph = if t.kind.contains("VIEW") { "VIEW" } else { "TBL" }
                                 tree_object(s, p, mut v, t.qualified, t.name, glyph, .Some(index), 13.0)
                             }
                         }
-                        if name == "pondpilot" { managed_objects(s, p, mut v, search, views, comparisons) }
+                        tree_hole(mut w, mut v)
+                        if name == "pondpilot" { managed_objects(s, p, mut v, search, views, comparisons, mut w) }
                     }
                 }
             }

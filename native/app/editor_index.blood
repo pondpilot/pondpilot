@@ -85,22 +85,173 @@ priv fn editor_incremental_index(mut t: Tab, delta: ui.doc.EditDelta) -> bool {
     t.tokens[index].text = move value
     t.tokens[index].upper = move upper
     t.tokens[index].end = end
-    if add == remove { return true }
-    for i in index + 1..t.tokens.len() {
+    editor_shift_index(mut t, index + 1, at, add, remove, add.to_u32())
+    if line == t.first && start < t.starts[line] + t.part { t.part = 0 }
+    true
+}
+
+// Move everything after an edit within one line. "units" is the length of the
+// new text in UTF-16. The old text is ASCII.
+priv fn editor_shift_index(mut t: Tab, token: u64, at: u64, add: u64, remove: u64, units: u32) {
+    let line = line_at(t, at)
+    if line + 1 == t.starts.len() && units.to_u64() != add { t.last_ascii = false }
+    if add == remove && units.to_u64() == add { return }
+    for i in token..t.tokens.len() {
         t.tokens[i].start = t.tokens[i].start + add - remove
         t.tokens[i].end = t.tokens[i].end + add - remove
     }
-    t.statements[statement].end = t.statements[statement].end + add - remove
-    for i in statement + 1..t.statements.len() {
-        t.statements[i].start = t.statements[i].start + add - remove
-        t.statements[i].end = t.statements[i].end + add - remove
+    for i in editor_statement_index(t, at)..t.statements.len() {
+        let span = t.statements[i]
+        // A statement can end where the new text begins.
+        if span.end < at + remove { continue }
+        if span.start > at { t.statements[i].start = span.start + add - remove }
+        t.statements[i].end = span.end + add - remove
     }
     for i in line + 1..t.starts.len() {
         t.starts[i] = t.starts[i] + add - remove
-        t.utf16[i] = t.utf16[i] + add.to_u32() - remove.to_u32()
+        t.utf16[i] = t.utf16[i] + units - remove.to_u32()
     }
-    if line == t.first && start < t.starts[line] + t.part { t.part = 0 }
+}
+
+// Bytes that can begin or end a string, a comment or a statement, or that
+// change what an adjacent byte means.
+priv fn editor_structural(b: u8) -> bool {
+    b is '\'' | '"' | '`' | '$' | '/' | '*' | '-' | '#' | '\\' | ';' | '\n' | '\r' | '[' | ']' | '{' | '}' | ':' | '?' | '@' | '&'
+}
+
+// A closing parenthesis without an opening one doesn't count.
+priv fn editor_depth(depth: u64, token: str) -> u64 {
+    if token == "(" { depth + 1 } else if token == ")" { depth.saturating_sub(1) } else { depth }
+}
+
+// Everything except these keeps a statement apart from the others, so only the
+// one around the cursor has to be read again.
+priv fn editor_statement_edit(mut t: Tab, delta: ui.doc.EditDelta) -> bool {
+    if t.statements.is_empty() || t.tokens.is_empty() { return false }
+    let at = delta.at
+    let add = delta.inserted_len
+    let remove = delta.deleted_len
+    let index = editor_statement_index(t, at)
+    let old = t.statements[index]
+    if at < old.start || at + remove > old.end { return false }
+    let sql = t.doc.text()
+    let units: u32 = 0
+    let parens = false
+    for i in at..at + add {
+        let b = sql.byte(i)
+        if editor_structural(b) { return false }
+        if b is '(' | ')' { parens = true }
+        if b < 128 || b >= 192 { units += if b >= 240 { 2u32 } else { 1u32 } }
+    }
+    if at > 0 && editor_structural(sql.byte(at - 1)) && !(sql.byte(at - 1) is '\n') { return false }
+    if at + add < sql.len() && editor_structural(sql.byte(at + add)) && !(sql.byte(at + add) is '\n' | ';') { return false }
+    let first = editor_token_from(t, old.start)
+    let last = editor_token_from(t, old.end)
+    if first >= last || t.tokens[first].start != old.start || t.tokens[first].depth != 0 { return false }
+    // The document no longer has the old text, but its tokens do.
+    let touched = token_at(t, at)
+    let comment = touched < t.tokens.len() && t.tokens[touched].kind == "comment" && t.tokens[touched].start <= at && at <= t.tokens[touched].end
+    // New text at the end of a line belongs to a comment there.
+    if comment || (touched > 0 && t.tokens[touched - 1].kind == "comment" && t.tokens[touched - 1].end == at) { return false }
+    if remove > 0 {
+        if touched >= last { return false }
+        let token = t.tokens[touched]
+        let inside = token.start <= at && at + remove <= token.end
+        // Between tokens there is only white space, but not always one byte.
+        if !inside && (remove != 1 || (at >= token.start && at < token.end)) { return false }
+        if inside {
+            for i in at - token.start..at - token.start + remove {
+                let b = token.text.byte(i)
+                if b >= 128 || editor_structural(b) { return false }
+                if b is '(' | ')' { parens = true }
+            }
+        } else if line_at(t, at) + 1 < t.starts.len() && t.starts[line_at(t, at) + 1] <= at + remove { return false }
+    }
+    let multiline = line_at(t, old.start) != line_at(t, old.end)
+    if parens && multiline { return false }
+    let end = old.end + add - remove
+    let slice = sql[old.start..end]
+    let spans = flowscope.statement_spans(slice, "duckdb")
+    if spans.len() != 1 || spans[0].start != 0 { return false }
+    // Trailing text that is no longer part of it can hold a line break.
+    if spans[0].end != slice.len() && multiline { return false }
+    let fresh = flowscope.lex_with_comments(slice, "duckdb")
+    if fresh.is_empty() { return false }
+    // Later statements keep their depth if this one ends at the same one.
+    let before: u64 = 0
+    let after: u64 = 0
+    for i in first..last { before = editor_depth(before, t.tokens[i].text) }
+    for token in fresh { after = editor_depth(after, token.text) }
+    if before != after { return false }
+    for i in 0..fresh.len() {
+        fresh[i].start = fresh[i].start + old.start
+        fresh[i].end = fresh[i].end + old.start
+    }
+    fresh[0].newline_before = t.tokens[first].newline_before
+    editor_shift_index(mut t, last, at, add, remove, units)
+    t.statements[index] = flowscope.Span { start: old.start, end: old.start + spans[0].end }
+    let count = last - first
+    let same = std.num.min(count, fresh.len())
+    while fresh.len() > same {
+        let next = fresh.pop() ?? t.tokens[first].clone()
+        // Cannot happen. The caller starts over if it does.
+        t.tokens.insert(first + same, move next) catch { std.NotFound { .. } => return false }
+    }
+    for _ in same..count { let _ = t.tokens.try_remove(first + same) }
+    while !fresh.is_empty() { t.tokens[first + fresh.len() - 1] = fresh.pop() ?? t.tokens[first].clone() }
+    let line = line_at(t, at)
+    if line == t.first && at < t.starts[line] + t.part { t.part = 0 }
     true
+}
+
+// A comment to the end of the line only changes itself.
+priv fn editor_comment_edit(mut t: Tab, delta: ui.doc.EditDelta) -> bool {
+    let at = delta.at
+    let add = delta.inserted_len
+    let remove = delta.deleted_len
+    if at == 0 || t.tokens.is_empty() { return false }
+    let index = token_at(t, at)
+    if index >= t.tokens.len() || t.tokens[index].start > at {
+        if index == 0 { return false }
+        index -= 1
+    }
+    let old = t.tokens[index]
+    if old.kind != "comment" || !old.text.starts_with("--") || at < old.start + 2 || at + remove > old.end { return false }
+    for i in at - old.start..at - old.start + remove { if old.text.byte(i) >= 128 { return false } }
+    let sql = t.doc.text()
+    let units: u32 = 0
+    for i in at..at + add {
+        let b = sql.byte(i)
+        if b is '\n' | '\r' { return false }
+        if b < 128 || b >= 192 { units += if b >= 240 { 2u32 } else { 1u32 } }
+    }
+    let text = sql[old.start..old.end + add - remove].clone()
+    if editor_region_tag(old.text) || editor_region_tag(text) { return false }
+    let upper = flowscope.upper(text)
+    let end = old.end + add - remove
+    editor_shift_index(mut t, index + 1, at, add, remove, units)
+    t.tokens[index].text = move text
+    if !t.tokens[index].upper.is_empty() { t.tokens[index].upper = move upper }
+    t.tokens[index].end = end
+    let line = line_at(t, at)
+    if line == t.first && at < t.starts[line] + t.part { t.part = 0 }
+    true
+}
+
+priv fn editor_region_tag(comment: str) -> bool {
+    let tag = flowscope.lower(comment[2..comment.len()].clone().trim())
+    tag.starts_with("#region") || tag.starts_with("region") || tag.starts_with("#endregion") || tag.starts_with("endregion")
+}
+
+// The first token that starts at or after an offset.
+priv fn editor_token_from(t: Tab, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = t.tokens.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if t.tokens[mid].start < at { low = mid + 1 } else { high = mid }
+    }
+    low
 }
 
 priv fn editor_assert_indexes(t: Tab) {
@@ -141,6 +292,8 @@ test "incremental edits equal a fresh FlowScope index including trivia and UTF-1
 }
 test "incremental indexing falls back at ambiguous SQL token boundaries" {
     for sql in [
+        "select 1;\n-- note é\nselect a -- tail\n , (b + 1) /* x */ from t where s = 'it''s' ;\nselect 2 ;\n",
+        "with a as (\n select 1\n)\nselect * from a; -- end\nselect ((3)); select 4",
         "select e'abc', q'abc', x'abc', u&'str', 25e2, 3x, 9foo, t.id, a._id, .id from t;",
         "select $$a, @b, :name, ?s, $$1, col, _c;\nselect -- tag\nαβ, café, '🦆';",
         "-- heading\nselect\n a /* b */ + c, d as e, [aa;bb] from t;\n",
@@ -149,7 +302,7 @@ test "incremental indexing falls back at ambiguous SQL token boundaries" {
         let at: u64 = 0
         loop {
             let end = if at < sql.len() { std.text.next_grapheme(sql, at) } else { at }
-            for value in ["e", "_", "3", "", "u", " ", "\n"] {
+            for value in ["e", "_", "3", "", "u", " ", "\n", ", x", "()", ")(", "é🦆", ".", "'", "-", ";"] {
                 let t = tab("", sql)
                 place(mut t, at, false)
                 insert(mut t, value)
@@ -162,5 +315,28 @@ test "incremental indexing falls back at ambiguous SQL token boundaries" {
             if at == sql.len() { break }
             at = end
         }
+    }
+}
+
+test "typing in a long script reads one statement or comment again, whatever the key" {
+    let sql = std.text.repeat("SELECT a, b, c FROM table_1 WHERE a = 5; -- pick\n", 400)
+    let t = tab("", sql)
+    let line = "SELECT a, b, c FROM table_1 WHERE a = 5; -- pick\n".len()
+    // In the statement, at its end, in the comment and at the end of the line.
+    for column in [9u64, 24, 38, 39, 46, 48] {
+        for key in [" ", "4", "é", ",", "(", "x"] {
+            place(mut t, 200 * line + column, false)
+            insert(mut t, key)
+            editor_assert_indexes(t)
+            edit(mut t, .Undo)
+            editor_assert_indexes(t)
+        }
+    }
+    let quick = tab("", sql)
+    for (at, key) in [(9u64, " "), (24, "4"), (39, "4"), (46, " "), (48, "é")] {
+        let rev = quick.doc.rev()
+        let .Some(delta) = quick.doc.apply(rev, .Replace { selection: ui.doc.Selection { anchor: 300 * line + at, caret: 300 * line + at }, text: key.clone() }) else { assert false; return }
+        assert editor_incremental_index(mut quick, delta) || editor_statement_edit(mut quick, delta) || editor_comment_edit(mut quick, delta)
+        editor_assert_indexes(quick)
     }
 }

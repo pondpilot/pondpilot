@@ -564,3 +564,38 @@ test "explorer width and split preserve the preferred size across no-op grips, k
         assert area.x == EXPLORER_RAIL + 4.0 && area.w == s.live_width - area.x && scene.rect_of(divider).is_none()
     }
 }
+
+test "a long tree scrolls as far as its rows go and draws the ones on screen" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let ends: Vec<f32> = []
+        let tree = ui.key("root").child("body").child("explorer").child("data").child("tree")
+        let counts: Vec<u64> = [250, 1250]
+        for count in counts {
+            let s = State { tabs: [tab("", "")] }
+            for i in 0..count {
+                s.tables.push(CatalogTable { qualified: "t$i", catalog: "shop", schema: "main", name: "table_$i", kind: "BASE TABLE",
+                    columns: [flowscope.ColumnSchema { name: "id", data_type: .Some("INTEGER") }, flowscope.ColumnSchema { name: "n", data_type: .Some("INTEGER") }] })
+            }
+            s.tree.expanded = ["catalog:shop", "t100"]
+            let scene = explorer_scene(mut s)
+            let rows = tree.child("nodes").child("catalog:shop")
+            let .Some(first) = scene.rect_of(rows.child("obj_t0")) else { assert false; return }
+            let .Some(second) = scene.rect_of(rows.child("obj_t1")) else { assert false; return }
+            assert second.y - first.y == 31.0
+            assert scene.rect_of(rows.child("obj_t${count - 1}")).is_none() == (count == 1250)
+            let .Some(area) = scene.rect_of(tree) else { assert false; return }
+            for turn in 0..80 {
+                scene_test_input(mut scene, mut s, .Wheel { x: 75.0, y: area.y + 15.0, dy: 700.0 })
+                if tree_moved(mut s, scene) { scene_test_input(mut scene, mut s, .Commit { text: "" }) }
+            }
+            ends.push(scene.scroll_of(tree))
+            let .Some(last) = scene.rect_of(rows.child("obj_t${count - 1}")) else { assert false; return }
+            assert last.y > area.y && last.y < area.y + area.h
+            assert scene.rect_of(rows.child("obj_t0")).is_none() == (count == 1250)
+            scene_test_input(mut scene, mut s, .Down { x: last.x + 22.0, y: last.y + 15.0 })
+            scene_test_input(mut scene, mut s, .Up { x: last.x + 22.0, y: last.y + 15.0 })
+            assert s.tree.expanded.contains("t${count - 1}")
+        }
+        assert ends[1] - ends[0] == 31000.0
+    }
+}

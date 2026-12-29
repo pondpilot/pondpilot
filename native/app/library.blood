@@ -51,6 +51,9 @@ priv struct Explorer {
     drag_split: u64 = 0
     find_queries: bool = false
     query_filter: str = ""
+    // The part of a long tree that is on screen, as of the last frame.
+    top: f32 = 0.0
+    height: f32 = 0.0
 }
 
 @derive(Copy)

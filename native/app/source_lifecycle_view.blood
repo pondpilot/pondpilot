@@ -54,6 +54,18 @@ priv fn explorer_files(s: State, search: str) -> Vec<ExplorerFile> {
     move rows
 }
 
+priv fn file_height(s: State, row: ExplorerFile, lookup: Map<str, u64>, searching: bool) -> f32 {
+    let item = s.sources[row.index]
+    if row.sheets.is_empty() { return object_height(s, item.alias, lookup.lookup(s.catalog.registered.get(item.alias) ?? "")) }
+    if !searching && !s.tree.expanded.contains("workbook:${item.path}") { return 30.0 }
+    let height: f32 = 30.0
+    for index in row.sheets {
+        let alias = s.sources[index].alias
+        height += object_height(s, alias, lookup.lookup(s.catalog.registered.get(alias) ?? ""))
+    }
+    height
+}
+
 priv fn explorer_file(s: State, p: Palette, mut v: ui.View<Msg>, row: ExplorerFile,
     lookup: Map<str, u64>, indent: f32, searching: bool) {
     let item = s.sources[row.index]
@@ -90,7 +102,7 @@ priv fn explorer_file(s: State, p: Palette, mut v: ui.View<Msg>, row: ExplorerFi
 // A flattened sorted list avoids recursive rendering for deep folders. Emit
 // each ancestor once and stop at the first collapsed directory on its path.
 priv fn folder_files(s: State, p: Palette, mut v: ui.View<Msg>, root: str, rows: Vec<ExplorerFile>,
-    lookup: Map<str, u64>, searching: bool) {
+    lookup: Map<str, u64>, searching: bool, mut w: TreeWindow) {
     let seen = Set.new<str>()
     for row in rows {
         if s.sources[row.index].folder != root { continue }
@@ -102,6 +114,8 @@ priv fn folder_files(s: State, p: Palette, mut v: ui.View<Msg>, root: str, rows:
             let open = searching || s.tree.expanded.contains(key)
             if seen.insert(key.clone()) {
                 let mark = if open { "⌄" } else { "›" }
+                tree_hole(mut w, mut v)
+                w.y += 29.0
                 v.row(key, ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, pad: ui.Insets { left: indent } }) { mut v =>
                     v.button_box("toggle", "$mark   ${short(part, 22)}", .Fill, .Fixed { pt: 26.0 },
                         tree_label(s, p, part, false, mut v), file_msg(.Expand { key: key.clone() }))
@@ -112,6 +126,7 @@ priv fn folder_files(s: State, p: Palette, mut v: ui.View<Msg>, root: str, rows:
             if !open { break false }
             indent = std.num.min(indent + 12.0, 54.0)
         } else { true }
-        if visible { explorer_file(s, p, mut v, row, lookup, indent, searching) }
+        if !visible || !tree_near(mut w, mut v, file_height(s, row, lookup, searching)) { continue }
+        explorer_file(s, p, mut v, row, lookup, indent, searching)
     }
 }

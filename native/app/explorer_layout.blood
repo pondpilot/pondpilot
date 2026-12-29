@@ -184,8 +184,9 @@ priv fn explorer_data(s: State, p: Palette, mut v: ui.View<Msg>) {
             if s.tree.selected.len() > 1 {
                 menu_button(mut v, "selected", "${s.tree.selected.len()} selected    •••", v.style(compact(p, true)), .Selected)
             }
-            let files = file_tree(s, p, mut v, search)
-            let databases = database_tree(s, p, mut v, search)
+            let window = tree_window(s)
+            let files = file_tree(s, p, mut v, search, mut window)
+            let databases = database_tree(s, p, mut v, search, mut window)
             if !search.is_empty() && !files && !databases {
                 help_line(mut v, p, "noMatches", "No matching data sources")
             }
