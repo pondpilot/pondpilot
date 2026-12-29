@@ -1961,6 +1961,35 @@ static void test_checkpoint_elsewhere(const char *base) {
         // The app checkpoints after writes. This isn't one, or it never stops.
         assert(!pond_count(a, 21) && pond_count(a, 23) == writes);
     }
+    // While one runs, a table can have either set of row numbers. Pages must
+    // neither read an index nor make one.
+    Workspace *w = ((Query *)(uintptr_t)a)->workspace;
+    page(a, "", "2", 500000, 750000, "2000664");
+    assert(pond_count(a, 21));
+    note_checkpoint(w, true);
+    assert(!pond_count(a, 21));
+    for (int i = 0; i < 2; i++) {
+        page(a, "", "2", 500000, 750000, "2000664");
+        assert(!pond_count(a, 21));
+        page(a, "664", "", 12, 5397, NULL);
+        assert(!pond_count(a, 21));
+    }
+    note_checkpoint(w, false);
+    page(a, "", "2", 500000, 750000, "2000664");
+    assert(pond_count(a, 21));
+    // Read pages while real ones run. Each has the rows of one state.
+    submit(b, "INSERT INTO facts SELECT i * 4 + 3, 2000 FROM range(300000) t(i)");
+    submit(b, "DELETE FROM facts WHERE k = 2000");
+    assert(pond_start(db, "", "CHECKPOINT pondpilot", "", 0, false, 0, 12));
+    do page(a, "", "2", 500000, 750000, "2000664"); while (!pond_ready(db));
+    finished(db);
+    // DuckDB must not start its own, and a function must not hide one.
+    submit(b, "SELECT current_setting('checkpoint_threshold')");
+    expect(b, 2, 0, 0, "931.3 GiB");
+    assert(pond_start(b, "", "SELECT * FROM checkpoint ( 'pondpilot')", "", 0, false, 0, 12));
+    failed(b, "not permitted");
+    submit(b, "SELECT 5 AS checkpoint, \"checkpoint\" + 1 FROM (SELECT 7 AS checkpoint)");
+    expect(b, 2, 0, 1, "8");
     pond_close(b);
     pond_close(a);
     pond_close(db);

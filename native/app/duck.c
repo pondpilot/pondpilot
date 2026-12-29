@@ -125,6 +125,7 @@ typedef struct {
     // A write changes the rows of live results. A checkpoint can also give the
     // rows of a table other numbers, so it counts as one for an index.
     _Atomic uint64_t revision, writes, checkpoints;
+    atomic_uint checkpointing;
     uint64_t next_detach;
     pthread_mutex_t loading;
     // Queries share it. Only a nested extension load takes it alone.
@@ -805,6 +806,10 @@ uint64_t pond_workspace(const char *db_path) {
     // DuckDB can sort by one column and fetch the others for the rows it
     // returns, but by default only for 50 rows, fewer than a page. Parquet
     // files are read page by page too, and shouldn't be opened from scratch.
+    // A checkpoint renumbers rows, so other tabs must know of each one. Without
+    // this limit DuckDB starts its own at the end of a large write. The app
+    // runs one soon after every write.
+    if (!execute(q, "SET GLOBAL checkpoint_threshold='1TB'", NULL)) return open_failed(q, q->error);
     if (!execute(q, "SET GLOBAL late_materialization_max_rows=256; SET GLOBAL dynamic_or_filter_threshold=256; "
                     "SET GLOBAL parquet_metadata_cache=true", NULL)) return open_failed(q, q->error);
     if (!pond_add_readstat(w->db, q->conn)) return open_failed(q, "Could not load the ReadStat reader.");

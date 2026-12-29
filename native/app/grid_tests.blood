@@ -958,3 +958,12 @@ test "scrolling a search goes on after another tab has changed the table" {
         }
     }
 }
+
+test "a page that is still arriving is not saved under the position before it" {
+    let old = GridPosition { offset: 100, top: 100, left: 0, order: [], filter: "" }
+    let g = Grid { headers: ["id"], types: ["BIGINT"], rows: [[.Some("0")]], total: 500, busy: true, job: "page" }
+    g.view.previous = .Some(old)
+    assert grid_snapshot(g).offset == 100 && grid_snapshot(g).rows.len() == 1
+    g.streaming = true
+    assert grid_snapshot(g).headers.is_empty() && grid_snapshot(g).rows.is_empty()
+}

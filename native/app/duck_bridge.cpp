@@ -733,6 +733,11 @@ PondStatement pond_statement(duckdb_extracted_statements extracted, uint64_t ind
                 word == "duckdb_logs" || word == "duckdb_logs_parsed" || word == "enable_logging" ||
                 word == "disable_logging" || word == "get_md_token" || word == "print_md_token" ||
                 word == "md_access_tokens") out.kind = POND_INVALID;
+            // CHECKPOINT and CALL checkpoint() tell the other tabs. A SELECT
+            // of the function would not. A column can have the same name.
+            auto next = end == string::npos ? end : stmt.query.find_first_not_of("\" \t\r\n", end);
+            if (out.kind != POND_CHECKPOINT && next != string::npos && stmt.query[next] == '(' &&
+                (word == "checkpoint" || word == "force_checkpoint")) out.kind = POND_INVALID;
         }
         return out;
     } catch (...) {

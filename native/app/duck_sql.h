@@ -184,9 +184,13 @@ static bool run_ddl(Query *q, const PondStatement *statement) {
     return ok;
 }
 
-static void note_checkpoint(Workspace *w) {
+// Counts as a write both when it begins and when it ends. In between, a table
+// can have either set of row numbers.
+static void note_checkpoint(Workspace *w, bool begin) {
+    if (begin) atomic_fetch_add(&w->checkpointing, 1);
     atomic_fetch_add(&w->checkpoints, 1);
     atomic_fetch_add(&w->writes, 1);
+    if (!begin) atomic_fetch_sub(&w->checkpointing, 1);
 }
 
 static bool finish_transaction(Query *q, bool ok, bool catalog_change) {
@@ -275,11 +279,10 @@ static bool script(Query *q) {
             transaction = ok = execute(q, "BEGIN TRANSACTION", NULL);
         }
         bool last = i + 1 == count;
-        // Before as well: a page that starts now must not keep its index.
-        bool renumbers = s->kind == POND_CHECKPOINT || s->kind == POND_UTILITY;
-        if (ok && renumbers) note_checkpoint(q->workspace);
+        bool renumbers = ok && (s->kind == POND_CHECKPOINT || s->kind == POND_UTILITY);
+        if (renumbers) note_checkpoint(q->workspace, true);
         if (ok) ok = catalog_change ? run_ddl(q, s) : run_statement(q, s, last);
-        if (renumbers) note_checkpoint(q->workspace);
+        if (renumbers) note_checkpoint(q->workspace, false);
         // A presence bit lets a reopened tab explain a fresh session without
         // persisting any temporary object names, values or replayable SQL.
         if (ok && s->session_local) q->used_session_state = true;
@@ -371,6 +374,18 @@ bool pond_nested_type(const char *type) {
            !strncmp(type, "MAP(", 4) || !strncmp(type, "UNION(", 6);
 }
 
+// Whether the row numbers read since the last look at "writes" are still those
+// of the table. A stored result keeps its own.
+static bool can_index(Query *q) {
+    Workspace *w = q->workspace;
+    return !q->live || (!atomic_load(&w->checkpointing) && q->writes == atomic_load(&w->writes));
+}
+
+// Whether pond_rows still lists the rows of the grid, in its order.
+static bool has_index(Query *q) {
+    return q->indexed && q->counted && can_index(q);
+}
+
 // Which stored rows are on this page, as a list for pond_snapshot_rows.
 static char *page_rows(Query *q) {
     uint64_t end = q->offset + q->limit;
@@ -418,10 +433,11 @@ static bool page_cells(Query *q) {
         }
     }
     char *rows = NULL;
-    bool ok = !q->numbered || (!q->indexed && (*q->filter || q->sorted)) || (rows = page_rows(q)) != NULL;
+    const bool indexed = has_index(q);
+    bool ok = !q->numbered || (!indexed && (*q->filter || q->sorted)) || (rows = page_rows(q)) != NULL;
     if (!ok) { free(extra); free(display); return fail(q, "Could not find the rows of this page."); }
     ok = rows ? query(q, &q->page, "SELECT COLUMNS(*)::VARCHAR%s FROM system.main.pond_snapshot_rows(%s)", extra ? extra : "", rows) :
-        q->indexed ?
+        indexed ?
         query(q, &q->page, "SELECT COLUMNS(*)::VARCHAR%s FROM (SELECT s.* EXCLUDE (pond_rowid) FROM temp.main.pond_source s "
               "JOIN (SELECT id, rowid AS n FROM temp.main.pond_rows WHERE rowid >= %llu AND rowid < %llu) r "
               "ON s.pond_rowid = r.id ORDER BY r.n)", extra ? extra : "", (unsigned long long)q->offset,
@@ -513,11 +529,6 @@ static char *match_sql(Query *q) {
     return sql;
 }
 
-// Whether pond_rows still lists the rows of the grid, in its order.
-static bool has_index(Query *q) {
-    return q->indexed && q->counted && (!q->live || q->writes == atomic_load(&q->workspace->writes));
-}
-
 #define POND_JOINED "FROM temp.main.pond_source s JOIN temp.main.pond_rows r ON s.pond_rowid = r.id"
 
 // Totals, charts, copies and exports read the rows of the grid through these:
@@ -594,7 +605,7 @@ static bool refresh_views(Query *q) {
     return ok;
 }
 
-static bool fetch_page(Query *q, bool again) {
+static bool fetch_page(Query *q, int attempt) {
     if (!q->has_result) return fail(q, "Run a query before requesting results.");
     char *match = match_sql(q);
     char *order = order_sql(q);
@@ -613,17 +624,21 @@ static bool fetch_page(Query *q, bool again) {
         if (!wanted || strcmp(wanted, q->indexed) || !q->counted) ok = drop_index(q);
         free(wanted);
     }
-    if (ok && search && !q->indexed)
+    // An index that is outdated before it was read would be so again. Then let
+    // DuckDB sort or search for this page. It reads one state of the table.
+    const bool index = can_index(q) && attempt < 3;
+    if (ok && !index && q->indexed) ok = drop_index(q);
+    if (ok && index && search && !q->indexed)
         // The preview can only show the first page, and only once.
         ok = *order || q->offset || pond_partial_count(q->partial, 1) ? build_index(q, match, order) : search_index(q, match);
-    else if (ok && q->keyed && !q->indexed && q->offset >= POND_INDEX_FROM && (q->selective || *order))
+    else if (ok && index && q->keyed && !q->indexed && q->offset >= POND_INDEX_FROM && (q->selective || *order))
         ok = build_index(q, match, order);
     if (ok) ok = make_views(q, match, order) && page_cells(q);
-    if (ok && q->live && q->indexed && !has_index(q) && !again) {
+    if (ok && q->live && q->indexed && !can_index(q)) {
         // Another tab wrote to the table while this page was read.
         free(match);
         free(order);
-        return fetch_page(q, true);
+        return fetch_page(q, attempt + 1);
     }
     // Show the page while DuckDB counts the rest of the rows.
     if (ok && ((q->op == RUN && (q->preview || q->live)) || !q->counted) && !q->offset && q->page.rows)
@@ -648,7 +663,7 @@ static bool fetch_page(Query *q, bool again) {
     return ok;
 }
 
-static bool fetch(Query *q) { return fetch_page(q, false); }
+static bool fetch(Query *q) { return fetch_page(q, 0); }
 
 static bool inspect(Query *q) {
     duckdb_extracted_statements extracted = NULL;
@@ -657,8 +672,10 @@ static bool inspect(Query *q) {
     duckdb_destroy_extracted(&extracted);
     if (!allowed) return fail(q, "Analysis must be a single SELECT statement.");
     if (!refresh_views(q)) return false;
+    const bool indexed = has_index(q);
     bool ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_inspection AS %s", q->sql) &&
               execute(q, "SELECT COLUMNS(*)::VARCHAR FROM temp.main.pond_inspection", &q->inspection);
+    if (ok && indexed && !has_index(q)) ok = fail(q, "The table changed. Try again.");
     // A pending cancellation is retried from the UI until we reserve cleanup.
     // It must never interrupt DROP and leave this connection's view behind.
     finish_work(q);

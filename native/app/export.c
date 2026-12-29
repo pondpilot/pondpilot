@@ -678,6 +678,12 @@ static bool describe(Export *e) {
     return true;
 }
 
+static void free_fields(Export *e) {
+    if (e->fields) for (size_t i = 0; i < e->count; ++i) free(e->fields[i].key);
+    free(e->fields);
+    e->fields = NULL;
+}
+
 static void clear_page(Export *e) {
     duckdb_destroy_data_chunk(&e->chunk);
     duckdb_destroy_result(&e->page);
@@ -688,9 +694,9 @@ static void clear_page(Export *e) {
 // metadata query supplies the original logical types before text conversion.
 // Projection uses DuckDB's positional references so selected columns alone
 // are converted and duplicate or quoted display names remain unambiguous.
-static bool open_result(Export *e) {
+static bool stream_result(Export *e) {
     // DuckDB converts rows on every thread, and stops while too many wait.
-    e->stream = pond_stream_limit(e->source, 0);
+    if (!e->stream) e->stream = pond_stream_limit(e->source, 0);
     e->base = e->row_count ? e->rows[0] : 0;
     uint64_t span = e->row_count ? e->rows[e->row_count - 1] - e->base + 1 : 0;
     char *source = pond_result_sql(e->grid, e->base, span);
@@ -762,6 +768,19 @@ static bool open_result(Export *e) {
     if (duckdb_column_count(&e->page) != e->count)
         return failure(e, "The result schema changed. Refresh and retry.");
     return true;
+}
+
+static bool open_result(Export *e) {
+    // The row numbers of a table can change between finding the rows and
+    // reading them. The stream itself reads one state of the table.
+    for (int i = 0; i < 4; i++) {
+        bool indexed = pond_count(e->grid, 21);
+        if (!stream_result(e)) return false;
+        if (!indexed || pond_count(e->grid, 21)) return true;
+        clear_page(e);
+        free_fields(e);
+    }
+    return failure(e, "The table keeps changing. Try again.");
 }
 
 static duckdb_data_chunk next_chunk(Export *e) {
@@ -900,11 +919,8 @@ static bool parquet(Export *e) {
     e->error[0] = 0;
     atomic_store(&e->written, 0);
     clear_page(e);
-    char *source = pond_result_sql(e->grid, 0, 0);
-    bool ok = source && pond_stream(e->source, source, &e->page);
-    free(source);
-    if (!ok) return failure(e, duckdb_result_error(&e->page));
-    return write_parquet(e, true);
+    free_fields(e);
+    return open_result(e) && write_parquet(e, true);
 }
 
 static bool validate(Export *e) {
@@ -1007,8 +1023,7 @@ static uint64_t *selection(const uint64_t *src, size_t *len) {
 }
 
 static void release_export(Export *e) {
-    if (e->fields) for (size_t i = 0; i < e->count; ++i) free(e->fields[i].key);
-    free(e->fields);
+    free_fields(e);
     free(e->rows);
     free(e->columns);
     free(e->path);

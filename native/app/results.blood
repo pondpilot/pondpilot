@@ -415,6 +415,8 @@ priv fn grid_snapshot(g: Grid) -> ViewCache {
     }
     // Autosave and quit can interrupt a page or sort. Until completion the
     // rows still belong to the previous position, order and applied filter.
+    // Once the first new ones are there, they belong to neither.
+    if g.busy && g.streaming && g.job is "sort" | "page" { return ViewCache {} }
     if g.busy && !g.view.recovering && (g.job == "sort" || g.job == "page") {
         let .Some(old) = g.view.previous else { return ViewCache {} }
         return grid_preview(ViewCache { headers: g.headers.clone(), types: g.types.clone(), total: g.total,
