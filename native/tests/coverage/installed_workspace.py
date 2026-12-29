@@ -874,7 +874,7 @@ class Trial:
             app.text(sql)
             app.focus()
             keys("ctrl+s")
-            persisted("migrated managed names", lambda s: s["managed_catalog"] == "pondpilot")
+            persisted("migrated managed names", lambda s: s.get("managed_catalog") == "pondpilot")
             capture("converted")
             if not index:
                 keys("ctrl+1")
