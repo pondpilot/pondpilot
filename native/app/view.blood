@@ -350,7 +350,7 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
             room = beside
         }
         if message.is_empty() || selected {
-            if grid { grid_selection_text(s, p, std.num.max(0.0, room - 4.0), mut v) }
+            if grid { grid_selection_text(s, p, std.num.max(0.0, room - 14.0), mut v) }
             v.text_box("notice", "", .Fill, .Hug, small)
         } else {
             let text = grid_fit(short(message.replace("\n", " "), 1024), std.num.max(48.0, room - 14.0), font, mut v)

@@ -1006,6 +1006,9 @@ test "the status bar carries counts, pages and totals without overlap at every w
                     right = rect.x + rect.w
                 }
                 assert right <= width
+                // The counts stay on one line.
+                let .Some(rows) = scene.rect_of(status.child("pages").child("rows")) else { assert false; return }
+                assert rows.h < 20.0
                 // Assistive tools get the label where only its dot is drawn.
                 assert first.w < 20.0 || width >= 850.0
                 assert scene.a11y.speak(end).contains("DuckDB")

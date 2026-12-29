@@ -195,7 +195,9 @@ priv fn grid_pages(s: State, p: Palette, pager: GridPager, mut v: ui.View<Msg>) 
     }
     v.row("pages", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
         if pager.pages { grid_arrow(mut v, p, "previous", .ChevronLeft, "Previous page", if page > 0 && !g.streaming { .Some(page - 1) } else { .None }) }
-        v.text("rows", pager.rows, v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM)))
+        // A fixed width, because a text that gives way would wrap below the bar.
+        let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        v.text_box("rows", pager.rows, .Fixed { pt: v.measure_text(pager.rows, font) + 1.0 }, .Hug, v.style(ui.Style { font, color: .Some(p.ink) }))
         if pager.pages { grid_arrow(mut v, p, "next", .ChevronRight, "Next page", if grid_has_next(g) { .Some(page + 1) } else { .None }) }
     }
 }
