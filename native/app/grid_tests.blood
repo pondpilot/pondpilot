@@ -983,6 +983,7 @@ test "the status bar carries counts, pages and totals without overlap at every w
             s.live_width = width
             // Narrower windows show either the sidebar or the work.
             s.sidebar = if width < 700.0 { 0.0 } else { 265.0 }
+            s.wide_sidebar = if width < 700.0 { .Some(265.0) } else { .None }
             for select in [false, true] {
                 grid_clear(mut s.grid)
                 if select {
@@ -1028,7 +1029,18 @@ test "the status bar carries counts, pages and totals without overlap at every w
         grid_test_poll(mut s.grid)
         assert s.grid.offset <= 99999 && s.grid.offset + GRID_PAGE > 99999 && s.grid.page_input.is_empty()
         scene_test_input(mut scene, mut s, .Move { x: 900.0, y: 300.0 })
+        // A new selection replaces a message, and the menu survives the focus
+        // that it takes from the table.
+        s.status = "Copied 3 rows"
+        s.notice = s.status.clone()
+        s.notice_until = std.sys.Clock.now() + 5000000000
+        let .Some(table) = scene.rect_of(workspace.child("grid")) else { assert false; return }
+        let y = table.y + GRID_HEADER + GRID_ROW * 0.5
+        scene_test_input(mut scene, mut s, .Down { x: table.x + 200.0, y })
+        scene_test_input(mut scene, mut s, .Up { x: table.x + 200.0, y })
+        assert grid_one_cell(s.grid.selection) && s.status.is_empty() && scene.focused() == workspace.child("grid")
         scene_test_click(mut scene, mut s, tools.child("export"))
+        let _ = scene_test_dispatch(mut s, .Grid { action: .Input { event: ui.InputEvent { kind: .Blur, x: 0.0, y: 0.0, mods: ui.Mods {}, rect: table, time_ns: 0 } } }, ui.Cmds.new<Msg>())
         assert s.dialog.kind == "results" && menu_items(s).len() == 2
         scene_test_click(mut scene, mut s, menu_item("advanced"))
         assert s.dialog.kind.is_empty() && s.exporting.open && s.exporting.format == "csv"

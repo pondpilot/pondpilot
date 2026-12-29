@@ -148,6 +148,11 @@ priv fn grid_scaled_sql(expr: str, scale: u64) -> str {
     "if($expr < 0, '-', '') || left($padded, -$scale) || '.' || right($padded, $scale)"
 }
 
+// Enough to notice a change without a copy of every selected row.
+priv fn grid_picked(sel: Selection) -> (str, u64, u64, u64) {
+    (sel.kind.clone(), sel.row, sel.col, sel.rows.len() + sel.columns.len())
+}
+
 priv fn grid_selection_label(sel: Selection) -> str {
     let rows = grid_row_count(sel)
     match sel.kind {

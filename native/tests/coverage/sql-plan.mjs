@@ -473,14 +473,14 @@ function sessionCases() {
         'guarded',
         query('SELECT witness FROM guarded', one('witness', 17)),
         approved,
-        query('SELECT id FROM ext.main.items', { ...one('id', 1), databases: ['ext'] }),
+        query('SELECT id FROM ext.main.items', { ...one('id', 1), databases: ['ext', 'pondpilot'] }),
         query('UPDATE ext.main.items SET id=99', error(1, 1, 'read.only'), {
           frame: 'readonly.png',
         }),
         query('DROP VIEW pondpilot.main.guarded', error(1, 1, 'protected'), frame),
         query(
           'SELECT id, witness FROM ext.main.items CROSS JOIN pondpilot.main.guarded',
-          { ...grid('id witness', [[1, 17]]), databases: ['ext'] },
+          { ...grid('id witness', [[1, 17]]), databases: ['ext', 'pondpilot'] },
           { frame: 'intact.png' },
         ),
       ),

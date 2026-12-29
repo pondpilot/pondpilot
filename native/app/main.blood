@@ -526,6 +526,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let before = s.dialog.kind.clone()
     let opener = if msg is .Dismiss && menu_kind(before) { s.dialog.menu.anchor.id } else { ui.Id.none() }
     let notice = s.status.clone()
+    let picked = grid_picked(s.grid.selection)
     let forwarding = msg is .Spotlight { .. } | .SpotlightNav { action: .Shortcut { .. } }
     let leaving = (s.tree.searching || s.tree.rename.is_some()) &&
         msg is .Dismiss | .Explorer { action: .RenameDone } | .Files { action: .ResetFilter }
@@ -562,6 +563,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     }
     if !opener.is_none() && s.dialog.kind.is_empty() { cmds.focus(opener) }
     else if !forwarding { navigate_finish(mut s, mut cmds, id, before) }
+    // A new selection takes the place of a message that goes away by itself.
+    if s.notice_until > 0 && s.status == s.notice && s.status == notice && !s.grid.selection.kind.is_empty() &&
+        grid_picked(s.grid.selection) != picked {
+        s.status = ""
+        s.notice_until = 0
+    }
     if s.status != notice && !s.status.is_empty() {
         s.notice = s.status.clone()
         let duration: u64 = if s.status is "Version saved" | "Version restored" { 3000000000 } else { 5000000000 }

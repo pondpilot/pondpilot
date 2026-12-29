@@ -136,7 +136,7 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
 // table above it, so the table has no footer of its own.
 priv fn grid_on_screen(s: State) -> bool {
     let g = s.grid
-    if s.wide_sidebar.is_some() || s.chart.open || g.view.detail || g.headers.is_empty() || !g.error.is_empty() || grid_starting(g) { return false }
+    if (s.wide_sidebar.is_some() && s.sidebar > 0.0) || s.chart.open || g.view.detail || g.headers.is_empty() || !g.error.is_empty() || grid_starting(g) { return false }
     match grid_kind(s) {
         "file" => true
         "script" => !s.history.open

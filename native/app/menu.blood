@@ -61,7 +61,8 @@ priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group:
 // Messages that arrive on their own while a menu is open. Every other one is
 // a choice from the menu, which closes before the choice runs.
 priv fn menu_background(msg: Msg) -> bool {
-    msg is .Popup { .. } | .Menu { .. } | .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab | .Dismiss | .Files { action: .FileType { .. } } ||
+    // The control that had the focus reports that it lost it to the menu.
+    (msg is .Grid { .. } && passing(msg)) || msg is .Popup { .. } | .Menu { .. } | .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab | .Dismiss | .Files { action: .FileType { .. } } ||
         (msg is .Edit { action } && !(action is .Format))
 }
 

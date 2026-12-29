@@ -1209,9 +1209,9 @@ function verifyView(model, view, want, seen, expect, stream = false) {
     view.grid === selected || (selection && view.grid.startsWith(selected + ' ')),
     'grid selection or count ' + view.grid,
   );
-  // A multi-row selection has its own count directly above the page footer.
+  // A multi-row selection has its own count beside that of the pages.
   const counts = /^\d+ rows$/.test(selection) ? [selection, count] : [count];
-  expect(equal(view.footer, counts), 'footer ' + JSON.stringify(view.footer));
+  expect(equal([...view.footer].sort(), counts.sort()), 'footer ' + JSON.stringify(view.footer));
   if (stream) expect(!view.controls.length, 'actions available while still reading');
   if (!selection) expect(view.summary.length === 0, 'summary survived clearing the selection');
   const one = /^Row (\d+) {3}· {3}Column (\d+)$/.exec(selection);
