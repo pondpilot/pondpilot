@@ -62,10 +62,14 @@
  }
  
  - (void)updateTrackingAreas {
-@@ -1942,6 +1959,17 @@
+@@ -1942,6 +1959,21 @@
  @end
  
  @implementation UiAppDelegate
+++ (void)initialize {
++    // The app reads its arguments itself. AppKit would open the same files again.
++    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @"NO"}];
++}
 +- (void)application:(NSApplication *)app openFiles:(NSArray<NSString *> *)paths {
 +    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:paths.count];
 +    for (NSString *path in paths) {
@@ -80,7 +84,7 @@
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
      // shell_mac.m pumps AppKit with nextEventMatchingMask: rather than [NSApp run], so returning
-@@ -2614,6 +2642,7 @@
+@@ -2614,6 +2646,7 @@
          // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
          UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
          mv.shellHandle = handle;
@@ -88,7 +92,7 @@
          mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
          mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
          mv.wantsLayer = YES;
-@@ -2884,14 +2913,13 @@
+@@ -2884,14 +2917,13 @@
      }
      bool waited = false;
      if (!ui_shell_core_is_closing(&s->core) && s->inbox_head == s->inbox_tail && !s->fd_overflow && !s->quit_pending) {

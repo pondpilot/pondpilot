@@ -571,6 +571,9 @@ test "the sidebar searches, names its icons and renames in place like the web ap
             scene_test_input(mut scene, mut s, .Up { x: title.x + 20.0, y: title.y + 8.0 })
         }
         assert s.tree.rename.is_some() && scene.focused() == row.child("rename")
+        // Typing replaces the whole name.
+        let .Some(selected) = scene.eph.selection else { assert false; return }
+        assert selected.field == row.child("rename") && selected.anchor == 0 && selected.head == 5 && !rename_unselected(s)
         scene_test_input(mut scene, mut s, .Move { x: 600.0, y: 300.0 })
         assert s.tree.rename.is_some()
         for (text, ok) in [("Totals", false), ("Taxes 2024", true)] {
@@ -585,6 +588,20 @@ test "the sidebar searches, names its icons and renames in place like the web ap
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         let _ = scene_test_dispatch(mut s, .Dismiss, ui.Cmds.new<Msg>())
         assert s.tree.rename.is_none() && s.sources[0].alias == "sales"
+        // Leaving a field of the sidebar returns to the editor.
+        for key in [ui.KeyIn.Enter, .Escape] {
+            for _ in 0..2 {
+                scene_test_input(mut scene, mut s, .Down { x: title.x + 20.0, y: title.y + 8.0 })
+                scene_test_input(mut scene, mut s, .Up { x: title.x + 20.0, y: title.y + 8.0 })
+            }
+            assert scene.focused() == row.child("rename")
+            scene_test_input(mut scene, mut s, .Key { key })
+            assert s.tree.rename.is_none() && scene.focused() == editor_id().child("code")
+        }
+        scene_test_click(mut scene, mut s, ui.key("root").child("body").child("explorer").child("data").child("filters").child("find").child("button"))
+        assert s.tree.searching && scene.focused() == explorer_search_id()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.tree.searching && scene.focused() == editor_id().child("code")
     }
 }
 

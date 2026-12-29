@@ -43,6 +43,8 @@ priv struct TreeRename {
     key: str = ""
     value: str = ""
     failed: bool = false
+    // The field, until its first frame selects the whole name.
+    field: ui.Id = ui.Id.none()
 }
 
 priv struct Explorer {

@@ -527,6 +527,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let opener = if msg is .Dismiss && menu_kind(before) { s.dialog.menu.anchor.id } else { ui.Id.none() }
     let notice = s.status.clone()
     let forwarding = msg is .Spotlight { .. } | .SpotlightNav { action: .Shortcut { .. } }
+    let leaving = (s.tree.searching || s.tree.rename.is_some()) &&
+        msg is .Dismiss | .Explorer { action: .RenameDone } | .Files { action: .ResetFilter }
     let picking = !s.picker.kind.is_empty()
     let manual = s.picker.manual
     let reveal_tab = msg is .Switch { .. } | .Tab { action: .Focus { .. } } | .Run | .RunCurrent
@@ -537,6 +539,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     // The UI releases a drag silently when its control is unmounted.
     if s.tab_drag_id != 0 && (!s.dialog.kind.is_empty() || s.settings.open || s.remote.open ||
         s.exporting.open || !s.picker.kind.is_empty() || s.chart.fullscreen) { s.tab_drag_id = 0 }
+    // Enter and Escape in a field of the sidebar go back to the work beside it.
+    if leaving && !s.tree.searching && s.tree.rename.is_none() {
+        if grid_kind(s) == "file" { cmds.focus(ui.key("root").child("body").child("workspace").child("grid")) }
+        else { focus_script(mut s, mut cmds) }
+    }
     if !manual && s.picker.manual { cmds.focus(dialog_panel("picker").child("value")) }
     if picking && s.picker.kind.is_empty() {
         if s.exporting.open && s.exporting.job == 0 && !s.exporting.confirm {
@@ -742,6 +749,12 @@ priv fn run_window(mut s: State) -> u8
                     runner.restore_slot(slot, move window)
                 }
                 if reply is .Some(msg) { let _ = runner.send(mut s, 1, move msg, update) }
+            }
+            if rename_unselected(s) && runner.find_slot(1) is .Some(slot) && runner.take_slot(slot) is .Some(window) {
+                let selected = select_rename(mut s, mut window.session.scene)
+                if selected { window.session.scene.invalidate() }
+                runner.restore_slot(slot, move window)
+                if selected { runner.invalidate(1) }
             }
             if long_tree(s) && runner.find_slot(1) is .Some(slot) {
                 if runner.take_slot(slot) is .Some(window) {

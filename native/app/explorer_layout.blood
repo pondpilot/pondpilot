@@ -101,7 +101,7 @@ priv fn explorer_update(mut s: State, move action: ExplorerAction, mut cmds: ui.
         }
         .Rename { key, script, focus } => {
             let value = if script == 0 { key.clone() } else { query_name(s, script) }
-            s.tree.rename = .Some(TreeRename { script, key: move key, value: move value })
+            s.tree.rename = .Some(TreeRename { script, key: move key, value: move value, field: focus })
             cmds.focus(focus)
         }
         .RenameText { text } => if s.tree.rename.take() is .Some(rename) {
@@ -151,6 +151,22 @@ priv fn explorer_rail(p: Palette, mut v: ui.View<Msg>) {
 
 priv const TIP_DELAY: u64 = 500000000
 
+// Typing replaces the old name, as in a file manager. False until the field
+// is on screen.
+priv fn select_rename(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
+    let .Some(rename) = s.tree.rename.take() else { return false }
+    let shown = !rename.field.is_none() && scene.control(rename.field).is_some()
+    if shown { let _ = scene.eph.select(rename.field, 0, rename.value.len().to_u32()) }
+    let field = if shown { ui.Id.none() } else { rename.field }
+    s.tree.rename = .Some(TreeRename { field, ..rename })
+    shown
+}
+
+priv fn rename_unselected(s: State) -> bool {
+    let .Some(rename) = s.tree.rename else { return false }
+    !rename.field.is_none()
+}
+
 priv fn explorer_search_id() -> ui.Id {
     ui.key("root").child("body").child("explorer").child("data").child("filters").child("filter")
 }
@@ -171,7 +187,7 @@ priv fn side_icon(s: State, p: Palette, mut v: ui.View<Msg>, key: str, icon: App
         let known = s.tip == button
         v.on_input { move e => if e.kind is .Move && !known { .Send(.Tip { id: button }) } else { .Pass } }
         v.describe(if active { ui.SELECTED } else { 0 }, label)
-        if hovered && s.tip_shown && known { side_tip(mut v, p, label, above, key is "find" | "add" | "refresh" | "query" | "compare" | "import" | "schema" | "collapse" | "diagram") }
+        if hovered && s.tip_shown && known { side_tip(mut v, p, label, above, key is "find" | "add" | "refresh" | "tableCopy" | "query" | "compare" | "import" | "schema" | "collapse" | "diagram") }
     }
 }
 

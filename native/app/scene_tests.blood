@@ -29,6 +29,10 @@ priv fn scene_test_input(mut scene: ui.Scene<Msg>, mut s: State, ev: ui.Input)
         scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
     }
+    if rename_unselected(s) && select_rename(mut s, mut scene) {
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+    }
     // The window places a menu after the frame that contains its control.
     if menu_unplaced(s) {
         s.dialog.menu.place = .Some(menu_anchor_rect(s, scene))
