@@ -311,10 +311,12 @@ priv fn comparison_total(summary: ComparisonSummary) -> u64 {
     summary.added.saturating_add(summary.removed).saturating_add(summary.modified).saturating_add(summary.unchanged)
 }
 
-priv fn comparison_algorithm(c: ComparisonConfig) -> str {
-    // The web app splits large inputs into buckets to stay within its memory.
-    // Here DuckDB spills one join to disk, in half the time and space.
-    if c.algorithm == "auto" { "join" } else { c.algorithm.clone() }
+priv fn comparison_algorithm(c: ComparisonConfig, f: ComparisonFields) -> str {
+    if c.algorithm != "auto" { return c.algorithm.clone() }
+    let rows = std.num.max(c.count_a ?? 0, c.count_b ?? 0)
+    let width = f.common + f.only_a.len() + f.only_b.len()
+    // Match the registry's cost ordering. Sampling is never automatic.
+    if rows > 500000 && (rows > 1000000 || width > 50000000 / rows) { "hash-bucket" } else { "join" }
 }
 
 priv fn comparison_sample_size(c: ComparisonConfig) -> u64 {

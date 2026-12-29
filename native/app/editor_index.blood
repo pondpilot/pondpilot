@@ -183,9 +183,9 @@ priv fn editor_statement_edit(mut t: Tab, delta: ui.doc.EditDelta) -> bool {
     for i in first..last { before = editor_depth(before, t.tokens[i].text) }
     for token in fresh { after = editor_depth(after, token.text) }
     if before != after { return false }
-    for i in 0..fresh.len() {
-        fresh[i].start = fresh[i].start + old.start
-        fresh[i].end = fresh[i].end + old.start
+    for token in mut fresh {
+        token.start += old.start
+        token.end += old.start
     }
     fresh[0].newline_before = t.tokens[first].newline_before
     editor_shift_index(mut t, last, at, add, remove, units)

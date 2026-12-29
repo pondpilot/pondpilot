@@ -378,7 +378,7 @@ priv fn cmp_options(mut v: ui.View<Msg>, p: Palette, c: ComparisonConfig, width:
         "join" => "Full outer join compares all matching and unmatched rows in one query."
         "hash-bucket" => "Hash diff compares one bucket at a time. Finish early to see partial results."
         "sampling" => "Preview only. Sample 1% of A (1,000–100,000 rows) and compare matching keys. Additions unique to B are omitted."
-        _ => "Auto compares everything in one full outer join. Choose Hash diff to see partial results of a long comparison."
+        _ => "Auto chooses a full outer join or hash diff using the input sizes and column count."
     }
     cmp_hint(mut v, p, "detail", text)
     v.row("mode", ui.Box.row(6.0)) { mut v =>

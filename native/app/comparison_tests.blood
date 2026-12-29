@@ -25,9 +25,9 @@ test "comparison maps the selected files, recognizes ID and preserves the saved 
     assert f.problem.is_empty() && f.keys.len() == 1 && f.values.len() == 2
     assert f.only_a == ["legacy"] && f.only_b == ["current"]
     assert f.common == 3 && f.mismatched == 0
-    assert comparison_algorithm(c) == "join"
+    assert comparison_algorithm(c, f) == "join"
     c.count_b = .Some(1000001)
-    assert comparison_algorithm(c) == "join"
+    assert comparison_algorithm(c, f) == "hash-bucket"
     assert comparison_sample_size(c) == 10000
     c.count_b = .Some(50000)
     assert comparison_sample_size(c) == 1000
