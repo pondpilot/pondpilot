@@ -385,6 +385,8 @@ test "grid retains a missing source range across failed reads and repeated retri
         let offline = temp.join("scores.offline")?
         let csv = "id,amount\n"
         for i in 1..=400 { csv.push("$i,$i\n") }
+        // More than a million rows, so that each page reads the file.
+        csv.push(std.text.repeat("0,0\n", 1000000))
         std.sys.write_text(path, csv)?
         let g = Grid {}
         defer Duck.close(g.id)
@@ -408,7 +410,7 @@ test "grid retains a missing source range across failed reads and repeated retri
         grid_test_poll(mut g)
         for i in 0..2 {
             assert g.stale && !g.view.notice.is_empty() && !g.view.notice.contains("\n")
-            assert g.total == 400 && g.offset == 100 && g.top == 112 && g.widths[0] == 345
+            assert g.total == 1000400 && g.offset == 100 && g.top == 112 && g.widths[0] == 345
             assert g.rows.len() == PAGE && g.rows[0][0] == .Some("101")
             assert cell_text(g, 0, 0).is_empty()
             grid_page(mut g, 2)
