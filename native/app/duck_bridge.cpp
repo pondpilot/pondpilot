@@ -890,8 +890,8 @@ void read_result(ClientContext &, TableFunctionInput &input, DataChunk &out) {
     const auto &values = *input.bind_data->Cast<SnapshotBind>().values;
     if (reader.at == reader.end) {
         reader.batch = scan.next.fetch_add(1);
-        reader.at = std::min(reader.batch * SnapshotScan::BATCH, scan.entries.size());
-        reader.end = std::min(reader.at + SnapshotScan::BATCH, scan.entries.size());
+        reader.at = std::min<idx_t>(reader.batch * SnapshotScan::BATCH, scan.entries.size());
+        reader.end = std::min<idx_t>(reader.at + SnapshotScan::BATCH, scan.entries.size());
         if (reader.at == reader.end) return;
     }
     const auto &e = scan.entries[reader.at++];
