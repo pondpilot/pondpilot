@@ -1006,6 +1006,9 @@ test "the status bar carries counts, pages and totals without overlap at every w
                     right = rect.x + rect.w
                 }
                 assert right <= width
+                // The label is clipped to its dot, not shortened.
+                assert first.w < 20.0 || width >= 850.0
+                assert scene.a11y.speak(end.child("label")).contains("DuckDB")
                 assert scene.rect_of(status.child("summary")).is_some() == select
                 assert scene.rect_of(status.child("jumpBox")).is_some() == (width >= 1000.0)
                 assert scene.rect_of(status.child("pages").child("next")).is_some()
