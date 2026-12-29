@@ -32,6 +32,7 @@ static bool make_live(Query *q, const PondLive *live) {
         q->keyed = live->source != NULL;
         q->selective = live->selective;
         q->filtered = live->filtered;
+        q->reordered = live->sorted;
         q->writes = atomic_load(&q->workspace->writes);
         return true;
     }
@@ -314,10 +315,11 @@ static bool materialize(Query *q) {
     if (!execute(q, "DROP VIEW IF EXISTS temp.main.pond_visible", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_set", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_numbered", NULL) ||
+        !execute(q, "DROP VIEW IF EXISTS temp.main.pond_ranked", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_result", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_live", NULL) ||
         !execute(q, "DROP VIEW IF EXISTS temp.main.pond_source", NULL) || !drop_index(q)) return false;
-    q->live = q->keyed = q->selective = q->filtered = q->numbered = false;
+    q->live = q->keyed = q->selective = q->filtered = q->reordered = q->numbered = false;
     pond_forget_snapshot(q->conn);
     q->preview = !*q->sql;
     if (!restore_session(q)) return false;
@@ -512,6 +514,7 @@ static bool has_index(Query *q) {
 // Totals, charts, copies and exports read the rows of the grid through these:
 //   pond_visible   all of them, in order
 //   pond_set       all of them, in any order
+//   pond_ranked    all of them, with a number that rises in the same order
 //   pond_numbered  with their place in the grid, while there is an index
 static bool make_views(Query *q, const char *match, const char *order) {
     bool indexed = has_index(q);
@@ -554,6 +557,15 @@ static bool make_views(Query *q, const char *match, const char *order) {
                    !*match && !q->filtered ? "pond_source" : "pond_live", match);
     else if (ok)
         ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_set AS SELECT * FROM temp.main.pond_result%s", match);
+    if (ok && joined)
+        ok = execute(q, "CREATE OR REPLACE TEMP VIEW pond_ranked AS SELECT s.* EXCLUDE (pond_rowid), r.rowid AS pond_number " POND_JOINED, NULL);
+    else if (ok && q->keyed && !*order && !q->reordered)
+        ok = query(q, NULL, "CREATE OR REPLACE TEMP VIEW pond_ranked AS SELECT * EXCLUDE (pond_rowid), pond_rowid AS pond_number "
+                   "FROM temp.main.pond_live%s", match);
+    else if (ok)
+        // Only one thread can count the rows.
+        ok = execute(q, "CREATE OR REPLACE TEMP VIEW pond_ranked AS "
+                        "SELECT *, row_number() OVER () AS pond_number FROM temp.main.pond_visible", NULL);
     if (ok && indexed)
         ok = execute(q, "CREATE OR REPLACE TEMP VIEW pond_numbered AS "
                         "SELECT s.* EXCLUDE (pond_rowid), r.rowid AS pond_number " POND_JOINED, NULL);

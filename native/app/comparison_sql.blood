@@ -159,12 +159,13 @@ priv fn cmp_common_type(pair: ComparisonPair) -> str {
     "VARCHAR"
 }
 
-priv fn cmp_normalized(pair: ComparisonPair, expr: str) -> str {
+priv fn cmp_normalized(pair: ComparisonPair, expr: str, source: str) -> str {
     let kind = cmp_common_type(pair)
     if kind.is_empty() { return expr.clone() }
     // DuckDB rounds a text-to-integer cast. Reject fractional text instead of
     // changing the join key (for example "1.9" must never join integer 2).
     if kind == "HUGEINT" || kind == "UHUGEINT" {
+        if cmp_integer(source) { return "TRY_CAST($expr AS $kind)" }
         return "CASE WHEN regexp_full_match(trim(($expr)::VARCHAR), '[+-]?[0-9]+([.]0+)?') THEN TRY_CAST($expr AS $kind) END"
     }
     "TRY_CAST($expr AS $kind)"
@@ -175,7 +176,7 @@ priv fn cmp_project(c: ComparisonConfig, f: ComparisonFields, right: bool) -> st
     for i in 0..f.keys.len() {
         let pair = f.keys[i]
         let name = cmp_ident(if right { pair.b } else { pair.a })
-        let key = if c.coerce { cmp_normalized(pair, name) } else { name.clone() }
+        let key = if c.coerce { cmp_normalized(pair, name, if right { pair.type_b } else { pair.type_a }) } else { name.clone() }
         cols.push("$key AS k$i")
         if pair.type_a != pair.type_b { cols.push("($name)::VARCHAR AS original$i") }
     }
@@ -192,8 +193,8 @@ priv fn cmp_changed(pair: ComparisonPair, i: u64, coerce: bool) -> str {
     let b = "b.v$i"
     if pair.type_a == pair.type_b { return "$a IS DISTINCT FROM $b" }
     if !coerce { return "$a IS NOT NULL OR $b IS NOT NULL" }
-    let left = cmp_normalized(pair, a)
-    let right = cmp_normalized(pair, b)
+    let left = cmp_normalized(pair, a, pair.type_a)
+    let right = cmp_normalized(pair, b, pair.type_b)
     // A failed conversion is a difference, including when the other side is
     // SQL NULL. Two actual NULL values compare equal.
     "NOT (($a IS NULL AND $b IS NULL) OR coalesce(($left) = ($right), false))"

@@ -177,7 +177,7 @@ typedef struct {
     // can change how many there are.
     bool live, keyed, selective;
     uint64_t writes, rows;
-    bool numbered, sorted, filtered;
+    bool numbered, sorted, filtered, reordered;
     char *views; // what the views over the rows were made for
     char *indexed; // the filter and order that pond_rows was built for
     PondLocation failure;
@@ -1249,6 +1249,9 @@ uint64_t pond_count(uint64_t id, uint32_t kind) {
     switch (kind) {
         case 0: return q->total;
         case 21: return has_index(q);
+        case 22: return q->workspace->revision;
+        case 23: return atomic_load(&q->workspace->writes);
+        case 24: return q->catalog.revision;
         case 17: return q->failure.start;
         case 18: return q->failure.end;
         case 1: case 6: return q->width;

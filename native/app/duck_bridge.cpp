@@ -1262,6 +1262,7 @@ static bool live_query(Connection &connection, const char *sql, PondLive &live, 
     live.view = strdup(statements[0]->ToString().c_str());
     live.selective = plan.sorted || plan.filtered;
     live.filtered = plan.filtered;
+    live.sorted = plan.sorted;
     if (keyed) {
         select.where_clause.reset();
         node.modifiers.clear();

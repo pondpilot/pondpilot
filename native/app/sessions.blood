@@ -152,6 +152,18 @@ priv fn start_parked_chart(mut meta: TabMeta) needs { Duck, std.sys.Clock } {
     chart_after_query(mut meta.parked_chart, meta.info, meta.parked)
 }
 
+// Reading the catalog again takes a while with thousands of tables, and most
+// queries change nothing. The explorer can also be behind another change.
+priv fn note_changes(mut s: State, id: u64) needs { Duck, std.sys.Clock } {
+    if id == 0 || s.db == 0 || Duck.count(id, 22) != Duck.count(s.db, 24) { s.refresh_catalog = true }
+    // The preview of an imported file hides what went wrong with the others
+    // until the catalog has another turn.
+    if !s.catalog.import_error.is_empty() || !s.catalog.skipped_sheets.is_empty() { s.refresh_catalog = true }
+    let writes = if id == 0 { 0 } else { Duck.count(id, 23) }
+    if !s.refresh_catalog && writes != s.catalog.writes { schedule_checkpoint(mut s) }
+    s.catalog.writes = writes
+}
+
 priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
     for i in 0..s.tabs.len() {
         if i == s.active { continue }
@@ -179,7 +191,7 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
                 s.active = active
                 s.status = move status
             }
-            if !s.tabs[i].meta.parked.busy { s.refresh_catalog = true }
+            if !s.tabs[i].meta.parked.busy { note_changes(mut s, s.tabs[i].meta.parked.id) }
         }
         start_parked_chart(mut s.tabs[i].meta)
         s.dirty = true
@@ -194,7 +206,7 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
             comparison_finished(mut s)
             if s.grid.busy { return }
         }
-        s.refresh_catalog = true
+        note_changes(mut s, s.grid.id)
         if s.grid.error.is_empty() {
             // A clipboard import opens a table whose automatic SELECT can
             // finish in the next frame. Keep its notice until normal expiry.
@@ -338,5 +350,25 @@ test "editor reads actual DuckDB signatures without disturbing query or catalog 
         assert (s.functions.any { f => f.name == "substr" && f.types == "[VARCHAR, BIGINT]" && f.result == "VARCHAR" })
         assert (s.functions.any { f => f.name == "substr" && f.types == "[VARCHAR, BIGINT, BIGINT]" && f.result == "VARCHAR" })
         assert (s.functions.any { f => f.name == "abs" && f.example.starts_with("abs(") })
+    }
+}
+
+test "only a query that changes the catalog reads it again" {
+    provide { std.sys.Host, Duck } {
+        let s = State { tabs: [tab("", "")], db: Duck.open() }
+        defer release_grids(mut s)
+        s.grid.id = Duck.session(s.db)
+        assert Duck.describe(s.db)
+        Duck.wait(s.db)
+        for (sql, change) in [("SELECT 1", false), ("CREATE TABLE seen(id INT)", true), ("INSERT INTO seen VALUES (1)", false),
+            ("SELECT * FROM seen", false), ("DROP TABLE seen", true)] {
+            run_query(mut s.grid, "", sql)
+            Duck.wait(s.grid.id)
+            s.refresh_catalog = false
+            poll_tabs(mut s)
+            assert !s.grid.busy && s.grid.error == "" && s.refresh_catalog == change
+            assert Duck.describe(s.db)
+            Duck.wait(s.db)
+        }
     }
 }

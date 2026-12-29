@@ -164,7 +164,18 @@ priv fn chart_sql(c: ChartConfig) -> str {
         .YAsc => "y0 ASC, "
         .YDesc => "y0 DESC, "
     }
-    "SELECT COLUMNS(*)::VARCHAR FROM (SELECT $projection FROM (SELECT $source, row_number() OVER () AS ord FROM temp.main.pond_visible) AS src WHERE cx IS NOT NULL$group$present ORDER BY $sort$ordinal LIMIT ${CHART_POINT_LIMIT / axes.len() + 1}) AS points"
+    // Numbering the rows can take a pass on one thread. Points in the order of
+    // the grid don't need it, and neither do groups that never tie.
+    let rows = "(SELECT $source, pond_number AS ord FROM temp.main.pond_ranked)"
+    let sorted = " ORDER BY $sort$ordinal"
+    if c.aggregation == .None && c.sort == .Default {
+        rows = "(SELECT $source FROM temp.main.pond_visible)"
+        sorted = ""
+    } else if c.aggregation != .None && !grouped && (c.sort == .XAsc || c.sort == .XDesc) {
+        rows = "(SELECT $source FROM temp.main.pond_set)"
+        sorted = if c.sort == .XAsc { " ORDER BY x ASC" } else { " ORDER BY x DESC" }
+    }
+    "SELECT COLUMNS(*)::VARCHAR FROM (SELECT $projection FROM $rows AS src WHERE cx IS NOT NULL$group$present$sorted LIMIT ${CHART_POINT_LIMIT / axes.len() + 1}) AS points"
 }
 
 // Sparse series avoid allocating the X × group product on high-cardinality

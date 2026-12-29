@@ -145,7 +145,7 @@ priv fn cmp_prepare(c: ComparisonConfig, mut st: ComparisonState, g: Grid) -> st
     }
     let f = comparison_fields(st.work)
     if !f.problem.is_empty() { return cmp_failure(c, mut st, f.problem) }
-    st.pending.algorithm = comparison_algorithm(st.work, f)
+    st.pending.algorithm = comparison_algorithm(st.work)
     st.run_id = std.num.max(1, std.sys.Clock.now())
     if st.run_id == st.live { st.run_id += 1 }
     let id = st.run_id
