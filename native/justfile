@@ -132,3 +132,7 @@ package-windows dest:
 
 test-windows archive:
     bash tests/windows.sh {{quote(archive)}}
+
+# Draw the states of gallery/states.json and check them. Add --web for the React app, --baseline DIR to compare with an earlier run.
+ui-states dest *args: setup
+    /usr/bin/python3 -B gallery/states.py {{quote(dest)}} {{args}}

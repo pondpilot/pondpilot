@@ -53,6 +53,32 @@ uv run --offline --no-project --python /usr/bin/python python -B \
 node gallery/review.test.mjs "$out/compared"
 ```
 
+## Every state of a screen
+
+The gallery shows chosen states. To look for the ones nobody thought of,
+list the properties of a screen in [states.json](states.json), such as the
+number of rows, the kind of selection or the width of the window. The
+[generator](states.mjs) combines them so that every pair of values occurs at
+least once. `--full` takes every combination of the named screens.
+
+```sh
+just ui-states "$out/before" --web
+# change the UI of either app
+just ui-states "$out/after" --web --baseline "$out/before"
+```
+
+Open `after/index.html`. It lists the states that break a rule first, then
+the changed ones with both pictures and the difference. States that both
+apps know stand side by side. Add a screen such as `history` to draw only
+that one. Leave out `--web` for the native app alone, or use `--only-web`
+for a change to the React app.
+
+The [native half](../app/state_matrix_tests.blood) checks in every state that
+the texts of a bar take one line, do not overlap and end inside it, and runs
+Blood's own layout and contrast checks. The [React half](web-states.mjs)
+reports page errors and controls outside of the window. The `both` states
+set the same properties in the two apps, not the same texts.
+
 ## What the checks establish
 
 - With `--inputs`, a button or switch that gains keyboard focus must show

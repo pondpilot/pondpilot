@@ -216,7 +216,7 @@ priv fn grid_selection_text(s: State, p: Palette, room: f32, mut v: ui.View<Msg>
     let used = v.measure_text(label, font)
     let totals = !g.summary.is_empty() && !g.view.summarize
     let named = used <= room && (!totals || room >= used + 180.0)
-    if named { v.text("selection", label, v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM))) }
+    if named { grid_label(mut v, "selection", label, used + 1.0, 17.0, p.accent, font, false) }
     if !totals { return }
     let text = grid_clean(short(g.summary, 1024).replace("\n", "  "))
     let width = if named { room - used - 12.0 } else { room }

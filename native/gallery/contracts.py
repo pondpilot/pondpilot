@@ -189,6 +189,9 @@ DESKTOP = {
     "settings-help": button("Documentation"),
     "settings-lint": target("switch", "Enable SQL linting"),
     "settings-remote": field("Trusted proxy URL"),
+    "version-changes": button("Next change"),
+    "version-choose": label("Choose another version.*"),
+    "version-compare": button("End comparison"),
     "version-delete": button("Delete version"),
     "version-name": heading("Name this version"),
 }

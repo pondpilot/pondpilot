@@ -142,7 +142,8 @@ priv fn grid_header_cell(s: State, p: Palette, c: GridColumn, mut v: ui.View<Msg
     let hot = g.view.hover_col == col
     let line = g.resizing == col + 1 || (hot && g.view.hover_kind == "resize")
     let color = if selected { p.accent } else { p.ink }
-    let accent = if order != "↕" || (hot && g.view.hover_kind == "sort") { p.accent } else { p.muted }
+    let quiet = if selected { ui.Color.mix_srgb(p.muted, p.ink, 0.4) } else { p.muted }
+    let accent = if order != "↕" || (hot && g.view.hover_kind == "sort") { p.accent } else { quiet }
     let bg = if selected { p.active } else if hot && g.view.hover_kind == "column" { p.border } else { p.panel }
     v.row_ix(col, ui.Box { w: .Fixed { pt: c.width }, h: .Fill, align: .Center,
         pad: ui.Insets { left: 10.0 }, style: v.style(ui.Style { clip_children: true, ..background(bg) }) }) { mut v =>
@@ -156,8 +157,8 @@ priv fn grid_header_cell(s: State, p: Palette, c: GridColumn, mut v: ui.View<Msg
                 let font = grid_font(s.fonts, kind, 10.5, ui.FACE_MONO)
                 let size = v.measure_text(kind, font)
                 let icon = size <= label_width - 18.0 || size > label_width
-                if icon { sized_icon(mut v, "icon", type_icon(kind), p.muted, 13.0) }
-                grid_label(mut v, "type", kind, label_width - if icon { 17.0 } else { 0.0 }, 14.0, p.muted, font, false)
+                if icon { sized_icon(mut v, "icon", type_icon(kind), quiet, 13.0) }
+                grid_label(mut v, "type", kind, label_width - if icon { 17.0 } else { 0.0 }, 14.0, quiet, font, false)
             }
         }
         if !grid_header_controls(c.width) { return }

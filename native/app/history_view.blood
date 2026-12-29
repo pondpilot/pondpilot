@@ -85,7 +85,8 @@ priv fn history_entry(s: State, p: Palette, mut v: ui.View<Msg>, i: u64, limit: 
     let lines = if i < h.dates.len() { h.dates[i].size.lines } else { version_size(item).lines }
     let size = if lines == 1 { "1 line" } else { "$lines lines" }
     let label = if current { "$size  ·  Current" } else { size.clone() }
-    let muted = v.style(ink(p.muted, 11.5, ui.FACE_REGULAR))
+    let quiet = if selected { ui.Color.mix_srgb(p.muted, p.ink, 0.4) } else { p.muted }
+    let muted = v.style(ink(quiet, 11.5, ui.FACE_REGULAR))
     let style = v.style(ui.Style { bg: .Some(if selected { p.active } else { ui.Color.clear() }), hover_bg: .Some(if selected { p.active } else { row_hover(p) }),
         pressed_bg: .Some(p.active), radius: 6.0, ..control_edge(p) })
     v.row("entry$i", ui.Box { gap: 9.0, align: .Start, pad: ui.Insets.xy(8.0, 7.0), style }) { mut v =>
@@ -99,7 +100,7 @@ priv fn history_entry(s: State, p: Palette, mut v: ui.View<Msg>, i: u64, limit: 
             if !item.name.is_empty() { v.text("stamp", "$time  ·  ${history_type(item)}", muted) }
             if !item.description.is_empty() {
                 let desc = short(item.description.replace("\n", " "), limit)
-                v.text_box("description", desc, .Fill, .Hug, v.style(ink(p.muted, 11.5, text_face(s.fonts, desc, ui.FACE_REGULAR))))
+                v.text_box("description", desc, .Fill, .Hug, v.style(ink(quiet, 11.5, text_face(s.fonts, desc, ui.FACE_REGULAR))))
             }
             v.row("size", ui.Box { gap: 7.0, align: .Center }) { mut v =>
                 v.text("lines", size, muted)
@@ -122,7 +123,7 @@ priv fn history_cell(s: State, p: Palette, mut v: ui.View<Msg>, lines: [str], nu
         if number == 0 || number > lines.len() { inset(mut v, "gap", 15.0); return }
         let text = lines[number - 1]
         v.text_box("line", "$number$marker", .Fixed { pt: gutter }, .Hug, v.style(ui.Style { text_align: .Some(.Right),
-            ..ink(if changed { color } else { p.muted }, 11.0, ui.FACE_MONO) }))
+            ..ink(if changed { ui.Color.mix_srgb(color, p.ink, 0.3) } else { p.muted }, 11.0, ui.FACE_MONO) }))
         let face = text_face(s.fonts, text, ui.FACE_MONO)
         v.text_box("sql", if text.is_empty() { " " } else { text }, .Fill, .Hug, v.style(ink(p.ink, 13.0, face)))
     }
@@ -142,7 +143,9 @@ priv fn history_heading(s: State, p: Palette, mut v: ui.View<Msg>, narrow: bool)
     v.row("headings", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 1.0, style: v.style(background(p.panel)) }) { mut v =>
         v.row("left", ui.Box { w: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             let l = history_title(h, versions, left)
-            v.text("name", short(l, limit), v.style(ink(p.ink, 12.0, text_face(s.fonts, l, ui.FACE_SEMIBOLD))))
+            let font = ui.Font.sized(12.0, text_face(s.fonts, l, ui.FACE_SEMIBOLD))
+            let room = (v.width() - s.sidebar - history_width(narrow)) * 0.5 - if narrow { 28.0 } else { 160.0 }
+            grid_label(mut v, "name", short(l, limit), std.num.max(30.0, std.num.min(room, v.measure_text(short(l, limit), font) + 1.0)), 17.0, p.ink, font, false)
             let size = if left < h.dates.len() { h.dates[left].size } else { version_size(versions[left]) }
             let lines = if size.lines == 1 { "1 line" } else { "${size.lines} lines" }
             let chars = if size.characters == 1 { "1 character" } else { "${size.characters} characters" }
@@ -150,13 +153,18 @@ priv fn history_heading(s: State, p: Palette, mut v: ui.View<Msg>, narrow: bool)
         }
         v.row("right", ui.Box { w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
             if count == 0 {
-                v.text("same", if right.is_some() { "These versions are identical." } else { "This version matches the working copy." }, muted)
+                let same = if right.is_some() { "These versions are identical." } else { "This version matches the working copy." }
+                let room = (v.width() - s.sidebar - history_width(narrow)) * 0.5 - 20.0
+                grid_label(mut v, "same", same, room, 17.0, p.muted, ui.Font.sized(12.0, ui.FACE_REGULAR), false)
+                v.describe(0, same)
             } else {
-                v.text("name", short(r, limit), v.style(ink(p.ink, 12.0, text_face(s.fonts, r, ui.FACE_SEMIBOLD))))
+                let font = ui.Font.sized(12.0, text_face(s.fonts, r, ui.FACE_SEMIBOLD))
+                let room = (v.width() - s.sidebar - history_width(narrow)) * 0.5 - if narrow { 84.0 } else { 220.0 }
+                grid_label(mut v, "name", short(r, limit), std.num.max(30.0, std.num.min(room, v.measure_text(short(r, limit), font) + 1.0)), 17.0, p.ink, font, false)
                 stretch(mut v)
-                v.text("added", "+${d.added}", v.style(ink(p.green, 12.0, ui.FACE_MONO)))
-                v.text("removed", "−${d.removed}", v.style(ink(p.red, 12.0, ui.FACE_MONO)))
                 if !narrow {
+                    v.text("added", "+${d.added}", v.style(ink(p.green, 12.0, ui.FACE_MONO)))
+                    v.text("removed", "−${d.removed}", v.style(ink(p.red, 12.0, ui.FACE_MONO)))
                     let progress = if h.change == 0 { if count == 1 { "1 change" } else { "$count changes" } } else { "${h.change} of $count" }
                     v.text("change", progress, muted)
                 }
@@ -207,9 +215,18 @@ priv fn history_actions(s: State, p: Palette, mut v: ui.View<Msg>, item: Version
     side_icon(s, p, mut v, "name", .Pencil, if item.name.is_empty() { "Name" } else { "Rename" }, .Library { action: .NameVersion }, false, false, false, true)
     side_icon(s, p, mut v, "delete", .Trash, "Delete", .Library { action: .DeleteVersion }, false, false, false, true)
     v.spacer("gap", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-    let style = ui.Style { pad: ui.Insets.xy(9.0, 5.0), border: .Some(p.border), border_w: 1.0, radius: 14.0, ..compact(p, false) }
-    icon_label(mut v, p, "restore", IconLabel { name: "Restore", text: "Restore", icon: .Some(.Restore), tint: .Some(p.ink) }, .Fixed { pt: 88.0 }, 28.0, style,
-        .Library { action: .Restore }) { mut v => }
+    history_button(p, mut v, "restore", "Restore", "Restore", .Restore, true, .Library { action: .Restore })
+}
+
+priv fn history_button(p: Palette, mut v: ui.View<Msg>, key: str, name: str, text: str, icon: AppIcon, frame: bool, move msg: Msg) {
+    let edge = if frame { ui.Style { border: .Some(p.border), border_w: 1.0, radius: 14.0, ..compact(p, false) } } else { compact(p, false) }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0,
+        style: v.style(ui.Style { pad: ui.Insets.xy(if frame { 11.0 } else { 7.0 }, 0.0), ..edge }) }) { mut v =>
+        sized_icon(mut v, "icon", icon, p.ink, 15.0)
+        if !text.is_empty() { v.text("text", text, v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM))) }
+    }
+    v.on_click(move msg)
+    v.describe(0, name)
 }
 
 priv fn history_view(s: State, p: Palette, mut v: ui.View<Msg>) {
@@ -221,9 +238,7 @@ priv fn history_view(s: State, p: Palette, mut v: ui.View<Msg>) {
         v.col("version", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
             let shown = !versions.is_empty() && valid_history(s)
             v.row("historyTools", ui.Box { h: .Fixed { pt: HISTORY_BAR }, align: .Center, gap: 2.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-                let back = IconLabel { name: "Close version history", text: "Exit history", icon: .Some(.ArrowLeft) }
-                icon_label(mut v, p, "close", back, .Fixed { pt: 118.0 }, 28.0, ui.Style { pad: ui.Insets.xy(6.0, 5.0), ..compact(p, false) },
-                    .Library { action: .History }) { mut v => }
+                history_button(p, mut v, "close", "Close version history", if narrow { "" } else { "Exit history" }, .ArrowLeft, false, .Library { action: .History })
                 stretch(mut v)
                 if shown { history_actions(s, p, mut v, versions[index], narrow) }
             }

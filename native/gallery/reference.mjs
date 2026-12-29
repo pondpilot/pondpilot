@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { buildApp, launch, openApp, root } from './web-browser.mjs';
 import { sha256 } from '../tests/coverage/source.mjs';
 import { webDigest } from './web-digest.mjs';
+import { stableFrame } from './web-frame.mjs';
 import { workflow } from './web-scenes.mjs';
 import manifest from './web.json' with { type: 'json' };
 
@@ -90,24 +91,6 @@ async function inspect(element, { role, label }) {
       rect.height / 2,
     ),
   };
-}
-
-// Wait for consecutive identical full frames. This includes React Flow layout, Recharts'
-// JS-driven paths, Monaco sizing and portal animations, which don't share a CSS duration.
-async function stableFrame(page) {
-  await page.mouse.move(0, 0);
-  await page.evaluate(() => globalThis.document.fonts.ready);
-  let previous;
-  for (let attempt = 0; attempt < 50; attempt++) {
-    await page.evaluate(() => {
-      const frame = globalThis.requestAnimationFrame;
-      return new Promise((done) => frame(() => frame(done)));
-    });
-    const png = await page.screenshot({ scale: 'css', animations: 'disabled', caret: 'hide' });
-    if (previous?.equals(png)) return png;
-    previous = png;
-  }
-  throw new Error('React frame did not stabilize');
 }
 
 async function capture(browser, assets, screen, scene) {
