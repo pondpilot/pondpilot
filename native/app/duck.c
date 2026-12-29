@@ -795,6 +795,11 @@ uint64_t pond_workspace(const char *db_path) {
     if (!pond_limit_memory(q->conn)) return open_failed(q, "Could not set DuckDB's memory limit.");
     if (!pond_add_excel(w->db)) return open_failed(q, "Could not load the Excel reader.");
     if (!load_extensions(q)) return open_failed(q, q->error);
+    // DuckDB can sort by one column and fetch the others for the rows it
+    // returns, but by default only for 50 rows, fewer than a page. Parquet
+    // files are read page by page too, and shouldn't be opened from scratch.
+    if (!execute(q, "SET GLOBAL late_materialization_max_rows=256; SET GLOBAL dynamic_or_filter_threshold=256; "
+                    "SET GLOBAL parquet_metadata_cache=true", NULL)) return open_failed(q, q->error);
     if (!pond_add_readstat(w->db, q->conn)) return open_failed(q, "Could not load the ReadStat reader.");
     if (!pond_add_snapshot_scan(q->conn)) return open_failed(q, "Could not register the result reader.");
     if (!pond_add_secrets(q->conn)) return open_failed(q, "Could not prepare session credentials.");

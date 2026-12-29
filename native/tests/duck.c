@@ -1780,6 +1780,11 @@ static void test_live(void) {
     uint64_t a = pond_open(), b = pond_session(a);
     Query *q = (Query *)(uintptr_t)a;
     assert(a && b);
+    // The app asks for 128 rows a page. Below that, a sort reads every column
+    // of the whole table for each one.
+    open_result(a, "SELECT current_setting('late_materialization_max_rows') >= 128 AND "
+                   "current_setting('dynamic_or_filter_threshold') >= 128 AND current_setting('parquet_metadata_cache')");
+    expect(a, 2, 0, 0, "true");
     open_result(a, "CREATE TABLE facts AS SELECT i AS id, (i % 3)::INTEGER AS grp, 'row ' || i AS label FROM range(1200000) t(i)");
     open_result(a, "SELECT * FROM facts");
     assert(q->live && q->keyed && pond_count(a, 0) == 1200000 && pond_count(a, 1) == 3);
