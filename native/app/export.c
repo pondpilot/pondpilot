@@ -828,64 +828,47 @@ static bool text_rows(Export *e) {
 // Only an isolated DuckDB instance receives permission to write a Parquet
 // file. Transfer typed vectors directly, except for the exact integer leaves
 // that exceed Parquet's supported precision. Never export the display page.
-static void parquet_bind(duckdb_bind_info info) {
-    Export *e = duckdb_bind_get_extra_info(info);
-    for (size_t i = 0; i < e->count; ++i) {
-        duckdb_logical_type type = duckdb_column_logical_type(&e->page, i);
-        if (!pond_parquet_type(type)) {
-            duckdb_destroy_logical_type(&type);
-            duckdb_bind_set_error(info, "Could not prepare the Parquet column type");
-            return;
-        }
-        duckdb_bind_add_result_column(info, e->fields[i].key, type);
-        duckdb_destroy_logical_type(&type);
+static duckdb_data_chunk parquet_next(void *data, const char **error) {
+    Export *e = data;
+    duckdb_data_chunk chunk = cancelled(e) ? NULL : duckdb_fetch_chunk(e->page);
+    if (chunk) return chunk;
+    if (cancelled(e)) *error = "Export cancelled";
+    else if (duckdb_result_error(&e->page)) {
+        failure(e, duckdb_result_error(&e->page));
+        *error = e->error;
     }
+    return NULL;
 }
 
-static void parquet_init(duckdb_init_info info) {
-    duckdb_init_set_max_threads(info, 1);
+static void parquet_count(void *data, uint64_t rows) {
+    Export *e = data;
+    atomic_fetch_add(&e->written, rows);
 }
 
-static void parquet_scan(duckdb_function_info info, duckdb_data_chunk out) {
-    Export *e = duckdb_function_get_extra_info(info);
-    if (!next_chunk(e)) {
-        if (*e->error || cancelled(e)) duckdb_function_set_error(info, *e->error ? e->error : "Export cancelled");
-        duckdb_data_chunk_set_size(out, 0);
-        return;
-    }
-    idx_t n = duckdb_data_chunk_get_size(e->chunk);
-    for (size_t i = 0; i < e->count; ++i) {
-        if (!pond_parquet_vector(duckdb_data_chunk_get_vector(e->chunk, i), duckdb_data_chunk_get_vector(out, i), n)) {
-            duckdb_function_set_error(info, "Could not preserve the Parquet column values");
-            duckdb_data_chunk_set_size(out, 0);
-            return;
-        }
-    }
-    duckdb_data_chunk_set_size(out, n);
-    atomic_fetch_add(&e->written, n);
-}
-
-static bool parquet(Export *e) {
+// The first attempt uses several threads within a limit. "simple" is for rows
+// that are too large for that.
+static bool write_parquet(Export *e, bool simple) {
     duckdb_database db = NULL;
     duckdb_connection conn = NULL;
-    duckdb_table_function function = duckdb_create_table_function();
     duckdb_prepared_statement stmt = NULL;
     duckdb_result result = {0};
     bool ok = false;
-    if (!function || duckdb_open(NULL, &db) != DuckDBSuccess || duckdb_connect(db, &conn) != DuckDBSuccess) {
+    const char **names = calloc(e->count, sizeof(*names));
+    if (!names || duckdb_open(NULL, &db) != DuckDBSuccess || duckdb_connect(db, &conn) != DuckDBSuccess) {
         failure(e, "Could not initialize the Parquet writer");
         goto finish;
     }
-    duckdb_table_function_set_name(function, "export_rows");
-    duckdb_table_function_set_extra_info(function, e, NULL);
-    duckdb_table_function_set_bind(function, parquet_bind);
-    duckdb_table_function_set_init(function, parquet_init);
-    duckdb_table_function_set_function(function, parquet_scan);
-    if (duckdb_register_table_function(conn, function) != DuckDBSuccess) {
+    for (size_t i = 0; i < e->count; ++i) names[i] = e->fields[i].key;
+    if (!pond_parquet_rows(conn, &e->page, names, e->count, parquet_next, parquet_count, e)) {
         failure(e, "Could not initialize the Parquet reader");
         goto finish;
     }
-    if (!query(e, conn, "SET threads=1; SET autoinstall_known_extensions=false", NULL)) goto finish;
+    // Compressing is most of the work. Each thread holds a few row groups, so
+    // stay within a share of the memory that the app allows itself.
+    char limits[200] = "SET threads=1; SET autoinstall_known_extensions=false";
+    if (!simple) snprintf(limits, sizeof(limits), "SET threads=least(current_setting('threads'), 6); SET memory_limit='%" PRIu64 "MB'; "
+             "SET autoinstall_known_extensions=false", pond_memory_goal() / 4 >> 20);
+    if (!query(e, conn, limits, NULL)) goto finish;
     char sql[160];
     // This is the private, pre-created sibling. A second DuckDB staging
     // rename would change the recorded file identity during the export.
@@ -905,10 +888,23 @@ static bool parquet(Export *e) {
 finish:
     duckdb_destroy_result(&result);
     duckdb_destroy_prepare(&stmt);
-    duckdb_destroy_table_function(&function);
+    free(names);
     duckdb_disconnect(&conn);
     duckdb_close(&db);
     return ok;
+}
+
+static bool parquet(Export *e) {
+    if (write_parquet(e, false)) return true;
+    if (cancelled(e) || strncmp(e->error, "Out of Memory", 13)) return false;
+    e->error[0] = 0;
+    atomic_store(&e->written, 0);
+    clear_page(e);
+    char *source = pond_result_sql(e->grid, 0, 0);
+    bool ok = source && pond_stream(e->source, source, &e->page);
+    free(source);
+    if (!ok) return failure(e, duckdb_result_error(&e->page));
+    return write_parquet(e, true);
 }
 
 static bool validate(Export *e) {

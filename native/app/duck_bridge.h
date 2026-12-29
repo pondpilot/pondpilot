@@ -128,6 +128,11 @@ bool pond_parse_error_location(duckdb_connection conn, const char *sql, uint64_t
 bool pond_collect_rows(duckdb_connection conn, const char *sql, PondPreview *p, uint64_t limit,
                        char *error, size_t error_length);
 bool pond_parquet_type(duckdb_logical_type type);
+// Registers export_rows() on another instance. It reads a streamed result, one
+// thread at a time, and converts its columns on all of them. The order stays.
+typedef duckdb_data_chunk (*PondNextChunk)(void *data, const char **error);
+bool pond_parquet_rows(duckdb_connection conn, duckdb_result *result, const char *const *names, uint64_t count,
+                       PondNextChunk next, void (*converted)(void *data, uint64_t rows), void *data);
 bool pond_parquet_vector(duckdb_vector source, duckdb_vector target, idx_t rows);
 
 #ifdef __cplusplus

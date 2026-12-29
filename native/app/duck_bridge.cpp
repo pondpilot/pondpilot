@@ -1464,3 +1464,116 @@ bool pond_parquet_vector(duckdb_vector source, duckdb_vector target, idx_t rows)
         return true;
     } catch (...) { return false; }
 }
+
+namespace {
+struct ExportInfo : TableFunctionInfo {
+    vector<LogicalType> types;
+    vector<Identifier> names;
+    PondNextChunk next;
+    void (*converted)(void *, uint64_t);
+    void *data;
+};
+
+struct ExportBind : TableFunctionData {
+    const ExportInfo &info;
+    explicit ExportBind(const ExportInfo &info) : info(info) {}
+};
+
+struct ExportSource : GlobalTableFunctionState {
+    std::mutex lock;
+    idx_t batches = 0;
+    bool done = false;
+    idx_t MaxThreads() const override { return MAX_THREADS; }
+};
+
+struct ExportGroup : LocalTableFunctionState {
+    // As many rows as DuckDB puts in a row group.
+    static constexpr idx_t ROWS = 122880;
+    vector<duckdb_data_chunk> chunks;
+    idx_t at = 0, batch = 0;
+    void clear() {
+        for (auto &chunk : chunks) duckdb_destroy_data_chunk(&chunk);
+        chunks.clear();
+        at = 0;
+    }
+    ~ExportGroup() override { clear(); }
+};
+
+unique_ptr<FunctionData> bind_export(ClientContext &, TableFunctionBindInput &input,
+                                     vector<LogicalType> &types, vector<Identifier> &names) {
+    const auto &info = input.info->Cast<ExportInfo>();
+    types = info.types;
+    names = info.names;
+    return make_uniq<ExportBind>(info);
+}
+
+unique_ptr<GlobalTableFunctionState> init_export(ClientContext &, TableFunctionInitInput &) {
+    return make_uniq<ExportSource>();
+}
+
+unique_ptr<LocalTableFunctionState> init_group(ExecutionContext &, TableFunctionInitInput &, GlobalTableFunctionState *) {
+    return make_uniq<ExportGroup>();
+}
+
+void read_export(ClientContext &, TableFunctionInput &input, DataChunk &out) {
+    const auto &info = input.bind_data->Cast<ExportBind>().info;
+    auto &source = input.global_state->Cast<ExportSource>();
+    auto &group = input.local_state->Cast<ExportGroup>();
+    // The output refers to the chunk until DuckDB asks for the next one.
+    if (group.at) duckdb_destroy_data_chunk(&group.chunks[group.at - 1]);
+    if (group.at == group.chunks.size()) {
+        group.clear();
+        std::lock_guard<std::mutex> guard(source.lock);
+        idx_t rows = 0;
+        const char *error = nullptr;
+        while (!source.done && rows < ExportGroup::ROWS) {
+            auto chunk = info.next(info.data, &error);
+            if (!chunk) { source.done = true; break; }
+            rows += duckdb_data_chunk_get_size(chunk);
+            group.chunks.push_back(chunk);
+        }
+        if (error) throw InvalidInputException("%s", error);
+        if (group.chunks.empty()) return;
+        group.batch = source.batches++;
+    }
+    auto &chunk = group.chunks[group.at];
+    const auto count = duckdb_data_chunk_get_size(chunk);
+    for (idx_t i = 0; i < out.ColumnCount(); i++)
+        if (!pond_parquet_vector(duckdb_data_chunk_get_vector(chunk, i), reinterpret_cast<duckdb_vector>(&out.data[i]), count))
+            throw InvalidInputException("Could not preserve the Parquet column values");
+    out.SetChildCardinality(count);
+    group.at++;
+    info.converted(info.data, count);
+}
+
+OperatorPartitionData export_batch(ClientContext &, TableFunctionGetPartitionInput &input) {
+    if (input.partition_info.RequiresPartitionColumns()) throw InternalException("An export has no partitions.");
+    return OperatorPartitionData(input.local_state->Cast<ExportGroup>().batch);
+}
+}
+
+bool pond_parquet_rows(duckdb_connection conn, duckdb_result *result, const char *const *names, uint64_t count,
+                       PondNextChunk next, void (*converted)(void *, uint64_t), void *data) {
+    try {
+        auto info = make_shared_ptr<ExportInfo>();
+        for (uint64_t i = 0; i < count; i++) {
+            duckdb_logical_type type = duckdb_column_logical_type(result, i);
+            const bool ok = pond_parquet_type(type);
+            if (ok) info->types.push_back(*reinterpret_cast<LogicalType *>(type));
+            duckdb_destroy_logical_type(&type);
+            if (!ok) return false;
+            info->names.emplace_back(names[i]);
+        }
+        info->next = next;
+        info->converted = converted;
+        info->data = data;
+        TableFunction fn("export_rows", {}, read_export, bind_export, init_export, init_group);
+        fn.function_info = info;
+        fn.get_partition_data = export_batch;
+        CreateTableFunctionInfo create(std::move(fn));
+        reinterpret_cast<Connection *>(conn)->context->RegisterFunction(create);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
