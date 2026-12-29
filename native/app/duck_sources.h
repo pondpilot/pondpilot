@@ -804,6 +804,8 @@ static bool change_source(Query *q, const char *path, PondFileId id, const Sourc
     free_sources(w->sources);
     w->sources = staged;
     w->revision++;
+    // Live results read the files too. Their counts and row numbers are old.
+    atomic_fetch_add(&w->writes, 1);
     if (bound) *bound = *added;
     return settle_detach(q, true);
 }

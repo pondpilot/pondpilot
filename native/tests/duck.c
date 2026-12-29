@@ -1819,6 +1819,33 @@ static void test_live(void) {
     expect(a, 2, 0, 0, "0");
     page(a, "", "", 12, 1200000, "36");
     page(a, "", "", 1199988, 1200000, "1199966");
+    // A result column can have the name of the row number.
+    const char *names[] = {"rowid", "pond_rowid", "ROWID"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+        char *sql = format("SELECT grp AS %s, id FROM facts ORDER BY grp DESC", names[i]);
+        open_result(a, sql);
+        free(sql);
+        assert(q->live && !q->keyed && pond_count(a, 1) == 2);
+        expect(a, 1, 0, 0, names[i]);
+        expect(a, 2, 0, 1, "2");
+        page(a, "", "", 12, 1200000, "2");
+        expect(a, 2, 0, 1, "38");
+        page(a, "", "-2", 400000, 1200000, "1");
+        expect(a, 2, 0, 1, "799999");
+    }
+    // A query can start with a search or a sort. Its first rows are complete
+    // as soon as they can be read.
+    static const struct { const char *filter, *order, *first; uint64_t total; } starts[] = {
+        {"119999", "", "119999", 12}, {"row 11", "", "11", 111111}, {"", "-2", "2", 1200000}, {"119999", "-1", "1199999", 12},
+    };
+    for (size_t i = 0; i < sizeof(starts) / sizeof(*starts); i++) {
+        assert(pond_order(a, starts[i].order) &&
+               pond_start(a, "", "SELECT * FROM facts", starts[i].filter, 0, false, 0, 12));
+        while (!pond_ready(a)) if (pond_count(a, 2)) expect(a, 2, 0, 0, starts[i].first);
+        finished(a);
+        assert(pond_count(a, 1) == 3 && pond_count(a, 0) == starts[i].total);
+        expect(a, 2, 0, 0, starts[i].first);
+    }
     open_result(a, "SELECT * FROM facts WHERE grp <> 0");
     page(a, "", "", 799988, 800000, "1199983");
     open_result(a, "CREATE VIEW recent AS SELECT * FROM facts");
@@ -1847,6 +1874,20 @@ static void test_live(void) {
     page(a, "", "-1", 1099000, 1100000, "999");
     submit(b, "DELETE FROM facts WHERE id = 999");
     page(a, "", "-1", 1099000, 1099999, "998");
+    // The numbers of a late page are gone once nothing uses them.
+    const char *kept = "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'pond_rows'";
+    assert(q->indexed && pond_inspect(a, kept));
+    finished(a);
+    expect(a, 12, 0, 0, "1");
+    page(a, "", "", 0, 1099999, "0");
+    assert(!q->indexed && pond_inspect(a, kept));
+    finished(a);
+    expect(a, 12, 0, 0, "0");
+    // A new or changed file can also be behind a live result.
+    uint64_t writes = atomic_load(&q->workspace->writes);
+    assert(pond_register(b, "../docs/sample-data/regional_sales_metrics_2024.csv", "regions", ""));
+    finished(b);
+    assert(atomic_load(&q->workspace->writes) > writes);
     submit(b, "DROP VIEW recent; DROP TABLE facts");
     assert(pond_start(a, "", "", "", 0, false, 0, 12));
     failed(a, "facts");

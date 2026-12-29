@@ -1074,8 +1074,14 @@ static bool live_query(Connection &connection, const char *sql, PondLive &live, 
     auto &node = *statements[0]->Cast<SelectStatement>().node;
     if (node.type != QueryNodeType::SELECT_NODE) return !plan.sorted;
     auto &select = node.Cast<SelectNode>();
-    // A view reads the same table, but hides its row numbers.
-    bool keyed = plan.table && select.from_table->type == TableReferenceType::BASE_TABLE &&
+    // A view reads the same table, but hides its row numbers. A column of the
+    // result with one of these names would take the place of the row number.
+    bool taken = false;
+    for (auto &name : plan.names) {
+        const auto text = name.GetIdentifierName();
+        taken |= StringUtil::CIEquals(text, "rowid") || StringUtil::CIEquals(text, "pond_rowid");
+    }
+    bool keyed = !taken && plan.table && select.from_table->type == TableReferenceType::BASE_TABLE &&
                  select.from_table->Cast<BaseTableRef>().Table() == plan.table->name &&
                  !plan.table->ColumnExists(Identifier("rowid")) && !plan.table->ColumnExists(Identifier("pond_rowid"));
     if (plan.sorted) {

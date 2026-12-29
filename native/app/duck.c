@@ -565,8 +565,22 @@ int pond_motherduck_load(uint64_t id, bool (*stopped)(const void *), const void 
     return ok;
 }
 
-void pond_hold(uint64_t id) { pthread_rwlock_rdlock(&((Query *)(uintptr_t)id)->workspace->gate); }
-void pond_let_go(uint64_t id) { pthread_rwlock_unlock(&((Query *)(uintptr_t)id)->workspace->gate); }
+static void cache_used(Workspace *w);
+
+// Every worker holds the workspace while it reads, so that connectors wait for
+// it and the file cache stays.
+void pond_hold(uint64_t id) {
+    Workspace *w = ((Query *)(uintptr_t)id)->workspace;
+    pthread_rwlock_rdlock(&w->gate);
+    atomic_fetch_add(&w->active, 1);
+}
+
+void pond_let_go(uint64_t id) {
+    Workspace *w = ((Query *)(uintptr_t)id)->workspace;
+    atomic_fetch_sub(&w->active, 1);
+    pthread_rwlock_unlock(&w->gate);
+    cache_used(w);
+}
 
 // Connectors load when they are first used. HTTPFS has settings that must be
 // in place before the configuration locks. Avro uses DuckDB's C interface,
@@ -623,8 +637,8 @@ static void *keep_cache(void *ctx) {
     pthread_mutex_lock(&w->idle);
     while (!w->closing) {
         if (!w->used) { pthread_cond_wait(&w->wake, &w->idle); continue; }
-        // Exports and connectors have their own workers. A cache that still
-        // changes is in use, whoever is reading.
+        // Connectors have their own workers. A cache that still changes is in
+        // use, whoever is reading.
         uint64_t before = pond_cached_bytes(w->cache);
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);
@@ -917,7 +931,6 @@ static void *worker(void *ctx) {
     Query *q = ctx;
     bool ok;
     pond_hold((uintptr_t)q);
-    atomic_fetch_add(&q->workspace->active, 1);
     if (q->op == PAGE) ok = prepare_result(q) && fetch(q);
     else if (q->op == INSPECT) {
         release(&q->inspection);
@@ -937,9 +950,7 @@ static void *worker(void *ctx) {
     // cancelled. Always read back the actual defaults after the job settles.
     finish_work(q);
     if (q->op == RUN || q->op == DESCRIBE) read_session(q);
-    atomic_fetch_sub(&q->workspace->active, 1);
     pond_let_go((uintptr_t)q);
-    cache_used(q->workspace);
     atomic_store(&q->phase, Q_DONE);
     return NULL;
 }
@@ -1252,7 +1263,7 @@ int64_t pond_read(uint64_t id, uint32_t kind, uint64_t row, uint64_t col, char *
     if (pending && kind != 1 && kind != 2 && kind != 6) return -1;
     const char *s = NULL;
     size_t n;
-    if (pending && pond_partial_count(q->partial, 14)) {
+    if (pending && pond_partial_count(q->partial, 14) && pond_partial_count(q->partial, 2)) {
         s = pond_partial_value(q->partial, kind, row, col, &n);
         if (!s) return -1;
     } else if (pending && !atomic_load(&q->first_page)) return -1;

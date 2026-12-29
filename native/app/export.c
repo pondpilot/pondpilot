@@ -1071,6 +1071,8 @@ uint32_t pond_export_status(uint64_t job) {
     Export *e = (Export *)(uintptr_t)job;
     if (!e) return FAILED;
     int stage = atomic_load(&e->stage);
+    // DuckDB forgets an interrupt that arrives just before a query starts.
+    if (stage == CANCELLING && e->launched && e->source) duckdb_interrupt(e->source);
     return stage == COMMITTING || stage == CANCELLING ? RUNNING : stage;
 }
 

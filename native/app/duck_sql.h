@@ -471,8 +471,7 @@ static bool fetch(Query *q) {
     if (q->live && q->writes != atomic_load(&q->workspace->writes)) {
         q->writes = atomic_load(&q->workspace->writes);
         q->counted = false;
-        free(q->indexed);
-        q->indexed = NULL;
+        if (ok) ok = drop_index(q);
     }
     // DuckDB can reorder equal keys between scans. Pin the final tie to
     // input order so paging, selection, and export all see the same rows.
@@ -482,10 +481,7 @@ static bool fetch(Query *q) {
     bool search = q->keyed && *q->filter;
     if (ok && q->indexed) {
         char *wanted = format("%s%s", match, order);
-        if (!wanted || strcmp(wanted, q->indexed) || !q->counted) {
-            free(q->indexed);
-            q->indexed = NULL;
-        }
+        if (!wanted || strcmp(wanted, q->indexed) || !q->counted) ok = drop_index(q);
         free(wanted);
     }
     // Charts and exports read all of the rows through this view.
@@ -504,7 +500,8 @@ static bool fetch(Query *q) {
         free(tie);
     }
     if (ok && search && !q->indexed)
-        ok = *order ? build_index(q, match, order) : search_index(q, match);
+        // A new query has already used the preview for its own first rows.
+        ok = *order || q->op == RUN ? build_index(q, match, order) : search_index(q, match);
     else if (ok && q->keyed && !q->indexed && q->offset >= POND_INDEX_FROM && (q->selective || *order))
         ok = build_index(q, match, order);
     if (ok) ok = page_cells(q);
