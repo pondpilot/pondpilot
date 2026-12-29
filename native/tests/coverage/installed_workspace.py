@@ -610,7 +610,7 @@ class Trial:
         csv = self.folder / "A.csv"
         csv.write_text("amount\n17\n")
         app = self.launch(csv, self.seed, boundary=STATE if atomic else None)
-        app.find("1 object")
+        app.find("●   DuckDB", lambda n: n.get_description() == "1 object")
         self.query(app, MARKER, ["n"], [["311"]])
         index = workspace()["active"] + 1
         if paste:
@@ -735,7 +735,7 @@ class Trial:
                 persisted("first-run state", lambda s: not s["onboarded"])
             else:
                 app.text(ACK)
-                app.find("1 object")
+                app.find("●   DuckDB", lambda n: n.get_description() == "1 object")
             self.emit(step, pid=app.process.pid, owner=digest(OWNER), locked=locked(), state=saved_summary(workspace()),
                       file=digest(csv), sentinel=digest(sentinel), leftovers=[p.name for p in FOLDER.glob("*.reset")])
             if step == "reset":
@@ -758,7 +758,7 @@ class Trial:
         rates.chmod(0o400)
         watch = FileWatch(readonly=(rates.name,))
         app = self.launch(rates, self.seed)
-        app.find("1 object")
+        app.find("●   DuckDB", lambda n: n.get_description() == "1 object")
         self.query(app, "USE rates; SELECT current_database() AS selected", ["selected"], [["rates"]])
         self.emit("attachment", db=original, size=opened.st_size, modified=str(opened.st_mtime_ns),
                   mode=rates.stat().st_mode & 0o777)
@@ -776,7 +776,7 @@ class Trial:
         self.frame(app)
         self.close(app)
         app = self.launch()
-        app.find("2 objects")
+        app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
         self.query(app, "SELECT current_database() AS selected, n FROM pondpilot.main.marker",
                    ["selected", "n"], [["rates", "617"]])
         self.close(app)
@@ -870,7 +870,7 @@ class Trial:
         capture("legacy")
         for index in range(2):
             app = self.launch()
-            app.find("2 objects")
+            app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
             app.text(sql)
             app.focus()
             keys("ctrl+s")
@@ -903,7 +903,7 @@ class Trial:
             PAUSED.unlink()
             self.emit("interrupted", current=digest(STATE), backup=digest(BACKUP))
         app = self.launch()
-        app.find("2 objects")
+        app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
         app.text(scripts[1])
         saved = persisted("migrated sources", lambda s: s.get("version") == 1 and len(s["sources"]) == 2)
         self.emit("migrated", state=snapshot(), backup=digest(BACKUP), light=saved["light"])
@@ -912,7 +912,7 @@ class Trial:
         self.document(app, edited, "edited")
         self.close(app)
         app = self.launch()
-        app.find("2 objects")
+        app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
         self.document(app, edited, "reopened")
         self.query(app, edited, ["east"], [["25"]])
         app.focus()

@@ -34,20 +34,16 @@ priv fn editor_rows(s: State, height: f32) -> u64 {
     }
     let maximum = std.num.min(s.prefs.lines, (available / line).to_u64())
     // A compact grid still fits a header and a data row beside five lines of
-    // SQL. Beyond five lines, keep room for normal controls and another row.
-    let fallback: u64 = 1
+    // SQL. Beyond five lines, keep room for normal controls and a few more rows.
     for n in 0..maximum {
         let rows = maximum - n
         let room = available - rows.to_f32() * line
         let layout = grid_layout_for_room(width, room)
-        let tools = layout.tools * if layout.narrow { 2.0 } else { 1.0 }
-        let status = if layout.status { GRID_STATUS } else { 0.0 }
-        if room < tools + layout.foot + status + GRID_HEADER + GRID_BAR + GRID_ROW { continue }
-        if rows > 5 && (layout.tools < GRID_TOOLS || grid_visible(layout.body) < 2) { continue }
-        if layout.status { return rows }
-        fallback = std.num.max(fallback, rows)
+        if room < layout.tools + GRID_HEADER + GRID_BAR + GRID_ROW { continue }
+        if rows > 5 && (layout.tools < GRID_TOOLS || grid_visible(layout.body) < 4) { continue }
+        return rows
     }
-    fallback
+    1
 }
 
 priv fn editor_height(s: State, height: f32) -> f32 {

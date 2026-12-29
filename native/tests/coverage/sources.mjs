@@ -1503,6 +1503,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     const relinked = local(moved, 'csv', b);
     state('relinked', [local(a), relinked]);
     click('Export…');
+    click('Advanced…');
     for (const name of [first, hardlink, target]) {
       edit('Destination', path(name));
       click('Export');

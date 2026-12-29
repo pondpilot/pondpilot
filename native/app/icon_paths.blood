@@ -7,11 +7,11 @@ priv enum AppIcon {
     AlertCircle, AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowsDiff, ArrowsMaximize,
     ArrowsMinimize, ArrowsSort, Books, Brackets, Bug, Calendar, ChartArea, ChartBar, ChartDots, ChartLine, ChartPie,
     ChartStacked, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock, Close, Cloud, Code, Compare,
-    Copy, Database, DatabasePlus, Digits, Dots, Download, External, File, FileCsv, FileImport, FilePlus, FileXls,
-    Filter, Folder, FolderPlus, Function, GitCompare, GitHub, History, Horizontal, Json, Key, Keyboard, Layers,
-    Letters, Link, List, ListCheck, Map, MapOff, Minus, Moon, Number, Pencil, Play, Plus, Question, Refresh,
-    RemoveTabs, Restore, Rows, Schema, Search, Selector, Server, Settings, Share, SidebarClose, SidebarOpen,
-    Snowflake, Stack, Table, TableAlias, Tag, Trash, Upload, Vertical
+    Copy, Database, DatabasePlus, Digits, Dots, Download, Enter, External, File, FileCsv, FileImport, FilePlus,
+    FileXls, Filter, Folder, FolderPlus, Function, GitCompare, GitHub, History, Horizontal, Json, Jump, Key,
+    Keyboard, Layers, Letters, Link, List, ListCheck, Map, MapOff, Minus, Moon, Number, Pencil, Play, Plus,
+    Question, Refresh, RemoveTabs, Restore, Rows, Schema, Search, Selector, Server, Settings, Share, SidebarClose,
+    SidebarOpen, Snowflake, Stack, Table, TableAlias, Tag, Trash, Upload, Vertical
 }
 
 priv fn icon_strokes(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: IconPlace, icon: AppIcon) {
@@ -386,6 +386,12 @@ priv fn icon_strokes(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: Icon
             icon_curves(mut ctx, pen, k, [(4.0, 19.0, 4.0, 19.83, 4.59, 20.41), (4.59, 20.41, 5.17, 21.0, 6.0, 21.0),
                 (18.0, 21.0, 18.83, 21.0, 19.41, 20.41), (19.41, 20.41, 20.0, 19.83, 20.0, 19.0)])
         }
+        .Enter => {
+            icon_path(mut ctx, pen, k, [(18.0, 6.0), (18.0, 12.0)])
+            icon_path(mut ctx, pen, k, [(15.0, 15.0), (5.0, 15.0), (9.0, 11.0)])
+            icon_path(mut ctx, pen, k, [(9.0, 19.0), (5.0, 15.0)])
+            icon_curves(mut ctx, pen, k, [(18.0, 12.0, 18.0, 13.24, 17.12, 14.12), (17.12, 14.12, 16.24, 15.0, 15.0, 15.0)])
+        }
         .External => {
             icon_path(mut ctx, pen, k, [(12.0, 6.0), (6.0, 6.0)])
             icon_path(mut ctx, pen, k, [(4.0, 8.0), (4.0, 18.0)])
@@ -587,6 +593,12 @@ priv fn icon_strokes(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: Icon
                 (10.0, 13.0, 10.0, 12.59, 9.71, 12.29), (9.71, 12.29, 9.41, 12.0, 9.0, 12.0),
                 (8.0, 12.0, 7.59, 12.0, 7.29, 11.71), (7.29, 11.71, 7.0, 11.41, 7.0, 11.0), (7.0, 9.0, 7.0, 8.59, 7.29, 8.29),
                 (7.29, 8.29, 7.59, 8.0, 8.0, 8.0), (9.0, 8.0, 9.41, 8.0, 9.71, 8.29), (9.71, 8.29, 10.0, 8.59, 10.0, 9.0)])
+        }
+        .Jump => {
+            icon_path(mut ctx, pen, k, [(20.0, 12.0), (10.0, 12.0)])
+            icon_path(mut ctx, pen, k, [(20.0, 12.0), (16.0, 16.0)])
+            icon_path(mut ctx, pen, k, [(20.0, 12.0), (16.0, 8.0)])
+            icon_path(mut ctx, pen, k, [(4.0, 4.0), (4.0, 20.0)])
         }
         .Key => {
             icon_path(mut ctx, pen, k, [(16.56, 3.84), (20.16, 7.45)])

@@ -152,10 +152,12 @@ def installed_driver():
 
         def options(self, ext, *, quick=False, convert=False):
             if quick:
-                assert self.find("CSV", lambda n: n.get_description() == "Quick CSV export").do_action(0)
+                self.click("Export…")
+                self.click("CSV")
                 self.trace.event("click", target="Quick CSV export")
             elif not convert:
                 self.click("Export…")
+                self.click("Advanced…")
             self.find("Export results")
             if quick:
                 self.find(lambda name: name.endswith("Enter the full path."))
@@ -570,7 +572,7 @@ def exercise(conversions):
         app.trace.start("export.reopen")
         app.find("Saved preview")
         app.trace.frame()
-        assert not any(n.get_name() in ("Export results", "Export…") or n.get_description() == "Quick CSV export"
+        assert not any(n.get_name() in ("Export results", "Export…")
                        for n in app.nodes())
         app.trace.event("stale", quick=False, advanced=False)
         app.click("Create new query")

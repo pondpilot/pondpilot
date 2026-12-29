@@ -268,6 +268,7 @@ def chart(app):
 
 def choose_csv(app, output):
     app.click("Export…")
+    app.click("Advanced…")
     app.find("Export results")
     field = app.find("Destination", lambda n: n.get_state_set().contains(Atspi.StateType.EDITABLE))
     assert field.grab_focus()
@@ -586,10 +587,10 @@ def restart(server, ledger, scratch, compare):
     app = App("restart")
     app.text(PENDING)
     app.focus()
-    app.find("4 objects")
+    app.find("●   DuckDB", lambda n: n.get_description() == "4 objects")
     app.find("Saved preview")
     app.find("Run script")
-    assert not any(n.get_name() in ("Export…", "Copy table", "Chart") or n.get_description() == "Quick CSV export"
+    assert not any(n.get_name() in ("Export…", "Copy table", "Chart")
                    for n in app.nodes())
     assert active(workspace())["info"]["id"] == ledger["info"]["id"]
     assert not server.seen

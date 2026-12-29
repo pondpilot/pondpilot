@@ -13,7 +13,6 @@ priv enum GridAction {
     Filter { text: str }
     GoTo { text: str }
     Page { index: u64 }
-    Pan { right: bool }
     DetailPage { next: bool }
     Sort { col: u64, append: bool }
     Apply, ResetFilter, Refresh, Jump, Copy, Clear, Inspect, Close
@@ -331,11 +330,6 @@ priv fn grid_update(mut s: State, move action: GridAction)
             let target = n - 1
             grid_page(mut s.grid, target / GRID_PAGE)
             s.grid.top = target
-            s.dirty = true
-        }
-        .Pan { right } => {
-            let width = grid_workspace_width(s, s.live_width)
-            grid_scroll(mut s.grid, if right { 1.0 } else { -1.0 }, 0.0, width, 0.0)
             s.dirty = true
         }
         .Key { key, mods } => grid_key(mut s, key, mods)

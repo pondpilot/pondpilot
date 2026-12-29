@@ -679,6 +679,8 @@ const sampleWindow = (left) => ({
   kind: 'file', active: sampleName, result: sampleTable, columns: [left, left + 4],
   tabs: [sampleName], sources: [sampleName],
 });
+const sampleGrid = 'Result grid. 36 rows. 8 columns. Use arrow keys to select a cell.';
+const panRight = (expect, opts) => step({ op: 'pan', target: sampleGrid, ...opts }, expect);
 const sampleQuery = 'SELECT region, sum(total_revenue) AS revenue FROM pondpilot.main.' + sampleName + ' GROUP BY 1 ORDER BY 1';
 const totals = { headers: ['region', 'revenue'], rows: [['North', '799080'], ['South', '664680'], ['West', '719220']] };
 register('nav.sample', {}, [
@@ -687,8 +689,8 @@ register('nav.sample', {}, [
     show: ['2024-01', 'North', '54,774', '653'] }, { ...grid, frame: 'source.png' }),
   choose('Open sample data', { ...sampleWindow(0),
     verify: (e, marks) => check(tab(e).id === tab(marks.sample).id, 'Sample opened a second time') }, grid),
-  [1, 2, 3].map((left) => click('Scroll columns right', sampleWindow(left))),
-  click('Scroll columns right', { ...sampleWindow(4), show: ['83.88', '81', '15,974', '46'] },
+  [1, 2, 3].map((left) => panRight(sampleWindow(left))),
+  panRight({ ...sampleWindow(4), show: ['83.88', '81', '15,974', '46'] },
     { frame: 'right.png' }),
   click('Create new query', doc('query', ''), saved), edit('query', sampleQuery),
   runQuery(totals.headers, totals.rows, { active: 'query', sources: [sampleName] }, frame),
@@ -1033,14 +1035,14 @@ const orderSession = {
 };
 register('nav.spotlight-lru', { 'Setup.sql': setup }, [
   launch(['Setup.sql'], { closed: Object.keys(orderLibrary) }, { closed: orderLibrary, wait: editor }),
-  runQuery(['ready'], [['1']], { active: 'Setup' }, { wait: '2 objects' }),
+  runQuery(['ready'], [['1']], { active: 'Setup' }, { objects: '2 objects' }),
   queryHit('orders', originalQueries, 'queries'), queryHit('orders_archive', originalQueries, 'again'),
   tableHit('orders', originalTables, 'tables'), tableHit('orders_archive', originalTables, 'more'),
   quit({ ...orderSession, mark: 'prior' }),
   launch([], { ...orderSession, verify: (e, marks) => {
     check(equal(e.state.tableAccess, marks.prior.state.tableAccess) &&
       equal(library(e), library(marks.prior)), 'Relaunch changed document recency');
-  } }, { wait: '2 objects' }),
+  } }, { objects: '2 objects' }),
   open(), search('&ord', recentOrder[0], { mark: 'queryOrder', hide: originalTables,
     verify: (e) => {
       inOrder(e, recentOrder);
@@ -1141,7 +1143,7 @@ const damaged = (attempt) => ({
 });
 register('nav.tab-error', { 'Healthy.sql': brokenSetup }, [
   launch(['Healthy.sql'], {}, { wait: editor }),
-  runQuery(intactResult.headers, intactResult.rows, { active: 'Healthy' }, { wait: '1 object' }),
+  runQuery(intactResult.headers, intactResult.rows, { active: 'Healthy' }, { objects: '1 object' }),
   edit('Healthy', revisedSetup, { mark: 'draft', result: intactResult }),
   open(), search('/damaged', orderTable('damaged')),
   key('Return', damaged(1), { wait: 'Retry', ...saved, ...frame }),

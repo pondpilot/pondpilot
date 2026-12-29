@@ -1215,6 +1215,7 @@ class ImportCase:
             self.open(second.stem + " (" + result.stem + ")", 1, second.stem)
             self.record("relinked")
             self.click("Export…")
+            self.click("Advanced…")
             for path in [first, alias, result]:
                 self.edit(path, "Destination")
                 self.click("Export")

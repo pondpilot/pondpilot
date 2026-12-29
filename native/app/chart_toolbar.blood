@@ -141,35 +141,12 @@ priv fn chart_options(chart: ChartState, c: ChartConfig, t: ChartToolbar, p: Pal
 
 priv fn chart_outputs(chart: ChartState, t: ChartToolbar, width: f32, height: f32, p: Palette, mut v: ui.View<Msg>) {
     let enabled = !chart.busy && chart.error.is_empty() && chart.data.count > 0
-    let toggle: f32 = if t.compact { 53.0 } else { 92.0 }
     v.row("outputs", ui.Box { w: .Fixed { pt: t.outputs }, h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center }) { mut v =>
-        let base = ui.Style { radius: 12.0, pad: ui.Insets.xy(2.0, 2.0), color: .Some(p.ink), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center) }
-        v.row("switch", ui.Box { w: .Fixed { pt: toggle }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(4.0),
-            align: .Center, style: v.style(ui.Style { bg: .Some(p.panel), radius: 15.0 }) }) { mut v =>
-            v.row("table", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center,
-                style: v.style(ui.Style { hover_bg: .Some(p.border), pressed_bg: .Some(p.active), radius: 12.0 }) }) { mut v =>
-                v.text("label", "Table", v.style(base))
-                v.decorative()
-            }
-            v.on_click(chart_message(.Table))
-            v.describe(0, "‹ Table")
-            if !t.compact {
-                let selected = if p.surface.g < 0.5 { rgb(0x5b6b86) } else { rgb(0xe5e9f2) }
-                v.row("active", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center,
-                    style: v.style(ui.Style { bg: .Some(selected), radius: 12.0 }) }) { mut v =>
-                    v.text("label", "Chart", v.style(base))
-                }
-                v.describe(ui.SELECTED, "Chart")
-            }
-        }
+        view_switch(p, mut v, true, t.compact, chart_message(.Table))
         if enabled {
             chart_tool("copyPng", "Copy PNG", .Copy, false, .Export { width, height, clipboard: true }, p, mut v, 28.0, true)
-            let bg = if p.surface.g < 0.5 { rgb(0x4c61ff) } else { rgb(0x4957c1) }
-            let style = v.style(ui.Style { bg: .Some(bg), radius: 13.0, color: .Some(rgb(0xffffff)),
-                font: ui.Font.aligned(if t.outputs < 240.0 { 12.0 } else { 13.0 }, ui.FACE_MEDIUM, .Center),
-                hover_bg: .Some(rgb(0x384bcc)), pressed_bg: .Some(rgb(0x26349e)) })
-            v.button_box("savePng", if t.compact { "PNG" } else { "Export PNG" }, .Fill, .Fixed { pt: 26.0 }, style,
-                chart_message(.Export { width, height, clipboard: false }))
+            v.button_box("savePng", if t.compact { "PNG" } else { "Export PNG" }, .Fill, .Fixed { pt: 26.0 },
+                v.style(export_style(p, if t.outputs < 240.0 { 12.0 } else { 13.0 })), chart_message(.Export { width, height, clipboard: false }))
             v.describe(0, "Save PNG")
         }
     }

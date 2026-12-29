@@ -550,9 +550,17 @@ class GridApp(SqlApp):
             if target == "Refresh":
                 self.find("Refresh")
         elif op == "pan":
-            result["buttons"] = []
+            result["points"] = []
             for step in range(command["count"]):
-                result["buttons"].append(click(self, "Scroll columns right"))
+                x, y, w, h = prior["rect"]
+                start = [x + w // 2, y + h // 2]
+                point(device, start, hover=True)
+                # One notch of the horizontal wheel is one column.
+                if X11:
+                    run("xdotool", "click", "7")
+                else:
+                    device.deliver(3, 1, 15 * 256)
+                result["points"].append(start)
                 time.sleep(0.08)
             persisted("column scroll", lambda s: active(s)["cache"]["left"] != cache["left"])
         elif op == "tab":
@@ -633,6 +641,7 @@ class GridApp(SqlApp):
             output = folder.resolve() / ("values." + label.lower())
             assert not output.exists()
             result["button"] = click(self, "Export…")
+            click(self, "Advanced…")
             self.find("Export results")
             if label != "CSV":
                 click(self, label)
@@ -657,6 +666,7 @@ class GridApp(SqlApp):
             result["back"] = click(self, "‹ Table")
         elif op == "popup":
             result["button"] = click(self, "Export…")
+            click(self, "Advanced…")
             self.find("Export results")
             assert self.find("Destination", lambda n: n.get_state_set().contains(Atspi.StateType.EDITABLE)).grab_focus()
             result["field"] = self.find("Destination", focused).get_name()

@@ -964,3 +964,73 @@ test "a page that is still arriving is not saved under the position before it" {
     g.streaming = true
     assert grid_snapshot(g).headers.is_empty() && grid_snapshot(g).rows.is_empty()
 }
+
+test "the status bar carries counts, pages and totals without overlap at every width" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-status")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        new_script(mut s, "query", "SELECT 1")
+        s.live_height = 700.0
+        run_query(mut s.grid, "", "SELECT i AS amount, i * 1000003 AS total, 'North' AS region, i AS a, i AS b, i AS c FROM range(123456) t(i)")
+        grid_test_poll(mut s.grid)
+        let workspace = ui.key("root").child("body").child("workspace")
+        let status = workspace.child("status")
+        let tools = workspace.child("resultTools")
+        for width in [480.0f32, 700.0, 760.0, 850.0, 1000.0, 1180.0, 1440.0, 1920.0] {
+            s.live_width = width
+            // Narrower windows show either the sidebar or the work.
+            s.sidebar = if width < 700.0 { 0.0 } else { 265.0 }
+            for select in [false, true] {
+                grid_clear(mut s.grid)
+                if select {
+                    grid_pick(mut s.grid, "column", 0, 1, ui.Mods {})
+                    grid_summarize(mut s.grid)
+                    grid_test_poll(mut s.grid)
+                    assert s.grid.summary.contains("COUNT: 123456")
+                }
+                let scene = ui.Scene.open<Msg>(4096, width, s.live_height)
+                scene.prefer(.Instant)
+                let sh = ui.Window.headless(.Dark)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+                let end = status.child("db")
+                let .Some(first) = scene.rect_of(end) else { assert false; return }
+                let right = first.x + first.w
+                let ids: Vec<ui.Id> = [status.child("selection"), status.child("summary"), status.child("columns"), status.child("jumpBox"), status.child("pages"), status.child("saved")]
+                for id in ids {
+                    let .Some(rect) = scene.rect_of(id) else { continue }
+                    assert rect.x >= right && rect.w > 0.0
+                    right = rect.x + rect.w
+                }
+                assert right <= width
+                assert scene.rect_of(status.child("summary")).is_some() == select
+                assert scene.rect_of(status.child("jumpBox")).is_some() == (width >= 1000.0)
+                assert scene.rect_of(status.child("pages").child("next")).is_some()
+                // One row of tools at every width, inside the workspace.
+                let .Some(filter) = scene.rect_of(tools.child("filterBox")) else { assert false; return }
+                let .Some(refresh) = scene.rect_of(tools.child("refresh")) else { assert false; return }
+                let .Some(export) = scene.rect_of(tools.child("export")) else { assert false; return }
+                assert filter.x >= s.sidebar && filter.x + filter.w <= refresh.x && export.x + export.w <= width
+            }
+        }
+        // The next page, a row by its number, and the menu of the export button.
+        let scene = ui.Scene.open<Msg>(4096, 1920.0, s.live_height)
+        scene.prefer(.Instant)
+        scene_test_input(mut scene, mut s, .Move { x: 900.0, y: 300.0 })
+        scene_test_click(mut scene, mut s, status.child("pages").child("next"))
+        grid_test_poll(mut s.grid)
+        assert s.grid.offset == GRID_PAGE
+        s.grid.page_input = "100000"
+        scene_test_input(mut scene, mut s, .Move { x: 901.0, y: 300.0 })
+        scene_test_click(mut scene, mut s, status.child("jumpBox").child("go"))
+        grid_test_poll(mut s.grid)
+        assert s.grid.offset <= 99999 && s.grid.offset + GRID_PAGE > 99999 && s.grid.page_input.is_empty()
+        scene_test_input(mut scene, mut s, .Move { x: 900.0, y: 300.0 })
+        scene_test_click(mut scene, mut s, tools.child("export"))
+        assert s.dialog.kind == "results" && menu_items(s).len() == 2
+        scene_test_click(mut scene, mut s, menu_item("advanced"))
+        assert s.dialog.kind.is_empty() && s.exporting.open && s.exporting.format == "csv"
+    }
+}

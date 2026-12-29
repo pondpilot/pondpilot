@@ -311,27 +311,32 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
     let warning = s.save_error || s.folder.is_empty() || s.db == 0
     let normal = ink(p.muted, 11.5, ui.FACE_MEDIUM)
     let small = v.style(normal)
-    let width = if s.wide_sidebar.is_some() { v.width() } else { v.width() - s.sidebar }
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let width = if s.wide_sidebar.is_some() { v.width() } else { grid_workspace_width(s, v.width()) }
+    let grid = grid_on_screen(s)
     v.row("status", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 12.0,
         pad: ui.Insets.xy(13.0, 0.0), style: v.style(background(p.panel)) }) { mut v =>
-        let label = if s.catalog.opening { "●   Opening DuckDB…" } else if s.db == 0 { "●   Unavailable" } else { "●   DuckDB" }
+        let label = if s.catalog.opening { "●   Opening DuckDB…" } else if s.db == 0 { "●   Unavailable" }
+            else if grid && width < (if s.grid.selection.kind.is_empty() { 560.0 } else { 1100.0 }) { "●" } else { "●   DuckDB" }
         let color = if s.catalog.opening { p.gold } else if s.db == 0 { p.red } else { p.green }
         v.text("db", label, v.style(ink(color, 12.0, ui.FACE_MEDIUM)))
+        v.describe(0, if s.tables.len() == 1 { "1 object" } else { "${s.tables.len()} objects" })
         let saved = if s.folder.is_empty() { "Saving disabled" } else if s.save_error { "Save failed" }
             else if unsaved(s) || s.saving { "Saving…" } else { "Saved locally" }
-        let tables = if width < 500.0 { "" } else if s.tables.len() == 1 { "1 object" } else { "${s.tables.len()} objects" }
+        if grid && width < 720.0 && !warning { saved = "" }
         let jobs = if has_jobs(s) { "Query running" } else { "" }
+        let pager = if grid { grid_pager(s, width, mut v) } else { GridPager {} }
+        // The middle has all of the room that the other labels leave.
+        let room = width - 26.0 - v.measure_text(label, font) - 12.0 - if grid { pager.width + 12.0 } else { 0.0 }
+        for other in [jobs.clone(), saved.clone()] { if !other.is_empty() { room -= v.measure_text(other, font) + 12.0 } }
         let message = workspace_notice(s)
-        if message.is_empty() {
+        // A selection is more useful than progress in the background.
+        let selected = grid && s.status.is_empty() && (!s.grid.selection.kind.is_empty() || !s.grid.view.notice.is_empty())
+        if message.is_empty() || selected {
+            if grid { grid_selection_text(s, p, std.num.max(0.0, room - 14.0), mut v) }
             v.text_box("notice", "", .Fill, .Hug, small)
         } else {
-            // Give the message all of the room that the other labels leave.
-            let room = width - 28.0 - v.measure_text(label, ui.Font.sized(12.0, ui.FACE_MEDIUM))
-            for other in [tables.clone(), jobs.clone(), saved.clone()] {
-                if !other.is_empty() { room -= v.measure_text(other, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 12.0 }
-            }
-            let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
-            let text = grid_fit(short(message.replace("\n", " "), 1024), std.num.max(48.0, room - 12.0), font, mut v)
+            let text = grid_fit(short(message.replace("\n", " "), 1024), std.num.max(48.0, room - 14.0), font, mut v)
             let label = if warning { ink(p.gold, 12.0, ui.FACE_MEDIUM) } else { normal }
             let style = v.style(ui.Style { text_align: .Some(.Left), pad: ui.Insets.all(0.0), bg: .Some(ui.Color.clear()),
                 hover_bg: .Some(p.border), pressed_bg: .Some(p.active), pressed_color: .Some(p.ink), ..label })
@@ -339,9 +344,11 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.describe(0, message)
         }
         if !jobs.is_empty() { v.text("jobs", jobs, small) }
-        if !tables.is_empty() { v.text("tables", tables, small) }
-        v.text("saved", saved, if warning { v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)) } else { small })
-        if !s.storage_warning.is_empty() { v.describe(0, s.storage_warning) }
+        if grid { grid_pages(s, p, pager, mut v) }
+        if !saved.is_empty() {
+            v.text("saved", saved, if warning { v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)) } else { small })
+            if !s.storage_warning.is_empty() { v.describe(0, s.storage_warning) }
+        }
     }
 }
 

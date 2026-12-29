@@ -1335,6 +1335,7 @@ function verifyView(model, view, want, seen, expect, stream = false) {
 
 // Each pointer coordinate must still identify the requested ordinal in the
 // preceding viewport, including duplicate headings and recycled virtual rows.
+const center = ([x, y, w, h]) => [x + Math.floor(w / 2), y + Math.floor(h / 2)];
 function checkPoint(command, previous, event, require) {
   const position = (row, col) => {
     const { headers, rows } = previous;
@@ -1750,10 +1751,7 @@ export function verifyGridTrace(id, events, platform, binary, frames) {
         checkPoint(command, prior.view, event, require);
       if (op === 'click') require(event.button === command.target, 'wrong command button');
       if (op === 'pan')
-        require(equal(
-          event.buttons,
-          range(command.count, () => 'Scroll columns right'),
-        ), 'wrong pan buttons');
+        require(equal(event.points, range(command.count, () => center(prior.view.rect))), 'wheel missed the grid');
       if (op === 'window')
         expect(equal(event.window.slice(2), command.size), 'wrong window dimensions');
       if (op === 'text') require(event.field === command.text, 'wrong filter input');

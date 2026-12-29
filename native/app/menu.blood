@@ -25,7 +25,7 @@ priv struct MenuState {
 }
 
 priv enum MenuTarget {
-    Query, Selected, Types
+    Query, Selected, Types, Results
     Script { id: u64 }
     Tab { index: u64 }
     Source { key: str }
@@ -52,7 +52,7 @@ priv struct MenuItem {
     checked: bool = false
 }
 
-priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" }
+priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" | "results" }
 
 priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group: bool = false, danger: bool = false) -> MenuItem {
     MenuItem { key: key.clone(), label: label.clone(), hint: shortcut_label(hint), msg: .Some(move msg), group, danger }
@@ -85,6 +85,7 @@ priv fn open_menu(mut s: State, move target: MenuTarget, at: MenuAnchor) needs {
             source_dialog(mut s, if many { "multiple" } else { "source" }, key)
         }
         .Selected => show_dialog(mut s, "multiple")
+        .Results => show_dialog(mut s, "results")
         .Types => { s.tree.files = "files"; show_dialog(mut s, "types") }
         .Schema { catalog, schema } => {
             show_dialog(mut s, "schema-menu")
@@ -307,6 +308,10 @@ priv fn menu_items(s: State) -> Vec<MenuItem> {
         "multiple" => selection_menu(s)
         "source" => source_menu(s)
         "types" => type_menu(s)
+        "results" => [
+            menu_command("csv", "CSV", .Export { action: .QuickCsv }),
+            menu_command("advanced", "Advanced…", .Export { action: .Open }, "", true)
+        ]
         "schema-menu" => [
             menu_command("name", "Copy name", file_msg(.Copy { text: s.dialog.value.clone() })),
             menu_command("full", "Copy full name", file_msg(.Copy { text: s.dialog.key.clone() })),

@@ -9,16 +9,81 @@ priv fn grid_button(p: Palette, selected: bool, mut v: ui.View<Msg>) -> ui.Style
     v.style(ui.Style { pad: ui.Insets.xy(7.0, 6.0), ..button(p, selected) })
 }
 
-priv fn grid_filters(g: Grid, p: Palette, width: f32, mut v: ui.View<Msg>) {
-    let spec = grid_field(p, width, mut v)
-    v.field("filter", "Filter rows", g.filter, spec) { move text => .Grid { action: .Filter { text: move text } } }
-    v.on_key(.Enter, ui.Mods {}, .Grid { action: .Apply })
-    v.on_key(.Escape, ui.Mods {}, .Grid { action: .ResetFilter })
-    v.button_styled("apply", "Filter", grid_button(p, !g.applied.is_empty(), mut v), .Grid { action: .Apply })
-    if !g.filter.is_empty() || !g.applied.is_empty() {
-        icon_button(mut v, p, "reset", .Close, .Grid { action: .ResetFilter }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
-        v.describe(0, "Clear filter")
+// The icon, the field and its buttons share one frame. The field owns the
+// border, so its focus ring surrounds all of them.
+priv fn grid_filter(g: Grid, p: Palette, width: f32, mut v: ui.View<Msg>) {
+    let draft = g.filter.trim() != g.applied.trim()
+    let clear = !g.filter.is_empty() || !g.applied.is_empty()
+    let right: f32 = 8.0 + if draft { 24.0 } else { 0.0 } + if clear { 24.0 } else { 0.0 }
+    v.stack("filterBox", ui.Box.fixed(width, 28.0)) { mut v =>
+        // The color also applies to the placeholder of an empty field.
+        let color = if g.filter.is_empty() { p.muted } else { p.ink }
+        let border = if g.applied.is_empty() { p.border } else { p.accent }
+        let style = ui.Style { pad: ui.Insets { left: 28.0, right, top: 4.0, bottom: 4.0 }, color: .Some(color),
+            border: .Some(border), ..input_style(p, true) }
+        v.field("filter", "Filter rows", g.filter, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: v.style(style) }) { move text =>
+            .Grid { action: .Filter { text: move text } } }
+        v.on_key(.Enter, ui.Mods {}, .Grid { action: .Apply })
+        v.on_key(.Escape, ui.Mods {}, .Grid { action: .ResetFilter })
+        v.row("mark", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fill, align: .Center, justify: .Center,
+            style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+            sized_icon(mut v, "glyph", .Filter, if g.applied.is_empty() { p.muted } else { p.accent }, 14.0)
+        }
+        v.decorative()
+        if !clear { return }
+        v.row("actions", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(3.0, 0.0),
+            style: v.style(ui.Style { blocks_input: false }) }) { mut v =>
+            let quiet = ui.Style { color: .Some(p.muted), ..compact(p, false) }
+            if draft {
+                icon_button(mut v, p, "apply", .Enter, .Grid { action: .Apply }, ui.Style { color: .Some(p.accent), ..quiet }, 14.0)
+                v.describe(0, "Filter")
+            }
+            icon_button(mut v, p, "reset", .Close, .Grid { action: .ResetFilter }, quiet, 14.0)
+            v.describe(0, "Clear filter")
+        }
     }
+}
+
+// The table and the chart have the same switch in the same place.
+priv fn view_switch(p: Palette, mut v: ui.View<Msg>, chart: bool, small: bool, move msg: Msg) {
+    let base = ui.Style { radius: 12.0, pad: ui.Insets.xy(2.0, 2.0), color: .Some(p.ink), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center) }
+    let fill = ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }
+    let selected = if p.surface.g < 0.5 { rgb(0x5b6b86) } else { rgb(0xe5e9f2) }
+    v.row("switch", ui.Box { w: .Fixed { pt: if small { 53.0 } else { 92.0 } }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(4.0),
+        align: .Center, style: v.style(ui.Style { bg: .Some(p.panel), radius: 15.0 }) }) { mut v =>
+        for table in [true, false] {
+            let active = table != chart
+            if active && small { continue }
+            let style = if active { ui.Style { bg: .Some(selected), radius: 12.0 } }
+                else { ui.Style { hover_bg: .Some(p.border), pressed_bg: .Some(p.active), radius: 12.0 } }
+            let label = if table { "Table" } else { "Chart" }
+            v.row(if table { "table" } else { "chart" }, ui.Box { style: v.style(style), ..fill }) { mut v =>
+                v.text("label", label, v.style(base))
+                v.decorative()
+            }
+            if active { v.describe(ui.SELECTED, label) }
+            else {
+                v.on_click(msg.clone())
+                v.describe(0, if table { "‹ Table" } else { label })
+            }
+        }
+    }
+}
+
+priv fn export_style(p: Palette, size: f32) -> ui.Style {
+    ui.Style { bg: .Some(if p.surface.g < 0.5 { rgb(0x4c61ff) } else { rgb(0x4957c1) }), radius: 13.0, color: .Some(rgb(0xffffff)),
+        font: ui.Font.aligned(size, ui.FACE_MEDIUM, .Center), hover_bg: .Some(rgb(0x384bcc)), pressed_bg: .Some(rgb(0x26349e)) }
+}
+
+priv fn grid_export(p: Palette, mut v: ui.View<Msg>) {
+    let id = v.scope_id().child("export")
+    v.row("export", ui.Box { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, gap: 5.0,
+        style: v.style(export_style(p, 12.0)) }) { mut v =>
+        v.text("label", "Export", v.style(ink(rgb(0xffffff), 12.0, ui.FACE_MEDIUM)))
+        sized_icon(mut v, "arrow", .ChevronDown, rgb(0xffffff), 13.0)
+    }
+    v.on_click(.Popup { target: .Results, at: MenuAnchor { id } })
+    v.describe(0, "Export…")
 }
 
 priv fn grid_progress(g: Grid) -> str {
@@ -35,134 +100,127 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
     let g = s.grid
     let w = layout.width
     let kind = grid_kind(s)
-    let action = grid_button(p, false, mut v)
-    let bright = grid_button(p, true, mut v)
     let small = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
-    let narrow = layout.narrow
-    let ready = !g.headers.is_empty() && g.error.is_empty() && !g.stale && !g.busy
-    let controls = ui.Box { h: .Fixed { pt: layout.tools }, align: .Center, gap: 4.0,
-        pad: ui.Insets.xy(9.0, 0.0), style: v.style(background(p.surface)) }
+    // Without a background of its own, which would clip the names of its icons.
+    let controls = ui.Box { h: .Fixed { pt: layout.tools }, align: .Center, gap: 4.0, pad: ui.Insets.xy(9.0, 0.0) }
     v.row("resultTools", controls) { mut v =>
-        if w >= 570.0 || narrow || !ready {
-            v.text("title", "Results", v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
-            v.describe_heading()
-        }
         if g.busy {
             v.text("progress", grid_progress(g), small)
             stretch(mut v)
-            v.button_styled("cancel", "Cancel", bright, .Cancel)
+            v.button_styled("cancel", "Cancel", grid_button(p, true, mut v), .Cancel)
         } else if g.stale {
             v.text("cached", "Saved preview", v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)))
             stretch(mut v)
             if kind != "comparison" {
-                v.button_styled("refresh", if kind == "file" { "Refresh" } else { "Run script" }, bright, .Run)
+                v.button_styled("refresh", if kind == "file" { "Refresh" } else { "Run script" }, grid_button(p, true, mut v), .Run)
             }
-        } else if ready {
-            if w >= 830.0 || (narrow && w > 440.0) { v.text("elapsed", "  ${g.elapsed} ms", small) }
+        } else if !g.headers.is_empty() && g.error.is_empty() {
+            let tight = w < 430.0
+            grid_filter(g, p, std.num.clamp(w - if tight { 226.0 } else { 265.0 }, 84.0, 260.0), mut v)
+            if w >= 600.0 { v.text("elapsed", "  ${g.elapsed} ms", small) }
             stretch(mut v)
-            if !narrow { grid_filters(g, p, std.num.clamp(w - 520.0, 108.0, 208.0), mut v) }
-            if kind == "file" { v.button_styled("refresh", "Refresh", action, .Run) }
-            else if kind != "comparison" { v.button_styled("refresh", "Refresh", action, .Grid { action: .Refresh }) }
-            v.button_styled("chart", "Chart", action, .Chart { action: .Open })
-            if !narrow { v.button_styled("tableCopy", "Copy table", action, .Export { action: .CopyTable }) }
-            if w >= 570.0 || (narrow && w > 360.0) {
-                v.button_styled("csv", "CSV", action, .Export { action: .QuickCsv })
-                v.describe(0, "Quick CSV export")
+            if kind != "comparison" {
+                side_icon(s, p, mut v, "refresh", .Refresh, "Refresh", if kind == "file" { .Run } else { .Grid { action: .Refresh } }, false, false, true)
             }
-            v.button_styled("export", "Export…", bright, .Export { action: .Open })
-        }
-    }
-    if narrow {
-        v.row("filterTools", controls) { mut v =>
-            if ready {
-                grid_filters(g, p, std.num.clamp(w - 194.0, 70.0, 260.0), mut v)
-                stretch(mut v)
-                v.button_styled("tableCopy", "Copy table", action, .Export { action: .CopyTable })
-            }
+            view_switch(p, mut v, false, tight, .Chart { action: .Open })
+            side_icon(s, p, mut v, "tableCopy", .Copy, "Copy table", .Export { action: .CopyTable }, false, false, true)
+            grid_export(p, mut v)
+        } else {
+            v.text("title", "Results", v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
         }
     }
 }
 
-priv fn grid_status(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
+// The status bar carries the counts, the pages and the selection of the
+// table above it, so the table has no footer of its own.
+priv fn grid_on_screen(s: State) -> bool {
     let g = s.grid
-    let small = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
-    v.row("gridStatus", ui.Box { h: .Fixed { pt: GRID_STATUS }, align: .Center,
-        pad: ui.Insets.xy(12.0, 0.0), gap: 10.0, style: v.style(background(p.surface)) }) { mut v =>
-        if !g.view.notice.is_empty() {
-            grid_label(mut v, "notice", g.view.notice, w - 24.0, 17.0, p.gold, grid_font(s.fonts, g.view.notice, 12.0, ui.FACE_MEDIUM), false)
-        } else if !g.selection.kind.is_empty() {
-            if g.summary.is_empty() || w > 700.0 {
-                v.text("selection", grid_selection_label(g.selection), v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM)))
-            }
-            if !g.summary.is_empty() && !g.view.summarize {
-                let labels = grid_clean(short(g.summary, 1024).replace("\n", "     "))
-                let width = if w > 700.0 { w - 184.0 } else { w - 24.0 }
-                grid_label(mut v, "summary", labels, width, 17.0, p.ink, grid_font(s.fonts, labels, 12.0, ui.FACE_MEDIUM), false)
-                v.on_click(.Grid { action: .Inspect })
-                v.describe(0, "Show full selection summary")
-            } else if grid_one_cell(g.selection) && w > 530.0 && !g.stale {
-                stretch(mut v)
-                let copy = shortcut_label("Ctrl+C")
-                v.text("help", "Enter to inspect   ·   $copy to copy", small)
-            }
-        } else if g.stale {
-            let start = if grid_kind(s) == "script" { "Run the script" } else { "Refresh" }
-            v.text("hint", "$start to sort, filter, inspect or copy.", small)
-        } else if w >= 550.0 {
-            v.text("hint", "Click a heading for totals   ·   Shift extends a selection   ·   Shift + ↕ adds a sort column", small)
-        } else { v.text("hint", "Select a heading for totals", small) }
+    if s.wide_sidebar.is_some() || s.chart.open || g.view.detail || g.headers.is_empty() || !g.error.is_empty() || grid_starting(g) { return false }
+    match grid_kind(s) {
+        "file" => true
+        "script" => !s.history.open
+        "comparison" => comparison_shows_results(s)
+        _ => false
     }
 }
 
-priv fn grid_no_page(mut v: ui.View<Msg>, p: Palette, key: str, icon: AppIcon) {
+priv fn grid_starting(g: Grid) -> bool { g.busy && !g.streaming && g.job == "query" }
+
+priv struct GridPager { columns: str = "", rows: str = "", pages: bool = false, jump: bool = false, width: f32 = 0.0 }
+
+priv const GRID_JUMP: f32 = 64.0
+
+priv fn grid_pager(s: State, w: f32, mut v: ui.View<Msg>) -> GridPager {
+    let g = s.grid
+    let pages = !g.stale && g.total > GRID_PAGE
+    let pager = GridPager { rows: grid_count(g), pages, jump: pages && g.total > 500 && w >= 640.0 && !g.busy }
+    if w >= if g.selection.kind.is_empty() { 560.0 } else { 1000.0 } {
+        let unit = if g.headers.len() == 1 { "column" } else { "columns" }
+        pager.columns = "${g.headers.len()} $unit"
+        pager.width += v.measure_text(pager.columns, ui.Font.sized(12.0, ui.FACE_REGULAR)) + 12.0
+    }
+    pager.width += v.measure_text(pager.rows, ui.Font.sized(12.0, ui.FACE_MEDIUM))
+    if pages { pager.width += 54.0 }
+    if pager.jump { pager.width += GRID_JUMP + 23.0 + 12.0 }
+    move pager
+}
+
+// A disabled arrow keeps its place, so the others do not move between pages.
+priv fn grid_arrow(mut v: ui.View<Msg>, p: Palette, key: str, icon: AppIcon, label: str, target: Option<u64>) {
+    if target is .Some(index) {
+        icon_button(mut v, p, key, icon, .Grid { action: .Page { index } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, label)
+        return
+    }
     v.row(key, ui.Box { w: .Fixed { pt: 23.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
         sized_icon(mut v, "glyph", icon, p.border, 14.0)
     }
 }
 
-priv fn grid_footer(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>) {
-    let w = layout.width
+priv fn grid_pages(s: State, p: Palette, pager: GridPager, mut v: ui.View<Msg>) {
     let g = s.grid
-    let action = grid_button(p, false, mut v)
-    let small = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
     let page = grid_page_number(g)
-    let multi = !g.stale && g.total > GRID_PAGE
-    let pan = grid_max_left(g, w) > 0
-    if layout.status { grid_status(s, p, w, mut v) }
-    v.row("pagination", ui.Box { h: .Fixed { pt: layout.foot }, align: .Center, gap: 4.0,
-        pad: ui.Insets.xy(8.0, 0.0), style: v.style(background(p.panel)) }) { mut v =>
-        if !layout.status && !g.summary.is_empty() && !g.view.summarize {
-            v.button_styled("summary", "Totals", action, .Grid { action: .Inspect })
-        } else if pan && (w >= 388.0 || !multi) {
-            icon_button(mut v, p, "left", .ArrowLeft, .Grid { action: .Pan { right: false } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
-            v.describe(0, "Scroll columns left")
-            if w > 660.0 { v.text("columns", "${g.headers.len()} columns", small) }
-            icon_button(mut v, p, "right", .ArrowRight, .Grid { action: .Pan { right: true } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
-            v.describe(0, "Scroll columns right")
-        } else if w > 490.0 && !g.headers.is_empty() {
-            let unit = if g.headers.len() == 1 { "column" } else { "columns" }
-            v.text("columns", "${g.headers.len()} $unit", small)
-        }
-        stretch(mut v)
-        if multi && g.total > 500 && w >= 550.0 && !g.busy {
-            let spec = grid_field(p, 84.0, mut v)
-            v.field("jump", "Row #", g.page_input, spec) { move text => .Grid { action: .GoTo { text: move text } } }
+    if !pager.columns.is_empty() { v.text("columns", pager.columns, v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))) }
+    if pager.jump {
+        v.row("jumpBox", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            let color = if g.page_input.is_empty() { p.muted } else { p.ink }
+            let style = ui.Style { pad: ui.Insets.xy(7.0, 3.0), color: .Some(color), font: ui.Font.sized(12.0, ui.FACE_REGULAR), ..input_style(p, true) }
+            v.field("jump", "Row #", g.page_input, ui.FieldSpec { w: .Fixed { pt: GRID_JUMP }, h: .Fixed { pt: 24.0 }, style: v.style(style) }) { move text =>
+                .Grid { action: .GoTo { text: move text } } }
             v.on_key(.Enter, ui.Mods {}, .Grid { action: .Jump })
-            v.button_styled("go", "Go", action, .Grid { action: .Jump })
-        }
-        if multi {
-            let prev = if page > 0 { page - 1 } else { 0 }
-            if page > 0 && !g.streaming { icon_button(mut v, p, "previous", .ChevronLeft, .Grid { action: .Page { index: prev } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0); v.describe(0, "Previous page") }
-            else { grid_no_page(mut v, p, "previous", .ChevronLeft) }
-        }
-        v.text("rows", grid_count(g), v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM)))
-        if multi {
-            if grid_has_next(g) {
-                icon_button(mut v, p, "next", .ChevronRight, .Grid { action: .Page { index: page + 1 } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
-                v.describe(0, "Next page")
-            } else { grid_no_page(mut v, p, "next", .ChevronRight) }
+            icon_button(mut v, p, "go", .Jump, .Grid { action: .Jump }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+            v.describe(0, "Go")
         }
     }
+    v.row("pages", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+        if pager.pages { grid_arrow(mut v, p, "previous", .ChevronLeft, "Previous page", if page > 0 && !g.streaming { .Some(page - 1) } else { .None }) }
+        v.text("rows", pager.rows, v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM)))
+        if pager.pages { grid_arrow(mut v, p, "next", .ChevronRight, "Next page", if grid_has_next(g) { .Some(page + 1) } else { .None }) }
+    }
+}
+
+// What is selected and its totals, in the room between the other labels.
+priv fn grid_selection_text(s: State, p: Palette, room: f32, mut v: ui.View<Msg>) {
+    let g = s.grid
+    if room < 24.0 { return }
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    if !g.view.notice.is_empty() {
+        grid_label(mut v, "gridNotice", g.view.notice, room, 17.0, p.gold, grid_font(s.fonts, g.view.notice, 12.0, ui.FACE_MEDIUM), false)
+        return
+    }
+    if g.selection.kind.is_empty() { return }
+    let label = grid_selection_label(g.selection)
+    let used = v.measure_text(label, font)
+    let totals = !g.summary.is_empty() && !g.view.summarize
+    let named = used <= room && (!totals || room >= used + 180.0)
+    if named { v.text("selection", label, v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM))) }
+    if !totals { return }
+    let text = grid_clean(short(g.summary, 1024).replace("\n", "   "))
+    let width = if named { room - used - 12.0 } else { room }
+    grid_label(mut v, "summary", text, std.num.min(width, v.measure_text(text, font) + 2.0), 17.0, p.ink, grid_font(s.fonts, text, 12.0, ui.FACE_MEDIUM), false)
+    v.on_click(.Grid { action: .Inspect })
+    v.describe(0, "Show full selection summary")
 }
 
 priv fn grid_message(s: State, p: Palette, mut v: ui.View<Msg>) {
@@ -198,10 +256,6 @@ priv fn grid_message(s: State, p: Palette, mut v: ui.View<Msg>) {
 priv fn results(s: State, p: Palette, mut v: ui.View<Msg>) {
     let layout = grid_layout(s, v.width(), v.height())
     if !s.grid.view.detail { grid_tools(s, p, layout, mut v) }
-    let loading = s.grid.busy && !s.grid.streaming && s.grid.job == "query"
-    if loading || s.grid.headers.is_empty() || !s.grid.error.is_empty() { grid_message(s, p, mut v) }
-    else {
-        grid_table(s, p, layout.width, layout.body, mut v)
-        if !s.grid.view.detail { grid_footer(s, p, layout, mut v) }
-    }
+    if grid_starting(s.grid) || s.grid.headers.is_empty() || !s.grid.error.is_empty() { grid_message(s, p, mut v) }
+    else { grid_table(s, p, layout.width, layout.body, mut v) }
 }

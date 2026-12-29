@@ -404,6 +404,8 @@ def live_view(app):
 
 
 def inspect(app, command, folder, seeds):
+    if command.get("objects"):
+        app.find("●   DuckDB", lambda n: n.get_description() == command["objects"])
     if command.get("wait"):
         app.find(command["wait"])
     if command.get("flush") and "Saving…" in labels(app):
@@ -480,7 +482,14 @@ def move(app, command, folder):
     x, y, w, h = target["rect"]
     start = coords(target["rect"])
     details = dict(button=target)
-    if op == "wheel":
+    if op == "pan":
+        # One notch of the horizontal wheel is one column.
+        point(app.pointer, start, hover=True)
+        if X11:
+            run("xdotool", "click", "7")
+        else:
+            app.pointer.deliver(3, 1, 15 * 256)
+    elif op == "wheel":
         if command["target"] == "Scroll Spotlight results":
             start[0] -= 60
         point(app.pointer, start, hover=True)
@@ -597,7 +606,7 @@ def apply(app, command, picker, folder):
     details = {}
     if op in ("click", "action", "double"):
         details = gesture(app, command)
-    elif op in ("drag", "abort", "wheel", "map", "point", "context"):
+    elif op in ("drag", "abort", "wheel", "pan", "map", "point", "context"):
         details = move(app, command, folder)
     elif op == "traverse":
         details = traverse(app, command)

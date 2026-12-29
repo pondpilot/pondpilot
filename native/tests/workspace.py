@@ -382,7 +382,7 @@ def handoff(source, target, text, busy=False, saving=False):
             Path("paused").unlink()
     source.find("Take over")
     target.text(text)
-    target.find("3 objects")
+    target.find("●   DuckDB", lambda n: n.get_description() == "3 objects")
     assert locked() and OWNER.read_bytes() != before and not REQUEST.exists()
     assert active(workspace())["sql"] == text
 
@@ -434,7 +434,7 @@ def takeover_and_recovery(app):
     app.text(unrun)
     assert locked() and OWNER.read_bytes() != stale
     assert active(workspace())["info"]["id"] == tab["info"]["id"]
-    app.find("3 objects")
+    app.find("●   DuckDB", lambda n: n.get_description() == "3 objects")
     app.query(EVIDENCE, ["n", "total"], [["1", "7"]])
     app.query(JOIN, ["leader", "count", "revenue"], [["Sam", "12", "799080"]])
     print("  takeover during query and blocked autosave, crash after autosave and no SQL replay passed")
@@ -481,7 +481,7 @@ def reset(app):
     app.find("Clear the PondPilot database?")
     app.click("Clear database")
     app.text(active(before)["sql"])
-    app.find("2 objects")
+    app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
     assert locked() and OWNER.read_bytes() != cookie
     after = workspace()
     assert after["sources"] == before["sources"]
@@ -541,7 +541,7 @@ def migration():
     assert STATE.read_bytes() == backup.read_bytes() == original
     app = App("prototype")
     app.text(sales)
-    app.find("2 objects")
+    app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
     saved = persisted("migrated metadata", lambda s: s.get("version") == 1 and len(s["sources"]) == 2)
     assert backup.read_bytes() == original
     assert saved["active"] == 1 and saved["light"]
@@ -565,7 +565,7 @@ def migration():
     path.write_text(sql)
     app = App("interrupted-reset", path)
     app.text(sql)
-    app.find("2 objects")
+    app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
     saved = persisted("imported command-line SQL", lambda s: active(s)["sql"] == sql)
     assert [tab["info"]["id"] for tab in saved["tabs"][:2]] == ids
     assert not list(FOLDER.glob("*.reset")) and backup.read_bytes() == original

@@ -249,7 +249,7 @@ def legacy(unrelated):
     backup = FOLDER / "workspace.before-v1.json"
     trace.event("before", prototype=digest(STATE), second=other, sources=saved_sources)
     app = App("migrate")
-    app.find("2 objects")
+    app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
     app.text(queries[1])
     data = persisted("two bound scripts", lambda s: s.get("version") == 1 and len(s["sources"]) == 2)
     assert data["light"] and data["active"] == 1 and backup.read_bytes() == initial
@@ -361,7 +361,7 @@ def create_work(trace):
     ledger.write_text(sql)
     app = App("previous", baseline, incoming, ledger)
     app.text(sql)
-    app.find("2 objects")
+    app.find("●   DuckDB", lambda n: n.get_description() == "2 objects")
     app.focus()
     keys("ctrl+s")
     persisted("manual history", lambda s: version(active(s), "manual", sql))

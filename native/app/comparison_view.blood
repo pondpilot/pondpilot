@@ -737,13 +737,25 @@ priv fn cmp_summary(s: State, c: ComparisonConfig, p: Palette, st: ComparisonSta
         if s.grid.busy { v.describe(ui.DISABLED, "") }
     }
     rule(mut v, "resultLine", p)
-    if live || (s.grid.stale && !s.grid.headers.is_empty()) {
+    if comparison_shows_results(s) {
         v.col("grid", ui.Box { h: .Fill }) { mut v => results(s, p, mut v) }
     } else {
         v.col("missing", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
             cmp_hint(mut v, p, "hint", "The temporary result table is unavailable. Refresh to reconstruct it with the saved settings.")
         }
     }
+}
+
+// The summary with its table, and not one of the panels over them.
+priv fn comparison_summarized(s: State) -> bool {
+    let st = s.tabs[s.active].meta.compare
+    !st.details && st.confirm.is_empty() && st.phase is .Idle && !(st.pane is "pick_a" | "pick_b" | "mapping" | "schema" | "columns" | "config") &&
+        s.tabs[s.active].meta.info.comparison.summary.available
+}
+
+priv fn comparison_shows_results(s: State) -> bool {
+    let live = !s.grid.stale && s.tabs[s.active].meta.compare.live != 0
+    comparison_summarized(s) && (live || (s.grid.stale && !s.grid.headers.is_empty()))
 }
 
 priv fn comparison_view(s: State, p: Palette, mut v: ui.View<Msg>) {
@@ -759,7 +771,7 @@ priv fn comparison_view(s: State, p: Palette, mut v: ui.View<Msg>) {
         else if st.pane == "mapping" { cmp_mapping(c, p, st, width, mut v) }
         else if st.pane == "schema" { cmp_schema_details(c, p, st, mut v) }
         else if st.pane == "columns" { cmp_columns(c, p, st, width, mut v) }
-        else if c.summary.available && st.pane != "config" { cmp_summary(s, c, p, st, width, mut v) }
+        else if comparison_summarized(s) { cmp_summary(s, c, p, st, width, mut v) }
         else {
             cmp_note(mut v, p, st, width)
             if st.edits.active || (!c.query_a && c.columns_a.is_empty()) || (!c.query_b && c.columns_b.is_empty()) ||

@@ -5,10 +5,9 @@ priv const GRID_FRAME: f32 = 128.0
 priv const GRID_SCRIPT_BAR: f32 = 32.0
 priv const GRID_TOOLS: f32 = 42.0
 priv const GRID_FOOT: f32 = 38.0
-priv const GRID_STATUS: f32 = 26.0
 
 @derive(Copy)
-priv struct GridLayout { width: f32, body: f32, tools: f32, foot: f32, narrow: bool, status: bool }
+priv struct GridLayout { width: f32, body: f32, tools: f32 }
 
 priv fn grid_kind(s: State) -> str {
     if s.active < s.tabs.len() { s.tabs[s.active].meta.info.kind.clone() } else { "" }
@@ -27,29 +26,15 @@ priv fn grid_layout(s: State, viewport: f32, height: f32) -> GridLayout {
         _ => 0.0
     }
     let room = height - GRID_FRAME - above
-    let layout = grid_layout_for_room(width, room)
-    // In a short comparison window prefer another data row to the hint bar.
-    if layout.status && layout.body < GRID_HEADER + GRID_BAR + 2.0 * GRID_ROW && cmp_formatted(s) {
-        layout.status = false
-        layout.body += GRID_STATUS
-    }
-    layout
+    grid_layout_for_room(width, room)
 }
 
-// Shared with the editor's row calculation so the compact and wrapped
-// toolbars reserve exactly the same space in layout and in hit testing.
+// Shared with the editor's row calculation so the compact toolbar reserves
+// exactly the same space in layout and in hit testing.
 priv fn grid_layout_for_room(width: f32, room: f32) -> GridLayout {
     let minimum = GRID_HEADER + GRID_BAR + GRID_ROW
-    // In a short editor window keep the toolbar on one line when it fits.
-    let narrow = width < 545.0 || (width < 640.0 && room >= GRID_TOOLS * 2.0 + GRID_FOOT + GRID_STATUS + minimum + 3.0 * GRID_ROW)
-    let rows = if narrow { 2.0 } else { 1.0 }
-    let compact = room < GRID_TOOLS * rows + GRID_FOOT + GRID_STATUS + minimum + GRID_ROW
-    let tools = if compact { 36.0 } else { GRID_TOOLS }
-    let foot = if compact { 32.0 } else { GRID_FOOT }
-    let table = room - tools * rows - foot
-    let status = table >= minimum + GRID_STATUS
-    let body = std.num.max(minimum, table - if status { GRID_STATUS } else { 0.0 })
-    GridLayout { width, body, tools, foot, narrow, status }
+    let tools = if room < GRID_TOOLS + minimum + GRID_ROW { 36.0 } else { GRID_TOOLS }
+    GridLayout { width, body: std.num.max(minimum, room - tools), tools }
 }
 
 priv fn grid_clean(text: str) -> str {
@@ -417,10 +402,13 @@ priv fn grid_detail(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
     let end = ui.snap_utf8_cluster(g.view.text, 0, g.view.text.len(), (g.view.part + 1) * CELL_BYTES)
     let action = v.style(button(p, false))
     let subdued = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
+    let whole = from == 0 && end == g.view.text.len()
+    let size = if !whole { "Bytes ${from + 1}–$end of ${g.view.text.len()}" } else if end == 1 { "1 byte" } else { "$end bytes" }
     v.col("detail", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
         v.row("toolbar", ui.Box { h: .Fixed { pt: GRID_TOOLS }, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-            grid_label(mut v, "column", name, std.num.max(40.0, w - 308.0), 18.0, p.ink, grid_font(s.fonts, name, 14.0, ui.FACE_SEMIBOLD), false)
+            grid_label(mut v, "column", name, std.num.max(40.0, w - if w > 560.0 { 420.0 } else { 308.0 }), 18.0, p.ink, grid_font(s.fonts, name, 14.0, ui.FACE_SEMIBOLD), false)
             if !summary && w > 380.0 { v.text("row", "Row ${g.selection.row + 1}", subdued) }
+            if (!summary && w > 560.0) || !whole { v.text("size", size, subdued) }
             stretch(mut v)
             v.button_styled("copy", if summary { "Copy selection" } else { "Copy value" }, action, .Grid { action: .Copy })
             v.button_styled("close", "Close", v.style(button(p, true)), .Grid { action: .Close })
@@ -433,13 +421,10 @@ priv fn grid_detail(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
                 v.text_box("value", text, .Fill, .Hug, v.style(ink(p.ink, 14.0, text_face(s.fonts, text, ui.FACE_MONO))))
             }
         }
+        // Only a long value has more to page through.
+        if whole { return }
         v.row("foot", ui.Box { h: .Fixed { pt: GRID_FOOT }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0),
             style: v.style(background(p.panel)) }) { mut v =>
-            let size = if from == 0 && end == g.view.text.len() {
-                if end == 1 { "1 byte" } else { "$end bytes" }
-            } else { "Bytes ${from + 1}–$end of ${g.view.text.len()}" }
-            if !summary || from > 0 || end < g.view.text.len() { v.text("size", size, subdued) }
-            else { v.text("hint", "Press Escape to return to the table.", subdued) }
             stretch(mut v)
             if from > 0 { v.button_styled("back", "Previous", action, .Grid { action: .DetailPage { next: false } }) }
             if end < g.view.text.len() { v.button_styled("more", "Next", action, .Grid { action: .DetailPage { next: true } }) }

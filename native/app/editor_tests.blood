@@ -207,15 +207,15 @@ test "editor height keeps a grid row visible at minimum window size" {
                 let .Some(table) = scene.rect_of(grid) else { assert false; return }
                 let .Some(head) = scene.rect_of(data.child("head")) else { assert false; return }
                 let .Some(first) = scene.rect_of(data.index(0)) else { assert false; return }
-                let .Some(footer) = scene.rect_of(workspace.child("pagination")) else { assert false; return }
-                assert rows == match panel { .None => 5, .Find => 4, .Commands | .References | .Outline => 1, _ => 2 }
+                let .Some(footer) = scene.rect_of(workspace.child("status")) else { assert false; return }
+                assert rows == if panel is .Commands | .References | .Outline { 3 } else { 5 }
                 assert code.h == rows.to_f32() * editor_line_height(s.prefs) && code.y + code.h <= run.y
                 assert run.y + run.h <= tools.y && tools.y + tools.h <= table.y
-                assert table.h == layout.body && layout.status
+                assert table.h == layout.body
                 assert head.y == table.y && head.h == GRID_HEADER
                 assert first.y == head.y + head.h && first.h == GRID_ROW
                 assert first.y + first.h + GRID_BAR <= table.y + table.h
-                assert table.y + table.h <= footer.y && footer.y + footer.h <= s.live_height - 30.0
+                assert table.y + table.h <= footer.y && footer.y + footer.h == s.live_height
                 if panel != .None { continue }
                 assert grid_visible(layout.body) >= 2 && scene.rect_of(data.index(1)).is_some()
                 let x = code.x + 76.0
@@ -236,13 +236,13 @@ test "editor height keeps a grid row visible at minimum window size" {
             }
             s.prefs.font_size = 40
             let layout = grid_layout(s, s.live_width, s.live_height)
-            assert !layout.status && layout.body >= GRID_HEADER + GRID_BAR + GRID_ROW
+            assert layout.body >= GRID_HEADER + GRID_BAR + GRID_ROW
             assert editor_rows(s, s.live_height) == 1
         }
         s.live_width = 1260.0
         s.tabs[0].panel = .None
         s.prefs.font_size = 14
-        assert editor_rows(s, 820.0) == 16 && s.prefs.lines == 50
+        assert editor_rows(s, 820.0) == 17 && s.prefs.lines == 50
     }
 }
 
