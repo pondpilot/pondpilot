@@ -165,7 +165,7 @@ priv fn editor_reference_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.button_styled("open", "Open", v.style(editor_button(p, true)), .Edit { action: .Apply })
             v.describe(0, "Open reference    Enter")
         } else { stretch(mut v) }
-        v.button_styled("close", "×", button, .Edit { action: .Close })
+        icon_button(mut v, p, "close", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
         v.describe(0, "Dismiss references")
     }
     let body = ui.Box { h: .Fixed { pt: EDITOR_FIND * 2.0 }, pad: ui.Insets.xy(6.0, 1.0), gap: 4.0, style: bar.style }

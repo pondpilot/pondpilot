@@ -107,12 +107,12 @@ priv fn history_diff(s: State, p: Palette, mut v: ui.View<Msg>, narrow: bool) {
         }
         if h.first != 0 || end < d.rows.len() {
             if h.first != 0 {
-                v.button_styled("up", "‹", tool, .Library { action: .HistoryPage { next: false } })
+                icon_button(mut v, p, "up", .ChevronLeft, .Library { action: .HistoryPage { next: false } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
                 v.describe(0, "Previous lines")
             }
             v.text("range", "${h.first + 1}–$end", v.style(ink(p.muted, 11.5, ui.FACE_REGULAR)))
             if end < d.rows.len() {
-                v.button_styled("down", "›", tool, .Library { action: .HistoryPage { next: true } })
+                icon_button(mut v, p, "down", .ChevronRight, .Library { action: .HistoryPage { next: true } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
                 v.describe(0, "Next lines")
             }
         }
@@ -155,7 +155,7 @@ priv fn history_view(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.button_styled("clear", "Clear all", action, .Library { action: .ClearVersions })
             v.describe(0, "Clear version history")
         }
-        v.button_styled("close", "×", action, .Library { action: .History })
+        icon_button(mut v, p, "close", .Close, .Library { action: .History }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
         v.describe(0, "Close version history")
     }
     rule(mut v, "historyRule", p)

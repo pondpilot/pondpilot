@@ -47,4 +47,5 @@ fbc720fcc90fb44396985646f67e4d19be03e0c0539f7138ed9dc6efba49dc49  DuckDB/third_p
 e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2  DuckDB/third_party/zlib/LICENSE  https://raw.githubusercontent.com/madler/zlib/v1.3.2/LICENSE
 8b7bc50ec3ecee27224e17d4d316a939fa2ddda9c88e0ddc2f059ce432edbfb9  DuckDB/third_party/zstd/LICENSE  https://raw.githubusercontent.com/duckdb/duckdb/v2.0.1/third_party/zstd/LICENSE
 097e7acb1b40b62b8c4aa65742fae5b907a0f5bc7a9c59d3465ad169149ef5e2  FlowScope/LICENSE  https://raw.githubusercontent.com/pondpilot/flowscope/b309018a3af5d5b522c55cadb272ca343d6b827a/LICENSE
+b740a1d46122672da62833e97f7e7c8a13fa85cbc7445b584b297cc00dde93db  Tabler-Icons/LICENSE  https://raw.githubusercontent.com/tabler/tabler-icons/v3.44.0/LICENSE
 c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4  wgpu-native/LICENSE.MIT  https://raw.githubusercontent.com/gfx-rs/wgpu-native/v29.0.1.1/LICENSE.MIT

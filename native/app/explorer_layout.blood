@@ -119,14 +119,14 @@ priv fn explorer_rail(p: Palette, mut v: ui.View<Msg>) {
     v.col("rail", ui.Box { w: .Fixed { pt: EXPLORER_RAIL }, h: .Fill, gap: 8.0, align: .Center,
         pad: ui.Insets.xy(0.0, 8.0), style: v.style(background(p.surface)) }) { mut v =>
         explorer_icon(mut v, p, "new", .Plus, "New query", .New)
-        explorer_icon(mut v, p, "add", .Database, "Add data source", .Open)
+        explorer_icon(mut v, p, "add", .DatabasePlus, "Add data source", .Open)
         rule(mut v, "top", p)
         v.spacer("gap", .Fixed { pt: 1.0 }, .Fill)
         rule(mut v, "bottom", p)
         explorer_icon(mut v, p, "preferences", .Settings, "Settings", settings_message(.Open))
-        explorer_icon(mut v, p, "repository", .External, "Visit GitHub repository", settings_message(.GitHub))
-        explorer_icon(mut v, p, "report", .Report, "Report a bug", settings_message(.SidebarReport))
-        explorer_icon(mut v, p, "restore", .Expand, "Expand sidebar", .Tab { action: .Sidebar })
+        explorer_icon(mut v, p, "repository", .GitHub, "Visit GitHub repository", settings_message(.GitHub))
+        explorer_icon(mut v, p, "report", .Bug, "Report a bug", settings_message(.SidebarReport))
+        explorer_icon(mut v, p, "restore", .SidebarOpen, "Expand sidebar", .Tab { action: .Sidebar })
     }
 }
 
@@ -134,21 +134,24 @@ priv fn explorer_footer(s: State, p: Palette, mut v: ui.View<Msg>) {
     v.row("footer", ui.Box { h: .Fixed { pt: 35.0 }, align: .Center, gap: 3.0 }) { mut v =>
         explorer_icon(mut v, p, "preferences", .Settings, "Settings", settings_message(.Open))
         if settings_release_unread(s) { v.text("unread", "•", v.style(ink(p.accent, 13.0, ui.FACE_BOLD))); v.decorative() }
-        explorer_icon(mut v, p, "repository", .External, "Visit GitHub repository", settings_message(.GitHub))
-        explorer_icon(mut v, p, "report", .Report, "Report a bug", settings_message(.SidebarReport))
+        explorer_icon(mut v, p, "repository", .GitHub, "Visit GitHub repository", settings_message(.GitHub))
+        explorer_icon(mut v, p, "report", .Bug, "Report a bug", settings_message(.SidebarReport))
         stretch(mut v)
-        v.button_styled("schema", if s.sidebar < 240.0 { "Schema" } else { "◇  Schema" },
-            v.style(compact(p, false)), .NewSchema { scope: "", objects: [] })
-        explorer_icon(mut v, p, "collapse", .Collapse, "Collapse sidebar", .Tab { action: .Sidebar })
+        if s.sidebar < 240.0 { v.button_styled("schema", "Schema", v.style(compact(p, false)), .NewSchema { scope: "", objects: [] }) }
+        else {
+            let label = IconLabel { name: "◇  Schema", text: "Schema", icon: .Some(.Schema) }
+            icon_label(mut v, p, "schema", label, .Fixed { pt: 84.0 }, 26.0, compact(p, false), .NewSchema { scope: "", objects: [] }) { mut _v => () }
+        }
+        explorer_icon(mut v, p, "collapse", .SidebarClose, "Collapse sidebar", .Tab { action: .Sidebar })
     }
 }
 
 priv fn explorer_toggle(p: Palette, mut v: ui.View<Msg>, title: str, open: bool, move msg: Msg) {
     let mark = if open { "⌄" } else { "›" }
-    let style = v.style(ui.Style { text_align: .Some(.Left), font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
-        pad: ui.Insets.xy(4.0, 3.0), ..button(p, false) })
-    v.button_box("toggle", "$mark  $title", .Fill, .Fixed { pt: 30.0 }, style, move msg)
-    v.describe(if open { ui.EXPANDED } else { 0 }, title)
+    let style = ui.Style { text_align: .Some(.Left), font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+        pad: ui.Insets.xy(4.0, 3.0), ..button(p, false) }
+    let label = IconLabel { name: "$mark  $title", text: title.clone(), arrow: tree_arrow(open) }
+    icon_label(mut v, p, "toggle", label, .Fill, 30.0, style, move msg) { mut v => v.describe(if open { ui.EXPANDED } else { 0 }, title) }
 }
 
 priv fn explorer_data(s: State, p: Palette, mut v: ui.View<Msg>) {
@@ -168,7 +171,7 @@ priv fn explorer_data(s: State, p: Palette, mut v: ui.View<Msg>) {
         quick_filter(s, p, mut v, "db", "DB", "Local databases")
         quick_filter(s, p, mut v, "remote", if narrow { "◎" } else { "Remote" }, "Remote data sources")
         stretch(mut v)
-        v.button_styled("type", "▾", v.style(compact(p, s.tree.show_types)), file_msg(.ToggleTypes))
+        icon_button(mut v, p, "type", .Filter, file_msg(.ToggleTypes), ui.Style { color: .Some(p.muted), ..compact(p, s.tree.show_types) }, 14.0)
         v.describe(if s.tree.show_types { ui.EXPANDED } else { 0 }, "Filter by file type")
     }
     rule(mut v, "separator", p)
@@ -209,7 +212,7 @@ priv fn explorer_queries(s: State, p: Palette, mut v: ui.View<Msg>) {
         if s.tree.layout.queries {
             explorer_icon(mut v, p, "find", if s.tree.find_queries { .Close } else { .Search },
                 if s.tree.find_queries { "Clear query search" } else { "Filter queries" }, pane(.QueryFilter))
-            explorer_icon(mut v, p, "import", .Import, "Import SQL or ZIP", .Library { action: .Import })
+            explorer_icon(mut v, p, "import", .FileImport, "Import SQL or ZIP", .Library { action: .Import })
         }
         explorer_icon(mut v, p, "query", .Plus, "New query", .New)
         explorer_icon(mut v, p, "compare", .Compare, "Compare datasets", .NewComparison)

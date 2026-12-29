@@ -16,7 +16,7 @@ priv fn grid_filters(g: Grid, p: Palette, width: f32, mut v: ui.View<Msg>) {
     v.on_key(.Escape, ui.Mods {}, .Grid { action: .ResetFilter })
     v.button_styled("apply", "Filter", grid_button(p, !g.applied.is_empty(), mut v), .Grid { action: .Apply })
     if !g.filter.is_empty() || !g.applied.is_empty() {
-        v.button_styled("reset", "×", grid_button(p, false, mut v), .Grid { action: .ResetFilter })
+        icon_button(mut v, p, "reset", .Close, .Grid { action: .ResetFilter }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
         v.describe(0, "Clear filter")
     }
 }
@@ -114,6 +114,12 @@ priv fn grid_status(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn grid_no_page(mut v: ui.View<Msg>, p: Palette, key: str, icon: AppIcon) {
+    v.row(key, ui.Box { w: .Fixed { pt: 23.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+        sized_icon(mut v, "glyph", icon, p.border, 14.0)
+    }
+}
+
 priv fn grid_footer(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>) {
     let w = layout.width
     let g = s.grid
@@ -128,10 +134,10 @@ priv fn grid_footer(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg
         if !layout.status && !g.summary.is_empty() && !g.view.summarize {
             v.button_styled("summary", "Totals", action, .Grid { action: .Inspect })
         } else if pan && (w >= 388.0 || !multi) {
-            v.button_styled("left", "←", action, .Grid { action: .Pan { right: false } })
+            icon_button(mut v, p, "left", .ArrowLeft, .Grid { action: .Pan { right: false } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
             v.describe(0, "Scroll columns left")
             if w > 660.0 { v.text("columns", "${g.headers.len()} columns", small) }
-            v.button_styled("right", "→", action, .Grid { action: .Pan { right: true } })
+            icon_button(mut v, p, "right", .ArrowRight, .Grid { action: .Pan { right: true } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
             v.describe(0, "Scroll columns right")
         } else if w > 490.0 && !g.headers.is_empty() {
             let unit = if g.headers.len() == 1 { "column" } else { "columns" }
@@ -146,15 +152,15 @@ priv fn grid_footer(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg
         }
         if multi {
             let prev = if page > 0 { page - 1 } else { 0 }
-            if page > 0 && !g.streaming { v.button_styled("previous", "‹", action, .Grid { action: .Page { index: prev } }); v.describe(0, "Previous page") }
-            else { v.text("previous", "  ‹  ", small) }
+            if page > 0 && !g.streaming { icon_button(mut v, p, "previous", .ChevronLeft, .Grid { action: .Page { index: prev } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0); v.describe(0, "Previous page") }
+            else { grid_no_page(mut v, p, "previous", .ChevronLeft) }
         }
         v.text("rows", grid_count(g), v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM)))
         if multi {
             if grid_has_next(g) {
-                v.button_styled("next", "›", action, .Grid { action: .Page { index: page + 1 } })
+                icon_button(mut v, p, "next", .ChevronRight, .Grid { action: .Page { index: page + 1 } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
                 v.describe(0, "Next page")
-            } else { v.text("next", "  ›  ", small) }
+            } else { grid_no_page(mut v, p, "next", .ChevronRight) }
         }
     }
 }

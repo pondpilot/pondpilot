@@ -57,7 +57,7 @@ priv fn choices_view(s: State, p: Palette, mut v: ui.View<Msg>) {
         action_row(p, mut v, "none", "No source", "", info.binding.is_empty(), file_msg(.Bind { key: "" }))
         for item in s.sources {
             if !s.catalog.registered.contains(item.alias) || !match_filter(item.alias, q) { continue }
-            action_row(p, mut v, item.alias, item.alias, file_badge(item.path), item.alias == info.binding, file_msg(.Bind { key: item.alias.clone() }))
+            action_row(p, mut v, item.alias, item.alias, std.text.upper(extension(item.path)), item.alias == info.binding, file_msg(.Bind { key: item.alias.clone() }))
         }
     }
 }

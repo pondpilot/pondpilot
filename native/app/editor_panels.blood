@@ -67,7 +67,8 @@ priv fn editor_find_panel(t: Tab, p: Palette, mut v: ui.View<Msg>) {
         if t.panel is .GoTo | .GoToMatch | .Rename {
             v.button_styled("apply", if t.panel == .Rename { "Rename" } else { "Go" }, btn, .Edit { action: .Apply })
         } else { editor_find_nav(t, p, mut v) }
-        v.button_styled("dismiss", "×", btn, .Edit { action: .Close })
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
     }
     if t.panel == .Replace {
         v.row("replace", bar) { mut v =>
@@ -127,7 +128,8 @@ priv fn editor_problem_panel(t: Tab, p: Palette, mut v: ui.View<Msg>) {
             v.text("empty", label, v.style(ink(p.muted, 13.0, ui.FACE_MEDIUM)))
             stretch(mut v)
         }
-        v.button_styled("dismiss", "×", btn, .Edit { action: .Close })
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
     }
     v.scroll("message", ui.Box { h: .Fixed { pt: EDITOR_FIND }, pad: ui.Insets.xy(10.0, 4.0), style }) { mut v =>
         if has_issue {
@@ -164,7 +166,8 @@ priv fn editor_action_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
         stretch(mut v)
         let mode = if s.prefs.run_current { "Default run · Current" } else { "Default run · All" }
         v.button_styled("mode", mode, btn, .Edit { action: .DefaultRun })
-        v.button_styled("dismiss", "×", btn, .Edit { action: .Close })
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
     }
     v.row("navigate", bar) { mut v =>
         v.button_styled("commands", "Commands", btn, .Edit { action: .Open { panel: .Commands } })
@@ -341,7 +344,8 @@ priv fn editor_suggestion_strip(t: Tab, p: Palette, width: f32, mut v: ui.View<M
         v.button_styled("next", "↓", button, .Edit { action: .Cycle { back: false, capacity: 1 } })
         v.button_box("accept", label, .Fill, .Fixed { pt: 22.0 }, chosen, .Edit { action: .Choose { index: t.choice } })
         v.describe(ui.SELECTED, item.label)
-        v.button_styled("dismiss", "×", button, .Edit { action: .Close })
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
     }
 }
 

@@ -1,10 +1,13 @@
 namespace pond
 
+priv fn schema_button_style(p: Palette, active: bool, center: bool) -> ui.Style {
+    ui.Style { pad: ui.Insets.xy(4.0, 3.0), text_trim: .Cap, font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        text_align: .Some(if center { .Center } else { .Left }), ..button(p, active) }
+}
+
 priv fn schema_button(mut v: ui.View<Msg>, key: str, label: str, description: str, width: f32, active: bool, p: Palette, move msg: Msg) {
     let size: ui.Sizing = if width > 0.0 { .Fixed { pt: width } } else { .Fill }
-    let style = v.style(ui.Style { pad: ui.Insets.xy(4.0, 3.0), text_trim: .Cap, font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
-        text_align: .Some(if width > 0.0 { .Center } else { .Left }), ..button(p, active) })
-    v.button_box(key, label, size, .Fixed { pt: 28.0 }, style, move msg)
+    v.button_box(key, label, size, .Fixed { pt: 28.0 }, v.style(schema_button_style(p, active, width > 0.0)), move msg)
     if active || !description.is_empty() { v.describe(if active { ui.SELECTED } else { 0 }, description) }
 }
 
@@ -98,10 +101,22 @@ priv fn schema_toolbar(mut v: ui.View<Msg>, g: SchemaGraph, c: SchemaConfig, p: 
         if !compact {
             schema_button(mut v, "links", "Links", "Browse relationships", 49.0, false, p, schema_msg(.Panel { panel: .Links }))
         }
-        schema_button(mut v, "vertical", if wide { "↓  Vertical" } else { "↓" }, "Vertical layout", if wide { 79.0 } else { 29.0 },
-            !c.horizontal, p, schema_msg(.Direction { horizontal: false }))
-        schema_button(mut v, "horizontal", if wide { "→  Horizontal" } else { "→" }, "Horizontal layout", if wide { 100.0 } else { 29.0 },
-            c.horizontal, p, schema_msg(.Direction { horizontal: true }))
+        if wide {
+            let label = IconLabel { name: "↓  Vertical", text: "Vertical", icon: .Some(.Vertical), tint: if !c.horizontal { .Some(p.accent) } else { .None } }
+            icon_label(mut v, p, "vertical", label, .Fixed { pt: 88.0 }, 28.0, schema_button_style(p, !c.horizontal, true),
+                schema_msg(.Direction { horizontal: false })) { mut v => v.describe(if !c.horizontal { ui.SELECTED } else { 0 }, "Vertical layout") }
+        } else {
+            icon_button(mut v, p, "vertical", .Vertical, schema_msg(.Direction { horizontal: false }), schema_button_style(p, !c.horizontal, true))
+            v.describe(if !c.horizontal { ui.SELECTED } else { 0 }, "Vertical layout")
+        }
+        if wide {
+            let label = IconLabel { name: "→  Horizontal", text: "Horizontal", icon: .Some(.Horizontal), tint: if c.horizontal { .Some(p.accent) } else { .None } }
+            icon_label(mut v, p, "horizontal", label, .Fixed { pt: 106.0 }, 28.0, schema_button_style(p, c.horizontal, true),
+                schema_msg(.Direction { horizontal: true })) { mut v => v.describe(if c.horizontal { ui.SELECTED } else { 0 }, "Horizontal layout") }
+        } else {
+            icon_button(mut v, p, "horizontal", .Horizontal, schema_msg(.Direction { horizontal: true }), schema_button_style(p, c.horizontal, true))
+            v.describe(if c.horizontal { ui.SELECTED } else { 0 }, "Horizontal layout")
+        }
         schema_button(mut v, "refresh", if busy { "Loading…" } else { "Refresh" }, "Refresh schema, F5", 64.0, false, p, .RefreshCatalog)
         if busy { v.describe(ui.DISABLED, "Refreshing schema") }
         schema_button(mut v, "keys", "?", "Keyboard shortcuts and legend", 25.0, false, p, schema_msg(.Panel { panel: .Keys }))

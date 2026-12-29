@@ -185,7 +185,7 @@ priv fn schema_keys(mut v: ui.View<Msg>, p: Palette) {
         "${shortcut_label("Ctrl + arrows")}     Pan      ·      ${shortcut_label("Shift + arrows")}     Move the selected table",
         "+ / −     Zoom      ·      F or 0     Fit diagram      ·      Space     Center the selection",
         "Enter     Open table or inspect link      ·      Esc     Clear selection      ·      F5     Refresh",
-        "PK     Primary key      ·      FK     Foreign key      ·      UQ     Unique      ·      Filled dot     NOT NULL      ·      Hollow dot     Nullable"
+        "Key icon     Primary key      ·      Link icon     Foreign key      ·      UQ     Unique      ·      Filled dot     NOT NULL      ·      Hollow dot     Nullable"
     ]
     v.scroll("legend", ui.Box { h: .Fill }) { mut v =>
         v.col("keys", ui.Box { pad: ui.Insets.all(16.0), gap: 13.0 }) { mut v =>

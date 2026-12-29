@@ -36,9 +36,7 @@ priv fn spotlight_breadcrumbs(s: State, p: Palette, mut v: ui.View<Msg>) {
         if s.dialog.spotlight.compare_right is .Some(right) {
             v.text("target", if right { "Choose Source B" } else { "Choose Source A" }, v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM)))
         }
-        v.button_box("close", "×", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 },
-            v.style(ui.Style { text_align: .Some(.Center), pad: ui.Insets.all(0.0),
-                font: ui.Font.sized(17.0, ui.FACE_MEDIUM), ..compact(p, false) }), .Dismiss)
+        icon_button(mut v, p, "close", .Close, .Dismiss, ui.Style { color: .Some(p.muted), ..compact(p, false) })
         v.describe(0, "Close Spotlight")
     }
 }
@@ -85,9 +83,7 @@ priv fn spotlight_row(item: Command, index: u64, selected: bool, fonts: EditorFo
     v.row("action", ui.Box { h: .Fixed { pt: SPOTLIGHT_ROW }, align: .Center, gap: 8.0,
         pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
         let fg = if selected { p.accent } else { p.muted }
-        v.text_box("icon", item.icon, .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 },
-            v.style(ui.Style { text_align: .Some(.Center), ..ink(fg, 15.0, ui.FACE_MEDIUM) }))
-        v.decorative()
+        sized_icon(mut v, "icon", item.icon, fg, 20.0, 1.7)
         v.text_box("name", shown, .Fill, .Fixed { pt: 20.0 },
             v.style(ui.Style { color: .Some(p.ink), font: name_font, text_trim: .Cap, skip_text_measure: true }))
         if !item.hint.is_empty() {

@@ -17,31 +17,43 @@ priv fn tree_tool(p: Palette, selected: bool) -> ui.Style {
     ui.Style { pressed_bg: .Some(p.accent), pressed_color: .Some(p.surface), ..style }
 }
 
-priv fn tree_label(s: State, p: Palette, text: str, active: bool, mut v: ui.View<Msg>) -> ui.StyleId {
+priv fn tree_face(s: State, p: Palette, text: str, active: bool) -> ui.Style {
     let face = text_face(s.fonts, text, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
-    v.style(ui.Style { text_trim: .Cap, text_align: .Some(.Left), pad: ui.Insets.xy(6.0, 4.0), radius: 4.0,
-        font: ui.Font.sized(13.0, face), ..button(p, active) })
+    ui.Style { text_trim: .Cap, text_align: .Some(.Left), pad: ui.Insets.xy(6.0, 4.0), radius: 4.0,
+        font: ui.Font.sized(13.0, face), ..button(p, active) }
+}
+
+priv fn tree_label(s: State, p: Palette, text: str, active: bool, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(tree_face(s, p, text, active))
+}
+
+priv fn tree_menu(mut v: ui.View<Msg>, p: Palette, key: str, selected: bool, move target: MenuTarget) {
+    let id = v.scope_id().child(key)
+    icon_button(mut v, p, key, .Dots, .Popup { target: move target, at: MenuAnchor { id } },
+        ui.Style { color: .Some(if selected { p.accent } else { p.muted }), ..tree_tool(p, selected) }, 14.0)
 }
 
 priv fn tree_heading(mut v: ui.View<Msg>, s: State, p: Palette, key: str, text: str, count: u64, move add: Msg) {
     let expanded = !s.tree.filter.trim().is_empty() || !s.tree.collapsed.contains(key)
     let arrow = if expanded { "⌄" } else { "›" }
-    let style = v.style(ui.Style { text_align: .Some(.Left), color: .Some(p.muted), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
-        ..compact(p, false) })
+    let style = ui.Style { text_align: .Some(.Left), color: .Some(p.muted), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        ..compact(p, false) }
     v.row("head_$key", ui.Box { align: .Center, gap: 3.0, h: .Fixed { pt: 34.0 } }) { mut v =>
         if key == "files" {
             // Keep the section title static. Only its chevron toggles the tree.
-            v.button_box("toggle", arrow, .Fixed { pt: 22.0 }, .Fixed { pt: 28.0 }, style, file_msg(.Group { key: key.clone() }))
+            icon_button(mut v, p, "toggle", if expanded { .ChevronDown } else { .ChevronRight }, file_msg(.Group { key: key.clone() }), style, 14.0)
             v.describe(if expanded { ui.EXPANDED } else { 0 }, "Toggle $text")
             tree_keys(mut v)
             v.text("heading", text, v.style(ink(p.muted, 12.0, ui.FACE_SEMIBOLD)))
             v.text_box("count", "$count", .Fill, .Hug, v.style(ink(p.muted, 11.0, ui.FACE_SEMIBOLD)))
         } else {
-            v.button_box("heading", "$arrow   $text  $count", .Fill, .Fixed { pt: 28.0 }, style, file_msg(.Group { key: key.clone() }))
-            v.describe(if expanded { ui.EXPANDED } else { 0 }, text)
-            tree_keys(mut v)
+            let label = IconLabel { name: "$arrow   $text  $count", text: "$text  $count", arrow: tree_arrow(expanded) }
+            icon_label(mut v, p, "heading", label, .Fill, 28.0, style, file_msg(.Group { key: key.clone() })) { mut v =>
+                v.describe(if expanded { ui.EXPANDED } else { 0 }, text)
+                tree_keys(mut v)
+            }
         }
-        v.button_styled("add", "+", v.style(compact(p, false)), move add)
+        icon_button(mut v, p, "add", .Plus, move add, ui.Style { color: .Some(p.muted), ..compact(p, false) })
         v.describe(0, "Add to $text")
     }
 }
@@ -51,15 +63,17 @@ priv fn tree_columns(s: State, p: Palette, mut v: ui.View<Msg>, table: CatalogTa
     for i in 0..table.columns.len() {
         let col = table.columns[i]
         let type = col.data_type.clone().unwrap_or("")
-        let prefix = if col.is_primary_key == .Some(true) { "PK" } else if col.foreign_key.is_some() { "FK" } else { "·" }
+        let key = col.is_primary_key == .Some(true)
+        let link = !key && col.foreign_key.is_some()
         v.row("col$i", ui.Box { h: .Fixed { pt: 25.0 }, align: .Center, gap: 5.0,
             pad: ui.Insets { left: 21.0, right: 5.0 }, style: v.style(ui.Style { hover_bg: .Some(p.border), radius: 4.0 }) }) { mut v =>
-            v.text_box("key", prefix, .Fixed { pt: 15.0 }, .Hug, v.style(ink(p.gold, 10.0, ui.FACE_SEMIBOLD)))
+            sized_icon(mut v, "key", if key { .Key } else if link { .Link } else { type_icon(type) },
+                if key || link { p.gold } else { p.muted }, 14.0)
             v.text_box("label", short(col.name, limit), .Fill, .Hug, v.style(ink(p.ink, 12.0, text_face(s.fonts, col.name, ui.FACE_REGULAR))))
             v.text("type", short(type, 9), v.style(ink(p.muted, 10.0, ui.FACE_MONO)))
         }
         v.on_click(file_msg(.Copy { text: sql_name(col.name) }))
-        v.describe(0, "Copy ${col.name}, $type")
+        v.describe(0, "Copy ${col.name}, $type${if key { ", primary key" } else if link { ", foreign key" } else { "" }}")
     }
 }
 
@@ -110,10 +124,9 @@ priv fn object_height(s: State, key: str, table: Option<u64>) -> f32 {
     if s.tree.expanded.contains(key) { 30.0 + 25.0 * s.tables[index].columns.len().to_f32() } else { 30.0 }
 }
 
-priv fn tree_object(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label: str, glyph: str, table: Option<u64>, indent: f32) {
+priv fn tree_object(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label: str, icon: AppIcon, kind: str, table: Option<u64>, indent: f32) {
     let selected = s.tree.selected.contains(key)
     let expanded = s.tree.expanded.contains(key)
-    let arrow = if expanded { "⌄" } else { "›" }
     let limit = std.num.max(4.0, (s.sidebar - 97.0 - indent) / 7.1).to_u64()
     let error = s.catalog.errors.contains(key)
     v.col("obj_$key", ui.Box { pad: ui.Insets { left: indent } }) { mut v =>
@@ -121,17 +134,22 @@ priv fn tree_object(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label: 
             style: v.style(ui.Style { bg: .Some(if selected { p.active } else { ui.Color.clear() }), radius: 5.0,
                 hover_bg: .Some(p.border), clip_children: true }) }) { mut v =>
             if table.is_some() {
-                v.button_box("chevron", arrow, .Fixed { pt: 18.0 }, .Fixed { pt: 25.0 }, v.style(ui.Style {
-                    pad: ui.Insets.all(1.0), ..tree_tool(p, selected) }), file_msg(.Expand { key: key.clone() }))
+                icon_button(mut v, p, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, file_msg(.Expand { key: key.clone() }),
+                    ui.Style { color: .Some(p.muted), ..tree_tool(p, selected) }, 14.0)
                 v.describe(0, "Toggle columns for $label")
                 tree_keys(mut v)
             } else { v.spacer("offset", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 }) }
-            v.text_box("kind", if error { "!" } else { glyph }, .Fixed { pt: 28.0 }, .Hug,
-                v.style(ui.Style { hover_color: .Some(p.ink), pressed_color: .Some(p.ink),
-                    ..ink(if error { p.red } else { p.green }, 10.5, ui.FACE_SEMIBOLD) }))
-            if table is .Some(index) {
-                v.on_drag { event => .Some(.SourceDrag { qualified: s.tables[index].qualified.clone(), event }) }
-                v.describe(0, "Drag $label into a comparison")
+            v.stack("kind", ui.Box.fixed(21.0, 26.0)) { mut v =>
+                // Screen readers announce the kind of the row by its name.
+                v.text_box("name", if error { "!" } else { kind }, .Fill, .Fill, v.style(ink(ui.Color.clear(), 6.0, ui.FACE_REGULAR)))
+                if table is .Some(index) {
+                    v.on_drag { event => .Some(.SourceDrag { qualified: s.tables[index].qualified.clone(), event }) }
+                    v.describe(0, "Drag $label into a comparison")
+                }
+                v.row("icon", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                    app_icon(mut v, if error { .AlertCircle } else { icon }, if error { p.red } else if selected { p.accent } else { p.muted })
+                }
+                v.decorative()
             }
             let style = tree_label(s, p, label, selected, mut v)
             v.button_box("label", short(label, limit), .Fill, .Fixed { pt: 27.0 }, style,
@@ -144,22 +162,11 @@ priv fn tree_object(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label: 
                     .Send(file_msg(.Select { key: key.clone(), mods: e.mods, clicks: clicks.to_u64() }))
                 _ => .Pass
             } }
-            menu_button(mut v, "menu", "…", v.style(tree_tool(p, selected)), .Source { key: key.clone() })
+            tree_menu(mut v, p, "menu", selected, .Source { key: key.clone() })
             v.describe(0, "Actions for $label")
             tree_keys(mut v)
         }
         if expanded && table is .Some(index) { tree_columns(s, p, mut v, s.tables[index]) }
-    }
-}
-
-priv fn file_badge(path: str) -> str {
-    match extension(path) {
-        "parquet" => "PQ"
-        "xlsx" => "XLS"
-        "sas7bdat" => "SAS"
-        "duckdb" | "db" | "sqlite" | "sqlite3" | "db3" => "DB"
-        "json" => "JS"
-        _ => std.text.upper(extension(path))
     }
 }
 
@@ -213,17 +220,19 @@ priv fn file_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, mut w:
         v.col("folder$folder", ui.Box {}) { mut v =>
             v.row("name", ui.Box { align: .Center, h: .Fixed { pt: 31.0 } }) { mut v =>
                 let mark = if open { "⌄" } else { "›" }
-                v.button_box("expand", "$mark   ${short(filename(folder), 24)}", .Fill, .Fixed { pt: 26.0 },
-                    tree_label(s, p, folder, selected, mut v), file_msg(.Expand { key: folder.clone() }))
-                v.describe((if open { ui.EXPANDED } else { 0 }) | (if selected { ui.SELECTED } else { 0 }), "Folder $folder")
-                tree_keys(mut v)
-                v.on_input { move e => match e.kind {
-                    .Down { button: .Right, .. } => .Send(.Popup { target: .Source { key: folder.clone() }, at: menu_point(e) })
-                    .Down { button: .Left, .. } if e.mods.cmd =>
-                        .Send(file_msg(.Select { key: folder.clone(), mods: e.mods, clicks: 1 }))
-                    _ => .Pass
-                } }
-                menu_button(mut v, "actions", "…", v.style(compact(p, false)), .Source { key: folder.clone() })
+                let name = short(filename(folder), 24)
+                let label = IconLabel { name: "$mark   $name", text: move name, arrow: tree_arrow(open), icon: .Some(.Folder) }
+                icon_label(mut v, p, "expand", label, .Fill, 26.0, tree_face(s, p, folder, selected), file_msg(.Expand { key: folder.clone() })) { mut v =>
+                    v.describe((if open { ui.EXPANDED } else { 0 }) | (if selected { ui.SELECTED } else { 0 }), "Folder $folder")
+                    tree_keys(mut v)
+                    v.on_input { move e => match e.kind {
+                        .Down { button: .Right, .. } => .Send(.Popup { target: .Source { key: folder.clone() }, at: menu_point(e) })
+                        .Down { button: .Left, .. } if e.mods.cmd =>
+                            .Send(file_msg(.Select { key: folder.clone(), mods: e.mods, clicks: 1 }))
+                        _ => .Pass
+                    } }
+                }
+                tree_menu(mut v, p, "actions", false, .Source { key: folder.clone() })
                 v.describe(0, "Actions for $folder")
             }
             w.y += 32.0
@@ -286,9 +295,10 @@ priv fn managed_group(s: State, p: Palette, mut v: ui.View<Msg>, key: str, label
     let expanded = show_managed_group(s, key, search)
     let mark = if expanded { "⌄" } else { "›" }
     v.row(key, ui.Box { pad: ui.Insets { left: 11.0 } }) { mut v =>
-        v.button_box("toggle", "$mark  $label", .Fill, .Fixed { pt: 26.0 },
-            tree_label(s, p, label, false, mut v), file_msg(.Expand { key: key.clone() }))
-        tree_keys(mut v)
+        let title = IconLabel { name: "$mark  $label", text: label.clone(), arrow: tree_arrow(expanded), icon: .Some(.Folder) }
+        icon_label(mut v, p, "toggle", title, .Fill, 26.0, tree_face(s, p, label, false), file_msg(.Expand { key: key.clone() })) { mut v =>
+            tree_keys(mut v)
+        }
     }
     expanded
 }
@@ -298,7 +308,7 @@ priv fn managed_objects(s: State, p: Palette, mut v: ui.View<Msg>, search: str, 
         for index in views {
             let t = s.tables[index]
             if !tree_near(mut w, mut v, object_height(s, t.qualified, .Some(index))) { continue }
-            tree_object(s, p, mut v, t.qualified, t.name, "VIEW", .Some(index), 13.0)
+            tree_object(s, p, mut v, t.qualified, t.name, .TableAlias, "VIEW", .Some(index), 13.0)
         }
         tree_hole(mut w, mut v)
     }
@@ -307,12 +317,12 @@ priv fn managed_objects(s: State, p: Palette, mut v: ui.View<Msg>, search: str, 
             let id = item.id
             let selected = item.tab == .Some(s.active)
             v.row("comparison$id", ui.Box { align: .Center, pad: ui.Insets { left: 26.0 } }) { mut v =>
-                v.text("kind", "⇄", v.style(ink(p.green, 13.0, ui.FACE_SEMIBOLD)))
+                app_icon(mut v, .Compare, if selected { p.accent } else { p.muted })
                 v.button_box("open", short(item.name, 23), .Fill, .Fixed { pt: 27.0 }, tree_label(s, p, item.name, selected, mut v),
                     .Library { action: .Select { id, mods: ui.Mods {} } })
                 v.describe(if selected { ui.SELECTED } else { 0 }, "Open comparison ${item.name}")
                 menu_right_click(mut v, .Script { id })
-                menu_button(mut v, "menu", "…", v.style(compact(p, false)), .Script { id })
+                tree_menu(mut v, p, "menu", false, .Script { id })
                 v.describe(0, "Comparison actions for ${item.name}")
             }
         }
@@ -387,12 +397,14 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, mu
                 w.y += 31.0
                 v.col(key, ui.Box { gap: 1.0 }) { mut v =>
                     v.row("db", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
-                        v.button_box("title", "$arrow  ${short(label, 26)}", .Fill, .Fixed { pt: 28.0 }, tree_label(s, p, label, false, mut v),
-                            file_msg(.Expand { key: key.clone() }))
-                        v.describe(if expand { ui.EXPANDED } else { 0 }, "Database $label")
-                        tree_keys(mut v)
-                        menu_right_click(mut v, .Source { key: name.clone() })
-                        menu_button(mut v, "menu", "…", v.style(compact(p, false)), .Source { key: name.clone() })
+                        let title = IconLabel { name: "$arrow  ${short(label, 26)}", text: short(label, 26), arrow: tree_arrow(expand),
+                            icon: .Some(.Database), duck: name == "pondpilot" }
+                        icon_label(mut v, p, "title", title, .Fill, 28.0, tree_face(s, p, label, false), file_msg(.Expand { key: key.clone() })) { mut v =>
+                            v.describe(if expand { ui.EXPANDED } else { 0 }, "Database $label")
+                            tree_keys(mut v)
+                            menu_right_click(mut v, .Source { key: name.clone() })
+                        }
+                        tree_menu(mut v, p, "menu", false, .Source { key: name.clone() })
                         v.describe(0, "Database actions for $name")
                     }
                     if expand {
@@ -409,22 +421,23 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, mu
                                 tree_hole(mut w, mut v)
                                 w.y += 27.0
                                 v.row("schema$index", ui.Box { align: .Center, pad: ui.Insets { left: 11.0 } }) { mut v =>
-                                    v.button_box("expand", "$mark  $schema", .Fill, .Fixed { pt: 26.0 },
-                                        tree_label(s, p, schema, false, mut v), file_msg(.Group { key: id.clone() }))
-                                    tree_keys(mut v)
-                                    menu_right_click(mut v, .Schema { catalog: name.clone(), schema: schema.clone() })
-                                    v.button_styled("diagram", "◇", v.style(compact(p, false)), .NewSchema { scope: id.clone(), objects: [] })
+                                    let title = IconLabel { name: "$mark  $schema", text: schema.clone(), arrow: tree_arrow(open_schema), icon: .Some(.Schema) }
+                                    icon_label(mut v, p, "expand", title, .Fill, 26.0, tree_face(s, p, schema, false), file_msg(.Group { key: id.clone() })) { mut v =>
+                                        tree_keys(mut v)
+                                        menu_right_click(mut v, .Schema { catalog: name.clone(), schema: schema.clone() })
+                                    }
+                                    icon_button(mut v, p, "diagram", .Schema, .NewSchema { scope: id.clone(), objects: [] },
+                                        ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
                                     v.describe(0, "Diagram of $schema")
-                                    menu_button(mut v, "menu", "…", v.style(compact(p, false)),
-                                        .Schema { catalog: name.clone(), schema: schema.clone() })
+                                    tree_menu(mut v, p, "menu", false, .Schema { catalog: name.clone(), schema: schema.clone() })
                                     v.describe(0, "Schema actions for $id")
                                     tree_keys(mut v)
                                 }
                             }
                             if open_schema {
                                 if !tree_near(mut w, mut v, object_height(s, t.qualified, .Some(index))) { continue }
-                                let glyph = if t.kind.contains("VIEW") { "VIEW" } else { "TBL" }
-                                tree_object(s, p, mut v, t.qualified, t.name, glyph, .Some(index), 13.0)
+                                tree_object(s, p, mut v, t.qualified, t.name, table_icon(t.kind),
+                                    if t.kind.contains("VIEW") { "VIEW" } else { "TBL" }, .Some(index), 13.0)
                             }
                         }
                         tree_hole(mut w, mut v)
@@ -469,7 +482,9 @@ priv fn script_tree(s: State, p: Palette, mut v: ui.View<Msg>) {
             if item.tab is .Some(index) {
                 explorer_icon(mut v, p, "close", .Close, "Close tab for $title", .Tab { action: .Close { index } })
             } else {
-                v.text_box("icon", tab_mark(item.kind), .Fixed { pt: 25.0 }, .Hug, v.style(ink(p.muted, 11.0, ui.FACE_MEDIUM)))
+                v.row("icon", ui.Box { w: .Fixed { pt: 25.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { mut v =>
+                    app_icon(mut v, kind_icon(item.kind), p.muted)
+                }
             }
             v.button_box("title", label, .Fill, .Fixed { pt: 27.0 }, tree_label(s, p, title, selected, mut v),
                 .Library { action: .Select { id, mods: ui.Mods {} } })
@@ -482,7 +497,7 @@ priv fn script_tree(s: State, p: Palette, mut v: ui.View<Msg>) {
                 .Down { button: .Left, .. } if e.mods.cmd || e.mods.shift => .Send(.Library { action: .Select { id, mods: e.mods } })
                 _ => .Pass
             } }
-            menu_button(mut v, "menu", "…", v.style(tree_tool(p, selected)), .Script { id })
+            tree_menu(mut v, p, "menu", selected, .Script { id })
             v.describe(0, "Actions for $title")
         }
     }

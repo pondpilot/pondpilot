@@ -196,9 +196,8 @@ priv fn cmp_band_filter(s: State, p: Palette, d: ComparisonDisplay, label: str, 
         v.on_key(.Enter, ui.Mods {}, .Compare { action: .Apply })
         v.on_key(.Escape, ui.Mods {}, .Compare { action: .DiscardFilters })
         if active {
-            v.button_box("remove", "×", .Fixed { pt: 22.0 }, .Fixed { pt: 24.0 },
-                v.style(ui.Style { pad: ui.Insets.all(3.0), ..compact(p, false) }),
-                .Compare { action: .RemoveFilter { index } })
+            icon_button(mut v, p, "remove", .Close, .Compare { action: .RemoveFilter { index } },
+                ui.Style { color: .Some(p.muted), ..compact(p, false) }, 13.0)
             v.describe(if s.grid.busy { ui.DISABLED } else { 0u8 }, "Clear filter $label")
         }
     }

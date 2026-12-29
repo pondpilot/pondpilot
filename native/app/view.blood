@@ -40,7 +40,7 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
         if blocked { stretch(mut v); return }
         let simple = v.style(button(p, false))
         // A narrow window hides the sidebar together with its own toggle.
-        if !s.settings.open && s.sidebar == 0.0 { explorer_icon(mut v, p, "explorer", .Expand, "Show explorer", .Tab { action: .Sidebar }) }
+        if !s.settings.open && s.sidebar == 0.0 { explorer_icon(mut v, p, "explorer", .SidebarOpen, "Show explorer", .Tab { action: .Sidebar }) }
         // The two sides have different natural widths. Reserve the trailing
         // side so the search control stays at the window midpoint.
         v.spacer("left", .Fill, .Fixed { pt: 1.0 })
@@ -80,16 +80,6 @@ priv fn titlebar_controls(s: State, scene: ui.Scene<Msg>) -> Vec<f32> {
     move controls
 }
 
-priv fn tab_mark(kind: str) -> str {
-    match kind {
-        "script" => "SQL"
-        "file" => "▦"
-        "schema" => "◇"
-        "comparison" => "⇄"
-        _ => "◦"
-    }
-}
-
 priv fn tab_chip(s: State, p: Palette, i: u64, width: f32, mut v: ui.View<Msg>) {
     let t = s.tabs[i]
     let active = i == s.active
@@ -98,8 +88,7 @@ priv fn tab_chip(s: State, p: Palette, i: u64, width: f32, mut v: ui.View<Msg>) 
     let name = t.meta.info.name
     let font = text_face(s.fonts, name, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
     let label = grid_fit(name, width - 72.0, ui.Font.sized(13.0, font), mut v)
-    let glyph = if busy { "…" } else { tab_mark(t.meta.info.kind) }
-    let color = if t.meta.info.kind == "file" { p.green } else { p.accent }
+    let color = if active { p.accent } else { p.muted }
     v.col("tab$i", ui.Box { w: .Fixed { pt: width }, h: .Fill,
         style: v.style(ui.Style { bg: .Some(if active { p.surface } else { p.panel }), hover_bg: .Some(p.border), clip_children: true }) }) { mut v =>
         v.rect("line", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(background(if at { p.gold } else if active { p.accent } else { p.panel })) })
@@ -107,10 +96,12 @@ priv fn tab_chip(s: State, p: Palette, i: u64, width: f32, mut v: ui.View<Msg>) 
             // Text nodes expose their painted string to AT-SPI. Give the
             // controls their own names even when the label is shortened.
             let row = v.scope_id()
-            v.row("type", ui.Box.fixed(24.0, 24.0).with_style(
-                v.style(ui.Style { radius: 3.0, focus_for: row.child("type") }))) { mut v =>
-                v.text_box("glyph", glyph, .Fill, .Fill, v.style(ink(color, 11.0, ui.FACE_SEMIBOLD)))
-                v.decorative()
+            v.row("type", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center,
+                style: v.style(ui.Style { radius: 3.0, focus_for: row.child("type") }) }) { mut v =>
+                if busy {
+                    v.text_box("glyph", "…", .Fill, .Fill, v.style(ui.Style { text_align: .Some(.Center), ..ink(color, 13.0, ui.FACE_SEMIBOLD) }))
+                    v.decorative()
+                } else { app_icon(mut v, tab_icon(s, t.meta.info), color) }
             }
             v.on_drag { event => .Some(.Tab { action: .Move { index: i, event, width } }) }
             // Native keyboard and accessibility activation selects the tab
@@ -130,7 +121,7 @@ priv fn tab_chip(s: State, p: Palette, i: u64, width: f32, mut v: ui.View<Msg>) 
             } }
             v.on_click(.Switch { index: i })
             v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, name)
-            v.button_styled("close", "×", v.style(compact(p, false)), .Tab { action: .Close { index: i } })
+            icon_button(mut v, p, "close", .Close, .Tab { action: .Close { index: i } }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
             v.describe(0, "Close $name")
         }
     }
@@ -140,24 +131,23 @@ priv fn tabs(s: State, p: Palette, mut v: ui.View<Msg>) {
     let slots = tab_slots(s, v.width())
     let start = std.num.min(s.tab_start, s.tabs.len() - 1)
     let width = std.num.min(195.0, (v.width() - s.sidebar - 161.0) / slots.to_f32())
-    let action = v.style(compact(p, false))
     // Inset the focus border so the workspace cannot clip it at the top.
     v.row("tabs", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 1.0,
         pad: ui.Insets.xy(4.0, 2.0), style: v.style(ui.Style { border: .Some(ui.Color.clear()),
             pressed_border: .Some(p.accent), border_w: 2.0, ..background(p.panel) }) }) { mut v =>
         if start > 0 {
-            v.button_styled("left", "‹", action, .Tab { action: .Scroll { by: -1 } })
+            icon_button(mut v, p, "left", .ChevronLeft, .Tab { action: .Scroll { by: -1 } }, ui.Style { color: .Some(p.muted), ..compact(p, false) })
             v.describe(0, "Scroll tabs left")
         }
         for i in start..std.num.min(start + slots, s.tabs.len()) { tab_chip(s, p, i, width, mut v) }
         if start + slots < s.tabs.len() {
-            v.button_styled("right", "›", action, .Tab { action: .Scroll { by: 1 } })
+            icon_button(mut v, p, "right", .ChevronRight, .Tab { action: .Scroll { by: 1 } }, ui.Style { color: .Some(p.muted), ..compact(p, false) })
             v.describe(0, "Scroll tabs right")
         }
-        v.button_styled("new", "+", v.style(button(p, false)), .New)
+        icon_button(mut v, p, "new", .Plus, .New, button(p, false))
         v.describe(0, "Create new query")
         stretch(mut v)
-        menu_button(mut v, "more", "•••", action, .Tab { index: s.active })
+        tree_menu(mut v, p, "more", false, .Tab { index: s.active })
         v.describe(0, "Tab actions")
     }
     v.on_input { move e => match e.kind {
@@ -197,7 +187,7 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         if !narrow { v.button_styled("share", "Share", small, .Library { action: .Share }) }
         v.button_styled("save", "Save", small, .Save)
         if area >= 450.0 && !t.meta.info.versions.is_empty() { v.button_styled("history", "History", small, .Library { action: .History }) }
-        menu_button(mut v, "more", "•••", small, .Query)
+        tree_menu(mut v, p, "more", false, .Query)
         v.describe(0, "Query actions")
     }
 }
@@ -247,10 +237,10 @@ priv fn start_guide(s: State, p: Palette, mut v: ui.View<Msg>) {
                     v.col("actions", ui.Box { max_w: 340.0, gap: if small { 3.0 } else { 7.0 } }) { mut v =>
                         guide_action(p, mut v, "query", "New Query", .Plus, "Ctrl Alt N", .New)
                         guide_action(p, mut v, "compare", "New Comparison", .Compare, "Ctrl Alt C", .NewComparison)
-                        guide_action(p, mut v, "import", "Import Queries", .Import, "Ctrl I", .Library { action: .Import })
-                        guide_action(p, mut v, "files", "Add File", .File, "Ctrl F", .Files { action: .Open })
-                        guide_action(p, mut v, "folder", "Add Folder", .Folder, "Ctrl Alt F", .Files { action: .Folder })
-                        guide_action(p, mut v, "remote", "Add Remote Database", .Database, "Ctrl Alt D", .Remote { action: .Open })
+                        guide_action(p, mut v, "import", "Import Queries", .FileImport, "Ctrl I", .Library { action: .Import })
+                        guide_action(p, mut v, "files", "Add File", .FilePlus, "Ctrl F", .Files { action: .Open })
+                        guide_action(p, mut v, "folder", "Add Folder", .FolderPlus, "Ctrl Alt F", .Files { action: .Folder })
+                        guide_action(p, mut v, "remote", "Add Remote Database", .DatabasePlus, "Ctrl Alt D", .Remote { action: .Open })
                         guide_action(p, mut v, "sample", "Try sample sales data", .Table, "", .Files { action: .Sample })
                     }
                     if wide { stretch(mut v); guide_links(p, mut v) }
@@ -266,7 +256,7 @@ priv fn guide_link(p: Palette, mut v: ui.View<Msg>, key: str, label: str, move m
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 14.0,
         pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
         v.text("name", label, v.style(ink(p.muted, 14.0, ui.FACE_REGULAR)))
-        app_icon(mut v, .Next, p.muted)
+        app_icon(mut v, .ChevronRight, p.muted)
     }
     v.on_click(move msg)
     v.describe(0, label)
@@ -327,21 +317,29 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         let label = if s.catalog.opening { "●   Opening DuckDB…" } else if s.db == 0 { "●   Unavailable" } else { "●   DuckDB" }
         let color = if s.catalog.opening { p.gold } else if s.db == 0 { p.red } else { p.green }
         v.text("db", label, v.style(ink(color, 12.0, ui.FACE_MEDIUM)))
+        let saved = if s.folder.is_empty() { "Saving disabled" } else if s.save_error { "Save failed" }
+            else if unsaved(s) || s.saving { "Saving…" } else { "Saved locally" }
+        let tables = if width < 500.0 { "" } else if s.tables.len() == 1 { "1 object" } else { "${s.tables.len()} objects" }
+        let jobs = if has_jobs(s) { "Query running" } else { "" }
         let message = workspace_notice(s)
         if message.is_empty() {
             v.text_box("notice", "", .Fill, .Hug, small)
         } else {
-            let text = short(message.replace("\n", " "), std.num.max(8.0, (width - 400.0) / 7.0).to_u64())
+            // Give the message all of the room that the other labels leave.
+            let room = width - 28.0 - v.measure_text(label, ui.Font.sized(12.0, ui.FACE_MEDIUM))
+            for other in [tables.clone(), jobs.clone(), saved.clone()] {
+                if !other.is_empty() { room -= v.measure_text(other, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 12.0 }
+            }
+            let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            let text = grid_fit(short(message.replace("\n", " "), 1024), std.num.max(48.0, room - 12.0), font, mut v)
             let label = if warning { ink(p.gold, 12.0, ui.FACE_MEDIUM) } else { normal }
             let style = v.style(ui.Style { text_align: .Some(.Left), pad: ui.Insets.all(0.0), bg: .Some(ui.Color.clear()),
                 hover_bg: .Some(p.border), pressed_bg: .Some(p.active), pressed_color: .Some(p.ink), ..label })
             v.button_box("notice", text, .Fill, .Fixed { pt: 24.0 }, style, .Show { kind: "notice" })
             v.describe(0, message)
         }
-        if has_jobs(s) { v.text("jobs", "Query running", small) }
-        if width >= 500.0 { v.text("tables", if s.tables.len() == 1 { "1 object" } else { "${s.tables.len()} objects" }, small) }
-        let saved = if s.folder.is_empty() { "Saving disabled" } else if s.save_error { "Save failed" }
-            else if unsaved(s) || s.saving { "Saving…" } else { "Saved locally" }
+        if !jobs.is_empty() { v.text("jobs", jobs, small) }
+        if !tables.is_empty() { v.text("tables", tables, small) }
         v.text("saved", saved, if warning { v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)) } else { small })
         if !s.storage_warning.is_empty() { v.describe(0, s.storage_warning) }
     }

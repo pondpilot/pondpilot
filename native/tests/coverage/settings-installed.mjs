@@ -518,11 +518,11 @@ function checkView(event, want, origin) {
   if (want.proxy) check(event.state.proxy_url === originText(want.proxy, origin), 'Wrong applied proxy URL');
 }
 
-// The explorer footer, above the status bar.
+// The explorer footer, at the bottom of the window.
 function inSidebar(rect, [left, top, width, height]) {
   if (!rect) return false;
   const [x, y, w, h] = rect;
-  return x >= left && w > 0 && h > 0 && x + w <= left + width / 2 && y >= top + height - 80 && y + h <= top + height - 24;
+  return x >= left && w > 0 && h > 0 && x + w <= left + width / 2 && y >= top + height - 80 && y + h <= top + height;
 }
 
 // Rebuild the receiver history from explicit actions. An unexpected request

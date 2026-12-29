@@ -172,10 +172,10 @@ test "schema native input selects a link, navigates columns, opens the qualified
     schema_step(mut w, mut s, .Key { key: .Escape })
     assert s.config.selected.table.is_empty()
     assert s.announcement == "Schema diagram, selection cleared"
-    schema_step(mut w, mut s, .Activate { id: toolbar.child("horizontal") })
-    assert s.config.horizontal && w.a11y.speak(toolbar.child("horizontal")).contains("selected")
-    schema_step(mut w, mut s, .Activate { id: toolbar.child("vertical") })
-    assert !s.config.horizontal && w.a11y.speak(toolbar.child("vertical")).contains("selected")
+    schema_step(mut w, mut s, .Activate { id: toolbar.child("horizontal").child("button") })
+    assert s.config.horizontal && w.a11y.speak(toolbar.child("horizontal").child("button")).contains("selected")
+    schema_step(mut w, mut s, .Activate { id: toolbar.child("vertical").child("button") })
+    assert !s.config.horizontal && w.a11y.speak(toolbar.child("vertical").child("button")).contains("selected")
     schema_step(mut w, mut s, .Activate { id: toolbar.child("refresh") })
     schema_step(mut w, mut s, .Key { key: .F { n: 5 } })
     assert s.refreshed == 2

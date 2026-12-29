@@ -165,7 +165,15 @@ priv fn grid_header_cell(s: State, p: Palette, c: GridColumn, mut v: ui.View<Msg
         let label_width = if grid_sliver(c) { c.full } else { grid_heading_width(c.width) }
         v.col("labels", ui.Box { gap: 1.0 }) { mut v =>
             grid_label(mut v, "name", name, label_width, 17.0, color, grid_font(s.fonts, name, 13.0, ui.FACE_SEMIBOLD), false)
-            grid_label(mut v, "type", kind, label_width, 14.0, p.muted, grid_font(s.fonts, kind, 10.5, ui.FACE_MONO), false)
+            v.row("kind", ui.Box { w: .Fixed { pt: std.num.max(0.0, label_width) }, h: .Fixed { pt: 14.0 }, align: .Center, gap: 4.0,
+                style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                // In a narrow column the name of the type says more than its icon.
+                let font = grid_font(s.fonts, kind, 10.5, ui.FACE_MONO)
+                let size = v.measure_text(kind, font)
+                let icon = size <= label_width - 18.0 || size > label_width
+                if icon { sized_icon(mut v, "icon", type_icon(kind), p.muted, 13.0) }
+                grid_label(mut v, "type", kind, label_width - if icon { 17.0 } else { 0.0 }, 14.0, p.muted, font, false)
+            }
         }
         if !grid_header_controls(c.width) { return }
         v.text_box("order", order, .Fixed { pt: 34.0 }, .Hug, v.style(ui.Style {

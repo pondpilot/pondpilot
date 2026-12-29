@@ -207,8 +207,8 @@ priv fn menu_panel_view(s: State, p: Palette, mut v: ui.View<Msg>, name: str, at
                         focus_for: if open { base.child(item.key) } else { ui.Id.none() } }) }) { mut v =>
                     v.text_box("name", item.label, .Fill, .Hug, v.style(ink(color, 13.0, ui.FACE_REGULAR)))
                     if !item.hint.is_empty() { v.text("hint", item.hint, v.style(ink(detail, 11.0, ui.FACE_REGULAR))) }
-                    if item.checked { v.text("check", "✓", v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM))) }
-                    if sub { v.text("arrow", "›", v.style(ink(detail, 15.0, ui.FACE_REGULAR))) }
+                    if item.checked { sized_icon(mut v, "check", .Check, p.accent, 14.0) }
+                    if sub { sized_icon(mut v, "arrow", .ChevronRight, detail, 14.0) }
                 }
                 let inner = if sub { menu_panel("sub").child(item.items[0].key) } else { ui.Id.none() }
                 if sub { v.on_click(menu_action(.Enter { key: item.key.clone(), focus: inner })) }

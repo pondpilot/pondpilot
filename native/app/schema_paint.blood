@@ -146,17 +146,36 @@ priv fn schema_card_header(mut v: ui.View<Msg>, t: CatalogTable, box: ui.Rect, z
         return
     }
     let kind = schema_table_kind(t)
-    let tint = if kind == "View" { p.green } else { p.accent }
-    let mark = ui.Rect.new(box.x + 12.0 * z, box.y + 15.0 * z, 18.0 * z, 18.0 * z)
-    schema_outline(mut v, mark, ui.Color.clear(), tint, 1.5 * z, 3.0 * z)
-    schema_fill(mut v, ui.Rect.new(mark.x, mark.y + 5.0 * z, mark.w, 1.5 * z), tint, 0.0)
-    schema_fill(mut v, ui.Rect.new(mark.x + 6.0 * z, mark.y + 6.0 * z, 1.5 * z, 11.0 * z), tint, 0.0)
-    if kind != "View" { schema_fill(mut v, ui.Rect.new(mark.x, mark.y + 11.0 * z, mark.w, 1.5 * z), tint, 0.0) }
     let name_box = ui.Rect.new(box.x + 39.0 * z, box.y + 4.0 * z, box.w - 52.0 * z, 22.0 * z)
     schema_text(mut v, short(t.name, 28), name_box, title, 14.5 * z, ui.FACE_SEMIBOLD, .Left)
     let subtitle = ui.Rect.new(name_box.x, name_box.bottom(), name_box.w, 17.0 * z)
     let location = "${t.catalog}.${t.schema}"
     schema_text(mut v, "$kind   ·   ${short(location, 27)}", subtitle, p.muted, 11.0 * z, ui.FACE_REGULAR, .Left)
+}
+
+// Drawn over the finished card, in the same places as its text.
+priv fn schema_card_icons(mut v: ui.View<Msg>, t: CatalogTable, foreign: Vec<u64>, box: ui.Rect, w: f32, h: f32, z: f32, p: Palette) {
+    if z < 0.40 { return }
+    let y = box.y + SCHEMA_HEADER * z
+    let dy = SCHEMA_ROW * z
+    let first = std.num.max(0.0, -y / dy).to_u64()
+    let end = std.num.min(t.columns.len(), std.num.max(0.0, (h - y) / dy + 1.0).to_u64())
+    let view = schema_table_kind(t) == "View"
+    v.canvas_static("icons", ui.Size { w, h }) { mut ctx =>
+        ctx.set_clip(ui.Rect.new(0.0, 0.0, w, h))
+        draw_app_icon(mut ctx, if view { .TableAlias } else { .Table }, if view { p.green } else { p.accent }, 20.0 * z, 2.0,
+            box.x + 11.0 * z, box.y + 14.0 * z)
+        for i in first..end {
+            let key = schema_key(t, i, foreign)
+            let both = key == "PK FK"
+            let size = 13.0 * z
+            let top = y + i.to_f32() * dy + (dy - size) / 2.0
+            let middle = box.x + (4.0 + (if key.len() > 5 { 54.0 } else { 38.0 }) / 2.0) * z
+            if both || key == "PK" { draw_app_icon(mut ctx, .Key, p.gold, size, 2.0, middle - if both { size + z } else { size / 2.0 }, top) }
+            if both || key == "FK" { draw_app_icon(mut ctx, .Link, p.accent, size, 2.0, middle + if both { z } else { -size / 2.0 }, top) }
+        }
+    }
+    v.decorative()
 }
 
 priv fn schema_card(mut v: ui.View<Msg>, t: CatalogTable, foreign: Vec<u64>, sel: SchemaSelection,
@@ -195,8 +214,10 @@ priv fn schema_card(mut v: ui.View<Msg>, t: CatalogTable, foreign: Vec<u64>, sel
         let type_color = if required { label } else { p.muted }
         let sql = schema_sql_type(t, i)
         let key_width = if key.len() > 5 { 54.0 } else { 38.0 }
-        schema_text(mut v, key, ui.Rect.new(row.x + 4.0 * z, row.y, key_width * z, dy),
-            if key.starts_with("PK") { p.gold } else { p.accent }, 10.0 * z, ui.FACE_BOLD, .Center)
+        // The keys themselves are icons, see schema_card_icons.
+        if !(key is "PK" | "FK" | "PK FK") {
+            schema_text(mut v, key, ui.Rect.new(row.x + 4.0 * z, row.y, key_width * z, dy), p.accent, 10.0 * z, ui.FACE_BOLD, .Center)
+        }
         schema_text(mut v, short(name, 17), ui.Rect.new(row.x + (key_width + 7.0) * z, row.y, (162.0 - key_width) * z, dy), label, 12.5 * z, ui.FACE_MEDIUM, .Left)
         schema_text(mut v, short(sql, 15), ui.Rect.new(row.x + 172.0 * z, row.y, 102.0 * z, dy),
             type_color, 11.5 * z, if required { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Right)
@@ -220,6 +241,7 @@ priv fn schema_draw_node(mut v: ui.View<Msg>, camera: SchemaCamera, g: SchemaGra
         v.col("object", ui.Box.fixed(w, h)) { mut v =>
             schema_card(mut v, t, g.foreign[i], c.selected, box.offset(-x, -y), y, h,
                 camera.zoom, active, g.highlighted[i], p)
+            schema_card_icons(mut v, t, g.foreign[i], box.offset(-x, -y), w, h, camera.zoom, p)
         }
         let label = if g.highlighted[i] { schema_card_description(t, g.foreign[i], c.selected) }
             else { schema_card_description(t, g.foreign[i], SchemaSelection {}) }

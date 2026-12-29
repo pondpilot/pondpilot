@@ -180,8 +180,8 @@ test "explorer drops only a confirmed writable object and preserves source, comp
         let scene = source_scene(mut s)
         let root = source_nodes().child("catalog:pondpilot")
         let panel = dialog_panel("dialog")
-        assert scene.a11y.speak(root.child("managed-views").child("toggle")).contains("File Views")
-        assert scene.a11y.speak(root.child("managed-comparisons").child("toggle")).contains("Comparisons")
+        assert scene.a11y.speak(root.child("managed-views").child("toggle").child("button")).contains("File Views")
+        assert scene.a11y.speak(root.child("managed-comparisons").child("toggle").child("button")).contains("Comparisons")
         scene_test_click(mut scene, mut s, root.child("obj_$file").child("row").child("menu"))
         assert menu_beside(scene, root.child("obj_$file").child("row").child("menu"))
         assert scene.rect_of(menu_item("drop")).is_none()
@@ -395,6 +395,10 @@ priv fn explorer_scene(mut s: State) -> ui.Scene<Msg> needs { ui.WindowHost } {
     s.live_width = 850.0
     s.live_height = 550.0
     s.sidebar = explorer_width(s)
+    explorer_scene_at(mut s)
+}
+
+priv fn explorer_scene_at(mut s: State) -> ui.Scene<Msg> needs { ui.WindowHost } {
     let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
     scene.prefer(.Instant)
     let sh = ui.Window.headless(.Dark)
@@ -450,6 +454,14 @@ test "the sidebar reaches the bottom of the window beside the status bar" {
                 let .Some(status) = scene.rect_of(body.child("workspace").child("status")) else { assert false; return }
                 assert side.y + side.h == s.live_height && status.y + status.h == s.live_height
                 assert status.x == s.sidebar + 4.0 && status.x + status.w == s.live_width
+                let row = body.child("workspace").child("status")
+                s.status = "Cannot add files   long.csv   CSV line exceeds the 20 MiB limit. Split the data into shorter records. Then try again."
+                scene = explorer_scene_at(mut s)
+                let .Some(notice) = scene.rect_of(row.child("notice")) else { assert false; return }
+                let .Some(saved) = scene.rect_of(row.child("saved")) else { assert false; return }
+                assert notice.x + notice.w <= saved.x && saved.x + saved.w <= s.live_width
+                assert scene.a11y.speak(row.child("notice")).starts_with(if pane == "rail" { "Cannot add files   long.csv   CSV line exceeds the 20 MiB" } else { "Cannot add files   long.csv" })
+                s.status = ""
                 if pane == "explorer" { scene_test_click(mut scene, mut s, body.child("explorer").child("footer").child("collapse")) }
             }
         }

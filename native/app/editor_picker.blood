@@ -304,7 +304,8 @@ priv fn editor_picker_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
         let btn = v.style(editor_button(p, false))
         v.button_styled("back", "↑", btn, .Edit { action: .Go { back: true } })
         v.button_styled("forward", "↓", btn, .Edit { action: .Go { back: false } })
-        v.button_styled("dismiss", "×", btn, .Edit { action: .Close })
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
     }
     v.col("choices", ui.Box { h: .Fixed { pt: 2.0 * EDITOR_FIND }, style: v.style(background(p.panel)) }) { mut v =>
         if items.is_empty() {

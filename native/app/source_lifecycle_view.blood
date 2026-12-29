@@ -71,7 +71,7 @@ priv fn explorer_file(s: State, p: Palette, mut v: ui.View<Msg>, row: ExplorerFi
     let item = s.sources[row.index]
     if row.sheets.is_empty() {
         let name = s.catalog.registered.get(item.alias) ?? ""
-        tree_object(s, p, mut v, item.alias, row.label, file_badge(item.path), lookup.lookup(name), indent)
+        tree_object(s, p, mut v, item.alias, row.label, file_icon(item.path), std.text.upper(extension(item.path)), lookup.lookup(name), indent)
         return
     }
     let key = "workbook:${item.path}"
@@ -80,20 +80,21 @@ priv fn explorer_file(s: State, p: Palette, mut v: ui.View<Msg>, row: ExplorerFi
     let limit = std.num.max(5.0, (s.sidebar - 94.0 - indent) / 7.1).to_u64()
     v.col(key, ui.Box { pad: ui.Insets { left: indent } }) { mut v =>
         v.row("header", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0 }) { mut v =>
-            v.button_box("toggle", "$arrow  ${short(row.label, limit)}", .Fill, .Fixed { pt: 28.0 },
-                tree_label(s, p, row.label, false, mut v), file_msg(.Expand { key: key.clone() }))
-            v.describe(if expanded { ui.EXPANDED } else { 0 }, "Workbook ${row.label}")
-            tree_keys(mut v)
-            menu_right_click(mut v, .Source { key: item.path.clone() })
-            v.text("kind", "XLS", v.style(ink(p.green, 10.5, ui.FACE_SEMIBOLD)))
-            menu_button(mut v, "menu", "…", v.style(compact(p, false)), .Source { key: item.path.clone() })
+            let name = short(row.label, limit)
+            let label = IconLabel { name: "$arrow  $name", text: move name, arrow: tree_arrow(expanded), icon: .Some(.FileXls) }
+            icon_label(mut v, p, "toggle", label, .Fill, 28.0, tree_face(s, p, row.label, false), file_msg(.Expand { key: key.clone() })) { mut v =>
+                v.describe(if expanded { ui.EXPANDED } else { 0 }, "Workbook ${row.label}")
+                tree_keys(mut v)
+                menu_right_click(mut v, .Source { key: item.path.clone() })
+            }
+            tree_menu(mut v, p, "menu", false, .Source { key: item.path.clone() })
             v.describe(0, "Workbook actions for ${row.label}")
         }
         if expanded {
             for index in row.sheets {
                 let source = s.sources[index]
                 let qualified = s.catalog.registered.get(source.alias) ?? ""
-                tree_object(s, p, mut v, source.alias, source.sheet, "XLS", lookup.lookup(qualified), 12.0)
+                tree_object(s, p, mut v, source.alias, source.sheet, .Table, "Sheet", lookup.lookup(qualified), 12.0)
             }
         }
     }
@@ -117,10 +118,11 @@ priv fn folder_files(s: State, p: Palette, mut v: ui.View<Msg>, root: str, rows:
                 tree_hole(mut w, mut v)
                 w.y += 29.0
                 v.row(key, ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, pad: ui.Insets { left: indent } }) { mut v =>
-                    v.button_box("toggle", "$mark   ${short(part, 22)}", .Fill, .Fixed { pt: 26.0 },
-                        tree_label(s, p, part, false, mut v), file_msg(.Expand { key: key.clone() }))
-                    v.describe(if open { ui.EXPANDED } else { 0 }, "Folder $part")
-                    tree_keys(mut v)
+                    let label = IconLabel { name: "$mark   ${short(part, 22)}", text: short(part, 22), arrow: tree_arrow(open), icon: .Some(.Folder) }
+                    icon_label(mut v, p, "toggle", label, .Fill, 26.0, tree_face(s, p, part, false), file_msg(.Expand { key: key.clone() })) { mut v =>
+                        v.describe(if open { ui.EXPANDED } else { 0 }, "Folder $part")
+                        tree_keys(mut v)
+                    }
                 }
             }
             if !open { break false }

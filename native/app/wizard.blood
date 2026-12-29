@@ -13,7 +13,7 @@ priv fn source_card(p: Palette, mut v: ui.View<Msg>, card: SourceCard, height: f
     let style = v.style(ui.Style { border: .Some(p.border), border_w: 1.0, radius: 9.0, bg: .Some(p.surface),
         hover_border: .Some(p.accent), hover_bg: .Some(p.panel), pressed_border: .Some(p.accent), pressed_bg: .Some(p.active) })
     v.col(card.key, ui.Box { h: .Fixed { pt: height }, align: .Center, justify: .Center, gap: 5.0, pad: ui.Insets.xy(6.0, 8.0), style }) { mut v =>
-        card_icon(mut v, card.icon, if hover { p.accent } else { p.muted }, if height < 120.0 { 30.0 } else { 38.0 })
+        sized_icon(mut v, "glyph", card.icon, if hover { p.accent } else { p.muted }, if height < 120.0 { 32.0 } else { 40.0 }, 1.5)
         inset(mut v, "gap", 3.0)
         v.text("title", card.title, v.style(ink(p.ink, 14.0, ui.FACE_MEDIUM)))
         v.text_box("about", card.about, .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Center), ..ink(p.muted, 12.0, ui.FACE_REGULAR) }))
@@ -33,6 +33,7 @@ priv fn wizard_clipboard(s: State, p: Palette, mut v: ui.View<Msg>) {
         style: v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.surface, p.active, if s.light { 0.55 } else { 0.6 })), radius: 8.0 }) }) { mut v =>
         let label = if !s.dialog.error.is_empty() { s.dialog.error.clone() }
             else if found { "Data detected on your clipboard" } else { "Import from clipboard" }
+        app_icon(mut v, .Clipboard, if s.dialog.error.is_empty() { p.accent } else { p.red })
         v.text_box("label", label, .Fill, .Hug, v.style(ink(if s.dialog.error.is_empty() { p.ink } else { p.red }, 13.0, ui.FACE_MEDIUM)))
         if !found {
             let action = if s.dialog.error == CLIPBOARD_ACCESS { "Try again" } else { "Check clipboard" }
@@ -51,13 +52,13 @@ priv fn wizard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     wizard_clipboard(s, p, mut v)
     let height = if v.height() < 660.0 { 104.0 } else { 136.0 }
     let local: Vec<SourceCard> = [
-        SourceCard { key: "file", icon: .File, title: "Add files", about: "CSV, Parquet, JSON, Excel, DuckDB", msg: file_msg(.Open) },
-        SourceCard { key: "folder", icon: .Folder, title: "Add folder", about: "Browse entire directories", msg: file_msg(.Folder) },
+        SourceCard { key: "file", icon: .FilePlus, title: "Add files", about: "CSV, Parquet, JSON, Excel, DuckDB", msg: file_msg(.Open) },
+        SourceCard { key: "folder", icon: .FolderPlus, title: "Add folder", about: "Browse entire directories", msg: file_msg(.Folder) },
         SourceCard { key: "sample", icon: .Table, title: "Try sample sales data", about: "36 rows to explore", msg: file_msg(.Sample) }
     ]
     let remote: Vec<SourceCard> = [
-        SourceCard { key: "remote", icon: .Database, title: remote_title("file"), about: "HTTPS, S3, GCS, Azure", msg: remote_choose("file") },
-        SourceCard { key: "iceberg", icon: .Snow, title: remote_title("iceberg"), about: "REST, S3 Tables, Glue", msg: remote_choose("iceberg") },
+        SourceCard { key: "remote", icon: .DatabasePlus, title: remote_title("file"), about: "HTTPS, S3, GCS, Azure", msg: remote_choose("file") },
+        SourceCard { key: "iceberg", icon: .Snowflake, title: remote_title("iceberg"), about: "REST, S3 Tables, Glue", msg: remote_choose("iceberg") },
         SourceCard { key: "ducklake", icon: .Layers, title: remote_title("ducklake"), about: "Data lake catalog", msg: remote_choose("ducklake") },
         SourceCard { key: "motherduck", icon: .Cloud, title: remote_title("motherduck"), about: "Cloud DuckDB", msg: remote_choose("motherduck") },
         SourceCard { key: "quack", icon: .Server, title: remote_title("quack"), about: "Live DuckDB server", msg: remote_choose("quack") }

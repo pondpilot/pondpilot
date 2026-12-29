@@ -91,7 +91,7 @@ priv fn chart_axis(which: ChartMenu, current: ChartMenu, name: str, width: f32, 
         v.row("choose", ui.Box { h: .Fill, pad: ui.Insets.xy(10.0, 0.0), align: .Center, style }) { mut v =>
             v.text_box("text", text, .Fill, .Hug, v.style(ui.Style { font, color: .Some(color) }))
             v.decorative()
-            v.canvas_static("arrow", ui.Size { w: 12.0, h: 16.0 }) { mut ctx => chart_icon(mut ctx, if clear { .Clear } else { .Choose }, p.muted) }
+            v.canvas_static("arrow", ui.Size { w: 13.0, h: 13.0 }) { mut ctx => chart_icon(mut ctx, if clear { .Clear } else { .Choose }, p.muted, 13.0) }
             v.decorative()
         }
         v.on_click(chart_message(.Menu { which }))

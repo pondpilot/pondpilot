@@ -233,7 +233,7 @@ priv fn editor_fix_panel(t: Tab, p: Palette, mut v: ui.View<Msg>) {
         v.describe(0, "$preview    ${shortcut_label("Ctrl+Enter")}")
         v.button_styled("apply", "Apply", v.style(editor_button(p, true)), .Edit { action: .Apply })
         v.describe(0, "Apply quick fix    Enter")
-        v.button_styled("close", "×", btn, .Edit { action: .Close })
+        icon_button(mut v, p, "close", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
         v.describe(0, "Dismiss quick fixes")
     }
     let description = editor_fix_details(t, choice)

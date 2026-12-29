@@ -1,158 +1,143 @@
 namespace pond
 
-// Simple 16 pt strokes use the same Blood canvas on every desktop, including
-// hosts without a symbol font. Keep the action's accessible name on its owner.
-@derive(Copy, Eq)
-priv enum AppIcon {
-    Search, Plus, File, Folder, Database, Import, Compare, Table, External
-    Refresh, Close, Settings, Report, Expand, Collapse, Next
-    Snow, Layers, Cloud, Server
-}
+// The shapes come from the icon library of the web app, see icon_paths.blood.
+// They use the same Blood canvas on every desktop, including hosts without a
+// symbol font. Keep the action's accessible name on its owner.
+@derive(Copy)
+priv struct IconPlace { scale: f32, x: f32 = 0.0, y: f32 = 0.0 }
 
-priv fn icon_at(k: f32, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * k, y * k) }
+priv fn IconPlace.at(k: IconPlace, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(k.x + x * k.scale, k.y + y * k.scale) }
 
-priv fn icon_path(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: f32, path: [(f32, f32)]) {
+priv fn icon_path(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: IconPlace, path: [(f32, f32)]) {
     for i in 1..path.len() {
         let (ax, ay) = path[i - 1]
         let (bx, by) = path[i]
-        ctx.line(icon_at(k, ax, ay), icon_at(k, bx, by), pen)
+        ctx.line(k.at(ax, ay), k.at(bx, by), pen)
     }
 }
 
-priv fn icon_add(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: f32, x: f32, y: f32, r: f32) {
-    icon_path(mut ctx, pen, k, [(x - r, y), (x + r, y)])
-    icon_path(mut ctx, pen, k, [(x, y - r), (x, y + r)])
-}
-
-priv fn draw_app_icon(mut ctx: ui.canvas.Ctx, icon: AppIcon, color: ui.Color, k: f32 = 1.0) {
-    let pen = ui.canvas.StrokeStyle { width: if k > 1.0 { k * 0.85 } else { 1.3 }, ink: color, caps: ui.CAP_ROUND }
-    match icon {
-        .Search => {
-            ctx.arc(icon_at(k, 6.9, 6.9), 5.0 * k, 0.0, std.f32.TAU, pen)
-            icon_path(mut ctx, pen, k, [(10.6, 10.6), (14.4, 14.4)])
-        }
-        .Plus => icon_add(mut ctx, pen, k, 8.0, 8.0, 5.4)
-        .File | .Import => {
-            icon_path(mut ctx, pen, k, [(3.0, 7.0), (3.0, 2.2), (3.8, 1.4), (9.4, 1.4),
-                (13.2, 5.2), (13.2, 8.0)])
-            icon_path(mut ctx, pen, k, [(9.1, 1.6), (9.1, 5.4), (13.0, 5.4)])
-            if icon == .File {
-                icon_path(mut ctx, pen, k, [(3.0, 6.9), (3.0, 13.7), (3.8, 14.5), (8.0, 14.5)])
-                icon_add(mut ctx, pen, k, 12.4, 12.4, 2.4)
-            } else {
-                icon_path(mut ctx, pen, k, [(13.2, 7.9), (13.2, 13.7), (12.4, 14.5), (8.0, 14.5)])
-                icon_path(mut ctx, pen, k, [(1.0, 10.7), (7.8, 10.7)])
-                icon_path(mut ctx, pen, k, [(5.4, 8.3), (7.8, 10.7), (5.4, 13.1)])
-            }
-        }
-        .Folder => {
-            icon_path(mut ctx, pen, k, [(8.0, 13.4), (2.4, 13.4), (1.5, 12.5), (1.5, 3.4),
-                (2.4, 2.5), (6.0, 2.5), (8.0, 4.5), (13.6, 4.5), (14.5, 5.4), (14.5, 8.0)])
-            icon_add(mut ctx, pen, k, 12.2, 12.0, 2.6)
-        }
-        .Database => {
-            let left = icon_at(k, 2.5, 3.6)
-            let right = icon_at(k, 13.5, 3.6)
-            ctx.quad_bezier(left, icon_at(k, 8.0, -0.7), right, pen)
-            ctx.quad_bezier(left, icon_at(k, 8.0, 7.9), right, pen)
-            ctx.quad_bezier(icon_at(k, 2.5, 7.8), icon_at(k, 7.4, 11.2), icon_at(k, 13.5, 7.8), pen)
-            ctx.line(right, icon_at(k, 13.5, 7.8), pen)
-            ctx.line(left, icon_at(k, 2.5, 12.2), pen)
-            ctx.quad_bezier(icon_at(k, 2.5, 12.2), icon_at(k, 4.0, 14.2), icon_at(k, 8.0, 14.2), pen)
-            icon_add(mut ctx, pen, k, 12.4, 12.5, 2.4)
-        }
-        .Compare => {
-            icon_path(mut ctx, pen, k, [(8.0, 1.7), (8.0, 14.0)])
-            icon_path(mut ctx, pen, k, [(5.0, 14.0), (11.0, 14.0)])
-            icon_path(mut ctx, pen, k, [(1.5, 4.3), (14.5, 3.1)])
-            for x in [3.5f32, 12.5] {
-                let y = if x < 8.0 { 9.3f32 } else { 8.6f32 }
-                icon_path(mut ctx, pen, k, [(x - 2.4, y), (x, y - 5.2), (x + 2.4, y), (x - 2.4, y)])
-                ctx.quad_bezier(icon_at(k, x - 2.4, y), icon_at(k, x, y + 3.6), icon_at(k, x + 2.4, y), pen)
-            }
-        }
-        .Table | .Expand | .Collapse => {
-            icon_path(mut ctx, pen, k, [(2.5, 2.2), (13.5, 2.2), (14.5, 3.2), (14.5, 12.8),
-                (13.5, 13.8), (2.5, 13.8), (1.5, 12.8), (1.5, 3.2), (2.5, 2.2)])
-            icon_path(mut ctx, pen, k, [(6.0, 2.4), (6.0, 13.6)])
-            if icon == .Table {
-                icon_path(mut ctx, pen, k, [(1.8, 6.0), (14.2, 6.0)])
-                icon_path(mut ctx, pen, k, [(1.8, 9.8), (14.2, 9.8)])
-            } else {
-                let dx = if icon == .Collapse { -1.3f32 } else { 1.3f32 }
-                icon_path(mut ctx, pen, k, [(10.2 - dx, 5.4), (10.2 + dx, 8.0), (10.2 - dx, 10.6)])
-            }
-        }
-        .External => {
-            icon_path(mut ctx, pen, k, [(6.0, 3.8), (2.0, 3.8), (2.0, 14.0), (12.2, 14.0), (12.2, 10.0)])
-            icon_path(mut ctx, pen, k, [(8.7, 1.9), (14.1, 1.9), (14.1, 7.3)])
-            icon_path(mut ctx, pen, k, [(14.0, 2.0), (6.2, 9.8)])
-        }
-        .Refresh => {
-            ctx.arc(icon_at(k, 8.0, 8.0), 5.6 * k, 0.35, 5.75, pen)
-            icon_path(mut ctx, pen, k, [(9.3, 5.3), (13.2, 5.3), (13.2, 1.6)])
-        }
-        .Close => {
-            icon_path(mut ctx, pen, k, [(3.7, 3.7), (12.3, 12.3)])
-            icon_path(mut ctx, pen, k, [(3.7, 12.3), (12.3, 3.7)])
-        }
-        .Settings => {
-            let center = icon_at(k, 8.0, 8.0)
-            ctx.arc(center, 2.1 * k, 0.0, std.f32.TAU, pen)
-            ctx.arc(center, 5.3 * k, 0.0, std.f32.TAU, pen)
-            for i in 0..8 {
-                let angle = i.to_f32() * std.f32.TAU / 8.0
-                ctx.line(icon_at(k, 13.3, 8.0).rotate(center, angle),
-                    icon_at(k, 14.8, 8.0).rotate(center, angle), pen)
-            }
-        }
-        .Report => {
-            ctx.arc(icon_at(k, 8.0, 8.0), 6.1 * k, 0.0, std.f32.TAU, pen)
-            icon_path(mut ctx, pen, k, [(8.0, 4.6), (8.0, 8.5)])
-            icon_path(mut ctx, pen, k, [(8.0, 11.0), (8.0, 11.2)])
-        }
-        .Next => icon_path(mut ctx, pen, k, [(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)])
-        .Snow => {
-            let center = icon_at(k, 8.0, 8.0)
-            for i in 0..6 {
-                let angle = i.to_f32() * std.f32.TAU / 6.0
-                ctx.line(center, icon_at(k, 14.4, 8.0).rotate(center, angle), pen)
-                for y in [6.1f32, 9.9] {
-                    ctx.line(icon_at(k, 11.6, 8.0).rotate(center, angle), icon_at(k, 13.5, y).rotate(center, angle), pen)
-                }
-            }
-        }
-        .Layers => {
-            icon_path(mut ctx, pen, k, [(5.2, 10.8), (2.6, 10.8), (1.8, 10.0), (1.8, 2.6), (2.6, 1.8), (10.0, 1.8), (10.8, 2.6), (10.8, 5.2)])
-            icon_path(mut ctx, pen, k, [(6.0, 5.2), (13.4, 5.2), (14.2, 6.0), (14.2, 13.4), (13.4, 14.2), (6.0, 14.2), (5.2, 13.4), (5.2, 6.0), (6.0, 5.2)])
-        }
-        .Cloud => {
-            ctx.arc(icon_at(k, 4.4, 9.8), 2.9 * k, std.f32.TAU * 0.25, std.f32.TAU * 0.74, pen)
-            ctx.arc(icon_at(k, 7.9, 7.3), 3.7 * k, std.f32.TAU * 0.5, std.f32.TAU * 0.95, pen)
-            ctx.arc(icon_at(k, 11.7, 9.6), 3.1 * k, std.f32.TAU * -0.26, std.f32.TAU * 0.25, pen)
-            icon_path(mut ctx, pen, k, [(4.4, 12.7), (11.7, 12.7)])
-        }
-        .Server => {
-            for y in [2.2f32, 8.8] {
-                icon_path(mut ctx, pen, k, [(2.6, y), (13.4, y), (14.2, y + 0.8), (14.2, y + 4.2), (13.4, y + 5.0),
-                    (2.6, y + 5.0), (1.8, y + 4.2), (1.8, y + 0.8), (2.6, y)])
-                icon_path(mut ctx, pen, k, [(4.4, y + 2.5), (4.6, y + 2.5)])
-                icon_path(mut ctx, pen, k, [(8.6, y + 2.5), (11.6, y + 2.5)])
-            }
-        }
+priv fn icon_curves(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: IconPlace, curves: [(f32, f32, f32, f32, f32, f32)]) {
+    for (ax, ay, cx, cy, bx, by) in curves {
+        ctx.quad_bezier(k.at(ax, ay), k.at(cx, cy), k.at(bx, by), pen)
     }
 }
 
-priv fn card_icon(mut v: ui.View<Msg>, icon: AppIcon, color: ui.Color, size: f32) {
-    v.canvas_static("glyph", ui.Size { w: size, h: size }) { mut ctx =>
-        draw_app_icon(mut ctx, icon, color, size / 16.0)
-    }
+priv fn draw_app_icon(mut ctx: ui.canvas.Ctx, icon: AppIcon, color: ui.Color, size: f32 = 16.0, stroke: f32 = 2.0,
+    x: f32 = 0.0, y: f32 = 0.0) {
+    let scale = size / 24.0
+    icon_strokes(mut ctx, ui.canvas.StrokeStyle { width: stroke * scale, ink: color, caps: ui.CAP_ROUND }, IconPlace { scale, x, y }, icon)
+}
+
+priv fn sized_icon(mut v: ui.View<Msg>, key: str, icon: AppIcon, color: ui.Color, size: f32, stroke: f32 = 2.0) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx => draw_app_icon(mut ctx, icon, color, size, stroke) }
     v.decorative()
 }
 
-priv fn app_icon(mut v: ui.View<Msg>, icon: AppIcon, color: ui.Color) {
-    v.canvas_static("glyph", ui.Size { w: 16.0, h: 16.0 }) { mut ctx =>
-        draw_app_icon(mut ctx, icon, color)
+priv fn app_icon(mut v: ui.View<Msg>, icon: AppIcon, color: ui.Color) { sized_icon(mut v, "glyph", icon, color, 16.0) }
+
+// A button that shows only an icon. Describe it right after.
+priv fn icon_button(mut v: ui.View<Msg>, p: Palette, key: str, icon: AppIcon, move msg: Msg, style: ui.Style, size: f32 = 16.0) {
+    let hovered = v.is_hovered(v.scope_id().child(key))
+    let color = style.color ?? p.ink
+    v.row(key, ui.Box { w: .Fixed { pt: size + 9.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center,
+        style: v.style(ui.Style { pad: ui.Insets.all(0.0), ..style }) }) { mut v =>
+        sized_icon(mut v, "glyph", icon, if hovered { p.accent } else { color }, size)
     }
-    v.decorative()
+    v.on_click(move msg)
+}
+
+// A button with icons before its text. The button keeps "name" as its text for
+// screen readers, and the icons and the shorter text are painted over it.
+priv struct IconLabel {
+    name: str
+    text: str
+    arrow: Option<AppIcon> = .None
+    icon: Option<AppIcon> = .None
+    tint: Option<ui.Color> = .None
+    duck: bool = false
+}
+
+// Attach descriptions, keys and pointer input to the button in "after".
+priv fn icon_label(mut v: ui.View<Msg>, p: Palette, key: str, label: IconLabel, w: ui.Sizing, h: f32, style: ui.Style,
+    move msg: Msg, after: |mut ui.View<Msg>| -> ()) {
+    let tint = label.tint ?? p.muted
+    v.stack(key, ui.Box { w, h: .Fixed { pt: h } }) { mut v =>
+        let clear = Option<ui.Color>.Some(ui.Color.clear())
+        v.button_box("button", label.name, .Fill, .Fill,
+            v.style(ui.Style { color: clear, hover_color: clear, pressed_color: clear, clip_children: true, ..style }), move msg)
+        after(mut v)
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(style.pad.left, 0.0),
+            style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            if label.arrow is .Some(icon) { sized_icon(mut v, "arrow", icon, p.muted, 14.0) }
+            if label.duck { duck_logo(mut v, p, 0.32) }
+            else if label.icon is .Some(icon) { sized_icon(mut v, "icon", icon, tint, 16.0) }
+            v.text_box("text", label.text, .Fill, .Hug, v.style(ui.Style { color: .Some(style.color ?? p.ink), font: style.font,
+                text_trim: .Cap, text_align: .Some(.Left) }))
+        }
+        v.decorative()
+    }
+}
+
+priv fn tree_arrow(open: bool) -> Option<AppIcon> { .Some(if open { .ChevronDown } else { .ChevronRight }) }
+
+// The rest follows the choices of the web app (named-icon.tsx and sql-type.ts).
+priv fn file_icon(path: str) -> AppIcon {
+    match extension(path) {
+        "csv" | "tsv" => .FileCsv
+        "json" => .Json
+        "xlsx" => .FileXls
+        "sql" => .Code
+        "parquet" | "sas7bdat" | "xpt" | "sav" | "zsav" | "por" | "dta" => .Table
+        _ => if is_database(path) { .Database } else { .File }
+    }
+}
+
+priv fn table_icon(kind: str) -> AppIcon { if kind.contains("VIEW") { .TableAlias } else { .Table } }
+
+priv fn type_icon(data_type: str) -> AppIcon {
+    let name = std.text.upper(data_type.trim())
+    if name.ends_with("]") || name.starts_with("LIST") || name.starts_with("ARRAY") { return .Brackets }
+    if name.starts_with("STRUCT") || name.starts_with("MAP") || name.starts_with("UNION") || name.starts_with("ROW") { return .Code }
+    if name.starts_with("DECIMAL") || name.starts_with("NUMERIC") { return .Digits }
+    if name.starts_with("ENUM") || name.starts_with("VARCHAR") { return .Letters }
+    if name.starts_with("TIMESTAMP") || name is "DATE" | "DATETIME" { return .Calendar }
+    if name.starts_with("TIME") || name == "INTERVAL" { return .Clock }
+    match name {
+        "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT" | "UHUGEINT" |
+            "BIGNUM" | "VARINT" | "FLOAT" | "DOUBLE" | "REAL" => .Digits
+        "BOOLEAN" => .Check
+        "CHAR" | "TEXT" | "STRING" | "UUID" => .Letters
+        "BLOB" | "BIT" | "BITSTRING" => .Number
+        "JSON" => .Json
+        _ => .Question
+    }
+}
+
+priv fn kind_icon(kind: str) -> AppIcon {
+    match kind {
+        "script" => .Code
+        "schema" => .Schema
+        "comparison" => .Compare
+        "file" => .Table
+        _ => .Books
+    }
+}
+
+// A file tab shows the type of its file, or whether it is a table or a view.
+priv fn tab_icon(s: State, info: TabInfo) -> AppIcon {
+    if info.kind != "file" { return kind_icon(info.kind) }
+    if source_index(s, info.binding) is .Some(i) { return file_icon(s.sources[i].path) }
+    for t in s.tables { if t.qualified == info.object { return table_icon(t.kind) } }
+    .Table
+}
+
+test "files, database objects and column types have the icons of the web app" {
+    assert file_icon("/data/a.CSV") == .FileCsv && file_icon("b.xlsx") == .FileXls && file_icon("c.json") == .Json
+    assert file_icon("d.parquet") == .Table && file_icon("e.duckdb") == .Database && file_icon("f.dta") == .Table
+    assert table_icon("VIEW") == .TableAlias && table_icon("BASE TABLE") == .Table
+    assert type_icon("DECIMAL(18,3)") == .Digits && type_icon("bigint") == .Digits && type_icon("BOOLEAN") == .Check
+    assert type_icon("TIMESTAMP WITH TIME ZONE") == .Calendar && type_icon("DATE") == .Calendar && type_icon("TIME") == .Clock
+    assert type_icon("VARCHAR") == .Letters && type_icon("ENUM('a', 'b')") == .Letters && type_icon("BLOB") == .Number
+    assert type_icon("INTEGER[]") == .Brackets && type_icon("STRUCT(a INTEGER[])") == .Code && type_icon("STRUCT(a INTEGER)[]") == .Brackets
+    assert type_icon("GEOMETRY") == .Question && type_icon("") == .Question
 }
