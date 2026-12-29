@@ -99,8 +99,10 @@ class CleanInstall:
             assert digest(self.root / "SHA256SUMS") == manifest_id
             assert digest(self.binary) == self.files[APP]
             self.downloads = data / "pondpilot/extensions"
-            # Reading Iceberg data exercises the bundled Avro reader too.
-            shutil.copytree(self.work / "connectors", self.downloads)
+            # Reading Iceberg data exercises the bundled Avro reader too. Linked
+            # readers need no download, and their suite doesn't provide any.
+            if self.library not in LINKED:
+                shutil.copytree(self.work / "connectors", self.downloads)
             if self.connector:
                 self.files[self.dependency] = digest(self.path())
             assert digest(self.path()) == self.files[self.dependency]
