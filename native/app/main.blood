@@ -626,8 +626,11 @@ priv fn look_for_work(mut s: State, now: u64) -> u64 needs { Duck, std.sys.Fs } 
 }
 
 priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    let mac = std.os.target_os() == 1
     sh.window_with(1, "PondPilot", ui.app.WindowSpec {
-        kind: .Standard { tabbed: std.os.target_os() == 1, initial_size: ui.app.Size.new(1260.0, 820.0), min: .Some(ui.app.Size.new(850.0, 550.0)) }
+        // On a Mac the title bar is as tall as the header. Its buttons line up
+        // with the search box, and the empty part of the header drags the window.
+        kind: .Standard { tabbed: mac, toolbar: if mac { .Unified {} } else { .None }, initial_size: ui.app.Size.new(1260.0, 820.0), min: .Some(ui.app.Size.new(850.0, 550.0)) }
         theme: if s.light { .Light } else { .Dark }
     })
     sh.on_close(.Quit)
