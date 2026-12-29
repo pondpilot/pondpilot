@@ -107,13 +107,14 @@ test "an unfinished connection stays open after a press outside" {
     }
 }
 
-test "the header holds only the logo and search, and the sidebar keeps the other actions" {
+test "the header holds only the explorer toggle and search, and the sidebar keeps the other actions" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
         let s = restore("", "")
         s.onboarded = true
         new_script(mut s, "query", "select 1")
         let scene = dialog_scene(mut s, 1260.0, 820.0)
         let root = ui.key("root")
+        assert scene.rect_of(root.child("header").child("home")).is_none()
         let actions = root.child("header").child("actions")
         for key in ["theme", "report", "settings", "open"] { assert scene.rect_of(actions.child(key)).is_none() }
         let .Some(search) = scene.rect_of(root.child("header").child("spotlight")) else { assert false; return }

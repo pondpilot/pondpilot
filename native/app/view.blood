@@ -37,15 +37,6 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
     let lights = if std.os.target_os() == 1 { 66.0f32 } else { 0.0f32 }
     v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, pad: ui.Insets { left: 15.0 + lights, right: 15.0 }, align: .Center,
         gap: 7.0, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, ..background(p.surface) }) }) { mut v =>
-        let home = v.scope_id().child("home")
-        v.row("home", ui.Box { w: .Hug, gap: 7.0, align: .Center,
-            style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(p.border),
-                pressed_bg: .Some(p.active), focus_for: home }) }) { mut v =>
-            duck_logo(mut v, p, 0.64)
-            if v.width() >= 455.0 { v.text("brand", "PondPilot", v.style(ink(p.ink, 18.0, ui.FACE_BOLD))) }
-            if side - lights >= 232.0 { v.text("version", SETTINGS_VERSION, v.style(ink(p.muted, 12.0, ui.FACE_MONO))) }
-        }
-        if !blocked { v.on_click(.Tab { action: .Start }); v.describe(0, "Start guide") }
         if blocked { stretch(mut v); return }
         let simple = v.style(button(p, false))
         if !s.settings.open {

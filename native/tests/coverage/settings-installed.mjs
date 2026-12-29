@@ -385,7 +385,7 @@ const themes = {
     ...throughSpot('Explore schema', { wait: '^Schema diagram,', measure: ['^Table .*prices.*, 2 columns'],
       ...repaint('light', 'schema-light') }),
     ...throughSpot('New Comparison', { wait: 'Configure comparison', ...repaint('light', 'comparison-light') }),
-    click('Start guide', { wait: guide, ...repaint('light', 'guide-light') }),
+    ...throughSpot('Start guide', { wait: guide, ...repaint('light', 'guide-light') }),
     click('Welcome tour', { wait: welcome, ...repaint('light', 'dialog-light') }), click('Get started'),
     openSettings, select('Dark', repaint('dark', 'dark')), click(close, { wait: guide }),
     click('Welcome tour', { wait: welcome, ...repaint('dark', 'dialog-dark') }),
