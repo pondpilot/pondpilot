@@ -13,6 +13,8 @@ priv struct MenuAnchor {
     id: ui.Id = ui.Id.none()
     x: f32 = 0.0
     y: f32 = 0.0
+    // Open to the right of a control at the left edge of the window.
+    left: bool = false
 }
 
 priv struct MenuState {
@@ -23,7 +25,7 @@ priv struct MenuState {
 }
 
 priv enum MenuTarget {
-    Query, Selected
+    Query, Selected, Types
     Script { id: u64 }
     Tab { index: u64 }
     Source { key: str }
@@ -50,7 +52,7 @@ priv struct MenuItem {
     checked: bool = false
 }
 
-priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" }
+priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" }
 
 priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group: bool = false, danger: bool = false) -> MenuItem {
     MenuItem { key: key.clone(), label: label.clone(), hint: shortcut_label(hint), msg: .Some(move msg), group, danger }
@@ -59,7 +61,7 @@ priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group:
 // Messages that arrive on their own while a menu is open. Every other one is
 // a choice from the menu, which closes before the choice runs.
 priv fn menu_background(msg: Msg) -> bool {
-    msg is .Popup { .. } | .Menu { .. } | .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab | .Dismiss ||
+    msg is .Popup { .. } | .Menu { .. } | .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab | .Dismiss | .Files { action: .FileType { .. } } ||
         (msg is .Edit { action } && !(action is .Format))
 }
 
@@ -83,6 +85,7 @@ priv fn open_menu(mut s: State, move target: MenuTarget, at: MenuAnchor) needs {
             source_dialog(mut s, if many { "multiple" } else { "source" }, key)
         }
         .Selected => show_dialog(mut s, "multiple")
+        .Types => { s.tree.files = "files"; show_dialog(mut s, "types") }
         .Schema { catalog, schema } => {
             show_dialog(mut s, "schema-menu")
             s.dialog.key = "${sql_name(catalog)}.${sql_name(schema)}"
@@ -129,8 +132,8 @@ priv fn menu_height(items: Vec<MenuItem>) -> f32 {
 
 // Under a control, aligned with its right edge. At the pointer for a right
 // click. Open upwards, to the left or alongside when the window has no room.
-priv fn menu_place(at: ui.Rect, w: f32, h: f32, view_w: f32, view_h: f32) -> ui.Rect {
-    let x = if at.w > 0.0 { at.x + at.w - w } else if at.x + w > view_w - MENU_MARGIN { at.x - w } else { at.x }
+priv fn menu_place(at: ui.Rect, w: f32, h: f32, view_w: f32, view_h: f32, left: bool = false) -> ui.Rect {
+    let x = if left { at.x } else if at.w > 0.0 { at.x + at.w - w } else if at.x + w > view_w - MENU_MARGIN { at.x - w } else { at.x }
     let y = at.y + at.h + 2.0
     if y + h > view_h - MENU_MARGIN {
         if at.y - h - 2.0 >= MENU_MARGIN { y = at.y - h - 2.0 }
@@ -253,7 +256,7 @@ priv fn menu_view(s: State, p: Palette, mut v: ui.View<Msg>) {
             let sub = none
             let shown: Option<u64> = .None
             if s.dialog.menu.place is .Some(anchor) && !items.is_empty() {
-                main = menu_place(anchor, menu_width(items, mut v), menu_height(items), view_w, view_h)
+                main = menu_place(anchor, menu_width(items, mut v), menu_height(items), view_w, view_h, s.dialog.menu.anchor.left)
                 let row = MENU_EDGE
                 for i in 0..items.len() {
                     if i > 0 && items[i].group { row += MENU_RULE }
@@ -303,6 +306,7 @@ priv fn menu_items(s: State) -> Vec<MenuItem> {
         "script" | "query" => query_menu(s)
         "multiple" => selection_menu(s)
         "source" => source_menu(s)
+        "types" => type_menu(s)
         "schema-menu" => [
             menu_command("name", "Copy name", file_msg(.Copy { text: s.dialog.value.clone() })),
             menu_command("full", "Copy full name", file_msg(.Copy { text: s.dialog.key.clone() })),

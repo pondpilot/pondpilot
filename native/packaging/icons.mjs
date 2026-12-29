@@ -68,6 +68,7 @@ const icons = {
   Letters: 'LetterCaseToggle',
   Link: '',
   List: '',
+  ListCheck: '',
   Map: '',
   MapOff: '',
   Minus: '',

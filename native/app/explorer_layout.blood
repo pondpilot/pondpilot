@@ -14,7 +14,10 @@ priv struct ExplorerLayout {
 }
 
 priv enum ExplorerAction {
-    Data, Queries, QueryFilter
+    Data, Queries, QueryFilter, Search
+    Rename { key: str, script: u64, focus: ui.Id }
+    RenameText { text: str }
+    RenameDone
     Find { text: str }
     Adjust { delta: f32 }
     Resize { event: ui.DragEvent }
@@ -71,10 +74,11 @@ priv fn explorer_reveal(mut s: State, data: bool) {
     s.dirty = true
 }
 
-priv fn explorer_update(mut s: State, move action: ExplorerAction, mut cmds: ui.Cmds<Msg>) {
+priv fn explorer_update(mut s: State, move action: ExplorerAction, mut cmds: ui.Cmds<Msg>)
+    needs { Duck, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     match move action {
         .Data => {
-            if s.tree.layout.data { s.tree.layout.data = false; s.tree.show_types = false; s.dirty = true }
+            if s.tree.layout.data { s.tree.layout.data = false; s.dirty = true }
             else { explorer_reveal(mut s, true) }
         }
         .Queries => {
@@ -89,6 +93,21 @@ priv fn explorer_update(mut s: State, move action: ExplorerAction, mut cmds: ui.
             } else { s.tree.query_filter = "" }
         }
         .Find { text } => s.tree.query_filter = move text
+        .Search => {
+            let open = s.tree.searching
+            s.tree.searching = !open || !s.tree.filter.is_empty()
+            s.tree.filter = ""
+            if s.tree.searching { cmds.focus(explorer_search_id()) }
+        }
+        .Rename { key, script, focus } => {
+            let value = if script == 0 { key.clone() } else { query_name(s, script) }
+            s.tree.rename = .Some(TreeRename { script, key: move key, value: move value })
+            cmds.focus(focus)
+        }
+        .RenameText { text } => if s.tree.rename.take() is .Some(rename) {
+            s.tree.rename = .Some(TreeRename { value: move text, failed: false, ..rename })
+        }
+        .RenameDone => finish_rename(mut s)
         .Adjust { delta } => {
             let current = explorer_height(s, s.live_height, s.tree.layout.split.to_f32())
             s.tree.layout.split = explorer_height(s, s.live_height, current + delta).to_u64()
@@ -130,76 +149,129 @@ priv fn explorer_rail(p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn explorer_footer(s: State, p: Palette, mut v: ui.View<Msg>) {
-    v.row("footer", ui.Box { h: .Fixed { pt: 35.0 }, align: .Center, gap: 3.0 }) { mut v =>
-        explorer_icon(mut v, p, "preferences", .Settings, "Settings", settings_message(.Open))
-        if settings_release_unread(s) { v.text("unread", "•", v.style(ink(p.accent, 13.0, ui.FACE_BOLD))); v.decorative() }
-        explorer_icon(mut v, p, "repository", .GitHub, "Visit GitHub repository", settings_message(.GitHub))
-        explorer_icon(mut v, p, "report", .Bug, "Report a bug", settings_message(.SidebarReport))
-        stretch(mut v)
-        if s.sidebar < 240.0 { v.button_styled("schema", "Schema", v.style(compact(p, false)), .NewSchema { scope: "", objects: [] }) }
-        else {
-            let label = IconLabel { name: "◇  Schema", text: "Schema", icon: .Some(.Schema) }
-            icon_label(mut v, p, "schema", label, .Fixed { pt: 84.0 }, 26.0, compact(p, false), .NewSchema { scope: "", objects: [] }) { mut _v => () }
-        }
-        explorer_icon(mut v, p, "collapse", .SidebarClose, "Collapse sidebar", .Tab { action: .Sidebar })
+priv const TIP_DELAY: u64 = 500000000
+
+priv fn explorer_search_id() -> ui.Id {
+    ui.key("root").child("body").child("explorer").child("data").child("filters").child("filter")
+}
+
+// An icon of the sidebar. Its name appears once the pointer rests on it. With
+// "quiet" the icon itself appears only while the pointer is in its row.
+priv fn side_icon(s: State, p: Palette, mut v: ui.View<Msg>, key: str, icon: AppIcon, label: str, move msg: Msg,
+    active: bool = false, quiet: bool = false, above: bool = false) {
+    let id = v.scope_id().child(key)
+    let button = id.child("button")
+    let hovered = v.is_hovered(button)
+    let color = if quiet && !hovered { ui.Color.clear() } else if hovered || active { p.accent } else { p.muted }
+    v.stack(key, ui.Box.fixed(25.0, 26.0)) { mut v =>
+        v.row("button", ui.Box { h: .Fill, align: .Center, justify: .Center,
+            style: v.style(ui.Style { bg: .Some(if active { p.active } else { ui.Color.clear() }), hover_bg: .Some(if active { p.active } else { row_hover(p) }),
+                pressed_bg: .Some(p.active), radius: 5.0, ..control_edge(p) }) }) { mut v => app_icon(mut v, icon, color) }
+        v.on_click(move msg)
+        let known = s.tip == button
+        v.on_input { move e => if e.kind is .Move && !known { .Send(.Tip { id: button }) } else { .Pass } }
+        v.describe(if active { ui.SELECTED } else { 0 }, label)
+        if hovered && s.tip_shown && known { side_tip(mut v, p, label, above, key is "find" | "add" | "refresh" | "query" | "compare" | "import" | "schema" | "collapse" | "diagram") }
     }
 }
 
-priv fn explorer_toggle(p: Palette, mut v: ui.View<Msg>, title: str, open: bool, move msg: Msg) {
-    let mark = if open { "⌄" } else { "›" }
-    let style = ui.Style { text_align: .Some(.Left), font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
-        pad: ui.Insets.xy(4.0, 3.0), ..button(p, false) }
-    let label = IconLabel { name: "$mark  $title", text: title.clone(), arrow: tree_arrow(open) }
-    icon_label(mut v, p, "toggle", label, .Fill, 30.0, style, move msg) { mut v => v.describe(if open { ui.EXPANDED } else { 0 }, title) }
+priv fn side_tip(mut v: ui.View<Msg>, p: Palette, text: str, above: bool, left: bool) {
+    let font = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+    let width = v.measure_text(text, font) + 18.0
+    // Start at the icon, or end there when it is near the right edge.
+    let x: f32 = if left { 25.0 - width } else { 0.0 }
+    let y: f32 = if above { -29.0 } else { 30.0 }
+    v.stack("tip", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, width, 25.0), fill: p.ink, radius: 5.0 })
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x + 4.0, y + 5.0, width - 8.0, 16.0), color: p.surface, font })
+    }
+    v.decorative()
+}
+
+priv fn explorer_footer(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.row("footer", ui.Box { h: .Fixed { pt: 35.0 }, align: .Center, gap: 3.0 }) { mut v =>
+        side_icon(s, p, mut v, "preferences", .Settings, "Settings", settings_message(.Open), false, false, true)
+        if settings_release_unread(s) { v.text("unread", "•", v.style(ink(p.accent, 13.0, ui.FACE_BOLD))); v.decorative() }
+        side_icon(s, p, mut v, "repository", .GitHub, "Visit GitHub repository", settings_message(.GitHub), false, false, true)
+        side_icon(s, p, mut v, "report", .Bug, "Report a bug", settings_message(.SidebarReport), false, false, true)
+        stretch(mut v)
+        side_icon(s, p, mut v, "schema", .Schema, "Schema diagram", .NewSchema { scope: "", objects: [] }, false, false, true)
+        side_icon(s, p, mut v, "collapse", .SidebarClose, "Collapse sidebar", .Tab { action: .Sidebar }, false, false, true)
+    }
+}
+
+// The whole bar opens and closes its section. The tools lie over its right end.
+priv fn explorer_head(p: Palette, mut v: ui.View<Msg>, title: str, open: bool, move msg: Msg, tools: |mut ui.View<Msg>, bool| -> ()) {
+    let bar = v.scope_id().child("head")
+    v.stack("head", ui.Box { h: .Fixed { pt: EXPLORER_HEAD } }) { mut v =>
+        let mark = if open { "⌄" } else { "›" }
+        let style = ui.Style { text_align: .Some(.Left), font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+            pad: ui.Insets.xy(4.0, 3.0), radius: 5.0, hover_bg: .Some(row_hover(p)), ..button(p, false) }
+        let label = IconLabel { name: "$mark  $title", text: title.clone(), arrow: tree_arrow(open) }
+        icon_label(mut v, p, "toggle", label, .Fill, EXPLORER_HEAD, style, move msg) { mut v => v.describe(if open { ui.EXPANDED } else { 0 }, title) }
+        v.row("tools", ui.Box { h: .Fill, align: .Center, justify: .End, gap: 1.0, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+            let inside = v.hover_within(bar)
+            tools(mut v, inside)
+        }
+    }
+}
+
+// Only the kinds of sources that exist have a filter, as in the web app.
+priv fn explorer_filters(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.row("filters", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 3.0, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+        if s.tree.searching {
+            let spec = ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: v.style(input_style(p, true)) }
+            v.field("filter", "Filter by name", s.tree.filter, spec) { move text => file_msg(.Search { text: move text }) }
+            v.on_key(.Escape, ui.Mods {}, file_msg(.ResetFilter))
+        } else {
+            let files = !s.folders.is_empty() || s.sources.any { item => !is_database(item.path) }
+            let (local, remote) = explorer_groups(s)
+            let all = !files && !local && !remote
+            side_icon(s, p, mut v, "filter_", .ListCheck, "Show all", file_msg(.Filter { value: "" }), s.tree.files.is_empty())
+            if files || all || s.tree.files == "files" {
+                let id = v.scope_id().child("filter_files").child("button")
+                side_icon(s, p, mut v, "filter_files", .File, "Files", .Popup { target: .Types, at: MenuAnchor { id, left: true } }, s.tree.files == "files")
+            }
+            if local || all || s.tree.files == "db" {
+                side_icon(s, p, mut v, "filter_db", .Database, "Local databases", file_msg(.Filter { value: "db" }), s.tree.files == "db")
+            }
+            if remote || all || s.tree.files == "remote" {
+                side_icon(s, p, mut v, "filter_remote", .Cloud, "Remote data sources", file_msg(.Filter { value: "remote" }), s.tree.files == "remote")
+            }
+            stretch(mut v)
+        }
+        side_icon(s, p, mut v, "find", if s.tree.searching && !s.tree.filter.is_empty() { .Close } else { .Search },
+            if s.tree.searching && !s.tree.filter.is_empty() { "Clear filter" } else { "Search data sources" }, pane(.Search))
+    }
 }
 
 priv fn explorer_data(s: State, p: Palette, mut v: ui.View<Msg>) {
     let search = std.text.lower(s.tree.filter.trim())
-    let narrow = s.sidebar < 228.0
-    v.row("head", ui.Box { h: .Fixed { pt: EXPLORER_HEAD }, gap: 2.0, align: .Center }) { mut v =>
-        explorer_toggle(p, mut v, "Data Explorer", s.tree.layout.data, pane(.Data))
-        if s.tree.layout.data { explorer_icon(mut v, p, "refresh", .Refresh, "Refresh data explorer", .RefreshCatalog) }
-        explorer_icon(mut v, p, "add", .Plus, "Add data source", .Open)
+    explorer_head(p, mut v, "Data Explorer", s.tree.layout.data, pane(.Data)) { mut v, inside =>
+        if s.tree.layout.data { side_icon(s, p, mut v, "refresh", .Refresh, "Refresh data explorer", .RefreshCatalog, false, !inside) }
+        side_icon(s, p, mut v, "add", .Plus, "Add data source", .Open)
     }
     if !s.tree.layout.data { return }
-    v.field("filter", "Filter by name", s.tree.filter, line_field(p, mut v)) { move text => file_msg(.Search { text: move text }) }
-    v.on_key(.Escape, ui.Mods {}, file_msg(.ResetFilter))
-    v.row("filters", ui.Box { align: .Center, gap: 1.0, h: .Fixed { pt: 31.0 } }) { mut v =>
-        quick_filter(s, p, mut v, "", "All", "Show all")
-        quick_filter(s, p, mut v, "files", if narrow { "▦" } else { "Files" }, "Files")
-        quick_filter(s, p, mut v, "db", "DB", "Local databases")
-        quick_filter(s, p, mut v, "remote", if narrow { "◎" } else { "Remote" }, "Remote data sources")
-        stretch(mut v)
-        icon_button(mut v, p, "type", .Filter, file_msg(.ToggleTypes), ui.Style { color: .Some(p.muted), ..compact(p, s.tree.show_types) }, 14.0)
-        v.describe(if s.tree.show_types { ui.EXPANDED } else { 0 }, "Filter by file type")
-    }
+    explorer_filters(s, p, mut v)
     rule(mut v, "separator", p)
-    if s.tree.show_types { type_choices(s, p, mut v); return }
     v.scroll("tree", ui.Box { h: .Fill }) { mut v =>
-        v.col("nodes", ui.Box { gap: 1.0 }) { mut v =>
-            if s.tree.files == "files" && !s.tree.excluded_types.is_empty() {
-                let types = available_types(s)
-                let count = type_count(s, types)
-                if count < types.len() {
-                    v.button_styled("activeType", "$count of ${types.len()} types    ▾", v.style(compact(p, true)), file_msg(.ToggleTypes))
-                }
-            }
+        v.col("nodes", ui.Box { gap: 1.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
             if s.tree.selected.len() > 1 {
                 menu_button(mut v, "selected", "${s.tree.selected.len()} selected    •••", v.style(compact(p, true)), .Selected)
             }
             let window = tree_window(s)
-            let files = file_tree(s, p, mut v, search, mut window)
-            let databases = database_tree(s, p, mut v, search, mut window)
-            if !search.is_empty() && !files && !databases {
-                help_line(mut v, p, "noMatches", "No matching data sources")
-            }
+            let data = explorer_databases(s, search)
+            let found = database_tree(s, p, mut v, search, "system", data, mut window)
+            found = file_tree(s, p, mut v, search, mut window) || found
+            found = database_tree(s, p, mut v, search, "local", data, mut window) || found
+            found = remote_tree(s, p, mut v, search, data, mut window) || found
+            if !search.is_empty() && !found { help_line(mut v, p, "noMatches", "No matching data sources") }
             if s.sources.is_empty() && s.tables.is_empty() && s.remotes.is_empty() && search.is_empty() {
                 inset(mut v, "emptyGap", 5.0)
-                help_line(mut v, p, "drop", if narrow { "Drop files here" } else { "Drop files or folders here" })
+                help_line(mut v, p, "drop", if s.sidebar < 228.0 { "Drop files here" } else { "Drop files or folders here" })
                 v.button_styled("files", "Open files…", v.style(button(p, false)), file_msg(.Open))
             }
-            if !search.is_empty() || !s.tree.files.is_empty() {
+            if search.is_empty() && !s.tree.excluded_types.is_empty() {
                 v.button_styled("clear", "Clear filter", v.style(compact(p, false)), file_msg(.ResetFilter))
             }
         }
@@ -207,15 +279,15 @@ priv fn explorer_data(s: State, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn explorer_queries(s: State, p: Palette, mut v: ui.View<Msg>) {
-    v.row("head", ui.Box { h: .Fixed { pt: EXPLORER_HEAD }, gap: 1.0, align: .Center }) { mut v =>
-        explorer_toggle(p, mut v, "Queries", s.tree.layout.queries, pane(.Queries))
+    explorer_head(p, mut v, "Queries", s.tree.layout.queries, pane(.Queries)) { mut v, inside =>
         if s.tree.layout.queries {
-            explorer_icon(mut v, p, "find", if s.tree.find_queries { .Close } else { .Search },
-                if s.tree.find_queries { "Clear query search" } else { "Filter queries" }, pane(.QueryFilter))
-            explorer_icon(mut v, p, "import", .FileImport, "Import SQL or ZIP", .Library { action: .Import })
+            let finding = s.tree.find_queries
+            side_icon(s, p, mut v, "find", if finding { .Close } else { .Search }, if finding { "Clear query search" } else { "Filter queries" },
+                pane(.QueryFilter), false, !inside && !finding)
+            side_icon(s, p, mut v, "import", .FileImport, "Import SQL or ZIP", .Library { action: .Import }, false, !inside)
         }
-        explorer_icon(mut v, p, "query", .Plus, "New query", .New)
-        explorer_icon(mut v, p, "compare", .Compare, "Compare datasets", .NewComparison)
+        side_icon(s, p, mut v, "query", .Plus, "New query", .New)
+        side_icon(s, p, mut v, "compare", .Compare, "Compare datasets", .NewComparison)
     }
     if !s.tree.layout.queries { return }
     if s.tree.find_queries {
@@ -226,6 +298,6 @@ priv fn explorer_queries(s: State, p: Palette, mut v: ui.View<Msg>) {
         menu_button(mut v, "selected", "${s.tree.scripts.len()} selected    •••", v.style(compact(p, true)), .Script { id: s.tree.scripts[0] })
     }
     v.scroll("list", ui.Box { h: .Fill }) { mut v =>
-        v.col("nodes", ui.Box { gap: 1.0 }) { mut v => script_tree(s, p, mut v) }
+        v.col("nodes", ui.Box { gap: 1.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v => script_tree(s, p, mut v) }
     }
 }

@@ -1,7 +1,7 @@
 namespace pond
 
 priv enum FileAction {
-    Wizard, Open, Folder, Path, Reload, Refresh, Sample, ResetFilter, ToggleTypes, SelectAll, RemoveSelected, SelectedSchema
+    Wizard, Open, Folder, Path, Reload, Refresh, Sample, ResetFilter, SelectAll, RemoveSelected, SelectedSchema
     CheckClipboard, Paste { format: str }
     Search { text: str }
     Filter { value: str }
@@ -299,10 +299,7 @@ priv fn file_update(mut s: State, move action: FileAction)
             s.dialog.flag = true
         }
         .Search { text } => s.tree.filter = move text
-        .Filter { value } => {
-            s.tree.show_types = value == "files" && s.tree.files == "files" && !s.tree.show_types
-            s.tree.files = move value
-        }
+        .Filter { value } => s.tree.files = move value
         .FileType { ext } => {
             let types = available_types(s)
             if ext.is_empty() {
@@ -315,10 +312,9 @@ priv fn file_update(mut s: State, move action: FileAction)
         .ResetFilter => {
             s.tree.filter = ""
             s.tree.files = ""
+            s.tree.searching = false
             s.tree.excluded_types.clear()
-            s.tree.show_types = false
         }
-        .ToggleTypes => { s.tree.files = "files"; s.tree.show_types = !s.tree.show_types }
         .Group { key } => toggle_node(mut s.tree.collapsed, key)
         .Expand { key } => { close_dialog(mut s); toggle_node(mut s.tree.expanded, key) }
         .Select { key, mods, clicks } => { close_dialog(mut s); select_source(mut s, key, mods, clicks >= 2) }

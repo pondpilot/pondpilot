@@ -210,6 +210,25 @@ def tree(names):
         and not name.endswith(".sql")]
 
 
+FILE_TYPES = ("All file types", "CSV", "JSON", "TSV", "Parquet", "Excel", "Stata")
+
+
+def type_choices(app, names):
+    """The open menu of file types, with the state of its boxes as a mark."""
+    if FILE_TYPES[0] not in names:
+        return []
+
+    def checked(name):
+        node = app.find(name)
+        node.clear_cache()
+        return node.get_state_set().contains(Atspi.StateType.CHECKED)
+
+    boxes = {name: checked(name) for name in FILE_TYPES if name in names}
+    some = any(on for name, on in boxes.items() if name != FILE_TYPES[0])
+    return [("✓" if on else "−" if name == FILE_TYPES[0] and some else " ") + "   " + name
+            for name, on in boxes.items()]
+
+
 def tab_state(tab):
     return {key: tab["info"][key] for key in ("kind", "binding", "object", "id", "name")}
 
@@ -266,7 +285,7 @@ class ImportCase:
             paths = (SEED,)
         originals = manifest(self.inputs)
         self.app = self.app_type(self.case, *paths)
-        self.app.find("Filter by name")
+        self.app.find("Search data sources")
         self.app.focus()
         persisted("saved workspace", lambda s: s["tabs"])
         if SEED in paths:
@@ -345,7 +364,7 @@ class ImportCase:
             steady = steady + 1 if seen == rows and not busy else 0
             rows = seen
             time.sleep(0.06)
-        self.emit("state", step=step, **saved, tree=complete or rows, **details)
+        self.emit("state", step=step, **saved, tree=complete or rows + type_choices(self.app, names), **details)
 
     def add(self, path):
         self.click("Add data source")
@@ -711,28 +730,26 @@ class ImportCase:
         self.registered(3)
         self.grid("orders", 1, "orders")
         self.record("registered")
-        self.click("Filter by file type")
-        self.app.find("✓   All file types")
+        self.click("Files")
+        self.app.find("All file types")
         self.record("available")
-        self.click("✓   All file types")
-        self.click(lambda n: n.strip() == "CSV")
-        self.app.find("✓   CSV")
+        self.click("All file types")
+        self.click("CSV")
         self.record("csv")
-        self.click(lambda n: n.strip() == "JSON")
-        self.app.find("✓   All file types")
+        self.click("JSON")
         self.record("both")
         self.frame("types.png")
         self.press("Escape")
         self.app.find("Toggle columns for orders")
         self.record("filtered")
         self.frame()
-        self.click("Filter by file type")
-        self.click("✓   All file types")
+        self.click("Files")
+        self.click("All file types")
         self.press("Escape")
-        self.app.find("0 of 2 types    ▾")
+        self.app.find("Clear filter")
         self.record("none")
         self.frame("none.png")
-        self.click("All")
+        self.click("Show all")
         self.app.find("Database actions for catalog")
         self.record("all")
         self.grid("orders", 1, "orders")
@@ -929,7 +946,7 @@ class ImportCase:
         device = None if X11 else WaylandPointer()
         try:
             start = coords(bounds(self.app.find("Toggle columns for t1024")))
-            _, y, _, h = bounds(self.app.find("Files"))
+            _, y, _, h = bounds(self.app.find("Filter by name"))
             top = y + h
             bottom = bounds(self.app.find("⌄  Queries"))[1]
             for down in [True, False]:
@@ -1006,7 +1023,7 @@ class ImportCase:
         self.app.find("Configure comparison")
         self.click("⌄  Queries")
         self.app.find("›  Queries")
-        self.click("DB")
+        self.click("Local databases")
         for label in ["archive", "pondpilot"]:
             self.click("›  " + label)
             self.app.find("⌄  " + label)

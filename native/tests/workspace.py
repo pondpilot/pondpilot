@@ -201,6 +201,9 @@ class App:
 
     def paste_and_check(self, text, field, shortcut):
         self.focus()
+        if field == "Filter by name" and not any(n.get_name() == field for n in self.nodes()):
+            # The search of the explorer is an icon until it is needed.
+            assert self.find("Search data sources").do_action(0)
         assert self.find(field).grab_focus()
         self.find(field, lambda n: n.get_state_set().contains(Atspi.StateType.FOCUSED))
         with clipboard_text(text):

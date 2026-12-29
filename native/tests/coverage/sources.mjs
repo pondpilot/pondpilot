@@ -963,12 +963,12 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
       );
     };
     const checked = ['✓   All file types', '✓   CSV', '✓   JSON'];
-    click('Filter by file type');
+    click('Files');
     choices('available', checked);
-    click('✓   All file types');
-    click('    CSV');
+    click('All file types');
+    click('CSV');
     choices('csv', ['−   All file types', '✓   CSV', '    JSON']);
-    click('    JSON');
+    click('JSON');
     choices('both', checked);
     frame('types.png');
     key('Escape');
@@ -979,14 +979,14 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
       'database visible under file filter',
     );
     frame();
-    click('Filter by file type');
-    click('✓   All file types');
+    click('Files');
+    click('All file types');
     key('Escape');
     const none = state('none');
-    presents(none, '0 of 2 types    ▾');
+    presents(none, 'Clear filter');
     leaves(none, []);
     frame('none.png');
-    click('All');
+    click('Show all');
     expect(sorted(state('all').tree, initial.tree), 'Show all did not restore explorer');
     expect(
       grid('orders', marker(7)).tab.id === before.tab.id,
@@ -1308,7 +1308,7 @@ export function verifySourceTrace(id, events, platform, binary, assets) {
     );
     click('Compare datasets');
     click('⌄  Queries');
-    click('DB');
+    click('Local databases');
     for (const target of ['archive', 'pondpilot', 'File Views', 'Comparisons'])
       click('›  ' + target);
     const groups = state('groups', [local('orders'), local('archive', 'duckdb')]);

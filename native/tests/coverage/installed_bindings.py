@@ -83,7 +83,7 @@ def inspect_once(app):
     )
     live = {node.path: node for node in app.live_nodes()}
     view, selected, focus, fields, cards = [], [], [], {}, {}
-    editor = None
+    editor = search = None
     items = packet.unpack()[0]
     observed = {item[0][1] for item in items}
     for item in items:
@@ -96,6 +96,8 @@ def inspect_once(app):
             selected.append(name)
         if flags & (1 << int(Atspi.StateType.FOCUSED)):
             focus.append(name)
+        if name == "Search data sources":
+            search = bounds(live[path])
         if name == "Resize suggestions" or (
             flags & (1 << int(Atspi.StateType.READ_ONLY))
             and item[7] != Atspi.Role.ENTRY
@@ -123,6 +125,7 @@ def inspect_once(app):
         selected=selected,
         focus=focus,
         cards=cards,
+        search=search,
         saved=state(),
     )
 

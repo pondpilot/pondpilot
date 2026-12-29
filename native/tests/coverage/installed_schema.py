@@ -278,7 +278,7 @@ class Case:
         inputs = manifest(self.inputs)
         previous = digest(STATE) if STATE.exists() else None
         self.app = GridApp(self.case, *paths)
-        self.app.find("Filter by name")
+        self.app.find("Search data sources")
         self.app.focus()
         empty = None
         if "empty.duckdb" in inputs:
@@ -330,7 +330,7 @@ class Case:
         app = self.app
         kind = command["kind"]
         if kind == "all":
-            actions = [button(app, "◇  Schema")]
+            actions = [button(app, "Schema diagram")]
         else:
             database = kind == "database"
             actions = [button(app, ("Database actions for " if database else "Actions for ") + command["target"]),

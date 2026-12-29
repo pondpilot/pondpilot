@@ -55,6 +55,7 @@ priv struct IconLabel {
     icon: Option<AppIcon> = .None
     tint: Option<ui.Color> = .None
     duck: bool = false
+    gap: f32 = 5.0
 }
 
 // Attach descriptions, keys and pointer input to the button in "after".
@@ -66,10 +67,14 @@ priv fn icon_label(mut v: ui.View<Msg>, p: Palette, key: str, label: IconLabel, 
         v.button_box("button", label.name, .Fill, .Fill,
             v.style(ui.Style { color: clear, hover_color: clear, pressed_color: clear, clip_children: true, ..style }), move msg)
         after(mut v)
-        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(style.pad.left, 0.0),
+        let hovered = v.is_hovered(v.scope_id().child("button"))
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: label.gap, pad: ui.Insets.xy(style.pad.left, 0.0),
             style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-            if label.arrow is .Some(icon) { sized_icon(mut v, "arrow", icon, p.muted, 14.0) }
-            if label.duck { duck_logo(mut v, p, 0.32) }
+            // A row with an icon of its own shows the arrow in its place under the pointer.
+            let turn = hovered && label.arrow.is_some() && label.icon.is_some()
+            if label.arrow is .Some(icon) && (turn || label.icon.is_none()) { sized_icon(mut v, "arrow", icon, p.muted, 16.0) }
+            if turn { () }
+            else if label.duck { duck_logo(mut v, p, 0.32) }
             else if label.icon is .Some(icon) { sized_icon(mut v, "icon", icon, tint, 16.0) }
             v.text_box("text", label.text, .Fill, .Hug, v.style(ui.Style { color: .Some(style.color ?? p.ink), font: style.font,
                 text_trim: .Cap, text_align: .Some(.Left) }))
@@ -110,6 +115,16 @@ priv fn type_icon(data_type: str) -> AppIcon {
         "BLOB" | "BIT" | "BITSTRING" => .Number
         "JSON" => .Json
         _ => .Question
+    }
+}
+
+priv fn remote_icon(kind: str) -> AppIcon {
+    match kind {
+        "iceberg" => .Snowflake
+        "ducklake" => .Layers
+        "motherduck" => .Cloud
+        "quack" => .Server
+        _ => .Database
     }
 }
 

@@ -768,11 +768,11 @@ register('nav.layout', modelFiles, [
       check(e.state.prefs.lines === marks.sidebar.state.prefs.lines - 2 &&
         editorRect(e)[3] === editorRect(marks.sidebar)[3] - 44, 'Editor resize did not move the divider by two lines');
     } })),
-  key('ctrl+b', layout({ hide: ['Filter by name'], verify: (e, marks) => {
+  key('ctrl+b', layout({ hide: ['Search data sources'], verify: (e, marks) => {
     stillModel(e, marks);
     check(e.state.sidebar === 0 && editorRect(e)[2] > editorRect(marks.initial)[2], 'Explorer did not collapse');
   } }), { ...saved, frame: 'collapsed.png' }),
-  key('ctrl+b', layout({ show: ['Filter by name'], verify: resized }), saved),
+  key('ctrl+b', layout({ show: ['Search data sources'], verify: resized }), saved),
   windowSize(850, 550), switchTo('Model', model, layout({ verify: (e, marks) => {
     stillModel(e, marks);
     check(editorRect(e)[2] >= 500 && editorRect(e)[3] >= 22, 'Editor inaccessible at minimum size');
@@ -1391,7 +1391,7 @@ const accessibleRun = (high) => {
         equal(e.fields[editor].selection, [0, model.length]), 'Wrong text scale, selection or editor count');
       paintedSelection(e, images, high);
     } }), { ...saved, ...reference('editor') }),
-    open(), key('Down', { selected: newComparison, field: [home, ''], hide: [editor, 'Chart', 'Filter by name'],
+    open(), key('Down', { selected: newComparison, field: [home, ''], hide: [editor, 'Chart', 'Search data sources'],
       verify: (e, marks, images) => {
         outlined(e, images, onlyFocus(e, /^Search or go to…$/, 'entry'));
         check(e.dialogs === 1 && ctrl(e, newComparison)?.role === 'button' &&

@@ -97,7 +97,7 @@ test "settings report cancel returns to the sidebar button and reset restores on
         assert s.settings.sidebar_report && scene.focused() == settings_description_id()
         scene_test_input(mut scene, mut s, .Commit { text: "A temporary draft" })
         scene_test_click(mut scene, mut s, ui.key("root").child("feedback").child("heading").child("close"))
-        assert scene.focused() == footer.child("report") && !s.settings.open
+        assert scene.focused() == footer.child("report").child("button") && !s.settings.open
         assert s.settings.report.description.doc.text().is_empty() && !settings_pending(s)
         scene_test_click(mut scene, mut s, footer.child("preferences"))
         let panes = ui.key("root").child("settings").child("panes")

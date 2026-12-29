@@ -147,7 +147,7 @@ priv fn tabs(s: State, p: Palette, mut v: ui.View<Msg>) {
         icon_button(mut v, p, "new", .Plus, .New, button(p, false))
         v.describe(0, "Create new query")
         stretch(mut v)
-        tree_menu(mut v, p, "more", false, .Tab { index: s.active })
+        dots_menu(mut v, p, "more", .Tab { index: s.active })
         v.describe(0, "Tab actions")
     }
     v.on_input { move e => match e.kind {
@@ -187,7 +187,7 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         if !narrow { v.button_styled("share", "Share", small, .Library { action: .Share }) }
         v.button_styled("save", "Save", small, .Save)
         if area >= 450.0 && !t.meta.info.versions.is_empty() { v.button_styled("history", "History", small, .Library { action: .History }) }
-        tree_menu(mut v, p, "more", false, .Query)
+        dots_menu(mut v, p, "more", .Query)
         v.describe(0, "Query actions")
     }
 }
@@ -390,7 +390,6 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.PageDown, shift, .Tab { action: .MoveRight })
     v.key(.PageUp, shift, .Tab { action: .MoveLeft })
     for i in 0..std.num.min(9, s.tabs.len()) { v.key(.Char { ch: 49 + i.to_u32() }, ctrl, .Switch { index: i }) }
-    if s.tree.show_types { v.key(.Escape, none, file_msg(.ToggleTypes)); return }
     if s.history.open { v.key(.Escape, none, .Library { action: .History }); return }
     if s.chart.open {
         if s.chart.busy && s.chart.menu == .Hidden && !s.chart.hover.pinned { v.key(.Escape, none, .Chart { action: .Cancel }) }

@@ -28,7 +28,7 @@ test "query explorer clears the selection without closing the active tab and res
         let title = tree.child("query$id").child("title")
         scene_test_click(mut scene, mut s, title)
         assert s.active == 1 && s.tree.scripts == [id]
-        scene_test_click(mut scene, mut s, title)
+        scene_test_input(mut scene, mut s, .Focus { id: title })
         scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
         assert s.tree.scripts.len() == 3 && selected(s.tabs[1]).is_empty()
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
@@ -58,12 +58,8 @@ test "explorer keeps the file title static and names unexecuted queries after th
         let root = source_nodes()
         let head = root.child("head_files")
         let leaf = root.child("obj_test_selection")
-        assert scene.a11y.speak(head.child("heading")).contains("Local Files")
-        scene_test_click(mut scene, mut s, head.child("heading"))
-        assert scene.rect_of(leaf).is_some()
-        scene_test_click(mut scene, mut s, head.child("toggle"))
-        assert scene.rect_of(leaf).is_none()
-        scene_test_click(mut scene, mut s, head.child("toggle"))
+        assert scene.a11y.speak(head.child("text")).contains("Local Files")
+        scene_test_click(mut scene, mut s, head.child("text"))
         assert scene.rect_of(leaf).is_some()
         for title in ["test_selection_query", "test_selection_query_1"] {
             s.tree.selected = ["test_selection"]
@@ -306,10 +302,10 @@ test "explorer fuzzy filtering preserves nested owners and presents an empty res
         let empty = source_scene(mut s)
         assert empty.a11y.speak(nodes.child("noMatches")).contains("No matching data sources")
         assert empty.rect_of(folder).is_none()
-        scene_test_click(mut empty, mut s, nodes.child("clear"))
+        scene_test_click(mut empty, mut s, ui.key("root").child("body").child("explorer").child("data").child("filters").child("find"))
         assert s.tree.filter.is_empty() && s.tree.expanded.is_empty()
         assert s.tree.collapsed == ["files", "databases"] && s.sources.len() == 2
-        assert empty.rect_of(nodes.child("noMatches")).is_none() && empty.rect_of(folder).is_none()
+        assert empty.rect_of(nodes.child("noMatches")).is_none() && empty.rect_of(folder).is_some()
     }
 }
 
@@ -363,11 +359,10 @@ test "file type picker keeps multiple selections, includes available types only,
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
         let tree = ui.key("root").child("body").child("explorer").child("data")
         let filters = tree.child("filters")
-        let choices = tree.child("types").child("choices")
+        let choices = menu_panel("main")
         scene_test_click(mut scene, mut s, filters.child("filter_files"))
-        assert s.tree.files == "files" && !s.tree.show_types
-        scene_test_click(mut scene, mut s, filters.child("filter_files"))
-        assert s.tree.show_types && scene.rect_of(choices.child("type_parquet")).is_none()
+        // The filter and the menu of file types open together. The menu stays open.
+        assert s.tree.files == "files" && s.dialog.kind == "types" && scene.rect_of(choices.child("type_parquet")).is_none()
         scene_test_click(mut scene, mut s, choices.child("type_"))
         assert !visible_source(s, s.sources[0], "") && !visible_source(s, s.sources[1], "")
         scene_test_click(mut scene, mut s, choices.child("type_csv"))
@@ -377,17 +372,19 @@ test "file type picker keeps multiple selections, includes available types only,
         scene_test_click(mut scene, mut s, choices.child("type_"))
         assert !visible_source(s, s.sources[0], "") && !visible_source(s, s.sources[1], "")
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
-        assert !s.tree.show_types && s.tree.excluded_types.len() == 2
+        assert s.dialog.kind.is_empty() && s.tree.files == "files" && s.tree.excluded_types.len() == 2
         scene_test_click(mut scene, mut s, filters.child("filter_db"))
         assert visible_source(s, s.sources[2], "") && !visible_source(s, s.sources[0], "")
         scene_test_click(mut scene, mut s, filters.child("filter_"))
         assert visible_source(s, s.sources[0], "") && visible_source(s, s.sources[1], "")
-        scene_test_click(mut scene, mut s, filters.child("type"))
-        assert s.tree.show_types && s.tree.files == "files"
+        scene_test_click(mut scene, mut s, filters.child("filter_files"))
+        assert s.dialog.kind == "types" && s.tree.files == "files"
         scene_test_click(mut scene, mut s, choices.child("type_"))
         assert s.tree.excluded_types.is_empty()
-        scene_test_click(mut scene, mut s, filters.child("filter_remote"))
-        assert !s.tree.show_types && !visible_source(s, s.sources[2], "")
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert scene.rect_of(filters.child("filter_remote")).is_none()
+        file_update(mut s, .Filter { value: "remote" })
+        assert !visible_source(s, s.sources[2], "")
     }
 }
 
@@ -508,13 +505,13 @@ test "explorer sections resize by pointer and arrows, persist and reopen without
         scene_test_click(mut scene, mut s, queries.child("head").child("toggle"))
         assert scene.rect_of(split).is_none() && (scene.rect_of(data) ?? ui.Rect.zero()).h == 423.0
         scene_test_click(mut scene, mut s, data.child("head").child("toggle"))
-        assert !s.tree.layout.data && !s.tree.layout.queries && scene.rect_of(data.child("filter")).is_none()
+        assert !s.tree.layout.data && !s.tree.layout.queries && scene.rect_of(data.child("filters")).is_none()
         let folded = State {}
         restore_saved(mut folded, snapshot(s))
         assert !folded.tree.layout.data && !folded.tree.layout.queries
-        scene_test_click(mut scene, mut s, queries.child("head").child("query"))
+        scene_test_click(mut scene, mut s, queries.child("head").child("tools").child("query"))
         assert s.tree.layout.queries && !s.tree.layout.data && s.tabs.len() == 2
-        scene_test_click(mut scene, mut s, data.child("head").child("add"))
+        scene_test_click(mut scene, mut s, data.child("head").child("tools").child("add"))
         assert s.tree.layout.data && s.tree.layout.split == 0 && s.dialog.kind == "wizard"
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         assert (scene.rect_of(data) ?? ui.Rect.zero()).h == (scene.rect_of(queries) ?? ui.Rect.zero()).h
@@ -524,6 +521,65 @@ test "explorer sections resize by pointer and arrows, persist and reopen without
         assert s.tree.layout.split == 800
         gallery_action(mut s, .Size { width: 1250.0, height: 900.0 })
         assert s.sidebar == 280.0
+    }
+}
+
+test "the sidebar searches, names its icons and renames in place like the web app" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.sources = [LocalSource { alias: "sales", path: "sales.csv" }]
+        s.catalog.registered.insert("sales", "sales")
+        new_script(mut s, "Totals", "SELECT 1")
+        new_script(mut s, "Taxes", "SELECT 2")
+        let id = s.tabs[s.active].meta.info.id
+        let scene = explorer_scene(mut s)
+        let data = ui.key("root").child("body").child("explorer").child("data")
+        let filters = data.child("filters")
+        // An empty search closes as soon as anything else happens.
+        scene_test_click(mut scene, mut s, filters.child("find"))
+        assert s.tree.searching && scene.focused() == explorer_search_id() && scene.rect_of(filters.child("filter_")).is_none()
+        scene_test_click(mut scene, mut s, filters.child("find"))
+        assert !s.tree.searching && scene.rect_of(filters.child("filter_")).is_some()
+        scene_test_click(mut scene, mut s, filters.child("find"))
+        scene_test_input(mut scene, mut s, .Commit { text: "sal" })
+        scene_test_click(mut scene, mut s, filters.child("find"))
+        assert s.tree.searching && s.tree.filter.is_empty()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.tree.searching
+        // The name of an icon waits until the pointer rests.
+        let icon = filters.child("filter_")
+        let .Some(at) = scene.rect_of(icon) else { assert false; return }
+        scene_test_input(mut scene, mut s, .Move { x: at.x + 9.0, y: at.y + 9.0 })
+        assert s.tip == icon.child("button") && s.tip_at != 0 && !s.tip_shown
+        let cmds = scene_test_dispatch(mut s, .ShowTip, ui.Cmds.new<Msg>())
+        assert s.tip_shown && s.tip_at == 0
+        let _ = scene_test_dispatch(mut s, .Dismiss, move cmds)
+        assert !s.tip_shown
+        // Only the active query has a close button.
+
+        let list = ui.key("root").child("body").child("explorer").child("queries").child("list").child("nodes")
+        let row = list.child("query$id")
+        assert scene.rect_of(row.child("close")).is_some()
+        assert scene.rect_of(list.child("query${s.tabs[0].meta.info.id}").child("close")).is_none()
+        // A second click on a name edits it. Enter keeps it when it is allowed.
+        let .Some(title) = scene.rect_of(row.child("title")) else { assert false; return }
+        for _ in 0..2 {
+            scene_test_input(mut scene, mut s, .Down { x: title.x + 20.0, y: title.y + 8.0 })
+            scene_test_input(mut scene, mut s, .Up { x: title.x + 20.0, y: title.y + 8.0 })
+        }
+        assert s.tree.rename.is_some() && scene.focused() == row.child("rename")
+        for (text, ok) in [("Totals", false), ("Taxes 2024", true)] {
+            explorer_update(mut s, .RenameText { text: text.clone() }, mut ui.Cmds.new<Msg>())
+            explorer_update(mut s, .RenameDone, mut ui.Cmds.new<Msg>())
+            assert s.tree.rename.is_none() == ok && s.dialog.kind.is_empty()
+            assert s.tabs[s.active].meta.info.name == if ok { "Taxes 2024" } else { "Taxes" }
+        }
+        // Escape keeps the old name.
+        explorer_update(mut s, .Rename { key: "sales", script: 0, focus: ui.Id.none() }, mut ui.Cmds.new<Msg>())
+        explorer_update(mut s, .RenameText { text: "other" }, mut ui.Cmds.new<Msg>())
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        let _ = scene_test_dispatch(mut s, .Dismiss, ui.Cmds.new<Msg>())
+        assert s.tree.rename.is_none() && s.sources[0].alias == "sales"
     }
 }
 
@@ -549,10 +605,12 @@ test "explorer sections scroll and search independently and closing a query pres
         assert moved > 0.0 && scene.scroll_of(list) == 0.0
         scene_test_input(mut scene, mut s, .Wheel { x: 75.0, y: lower.y + 14.0, dy: 75.0 })
         assert scene.scroll_of(files) == moved && scene.scroll_of(list) > 0.0
-        scene_test_click(mut scene, mut s, data.child("filter"))
-        scene_test_input(mut scene, mut s, .Commit { text: "source14" })
         scene_test_click(mut scene, mut s, data.child("filters").child("filter_files"))
-        scene_test_click(mut scene, mut s, queries.child("head").child("find"))
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        scene_test_click(mut scene, mut s, data.child("filters").child("find"))
+        assert scene.focused() == explorer_search_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "source14" })
+        scene_test_click(mut scene, mut s, queries.child("head").child("tools").child("find"))
         assert scene.focused() == queries.child("queryFilter")
         scene_test_input(mut scene, mut s, .Commit { text: "balance" })
         assert s.tree.files == "files" && s.tree.filter == "source14" && s.tree.query_filter == "balance"
@@ -627,8 +685,8 @@ test "a long tree scrolls as far as its rows go and draws the ones on screen" {
             let .Some(last) = scene.rect_of(rows.child("obj_t${count - 1}")) else { assert false; return }
             assert last.y > area.y && last.y < area.y + area.h
             assert scene.rect_of(rows.child("obj_t0")).is_none() == (count == 1250)
-            scene_test_input(mut scene, mut s, .Down { x: last.x + 22.0, y: last.y + 15.0 })
-            scene_test_input(mut scene, mut s, .Up { x: last.x + 22.0, y: last.y + 15.0 })
+            scene_test_input(mut scene, mut s, .Down { x: last.x + 40.0, y: last.y + 15.0 })
+            scene_test_input(mut scene, mut s, .Up { x: last.x + 40.0, y: last.y + 15.0 })
             assert s.tree.expanded.contains("t${count - 1}")
         }
         assert ends[1] - ends[0] == 31000.0

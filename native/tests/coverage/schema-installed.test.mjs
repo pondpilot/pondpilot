@@ -195,7 +195,7 @@ function denied() {
   const t = trace('schema.denied');
   const { emit, state, view } = t;
   const cards = [readOnly(initial, 1, 130), readOnly(users, 4, 490)];
-  emit({ actions: [node('◇  Schema')], state, view: view(cards) });
+  emit({ actions: [node('Schema diagram')], state, view: view(cards) });
   emit({ file: 'single_table.duckdb', mode: 0, before: 420, readable: false });
   emit({
     actions: [refresh],
@@ -229,7 +229,7 @@ function delayed() {
     inputs,
     lease: 0,
   });
-  emit({ actions: [node('◇  Schema')], pending: true, state, view: view(cards, true) });
+  emit({ actions: [node('Schema diagram')], pending: true, state, view: view(cards, true) });
   state.config.scope = input + '/sample_data.csv';
   emit({
     actions: [
@@ -906,7 +906,7 @@ function loading() {
   pending[status] = { ...busy, rect: [845, 10, 64, 28] };
   pending.find((item) => item.name === 'Map').rect = [201, 650, 41, 28];
   pending.push(node('Loading schema…', '', [], [404, 334, 142, 20], 'heading'));
-  emit({ actions: [node('◇  Schema')], pending: true, state, view: pending });
+  emit({ actions: [node('Schema diagram')], pending: true, state, view: pending });
   for (const name of ['buffer.csv', 'large_schema.duckdb']) {
     state.sources.push({ path: path + '/' + name, alias: name.split('.')[0], sheet: '' });
   }

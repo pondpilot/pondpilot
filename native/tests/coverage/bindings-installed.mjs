@@ -778,8 +778,8 @@ function font(binding) {
         equal({ ...e.saved.prefs, font_size: 14 }, prefs) &&
         e.editor.rect[3] === page(old) * (points + 8) &&
         equal(e.editor.rect.slice(0, 3), old.editor.rect.slice(0, 3)) &&
-        old.fields['Filter by name']?.rect?.[2] > 0 &&
-        equal(e.fields['Filter by name']?.rect, old.fields['Filter by name']?.rect),
+        old.search?.[2] > 0 &&
+        equal(e.search, old.search),
       'Wrong font scale, viewport or non-editor geometry',
     );
   };

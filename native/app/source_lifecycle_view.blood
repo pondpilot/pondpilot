@@ -67,34 +67,35 @@ priv fn file_height(s: State, row: ExplorerFile, lookup: Map<str, u64>, searchin
 }
 
 priv fn explorer_file(s: State, p: Palette, mut v: ui.View<Msg>, row: ExplorerFile,
-    lookup: Map<str, u64>, indent: f32, searching: bool) {
+    lookup: Map<str, u64>, level: u64, searching: bool) {
     let item = s.sources[row.index]
     if row.sheets.is_empty() {
         let name = s.catalog.registered.get(item.alias) ?? ""
-        tree_object(s, p, mut v, item.alias, row.label, file_icon(item.path), std.text.upper(extension(item.path)), lookup.lookup(name), indent)
+        tree_object(s, p, mut v, item.alias, row.label, file_icon(item.path), std.text.upper(extension(item.path)), lookup.lookup(name), level)
         return
     }
     let key = "workbook:${item.path}"
     let expanded = searching || s.tree.expanded.contains(key)
     let arrow = if expanded { "⌄" } else { "›" }
-    let limit = std.num.max(5.0, (s.sidebar - 94.0 - indent) / 7.1).to_u64()
-    v.col(key, ui.Box { pad: ui.Insets { left: indent } }) { mut v =>
-        v.row("header", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0 }) { mut v =>
+    let limit = std.num.max(5.0, (s.sidebar - 88.0 - 13.0 * level.to_f32()) / 7.1).to_u64()
+    v.col(key, ui.Box {}) { mut v =>
+        v.row("header", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0, pad: ui.Insets { right: 3.0 }, style: tree_row(p, mut v, "header") }) { mut v =>
+            tree_indent(mut v, p, level)
             let name = short(row.label, limit)
-            let label = IconLabel { name: "$arrow  $name", text: move name, arrow: tree_arrow(expanded), icon: .Some(.FileXls) }
+            let label = IconLabel { name: "$arrow  $name", text: move name, arrow: tree_arrow(expanded), icon: .Some(.FileXls), gap: TREE_GAP }
             icon_label(mut v, p, "toggle", label, .Fill, 28.0, tree_face(s, p, row.label, false), file_msg(.Expand { key: key.clone() })) { mut v =>
                 v.describe(if expanded { ui.EXPANDED } else { 0 }, "Workbook ${row.label}")
                 tree_keys(mut v)
                 menu_right_click(mut v, .Source { key: item.path.clone() })
             }
-            tree_menu(mut v, p, "menu", false, .Source { key: item.path.clone() })
+            tree_menu(s, mut v, p, "menu", false, .Source { key: item.path.clone() })
             v.describe(0, "Workbook actions for ${row.label}")
         }
         if expanded {
             for index in row.sheets {
                 let source = s.sources[index]
                 let qualified = s.catalog.registered.get(source.alias) ?? ""
-                tree_object(s, p, mut v, source.alias, source.sheet, .Table, "Sheet", lookup.lookup(qualified), 12.0)
+                tree_object(s, p, mut v, source.alias, source.sheet, .Table, "Sheet", lookup.lookup(qualified), level + 1)
             }
         }
     }
@@ -108,7 +109,7 @@ priv fn folder_files(s: State, p: Palette, mut v: ui.View<Msg>, root: str, rows:
     for row in rows {
         if s.sources[row.index].folder != root { continue }
         let dir = root.clone()
-        let indent = 10.0
+        let level: u64 = 1
         let visible = for part in row.dirs {
             dir = picker_path(std.path.join(dir, part))
             let key = "directory:$dir"
@@ -116,9 +117,10 @@ priv fn folder_files(s: State, p: Palette, mut v: ui.View<Msg>, root: str, rows:
             if seen.insert(key.clone()) {
                 let mark = if open { "⌄" } else { "›" }
                 tree_hole(mut w, mut v)
-                w.y += 29.0
-                v.row(key, ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, pad: ui.Insets { left: indent } }) { mut v =>
-                    let label = IconLabel { name: "$mark   ${short(part, 22)}", text: short(part, 22), arrow: tree_arrow(open), icon: .Some(.Folder) }
+                w.y += 30.0
+                v.row(key, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, style: tree_row(p, mut v, key) }) { mut v =>
+                    tree_indent(mut v, p, level)
+                    let label = IconLabel { name: "$mark   ${short(part, 22)}", text: short(part, 22), arrow: tree_arrow(open), icon: .Some(.Folder), gap: TREE_GAP }
                     icon_label(mut v, p, "toggle", label, .Fill, 26.0, tree_face(s, p, part, false), file_msg(.Expand { key: key.clone() })) { mut v =>
                         v.describe(if open { ui.EXPANDED } else { 0 }, "Folder $part")
                         tree_keys(mut v)
@@ -126,9 +128,9 @@ priv fn folder_files(s: State, p: Palette, mut v: ui.View<Msg>, root: str, rows:
                 }
             }
             if !open { break false }
-            indent = std.num.min(indent + 12.0, 54.0)
+            level = std.num.min(level + 1, 5)
         } else { true }
         if !visible || !tree_near(mut w, mut v, file_height(s, row, lookup, searching)) { continue }
-        explorer_file(s, p, mut v, row, lookup, indent, searching)
+        explorer_file(s, p, mut v, row, lookup, level, searching)
     }
 }

@@ -186,6 +186,10 @@ priv struct State {
     seen_release: str = ""
     host: u64 = 0
     file_drag: bool = false
+    // The icon under the pointer. Its name appears when the pointer rests.
+    tip: ui.Id = ui.Id.none()
+    tip_at: u64 = 0
+    tip_shown: bool = false
     // What the Mac title bar was told last.
     titlebar: Vec<f32> = []
     focused: bool = false

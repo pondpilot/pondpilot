@@ -37,8 +37,18 @@ priv struct History {
     change: u64 = 0
 }
 
+// A row whose name is a field. Queries have an identity, sources a key.
+priv struct TreeRename {
+    script: u64 = 0
+    key: str = ""
+    value: str = ""
+    failed: bool = false
+}
+
 priv struct Explorer {
     filter: str = ""
+    searching: bool = false
+    rename: Option<TreeRename> = .None
     files: str = ""
     excluded_types: Vec<str> = []
     expanded: Vec<str> = []
@@ -46,7 +56,6 @@ priv struct Explorer {
     selected: Vec<str> = []
     scripts: Vec<u64> = []
     anchor: u64 = 0
-    show_types: bool = false
     layout: ExplorerLayout = ExplorerLayout {}
     drag_split: u64 = 0
     find_queries: bool = false
@@ -493,6 +502,27 @@ priv fn save_version_name(mut s: State) -> bool needs { std.sys.Clock } {
     if s.dialog.flag && s.history.open { history_at(mut s, j) }
     s.status = "Saved version “$name”"
     true
+}
+
+priv fn query_name(s: State, id: u64) -> str {
+    for t in s.tabs { if t.meta.info.id == id { return t.meta.info.name.clone() } }
+    for t in s.closed { if t.info.id == id { return t.info.name.clone() } }
+    ""
+}
+
+// Apply the name typed in a row by the same rules as the Rename dialog.
+priv fn finish_rename(mut s: State) needs { Duck, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let .Some(rename) = s.tree.rename.take() else { return }
+    if rename.value == (if rename.script == 0 { rename.key.clone() } else { query_name(s, rename.script) }) { return }
+    if rename.script != 0 { visit_script(mut s, rename.script) }
+    show_dialog(mut s, if rename.script == 0 { "alias" } else { "rename" })
+    s.dialog.key = rename.key.clone()
+    s.dialog.value = rename.value.clone()
+    if rename.script == 0 { file_confirm(mut s) } else { library_confirm(mut s) }
+    if s.dialog.error.is_empty() { close_dialog(mut s); return }
+    s.status = s.dialog.error.clone()
+    close_dialog(mut s)
+    s.tree.rename = .Some(TreeRename { failed: true, ..rename })
 }
 
 priv fn library_confirm(mut s: State) needs { Duck, std.sys.Clock, ui.WindowHost } {

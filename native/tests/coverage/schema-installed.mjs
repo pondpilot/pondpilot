@@ -631,7 +631,7 @@ function verifyActions(event, expected, input, expect) {
     'missing or disabled action target',
   );
   if (op === 'open') {
-    if (command.kind === 'all') exact('◇  Schema');
+    if (command.kind === 'all') exact('Schema diagram');
     else if (command.kind === 'database')
       exact('Database actions for ' + command.target, 'Show schema');
     else exact('Actions for ' + command.target, 'Show schema');

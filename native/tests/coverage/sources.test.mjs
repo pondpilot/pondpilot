@@ -407,21 +407,16 @@ test('the Local Files heading must be inert and appear exactly once after adding
 test('accessible quick filters describe the four data categories on an empty workspace', () => {
   const run = trace('d67319c586d0ca96');
   const labels = ['Show all', 'Files', 'Local databases', 'Remote data sources'];
-  const buttons = ['All', 'Files', 'DB', 'Remote'].map((name, i) => ({
-    name,
-    role: 'button',
-    selected: i === 0,
-    description: labels[i],
-  }));
+  const buttons = labels.map((name, i) => ({ name, role: 'button', selected: i === 0 }));
   run.launch();
   run.emit('state', { step: 'empty', sources: [], folders: [], tree: ['Open files…'], buttons });
   run.frame('frame.png');
   run.quit([]);
   assert.equal(run.check().status, 'passed');
   const db = run.events[1].buttons[2];
-  db.description = 'DB';
-  failed(run, /missing accessible filter labels/);
-  db.description = 'Local databases';
+  db.name = 'DB';
+  failed(run, /incorrect selected controls/);
+  db.name = 'Local databases';
   db.selected = true;
   failed(run, /incorrect selected controls/);
 });
@@ -516,8 +511,10 @@ test('filtering checks the GTK selection, distinct local and system roots and th
     'Toggle columns for sample',
     'Actions for sample',
   ];
+  const system = ['›  pondpilot', 'Database actions for pondpilot'];
   function state(step, tree, filter) {
-    const buttons = ['All', 'Files', 'DB', 'Remote'].map((name) => ({
+    const all = ['Show all', 'Files', 'Local databases', 'Remote data sources'];
+    const buttons = all.slice(0, step === 'empty' ? 4 : 3).map((name) => ({
       name,
       role: 'button',
       selected: name === filter,
@@ -532,7 +529,7 @@ test('filtering checks the GTK selection, distinct local and system roots and th
   }
   run.launch(
     () => {
-      state('empty', ['Open files…'], 'All');
+      state('empty', ['Open files…'], 'Show all');
       run.emit('portal', { pid: 3, backend: 'xdg-desktop-portal-gtk' });
     },
     () => {
@@ -540,15 +537,16 @@ test('filtering checks the GTK selection, distinct local and system roots and th
       run.frame('chooser.png');
     },
   );
-  state('registered', [...files, ...db], 'All');
+  state('registered', [...system, ...files, ...db], 'Show all');
   run.click('Files');
+  run.emit('key', { shortcut: 'Escape' });
   state('files', files, 'Files');
   run.frame('files.png');
-  run.click('DB');
-  state('databases', [...db, '›  pondpilot', 'Database actions for pondpilot'], 'DB');
+  run.click('Local databases');
+  state('databases', [...system, ...db], 'Local databases');
   run.frame('frame.png');
-  run.click('All');
-  state('all', [...db, ...files], 'All');
+  run.click('Show all');
+  state('all', [...system, ...files, ...db], 'Show all');
   run.frame('all.png');
   run.query(9, 'SELECT id, value FROM test_1.main.sample', {
     headers: ['id', 'value'],

@@ -3,6 +3,8 @@ namespace pond
 priv enum Msg {
     Open, New, Close, Quit, Save, Theme, Run, RunCurrent, ErrorSource, Cancel, Poll, Tick, Flush, Complete
     Takeover, Checkpoint, RetryDatabase, ClearDatabase, ClearApp, RefreshCatalog, ComparisonSQL, ComparisonReport
+    Tip { id: ui.Id }
+    ShowTip
     Dismiss, Confirm, PickerReplace, Toggle, Fullscreen, Welcome, Search, NewComparison, FilterFocus
     Switch { index: u64 }
     CancelTabDrag, ResumeTab
@@ -275,8 +277,17 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     }
     if picker_message(mut s, msg) { return }
     if s.block && !(msg is .Quit | .Takeover | .Tick | .Size { .. }) { return }
-    if s.tree.show_types && !(msg is .Files { action: .Filter { .. } | .FileType { .. } | .ToggleTypes } |
-        .Tick | .Poll | .Flush | .Size { .. }) { s.tree.show_types = false }
+    if msg is .Tip { id } { s.tip = id; s.tip_shown = false; s.tip_at = if id.is_none() { 0 } else { std.sys.Clock.now() + TIP_DELAY }; return }
+    if msg is .ShowTip { s.tip_at = 0; s.tip_shown = !s.tip.is_none(); return }
+    if !(msg is .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab) {
+        s.tip_at = 0
+        s.tip_shown = false
+        // An empty search field and an unfinished name close like in the web app.
+        if s.tree.searching && s.tree.filter.is_empty() && !(msg is .FilterFocus | .Explorer { action: .Search } | .Files { action: .Search { .. } }) {
+            s.tree.searching = false
+        }
+        if s.tree.rename.is_some() && !(msg is .Explorer { action: .Rename { .. } | .RenameText { .. } | .RenameDone }) { s.tree.rename = .None }
+    }
     if s.dialog.kind == "attach" {
         if msg is .Confirm | .Dismiss { finish_attachment_review(mut s, msg is .Confirm); return }
         if msg is .Quit { finish_attachment_review(mut s, false) }
@@ -436,7 +447,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
                 if from_report {
                     let body = ui.key("root").child("body")
                     cmds.focus(if s.sidebar == EXPLORER_RAIL { body.child("rail").child("report") }
-                        else { body.child("explorer").child("footer").child("report") })
+                        else { body.child("explorer").child("footer").child("report").child("button") })
                 }
                 else if from_guide { cmds.focus(guide_release_id(s)) }
                 else { focus_script(mut s, mut cmds) }
@@ -461,7 +472,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .FilterFocus => {
             if s.sidebar <= EXPLORER_RAIL { toggle_explorer(mut s); ensure_visible(mut s) }
             explorer_reveal(mut s, true)
-            cmds.focus(ui.key("root").child("body").child("explorer").child("data").child("filter"))
+            s.tree.searching = true
+            cmds.focus(explorer_search_id())
         }
         .Search => spotlight_open(mut s)
         .EditorPrefix => {
@@ -494,7 +506,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
             close_dialog(mut s)
         }
         .Confirm => confirm(mut s, mut cmds)
-        .PickerReplace => ()
+        .PickerReplace | .Tip { .. } | .ShowTip => ()
     }
 }
 
@@ -637,6 +649,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     sh.on_quit(.Quit)
     sh.on_change { info => .Size { width: info.w, height: info.h } }
     if s.tick_at != 0 { sh.at("desktop", s.tick_at, .Tick) }
+    if s.tip_at != 0 { sh.at("tip", s.tip_at, .ShowTip) }
     if s.block { return }
     if s.poll_at != 0 { sh.at("duckdb", s.poll_at, .Poll) }
     if s.tabs[s.active].meta.info.kind == "script" && editor_pending(s) {

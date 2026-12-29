@@ -120,7 +120,8 @@ def filters(case):
         if categories:
             case.fixture("test.duckdb")
     case.launch()
-    quick = ["All", "Files", "DB", "Remote"]
+    # The app offers a filter only for the kinds of sources that exist.
+    quick = ["Show all", "Files", "Local databases", "Remote data sources"]
     case.app.find("Open files…")
     case.record("empty", buttons=controls(case, quick))
     if empty:
@@ -135,30 +136,33 @@ def filters(case):
     if categories:
         case.app.find("Database actions for test_1")
     case.record("registered")
+    quick = quick[: 3 if categories else 2]
     case.click("Files")
-    case.app.find("Clear filter")
+    case.app.find("All file types")
+    case.press("Escape")
+    case.app.find("Toggle columns for data")
     case.record("files", buttons=controls(case, quick))
     if categories:
         case.frame("files.png")
-        case.click("DB")
+        case.click("Local databases")
         case.app.find("Database actions for test_1")
         case.record("databases", buttons=controls(case, quick))
         case.frame()
-        case.click("All")
+        case.click("Show all")
         case.app.find("Toggle columns for data")
         case.record("all", buttons=controls(case, quick))
         case.frame("all.png")
         case.query("SELECT id, value FROM test_1.main.sample")
     else:
-        # The native picker replaces the tree while it is open. Inspect the
-        # live file list after each toggle, then return via the Files filter.
+        # The menu stays open while its boxes are ticked. Inspect the live file
+        # list after each choice, once Escape has closed it.
         for i, (option, expected) in enumerate([("All file types", 0), ("CSV", 1), ("JSON", 2), ("All file types", 0)]):
             case.click("Files")
-            case.app.find(lambda n: n.strip().endswith("All file types"))
+            case.app.find("All file types")
             case.record("options")
-            case.click(lambda n: n.removeprefix("✓").removeprefix("−").strip() == option)
+            case.click(option)
             case.press("Escape")
-            case.app.find("Toggle columns for data" if expected == 2 else f"{expected} of 2 types    ▾")
+            case.app.find("Toggle columns for data" if expected == 2 else "Clear filter")
             case.record("filtered")
             case.frame("frame.png" if i == 1 else f"filter-{i}.png")
 

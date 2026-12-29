@@ -68,7 +68,7 @@ test "the add data cards fit the smallest window and lead to a connection dialog
         new_script(mut s, "query", "select 1")
         let scene = dialog_scene(mut s, 850.0, 550.0)
         let explorer = ui.key("root").child("body").child("explorer")
-        scene_test_click(mut scene, mut s, explorer.child("data").child("head").child("add"))
+        scene_test_click(mut scene, mut s, explorer.child("data").child("head").child("tools").child("add"))
         assert s.dialog.kind == "wizard"
         let panel = dialog_panel("dialog")
         for path in [("local", "file"), ("local", "sample"), ("remote", "remote"), ("remote", "quack"), ("more", "link")] {

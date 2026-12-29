@@ -142,10 +142,11 @@ export function verifySourceWeb(id, rules) {
       'incorrect section heading at ' + e.step,
     );
   }
+  // The workspace database is always listed, without any objects here.
   function onlyFiles(e, names) {
     listed(e, names);
     expect(
-      !e.tree.some((n) => /⌄ {3}Databases|› {3}Databases|Remote Data Sources|Database actions for /.test(n)),
+      !e.tree.some((n) => /^Database actions for (?!pondpilot$)|^Diagram of /.test(n)),
       'unexpected database group at ' + e.step,
     );
   }
@@ -218,21 +219,15 @@ export function verifySourceWeb(id, rules) {
     if (categories) inputs['test.duckdb'] = null;
     fixtures(inputs);
     launch();
-    const quick = ['All', 'Files', 'DB', 'Remote'];
+    const labels = ['Show all', 'Files', 'Local databases', 'Remote data sources'];
+    const quick = labels.slice(0, categories ? 3 : 2);
     const emptyTree = empty();
-    buttons(emptyTree, quick, 'All');
+    buttons(emptyTree, labels, 'Show all');
     if (id === filters[0]) {
-      const labels = ['Show all', 'Files', 'Local databases', 'Remote data sources'];
-      expect(
-        emptyTree.buttons.every(
-          (control, i) => control.name === labels[i] || control.description === labels[i],
-        ),
-        'missing accessible filter labels',
-      );
       frame();
       quit();
       return finish(
-        'All, Files, DB and Remote are exposed as four buttons with All selected.',
+        'The four filters are exposed as buttons with their web names and Show all selected.',
         'The empty workspace retained zero sources or database sections.',
       );
     }
@@ -245,28 +240,28 @@ export function verifySourceWeb(id, rules) {
     function databaseFilter(e, dbOnly) {
       listed(e, dbOnly ? [] : ['data', 'test'], ['sample']);
       const roots = e.tree.filter((n) => n.startsWith('Database actions for ')).sort();
-      const expected = ['Database actions for test_1'];
-      if (dbOnly) expected.push('Database actions for pondpilot');
+      const expected = ['Database actions for test_1', 'Database actions for pondpilot'];
       expect(equal(roots, expected.sort()), 'wrong database roots at ' + e.step);
       presents(e, '⌄  test_1 (test)', '⌄  main', 'Diagram of main', 'Actions for sample');
-      if (dbOnly) presents(e, '›  pondpilot');
+      presents(e, '›  pondpilot');
     }
     if (categories) databaseFilter(start, false);
     else onlyFiles(start, ['data', 'test']);
     click('Files');
+    key('Escape');
     const local = state('files');
     buttons(local, quick, 'Files');
     onlyFiles(local, ['data', 'test']);
     if (categories) {
       frame('files.png');
-      click('DB');
+      click('Local databases');
       const db = state('databases');
-      buttons(db, quick, 'DB');
+      buttons(db, quick, 'Local databases');
       databaseFilter(db, true);
       frame();
-      click('All');
+      click('Show all');
       const reset = state('all');
-      buttons(reset, quick, 'All');
+      buttons(reset, quick, 'Show all');
       databaseFilter(reset, false);
       frame('all.png');
       query(
@@ -277,15 +272,15 @@ export function verifySourceWeb(id, rules) {
       );
       quit();
       return finish(
-        'Files showed data and test. DB showed the collision-resolved test_1 database, then All restored all three.',
+        'Files showed data and test. Local databases showed the collision-resolved test_1 database, then Show all restored all three.',
         'The same three registered paths survived and test_1.main.sample still returned 1 and test.',
       );
     }
     const steps = [
-      ['✓', '✓', '✓', '✓   All file types', []],
-      [' ', ' ', ' ', '    CSV', ['test']],
-      ['−', '✓', ' ', '    JSON', ['data', 'test']],
-      ['✓', '✓', '✓', '✓   All file types', []],
+      ['✓', '✓', '✓', 'All file types', []],
+      [' ', ' ', ' ', 'CSV', ['test']],
+      ['−', '✓', ' ', 'JSON', ['data', 'test']],
+      ['✓', '✓', '✓', 'All file types', []],
     ];
     for (const [i, [all, c, j, option, names]] of steps.entries()) {
       click('Files');
