@@ -1029,6 +1029,20 @@ test "the status bar carries counts, pages and totals without overlap at every w
         grid_test_poll(mut s.grid)
         assert s.grid.offset <= 99999 && s.grid.offset + GRID_PAGE > 99999 && s.grid.page_input.is_empty()
         scene_test_input(mut scene, mut s, .Move { x: 900.0, y: 300.0 })
+        // A short message stands beside the totals, a long one covers them.
+        grid_pick(mut s.grid, "column", 0, 1, ui.Mods {})
+        grid_summarize(mut s.grid)
+        grid_test_poll(mut s.grid)
+        for (text, both) in [("Copied 3 rows", true), (std.text.repeat("Cannot copy this. ", 12), false)] {
+            s.status = text.clone()
+            scene.invalidate()
+            scene_test_input(mut scene, mut s, .Move { x: 901.0, y: 300.0 })
+            let .Some(notice) = scene.rect_of(status.child("notice")) else { assert false; return }
+            let .Some(pages) = scene.rect_of(status.child("pages")) else { assert false; return }
+            assert notice.x + notice.w <= pages.x
+            assert scene.rect_of(status.child("summary")).is_some() == both
+            if scene.rect_of(status.child("summary")) is .Some(totals) { assert totals.x + totals.w <= notice.x }
+        }
         // A new selection replaces a message, and the menu survives the focus
         // that it takes from the table.
         s.status = "Copied 3 rows"

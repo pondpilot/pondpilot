@@ -332,6 +332,14 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         let message = workspace_notice(s)
         // A selection is more useful than progress in the background.
         let selected = grid && s.status.is_empty() && (!s.grid.selection.kind.is_empty() || !s.grid.view.notice.is_empty())
+        // A short message, such as after a copy, leaves the selection in place.
+        let beside = v.measure_text(message, font) + 26.0
+        let both = grid && !selected && !message.is_empty() && !s.grid.selection.kind.is_empty() && beside < room * 0.4
+        if both {
+            grid_selection_text(s, p, room - beside, mut v)
+            stretch(mut v)
+            room = beside
+        }
         if message.is_empty() || selected {
             if grid { grid_selection_text(s, p, std.num.max(0.0, room - 14.0), mut v) }
             v.text_box("notice", "", .Fill, .Hug, small)
@@ -340,7 +348,7 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
             let label = if warning { ink(p.gold, 12.0, ui.FACE_MEDIUM) } else { normal }
             let style = v.style(ui.Style { text_align: .Some(.Left), pad: ui.Insets.all(0.0), bg: .Some(ui.Color.clear()),
                 hover_bg: .Some(p.border), pressed_bg: .Some(p.active), pressed_color: .Some(p.ink), ..label })
-            v.button_box("notice", text, .Fill, .Fixed { pt: 24.0 }, style, .Show { kind: "notice" })
+            v.button_box("notice", text, if both { .Fixed { pt: beside - 24.0 } } else { .Fill }, .Fixed { pt: 24.0 }, style, .Show { kind: "notice" })
             v.describe(0, message)
         }
         if !jobs.is_empty() { v.text("jobs", jobs, small) }
