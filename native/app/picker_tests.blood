@@ -33,6 +33,32 @@ test "cancellation leaves the invoking dialog intact, failure and unavailable of
     }
 }
 
+test "the chooser card appears only when the system chooser has not answered for a second" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.onboarded = true
+        new_script(mut s, "query", "select 1")
+        show_dialog(mut s, "wizard")
+        choose_input(mut s, "data")
+        for (at, shown) in [(5000000000u64, false), (5999999999, false), (6000000000, true)] {
+            picker_wait(mut s.picker, at)
+            let scene = dialog_scene(mut s, 1260.0, 820.0)
+            assert scene.rect_of(dialog_panel("picker")).is_some() == shown
+            // The dialog that opened the chooser stays in place until then.
+            assert scene.rect_of(dialog_panel("dialog")).is_some() != shown
+            // Neither a press nor a key reaches what lies behind the chooser.
+            scene_test_input(mut scene, mut s, .Commit { text: "x" })
+            dialog_press(mut scene, mut s, 20.0, 400.0)
+            assert s.dialog.kind == "wizard" && s.picker.kind == "data" && s.tabs[s.active].doc.text() == "select 1"
+        }
+        assert picker_message(mut s, .Confirm) && s.dialog.kind == "path"
+        write_export(mut s, "chart.png", [1])
+        assert !picker_shown(s.picker)
+        picker_finish(mut s, .Unavailable)
+        assert picker_shown(s.picker) && s.picker.manual
+    }
+}
+
 test "multi-file picker imports whole names, protects inputs and relinks the requested alias by path" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
         let dir = std.r#test.TempDir.with_prefix("pond-picker-data")?
@@ -211,6 +237,7 @@ test "picker routes focus between pending, manual save and the editor in both th
             let t = document_tab(mut s, "", "SELECT 7", "query")
             s.tabs.push(move t)
             write_export(mut s, "query.sql", std.bytes.of_str("SELECT 7"))
+            for at in [1u64, 1000000001] { picker_wait(mut s.picker, at) }
             let scene = ui.Scene.open<Msg>(1024, 850.0, 550.0)
             scene.prefer(.Instant)
             let sh = ui.Window.headless(theme)

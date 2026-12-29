@@ -467,12 +467,13 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
         if s.file_drag { file_drop_overlay(p, mut v) }
         let fullscreen = s.chart.open && s.chart.fullscreen
-        if !s.picker.kind.is_empty() { picker_view(s, p, mut v) }
+        if picker_shown(s.picker) { picker_view(s, p, mut v) }
         else if !s.block && !fullscreen {
             if !s.dialog.kind.is_empty() { dialog_view(s, p, mut v) }
             else if s.exporting.open { export_view(s, p, mut v) }
             else if s.remote.open { remote_view(s, p, mut v) }
         }
+        if !s.picker.kind.is_empty() && !picker_shown(s.picker) { picker_shield(s, mut v) }
         if fullscreen { chart_view(s, p, mut v); return }
         header(s, p, mut v)
         if s.block { blocked_view(s, p, mut v); return }

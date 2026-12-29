@@ -455,6 +455,7 @@ class CompareApp(GridApp):
 
     def save_report(self, output):
         target = click(self, "Export Report")
+        until("destination prompt", lambda: {"Save file", "Enter path…"} & set(labels(self)))
         if "Enter path…" in labels(self):
             click(self, "Enter path…")
         self.find("Save file")

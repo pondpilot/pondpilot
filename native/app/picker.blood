@@ -16,6 +16,8 @@ priv struct Picker {
     handle: u64 = 0
     content: Vec<u8> = []
     manual: bool = false
+    since: u64 = 0
+    late: bool = false
     replace: Option<std.sys.Stat> = .None
     error: str = ""
 }
@@ -97,8 +99,18 @@ priv fn picker_finish(mut s: State, move result: SelectionResult) needs { Duck, 
 priv fn picker_tick(mut s: State) needs { Duck, std.sys.Fs, std.sys.Clock, Exporter } {
     if s.picker.kind.is_empty() || s.picker.manual { return }
     let result = picker_result(mut s.picker, s.host)
+    if result is .Waiting { picker_wait(mut s.picker, std.sys.Clock.now()) }
     picker_finish(mut s, move result)
 }
+
+// The system chooser needs no announcement. A Linux desktop may fail to show
+// it, so offer to enter a path when there is still no answer after a second.
+priv fn picker_wait(mut picker: Picker, now: u64) {
+    if picker.since == 0 { picker.since = now }
+    picker.late = now - picker.since >= 1000000000
+}
+
+priv fn picker_shown(picker: Picker) -> bool { !picker.kind.is_empty() && (picker.manual || picker.late) }
 
 priv fn picker_message(mut s: State, msg: Msg) -> bool needs { Duck, std.sys.Fs } {
     if s.picker.kind.is_empty() { return false }
@@ -124,6 +136,17 @@ priv fn picker_message(mut s: State, msg: Msg) -> bool needs { Duck, std.sys.Fs 
         _ => ()
     }
     true
+}
+
+// Until the system chooser answers, nothing behind it takes a press or a key.
+priv fn picker_shield(s: State, mut v: ui.View<Msg>) {
+    v.col("shield", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
+        v.stack("cover", ui.Box { h: .Fixed { pt: v.height() },
+            style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) }) }) { mut v =>
+            v.describe_dialog()
+            app_keys(s, mut v)
+        }
+    }
 }
 
 priv fn picker_view(s: State, p: Palette, mut v: ui.View<Msg>) {
