@@ -267,7 +267,7 @@ function replay(id, events) {
     frame();
     sql('SELECT 1 AS ready', ['ready'], [['1']], tab);
     reject('INSTALL ' + literal(artifact), refused, tab);
-    const modules = ['avro', 'ducklake', 'httpfs', 'iceberg', 'quack'].map(
+    const modules = ['avro', 'httpfs'].map(
       (s) => s + '.duckdb_extension',
     );
     next('modules', {

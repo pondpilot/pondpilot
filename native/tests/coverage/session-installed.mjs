@@ -322,7 +322,7 @@ export function recordSessionReferences(stage, platform, ids) {
 const hash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const seed = sha256('SELECT 0 AS waiting');
 const blank = { headers: [], types: [], rows: [], total: 0, offset: 0 };
-const mapped = ['avro', 'ducklake', 'httpfs', 'iceberg', 'quack'].map(
+const mapped = ['avro', 'httpfs'].map(
   (name) => name + '.duckdb_extension',
 );
 const count = (n) => n.toLocaleString('en-US');

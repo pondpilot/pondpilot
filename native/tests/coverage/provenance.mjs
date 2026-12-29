@@ -8,6 +8,14 @@ const engine = 'lib/libduckdb.so';
 const renderer = 'lib/libwgpu_native.so';
 const docs = 'share/doc/pondpilot/';
 const licenses = 'share/licenses/pondpilot/';
+const extensionPins = () =>
+  new Map(
+    read('native/duck-extensions.sha256')
+      .trim()
+      .split('\n')
+      .map((row) => row.split(/\s+/).reverse()),
+  );
+const pin = (name) => extensionPins().get(name);
 const moduleName = (name) => 'bin/extensions/v2.0.1/linux_amd64/' + name + '.duckdb_extension';
 const hash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const names = (object) => Object.keys(object).sort();
@@ -57,12 +65,7 @@ function contents(record, binary) {
     .trim()
     .split('\n')
     .map((row) => row.split(/\s+/));
-  const pins = new Map(
-    read('native/duck-extensions.sha256')
-      .trim()
-      .split('\n')
-      .map((row) => row.split(/\s+/).reverse()),
-  );
+  const pins = extensionPins();
   let table = read('native/packaging/COMPONENTS.tsv').replace('@VERSION@', release);
   const plugin = /^MotherDuck\t(2\.0\.1(?:-[a-zA-Z0-9]+)+)\t/m.exec(table);
   check(plugin, 'Missing MotherDuck release pin');
@@ -130,11 +133,21 @@ export function verifyProvenance(library, binary, records) {
     'Expected two clean package installations',
   );
   const { files, objects, modules } = contents(records[0], binary);
-  const component = modules.has(library)
-    ? 'DuckDB ' + library
-    : { json: 'DuckDB', parquet: 'DuckDB', excel: 'DuckDB Excel', readstat: 'ReadStat' }[library];
+  const connector = ['iceberg', 'ducklake', 'quack'].includes(library);
+  const component =
+    modules.has(library) || connector
+      ? 'DuckDB ' + library
+      : { json: 'DuckDB', parquet: 'DuckDB', excel: 'DuckDB Excel', readstat: 'ReadStat' }[library];
   check(component, 'Unknown native reader or extension');
-  const dependency = modules.has(library) ? moduleName(library) : engine;
+  const dependency = connector
+    ? 'downloads/v2.0.1/linux_amd64/' + library + '.duckdb_extension'
+    : modules.has(library)
+      ? moduleName(library)
+      : engine;
+  if (connector) {
+    files.set(dependency, pin('linux_amd64/' + library + '.duckdb_extension'));
+    objects.push(dependency);
+  }
   const instances = new Set(),
     pids = new Set();
   let failures = 0;
@@ -167,7 +180,7 @@ export function verifyProvenance(library, binary, records) {
         exact(m, 'code diagnostic file restored check') &&
           m.file === dependency &&
           m.code === 1 &&
-          m.diagnostic === diagnostic &&
+          m.diagnostic === (connector ? 'Extension not installed.' : diagnostic) &&
           m.restored === files.get(dependency) &&
           m.check === 0,
         'Missing dependency did not fail and recover',
@@ -175,7 +188,10 @@ export function verifyProvenance(library, binary, records) {
       failures++;
     }
     check(
-      Array.isArray(record.launches) && record.launches.some((launch) => launch.missing === false),
+      Array.isArray(record.launches) &&
+        record.launches.some(
+          (launch) => launch.missing === false && Object.hasOwn(launch.mapped ?? {}, dependency),
+        ),
       'Missing successful installed launch',
     );
     for (const launch of record.launches) {
@@ -198,21 +214,25 @@ export function verifyProvenance(library, binary, records) {
           [exe, engine, renderer].every((file) => mapped[file] === files.get(file)) &&
           (missing
             ? !Object.hasOwn(mapped, dependency)
-            : mapped[dependency] === files.get(dependency)),
+            : connector || mapped[dependency] === files.get(dependency)),
         'Installed application mapped a missing or unapproved library',
       );
     }
   }
   check(failures > 0, 'Missing dependency path not exercised');
-  const [, version, license] = records[0].components
-    .split('\n')
-    .find((row) => row.startsWith(component + '\t'))
-    .split('\t');
-  const method = modules.has(library)
-    ? 'DuckDB signed extension'
-    : component === 'DuckDB'
-      ? 'built into libduckdb.so'
-      : 'compiled into PondPilot';
+  const [, version, license] = connector
+    ? [, 'sha256 ' + files.get(dependency).slice(0, 12), 'MIT']
+    : records[0].components
+        .split('\n')
+        .find((row) => row.startsWith(component + '\t'))
+        .split('\t');
+  const method = connector
+    ? 'DuckDB signed extension, downloaded on first use'
+    : modules.has(library)
+      ? 'DuckDB signed extension'
+      : component === 'DuckDB'
+        ? 'built into libduckdb.so'
+        : 'compiled into PondPilot';
   return (
     library +
     ' ' +
@@ -225,6 +245,6 @@ export function verifyProvenance(library, binary, records) {
     records[0].manifest +
     '. Missing ' +
     dependency +
-    ' rejected by the installer and restored.'
+    (connector ? ' reported by the app and restored.' : ' rejected by the installer and restored.')
   );
 }

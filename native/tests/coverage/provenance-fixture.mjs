@@ -29,6 +29,8 @@ export function provenanceFixture(library, binary, launchPids = [[101], [102]]) 
     if (name === library) dependency = file;
     components += 'DuckDB ' + name + '\t' + revision + '\tMIT, bundled notices\t' + file + '\n';
   }
+  const connector = ['iceberg', 'ducklake', 'quack'].includes(library);
+  if (connector) dependency = 'downloads/v2.0.1/linux_amd64/' + library + '.duckdb_extension';
   const abi =
     'File\tELF dependencies\tRequired symbol versions\n' +
     Object.keys(mapped)
@@ -77,15 +79,25 @@ export function provenanceFixture(library, binary, launchPids = [[101], [102]]) 
     install: 0,
     uninstall: 0,
     removed: true,
-    launches: pids.map((pid) => ({ pid, mapped: { ...mapped }, missing: false })),
+    launches: pids.map((pid) => ({
+      pid,
+      mapped: connector
+        ? { ...mapped, [dependency]: pins['linux_amd64/' + library + '.duckdb_extension'] }
+        : { ...mapped },
+      missing: false,
+    })),
     missing:
       i === 0
         ? null
         : {
             code: 1,
-            diagnostic: 'Package contents changed. Extract a fresh copy.',
+            diagnostic: connector
+              ? 'Extension not installed.'
+              : 'Package contents changed. Extract a fresh copy.',
             file: dependency,
-            restored: files[dependency],
+            restored: connector
+              ? pins['linux_amd64/' + library + '.duckdb_extension']
+              : files[dependency],
             check: 0,
           },
   }));

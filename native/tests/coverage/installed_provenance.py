@@ -4,16 +4,20 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
-EXTENSIONS = ("avro", "ducklake", "httpfs", "iceberg", "quack")
+EXTENSIONS = ("avro", "httpfs")
+# Downloaded on first use, into the user's own data folder.
+CONNECTORS = ("ducklake", "iceberg", "quack")
 LINKED = ("json", "parquet", "excel", "readstat")
 DUCK = "lib/libduckdb.so"
 APP = "bin/pondpilot"
 ABI = "share/doc/pondpilot/LINUX-ABI.tsv"
 COMPONENTS = "share/doc/pondpilot/COMPONENTS.tsv"
 DIAGNOSTIC = "Package contents changed. Extract a fresh copy."
+ABSENT = "Extension not installed."
 
 
 def digest(path):
@@ -47,13 +51,15 @@ class CleanInstall:
     """
 
     def __init__(self, library, number):
-        assert __debug__ and library in EXTENSIONS + LINKED and number in (1, 2)
+        assert __debug__ and library in EXTENSIONS + CONNECTORS + LINKED and number in (1, 2)
         self.work = Path.cwd().parent
         self.archive = self.work / "archive"
         self.launcher = self.work / "bin/pondpilot"
         self.library = library
-        self.dependency = (f"bin/extensions/v2.0.1/linux_amd64/{library}.duckdb_extension"
-                           if library in EXTENSIONS else DUCK)
+        file = f"v2.0.1/linux_amd64/{library}.duckdb_extension"
+        self.connector = library in CONNECTORS
+        self.dependency = (f"downloads/{file}" if self.connector else
+                           f"bin/extensions/{file}" if library in EXTENSIONS else DUCK)
         self.record = dict(library=library, number=number, launches=[], missing=None)
         self.hidden = None
         self.processes = []
@@ -92,7 +98,11 @@ class CleanInstall:
             assert not self.binary.samefile(self.archive / APP)
             assert digest(self.root / "SHA256SUMS") == manifest_id
             assert digest(self.binary) == self.files[APP]
-            assert digest(self.root / self.dependency) == self.files[self.dependency]
+            self.downloads = data / "pondpilot/extensions"
+            if self.connector:
+                shutil.copytree(self.work / "connectors", self.downloads)
+                self.files[self.dependency] = digest(self.path())
+            assert digest(self.path()) == self.files[self.dependency]
             assert digest(self.root / ABI) == self.files[ABI]
             assert digest(self.root / COMPONENTS) == self.files[COMPONENTS]
             assert not (self.home / ".duckdb").exists()
@@ -112,6 +122,11 @@ class CleanInstall:
             self.reset()
             raise
 
+    def path(self):
+        if self.connector:
+            return self.downloads / self.dependency.removeprefix("downloads/")
+        return self.root / self.dependency
+
     def redirect(self, target):
         link = self.home / "launcher"
         link.symlink_to(target)
@@ -120,6 +135,20 @@ class CleanInstall:
     def observe(self, process):
         """Bind evidence to the mapped private files after DB initialization."""
         assert process.poll() is None and process not in self.processes
+        mapped = self.mapped(process)
+        assert (self.dependency in mapped) == (self.hidden is None and not self.connector)
+        self.processes.append(process)
+        self.record["launches"].append(dict(pid=process.pid, mapped=mapped, missing=self.hidden is not None))
+        return process.pid
+
+    def finish(self, process):
+        """A connector is mapped once it has been used. Look again before quitting."""
+        launch = self.record["launches"][-1]
+        assert launch["pid"] == process.pid
+        launch["mapped"] = self.mapped(process)
+        assert self.hidden is None or self.dependency not in launch["mapped"]
+
+    def mapped(self, process):
         proc = Path("/proc") / str(process.pid)
         executable = proc / "exe"
         assert executable.samefile(self.binary)
@@ -131,16 +160,16 @@ class CleanInstall:
             path = Path(fields[5])
             if path.name not in ("libduckdb.so", "libwgpu_native.so") and not path.name.endswith(".duckdb_extension"):
                 continue
-            relative = str(path.relative_to(self.root))
+            if path.is_relative_to(self.downloads):
+                relative = "downloads/" + str(path.relative_to(self.downloads))
+            else:
+                relative = str(path.relative_to(self.root))
             assert path.stat().st_ino == int(fields[4])
             if relative not in mapped:
                 mapped[relative] = digest(path)
         assert all(self.files.get(file) == value for file, value in mapped.items())
         assert DUCK in mapped and "lib/libwgpu_native.so" in mapped
-        assert (self.dependency in mapped) == (self.hidden is None)
-        self.processes.append(process)
-        self.record["launches"].append(dict(pid=process.pid, mapped=mapped, missing=self.hidden is not None))
-        return process.pid
+        return mapped
 
     def stopped(self):
         assert all(p.poll() is not None for p in self.processes), "Quit before changing installed libraries"
@@ -148,11 +177,15 @@ class CleanInstall:
     def hide(self):
         self.stopped()
         assert self.hidden is None and self.record["missing"] is None
-        target = self.root / self.dependency
-        assert not target.is_symlink() and target.resolve().is_relative_to(self.root)
-        assert digest(target) == self.files[self.dependency] and not target.samefile(self.archive / self.dependency)
+        target = self.path()
+        assert not target.is_symlink() and target.resolve().is_relative_to(self.home)
+        assert digest(target) == self.files[self.dependency]
+        assert self.connector or not target.samefile(self.archive / self.dependency)
         self.hidden = target.rename(self.home / "held-library")
         assert not target.exists()
+        if self.connector:
+            self.record["missing"] = dict(code=1, diagnostic=ABSENT, file=self.dependency)
+            return ABSENT
         result = installer(self.root / "install.sh", "--check", success=False)
         assert result.returncode != 0 and DIAGNOSTIC in result.stderr and self.dependency in result.stderr
         self.record["missing"] = dict(code=result.returncode, diagnostic=DIAGNOSTIC, file=self.dependency)
@@ -161,7 +194,7 @@ class CleanInstall:
     def restore(self):
         self.stopped()
         assert self.hidden is not None
-        target = self.root / self.dependency
+        target = self.path()
         assert not target.exists()
         self.hidden.rename(target)
         self.hidden = None

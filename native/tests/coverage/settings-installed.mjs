@@ -786,7 +786,7 @@ const emptyRows = { tables: 0, prices: 0, total: null };
 const filePreview = (t) => t.kind === 'file' && t.name === 'input' &&
   equal(t.headers, ['id', 'region']) && equal(t.rows, [['1', 'West'], ['2', 'East']]);
 const resetPref = (state) => equal(state.prefs, defaultPrefs) &&
-  !state.system_theme && !state.light && !state.proxy_url && !state.proxy_manual && !state.motherduck;
+  !state.system_theme && !state.light && !state.proxy_url && !state.proxy_manual;
 const hashesOf = (files) => Object.fromEntries(Object.entries(files).map(([name, source]) => [name, sha256(source)]));
 const key = (e) => e.command.target ?? e.command.keys?.join(' ') ?? e.command.op;
 
@@ -924,7 +924,7 @@ function evaluate(id, events, files) {
       }
       if (op === 'launch' || op === 'quit' || command.save) {
         check(equal(state.prefs, { ...defaultPrefs, ...changes }), 'Wrong editor preferences after save');
-        check(state.proxy_url === approvedProxy && !state.proxy_manual && !state.motherduck,
+        check(state.proxy_url === approvedProxy && !state.proxy_manual,
           'An unapproved endpoint or connection mode persisted');
       }
       if (cleared === 'app') {

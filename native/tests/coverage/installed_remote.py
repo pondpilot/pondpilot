@@ -46,7 +46,7 @@ def cli_args(cli, work):
     return [cli, "-no-agent", "-init", os.devnull, "-bail", "-csv", "-cmd", setup]
 
 
-CONNECTORS = ("iceberg", "ducklake", "quack")
+CONNECTORS = ("iceberg", "ducklake", "quack", "motherduck")
 PLATFORM = "v2.0.1/linux_amd64"
 
 
@@ -189,8 +189,8 @@ NAMES = {
 }
 CONNECTION_ERRORS = (
     "Access denied.", "Cannot reach the server.", "Connection timed out.", "That name or database",
-    "A signed DuckDB", "TLS verification", "File missing", "Operation cancelled.", "Cleanup incomplete.",
-    "Access is restricted.", "Enable MotherDuck", "Check the data directory.", "Connection failed.", "Quack request failed.",
+    "A signed DuckDB", "Could not download", "Iceberg support", "DuckLake support", "Quack support", "TLS verification", "File missing", "Operation cancelled.", "Cleanup incomplete.",
+    "Access is restricted.", "Check the data directory.", "Connection failed.", "Quack request failed.",
 )
 NOTICES = (
     *CONNECTION_ERRORS,
@@ -201,7 +201,7 @@ NOTICES = (
     "Authenticated requests go directly", "Session only", "Private edits omitted", "Remove connection secrets",
 )
 CONTROLS = (
-    TEST, "Connect", "Reconnect", "Disconnect", "Refresh", "Cancel", "Close", "←  Back",
+    TEST, "Connect", "Download and connect", "Reconnect", "Disconnect", "Refresh", "Cancel", "Close", "←  Back",
     "Direct", "Automatic", "Proxy", "Bearer", "Anonymous", "OAuth2", "AWS SigV4",
     "Server default", "No TLS (local)", "REST", "AWS Glue", "S3 Tables",
 )
@@ -1364,6 +1364,8 @@ def record(header, commands, device, listeners):
                     data["extension"] = extension.observed(app.process)
             elif op == "quit":
                 driver = mapped_driver(app.process)
+                if install:
+                    install.finish(app.process)
                 observed = extension.observed(app.process) if extension else None
                 app.quit()
                 next_launch = next((x["op"] for x in commands[step + 1:] if x["op"] in ("launch", "uninstall")), None)

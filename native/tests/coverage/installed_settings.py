@@ -174,7 +174,7 @@ def saved_state():
                 sources=[[s["alias"], Path(s["path"]).name] for s in saved["sources"]],
                 remotes=len(saved["remotes"]), folders=len(saved["folders"]),
                 **{key: saved[key] for key in ("prefs", "active", "light", "system_theme", "onboarded",
-                                              "seen_release", "proxy_url", "proxy_manual", "motherduck")})
+                                              "seen_release", "proxy_url", "proxy_manual")})
 
 
 def scheme():

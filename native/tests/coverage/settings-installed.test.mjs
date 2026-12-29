@@ -50,7 +50,7 @@ function trace(id) {
     sources: Object.keys(input.files).filter((name) => name.endsWith('.csv')).map((name) => [name.slice(0, -4), name]),
     remotes: 0, folders: 0,
     onboarded: false, seen_release: 'v0.10.0', light: false, system_theme: false,
-    proxy_url: '', proxy_manual: false, motherduck: false,
+    proxy_url: '', proxy_manual: false,
   };
   const protection = {
     inputs: Object.fromEntries(Object.entries(input.files).map(([n, s]) => [n, sha256(s)])),
@@ -412,7 +412,7 @@ test('a proxy test cannot transfer approval across edits, submit credentials or 
     (events) => (events[9].requests[1].body = sql),
     (events) => (events[10].state.proxy_url = ''),
     (events) => (events[16].fields['Trusted proxy URL'] = origin + '/unsaved'),
-    (events) => (events.at(-1).state.motherduck = true),
+    (events) => (events.at(-1).state.proxy_manual = true),
   ]);
 });
 

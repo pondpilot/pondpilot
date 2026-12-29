@@ -15,7 +15,7 @@ const frames = ['pre-row.png', 'first-batch.png', 'frame.png'];
 const engine = {
   libraries: ['8c21ed8e6016bda56658332f00cc3c36c9fe37950a18ce5fd25d963d848e2b8b'],
   extensions: {
-    mapped: ['avro', 'ducklake', 'httpfs', 'iceberg', 'quack'].map(
+    mapped: ['avro', 'httpfs'].map(
       (name) => name + '.duckdb_extension',
     ),
     files: {},

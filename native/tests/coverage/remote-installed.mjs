@@ -472,7 +472,8 @@ function plan(id) {
 
 export function remoteInputs(ids) {
   check(
-    ids.length > 0 && new Set(ids).size === ids.length &&
+    ids.length > 0 &&
+      new Set(ids).size === ids.length &&
       ids.every((id) => remoteIds.includes(id) || Object.hasOwn(outOfScope, id)),
     'Unknown or duplicate installed remote procedure',
   );
@@ -962,7 +963,10 @@ function controlPlan(id) {
         launch('quack'),
         open,
         ...enter(quack, 'check_server'),
-        shot(submit('Connect', 'extension'), 'rejected.png'),
+        shot(
+          submit(missing ? download : 'Connect', missing ? 'extension' : 'unloadable'),
+          'rejected.png',
+        ),
         close,
         count('check_server', 0),
         quit,
@@ -989,6 +993,7 @@ function controlPlan(id) {
   }
 }
 
+const download = 'Download and connect';
 const fields = {
   url: 'https://files.example.com/orders.duckdb',
   alias: 'Name for SQL queries',
@@ -1008,7 +1013,7 @@ const fields = {
 };
 const types = {
   'Files & URLs': 'file',
-  'Iceberg': 'iceberg',
+  Iceberg: 'iceberg',
   DuckLake: 'ducklake',
   Quack: 'quack',
   MotherDuck: 'motherduck',
@@ -1029,6 +1034,8 @@ const checkDigest = (digest) => typeof digest === 'string' && /^[a-f0-9]{64}$/.t
 const position = (at) =>
   Array.isArray(at) && at.length === 2 && at.every((n) => Number.isInteger(n) && n > 0 && n < 1500);
 const messages = {
+  unloadable:
+    'Quack support could not load. Remove it under Extensions in Settings, then connect again to download it.',
   tested: 'Connection test passed.',
   proxied: 'Connection test passed through the proxy.',
   connected: 'Connected. Tables are available in the explorer.',
@@ -1047,7 +1054,9 @@ function unavailable(library = 'quack') {
     ducklake: 'DuckLake',
     quack: 'Quack',
   }[library];
-  return 'A signed DuckDB extension for ' + label + ' is unavailable. Reinstall PondPilot.';
+  return ['HTTPFS', 'Avro'].includes(label)
+    ? 'A signed DuckDB extension for ' + label + ' is unavailable. Reinstall PondPilot.'
+    : 'Could not download ' + label + ' support. Check your connection and try again.';
 }
 
 function draft(kind) {
@@ -1491,7 +1500,8 @@ function verifyControls(run, e, command, expected) {
       require(e.target === 'Close' &&
         !enabled(test) &&
         !enabled('Disconnect') &&
-        (!run.sidebar || visible.includes(run.sidebar)), 'wizard still active or wrong sidebar state');
+        (!run.sidebar ||
+          visible.includes(run.sidebar)), 'wizard still active or wrong sidebar state');
       break;
     case 'pick':
       require(e.target === command.name &&
@@ -1508,7 +1518,7 @@ function verifyControls(run, e, command, expected) {
           Quack: ['quack', 'alias'],
           MotherDuck: ['alias'],
           DuckLake: ['lake', 'alias', 'directory'],
-          'Iceberg': ['rest', 'warehouse', 'alias', 'storage'],
+          Iceberg: ['rest', 'warehouse', 'alias', 'storage'],
         }[command.name];
         const auth =
           command.name === 'Quack' || command.name === 'MotherDuck'
@@ -1573,7 +1583,7 @@ function verifyControls(run, e, command, expected) {
           !visible.includes(
             '●   ' + run.draft.alias,
           ), 'unverified host accessed or retry unavailable');
-      } else if (outcome === 'denied' || outcome === 'extension') {
+      } else if (['denied', 'extension', 'unloadable'].includes(outcome)) {
         require(!enabled('Disconnect') &&
           !present('●  Connected') &&
           !visible.includes('●   ' + run.draft.alias) &&
@@ -1589,7 +1599,7 @@ function verifyControls(run, e, command, expected) {
                 (value) => value === 'Empty',
               ), 'rejected credential retained');
         }
-        if (outcome === 'extension')
+        if (outcome !== 'denied')
           require(e.requests.length === 0, 'attempted network despite missing extension');
       } else if (outcome === 'timeout') {
         require(e.ns - run.prior >= 10e9 &&
@@ -1932,8 +1942,8 @@ function specific(run, e, cmd, expected, artifact) {
         e.grid.startsWith('Result grid. 2 rows. 1 column.'), 'file preview mismatch');
       break;
     case 'unavailable':
-      require(e.catalog === true && e.position === 'Line 1, statement 1',
-        'missing catalog error after detach');
+      require(e.catalog === true &&
+        e.position === 'Line 1, statement 1', 'missing catalog error after detach');
       require(!e.requests.length, 'network request after detach');
       break;
     case 'expire':
@@ -2240,7 +2250,11 @@ function checkInstall(run, cmd, e) {
   check(entry && !run.live.size, 'Missing private installation or live attachment');
   if (cmd.op === 'hide') {
     check(
-      !entry.hidden && e.diagnostic === 'Package contents changed. Extract a fresh copy.',
+      !entry.hidden &&
+        e.diagnostic ===
+          (['httpfs', 'avro'].includes(run.library)
+            ? 'Package contents changed. Extract a fresh copy.'
+            : 'Extension not installed.'),
       'Missing installer diagnostic',
     );
     entry.hidden = true;
