@@ -99,6 +99,21 @@ static void rich_text(NSPasteboard *board) {
     assert([[board dataForType:NSPasteboardTypeString] isEqualToData:plain]);
 }
 
+// Count what a press asks of the window without moving or hiding one.
+@interface PressedWindow : NSWindow
+@property int drags, zooms, minimized;
+@end
+@implementation PressedWindow
+- (void)performWindowDragWithEvent:(NSEvent *)event { (void)event; self.drags++; }
+- (void)performZoom:(id)sender { (void)sender; self.zooms++; }
+- (void)performMiniaturize:(id)sender { (void)sender; self.minimized++; }
+@end
+
+static NSEvent *press(NSInteger clicks) {
+    return [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0
+                          windowNumber:0 context:nil eventNumber:0 clickCount:clicks pressure:1];
+}
+
 static void titlebar(void) {
     // Until the app reports its controls, every press belongs to it.
     assert(pond_control_at(5, 5));
@@ -111,14 +126,22 @@ static void titlebar(void) {
     pond_desktop_titlebar(rects, 3);
     assert(pond_control_at(5, 5));
 
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1260, 820)
+    PressedWindow *window = [[PressedWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1260, 820)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:YES];
     window.releasedWhenClosed = NO;
     window.toolbar = [[NSToolbar alloc] initWithIdentifier:@"test"];
+    window.toolbar.displayMode = NSToolbarDisplayModeIconOnly; // as in the host, labels make it taller
     window.toolbarStyle = NSWindowToolbarStyleUnified;
     assert(pond_in_titlebar(window, NSMakePoint(5, 45)) && !pond_in_titlebar(window, NSMakePoint(5, 60)));
     assert(!pond_in_titlebar(nil, NSMakePoint(5, 5)));
+
+    pond_titlebar_press(window, press(1));
+    assert(window.drags == 1 && !window.zooms && !window.minimized);
+    pond_titlebar_press(window, press(2));
+    pond_titlebar_press(window, press(3));
+    NSString *action = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+    assert(window.drags == 1 && window.zooms + window.minimized == ([action isEqualToString:@"None"] ? 0 : 1));
 }
 
 int main(int argc, char **argv) {
