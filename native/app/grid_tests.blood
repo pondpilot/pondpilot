@@ -847,6 +847,32 @@ test "grid inspector exposes the complete summary and preserves a sparse selecti
     }
 }
 
+test "a small file keeps its pages and its sort when it goes away" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let temp = std.r#test.TempDir.with_prefix("pond-small-file")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("scores.csv")?
+        let csv = "id,amount\n"
+        for i in 1..=300 { csv.push("$i,$i\n") }
+        std.sys.write_text(path, csv)?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, path, true)
+        wait_sources(mut s)
+        assert s.grid.total == 300
+        std.sys.Fs.rename(path, temp.join("scores.offline")?)?
+        grid_page(mut s.grid, 1)
+        wait_sources(mut s)
+        assert !s.grid.stale && s.grid.error == "" && s.grid.rows[0][0] == .Some("101")
+        for _ in 0..2 {
+            grid_update(mut s, .Sort { col: 1, append: false })
+            wait_sources(mut s)
+        }
+        assert !s.grid.stale && s.grid.error == "" && s.grid.rows[0][0] == .Some("300")
+    }
+}
+
 test "manual file refresh keeps the next page through a later file watcher scan" {
     provide { std.sys.Host, Duck, ui.WindowHost } {
         for change in ["restored", "edited", "unregistered"] {
@@ -856,13 +882,16 @@ test "manual file refresh keeps the next page through a later file watcher scan"
             let offline = temp.join("scores.offline")?
             let csv = "id,amount\n"
             for i in 1..=300 { csv.push("$i,$i\n") }
+            // Only a file of more than a million rows is read again for each
+            // page. A small one stays in memory.
+            csv.push(std.text.repeat("0,0\n", 1000000))
             std.sys.write_text(path, csv)?
             let s = restore(temp.path(), "")
             defer release_grids(mut s)
             start_catalog(mut s)
             import_path(mut s, path, true)
             wait_sources(mut s)
-            assert s.tabs[s.active].meta.info.kind == "file" && s.grid.total == 300
+            assert s.tabs[s.active].meta.info.kind == "file" && s.grid.total == 1000300
             let tab_id = s.tabs[s.active].meta.info.id
 
             std.sys.Fs.rename(path, offline)?
@@ -881,7 +910,7 @@ test "manual file refresh keeps the next page through a later file watcher scan"
             if change == "unregistered" { file_update(mut s, .Reload) }
             else { run_editor(mut s, false) }
             wait_sources(mut s)
-            let count: u64 = if change == "edited" { 301 } else { 300 }
+            let count: u64 = if change == "edited" { 1000301 } else { 1000300 }
             assert !s.grid.stale && s.grid.total == count
             grid_page(mut s.grid, 1)
             wait_sources(mut s)

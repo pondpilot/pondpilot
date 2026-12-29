@@ -306,7 +306,9 @@ static bool materialize(Query *q) {
     if (!pond_track_result(q->conn, true)) return fail(q, "Could not initialize file tracking for this result.");
     if (q->preview) {
         if (!q->schema.rows) return fail(q, "This database has no tables or views to preview.");
-        if (!execute(q, "CREATE TEMP VIEW pond_result AS SELECT * FROM temp.main.data", NULL)) return false;
+        // Keep the rows of a small file, or of one that can only be read from
+        // the start. Every page, sort and total would read it all again.
+        if (!capture(q, "SELECT * FROM temp.main.data")) return false;
     } else if (!script(q)) return false;
     return result_schema(q);
 }
