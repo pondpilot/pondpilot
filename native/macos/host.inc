@@ -102,6 +102,44 @@ static void pond_titlebar_press(NSWindow *window, NSEvent *event) {
     else if (![action isEqualToString:@"None"]) [window performZoom:nil];
 }
 
+// AppKit follows a drag of the window edge in a loop of its own, and the zoom
+// button animates in one. The app has to draw every step of both, so it starts
+// them itself. Keep the press for it. A press that turns out to be nothing
+// special is only sent a moment later.
+static NSEvent *pond_held_press;
+static BOOL pond_press_open;
+static BOOL pond_hold_press(NSWindow *window, NSView *view, NSEvent *event, double inv_ui) {
+    pond_press_open = NO;
+    if (!view || !(window.styleMask & NSWindowStyleMaskResizable) ||
+        (window.styleMask & NSWindowStyleMaskFullScreen)) return NO;
+    NSPoint at = event.locationInWindow;
+    NSSize size = window.frame.size;
+    BOOL edge = at.x < 16 || at.y < 16 || at.x > size.width - 16 || at.y > size.height - 16;
+    if (!edge) {
+        NSPoint point = [view convertPoint:at fromView:nil];
+        if (!pond_in_titlebar(window, point) || pond_control_at(point.x * inv_ui, point.y * inv_ui)) return NO;
+    }
+    pond_held_press = event;
+    pond_press_open = YES;
+    return YES;
+}
+
+// The gesture recognizers of NSWindow can delay such a press. AppKit then runs
+// the whole resize inside a drag that follows, so the app starts that as well.
+static BOOL pond_hold_drag(NSEvent *event) {
+    if (!pond_press_open) return NO;
+    pond_held_press = event;
+    return YES;
+}
+
+static NSEvent *pond_take_press(void) {
+    NSEvent *event = pond_held_press;
+    pond_held_press = nil;
+    return event;
+}
+
+bool pond_desktop_press_held(void) { return pond_held_press != nil; }
+
 static NSDictionary *pond_drag_options(void) {
     return @{NSPasteboardURLReadingFileURLsOnlyKey: @YES};
 }

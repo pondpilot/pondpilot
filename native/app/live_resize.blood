@@ -1,0 +1,74 @@
+namespace pond
+
+// A drag of the window edge blocks the event loop on a Mac until the button is
+// up. The host keeps such a press for the loop. The loop lends the state and
+// the window to this box and starts the drag, and every step draws a frame.
+priv struct LiveResize {
+    s: State
+    window: ui.app.WindowSlot<u64, Msg>
+}
+
+@c_fn("pond_live_redraw")
+pub fn live_redraw(host: u64, event: ui.engine.HostEvent, id: u64) -> u64 needs { ui.WindowHost } {
+    if id == 0 { return 0 }
+    let live = std.hot.box_take<LiveResize>(id)
+    defer std.hot.box_put<LiveResize>(id, move live)
+    if live.window.sh.host_handle() != host { return 0 }
+    live_frame(mut live.s, mut live.window.sh, mut live.window.session, event)
+}
+
+priv fn live_frame(mut s: State, mut sh: ui.Window, mut session: ui.Session<Msg>, event: ui.engine.HostEvent) -> u64 needs { ui.WindowHost } {
+    let resized = event.kind == ui.engine.EV_RESIZE
+    if !resized && event.kind != ui.engine.EV_TICK { return 0 }
+    session.sync_clock(event.t_ns)
+    if resized {
+        let width = event.a.to_f32() / 16.0
+        let height = event.b.to_f32() / 16.0
+        session.scene.input_with(mut s, .Resize { width, height }, draw_window, resize_message)
+        window_resized(mut s, width, height)
+        session.invalidate()
+    }
+    let kind = session.scene.step_host_with(s, mut sh, draw_window)
+    let active = session.scene.wants_frame_now()
+    if !(kind is .Idle) || !active { let _ = sh.present(mut session.scene, kind, active) }
+    // The runner still has to see the last size.
+    if resized { 0 } else { 1 }
+}
+
+priv fn draw_window(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+// A resize sends no message.
+priv fn resize_message(mut _s: State, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { move cmds }
+
+priv fn live_press(mut s: State, move window: ui.app.WindowSlot<u64, Msg>) -> ui.app.WindowSlot<u64, Msg> needs { Duck } {
+    let id = std.hot.box_new<LiveResize>(LiveResize { s: std.mem.replace(mut s, State {}), window: move window })
+    Duck.live_press(Duck.live_redraw_sym(), id)
+    let LiveResize { s: state, window: slot } = std.hot.box_into_inner<LiveResize>(id)
+    s = move state
+    move slot
+}
+
+test "every step of a window drag draws the app at its new size" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { tabs: [tab("query", "SELECT 1")], sidebar: 265.0 }
+        let sh = ui.Window.headless(.Light)
+        let session = ui.Session.open<Msg>(4096, s.live_width, s.live_height)
+        let body = ui.key("root").child("body")
+        let sizes: Vec<(i32, i32)> = [(900, 600), (1800, 1100), (1260, 820)]
+        for size in sizes {
+            let (width, height) = size
+            let step = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: width * 16, b: height * 16, t_ns: 1 }
+            assert live_frame(mut s, mut sh, mut session, step) == 0
+            assert s.live_width == width.to_f32() && s.live_height == height.to_f32()
+            let .Some(root) = session.scene.rect_of(ui.key("root")) else { assert false; return }
+            assert root.w == s.live_width && root.h == s.live_height
+            // The same as a window that opens at this size.
+            let fresh = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+            let _ = fresh.step_with(s, mut sh, ui.OutlineText {}, draw_window)
+            assert fresh.rect_of(body).is_some() && session.scene.rect_of(body) == fresh.rect_of(body)
+        }
+        // Ticks go on during the drag and do not reach the queue.
+        assert live_frame(mut s, mut sh, mut session, ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: 2 }) == 1
+        assert live_frame(mut s, mut sh, mut session, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: 0, b: 0, t_ns: 3 }) == 0
+    }
+}

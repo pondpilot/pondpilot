@@ -144,6 +144,34 @@ static void titlebar(void) {
     assert(window.drags == 1 && window.zooms + window.minimized == ([action isEqualToString:@"None"] ? 0 : 1));
 }
 
+static NSEvent *press_at(double x, double y) {
+    return [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(x, y) modifierFlags:0 timestamp:0
+                          windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1];
+}
+
+// Only a press that can resize, move or zoom the window waits for the app.
+static void held_press(void) {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1260, 820)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView
+        backing:NSBackingStoreBuffered defer:YES];
+    window.releasedWhenClosed = NO;
+    NSView *view = window.contentView;
+    double w = window.frame.size.width, h = window.frame.size.height;
+    assert(!pond_desktop_press_held());
+    assert(!pond_hold_press(window, view, press_at(w / 2, h / 2), 1) && !pond_desktop_press_held());
+    const double edges[][2] = {{1, h / 2}, {w - 1, h / 2}, {w / 2, 1}, {w - 2, 2}, {w + 3, -3}, {w / 2, h - 1}};
+    for (unsigned i = 0; i < sizeof edges / sizeof *edges; i++) {
+        NSEvent *event = press_at(edges[i][0], edges[i][1]);
+        assert(pond_hold_press(window, view, event, 1) && pond_desktop_press_held());
+        assert(pond_take_press() == event && !pond_desktop_press_held() && !pond_take_press());
+        // The drags after it wait too, because AppKit may start the resize there.
+        assert(pond_hold_drag(event) && pond_take_press() == event);
+    }
+    assert(!pond_hold_press(window, view, press_at(w / 2, h / 2), 1) && !pond_hold_drag(press_at(w / 2, h / 2)));
+    window.styleMask &= ~NSWindowStyleMaskResizable;
+    assert(!pond_hold_press(window, view, press_at(1, h / 2), 1) && !pond_desktop_press_held());
+}
+
 static void input(void) {
     NSEventModifierFlags option = NSEventModifierFlagOption, shift = NSEventModifierFlagShift;
     assert(pond_option_key(option, 'z', 0x03A9) && !pond_option_key(option, 'q', 0x0153)); // Ω and œ, US
@@ -176,6 +204,7 @@ int main(int argc, char **argv) {
         paths(first, second, board);
         panels(first, second);
         titlebar();
+        held_press();
         input();
         NSData *png = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
         assert(pond_write_png(board, png.bytes, png.length));

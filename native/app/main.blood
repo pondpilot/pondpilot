@@ -338,16 +338,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Takeover => { take_over(mut s); if s.restart { cmds.quit() } }
         .Poll => poll_app(mut s)
         .Flush => () // Handled at the window boundary with the save channel.
-        .Size { width, height } => {
-            if width <= 0.0 || height <= 0.0 { return }
-            // The control moves with the layout. Do not leave its menu behind.
-            if menu_kind(s.dialog.kind) && (width != s.live_width || height != s.live_height) { close_dialog(mut s) }
-            s.live_width = width
-            s.live_height = height
-            if s.dialog.kind == "spotlight" { spotlight_resize(mut s) }
-            fit_explorer(mut s)
-            ensure_visible(mut s)
-        }
+        .Size { width, height } => window_resized(mut s, width, height)
         .Fullscreen => cmds.fullscreen()
         .Save => persist(mut s)
         .Theme => { s.system_theme = false; s.light = !s.light; s.dirty = true }
@@ -675,6 +666,17 @@ priv fn work_news(s: State, now: u64) -> bool needs { Duck } {
         (s.tabs.any { t => t.meta.parked_chart.busy }))
 }
 
+priv fn window_resized(mut s: State, width: f32, height: f32) {
+    if width <= 0.0 || height <= 0.0 { return }
+    // The control moves with the layout. Do not leave its menu behind.
+    if menu_kind(s.dialog.kind) && (width != s.live_width || height != s.live_height) { close_dialog(mut s) }
+    s.live_width = width
+    s.live_height = height
+    if s.dialog.kind == "spotlight" { spotlight_resize(mut s) }
+    fit_explorer(mut s)
+    ensure_visible(mut s)
+}
+
 // Returns how long the window can sleep, in milliseconds.
 priv fn look_for_work(mut s: State, now: u64) -> u64 needs { Duck, std.sys.Fs } {
     if s.tick_at == 0 && now >= s.looked + 120000000 {
@@ -798,6 +800,7 @@ priv fn run_window(mut s: State) -> u8
                 }
             }
             if std.os.target() is .MacOs && runner.find_slot(1) is .Some(slot) && runner.take_slot(slot) is .Some(window) {
+                if Duck.press_held() { window = live_press(mut s, move window) }
                 let controls = titlebar_controls(s, window.session.scene)
                 runner.restore_slot(slot, move window)
                 if controls != s.titlebar { Duck.titlebar(controls); s.titlebar = move controls }

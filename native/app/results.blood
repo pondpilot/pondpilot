@@ -12,6 +12,9 @@ priv extern service Duck {
     @target(os = "macos") fn titlebar(controls: [f32]) = "pond_desktop_titlebar"
     @target(os = "macos") fn cancel_key(on: bool) = "pond_desktop_busy"
     @target(os = "macos") fn mac_press_again(host: u64) = "pond_desktop_press_again"
+    @target(os = "macos") fn press_held() -> bool = "pond_desktop_press_held"
+    @target(os = "macos") fn live_press(redraw: std.ffi.CFn<ui.LiveEventCAbi>, id: u64) = "pond_desktop_live_press"
+    @c_symbol("pond_live_redraw") fn live_redraw_sym() -> std.ffi.CFn<ui.LiveEventCAbi>
     @target(os = "linux") fn press_again(host: u64) = "pond_desktop_press_again"
     @target(os = "linux") fn file_drag(host: u64) -> bool = "pond_desktop_file_drag"
     @target(os = "linux") fn clipboard_unreadable(host: u64) -> bool = "pond_desktop_clipboard_unreadable"
