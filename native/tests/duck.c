@@ -2125,7 +2125,7 @@ static void test_plugins(const char *base) {
     assert(old_bundle && !setenv("HOME", home, 1) && !setenv("XDG_DATA_HOME", home, 1));
     assert(!setenv("POND_DUCKDB_EXTENSIONS", "/nonexistent", 1) && !mkdir(home, 0700));
     assert(pond_plugin_bytes("quack") > 1000000 && !pond_plugin_installed("quack"));
-    assert(!pond_plugin_bytes("httpfs") && pond_plugin_location("../quack", 1, path, 4096) < 0);
+    assert(!pond_plugin_bytes("excel") && pond_plugin_location("../quack", 1, path, 4096) < 0);
     assert(pond_plugin_location("quack", 0, url, 512) > 0 && strstr(url, "https://extensions.duckdb.org/v2.0.1/") == url);
     assert(pond_plugin_location("quack", 1, path, 4096) > 0 && !strncmp(path, home, strlen(home)));
     part = strdup(path);

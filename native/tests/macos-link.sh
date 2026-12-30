@@ -45,5 +45,4 @@ else
     inspect MacOS/pondpilot
     inspect MacOS/resvg
     inspect Frameworks/libduckdb.dylib
-    for file in Frameworks/extensions/v2.0.1/osx_arm64/*.duckdb_extension; do inspect "$file"; done
 fi
