@@ -146,7 +146,7 @@ const empty = {
   cache,
 };
 const plotRect = [284, 430, 976, 360],
-  fullRect = [0, 48, 1260, 772];
+  fullRect = [0, 42, 1260, 778];
 const colors = { background: 0x242b35ff, axis: 0xa8b3c4ff, blue: 0x4957c1ff, ink: 0xfdfdfdff };
 const images = new Map();
 function picture({
@@ -178,7 +178,7 @@ function picture({
   rect(0, 0, w, h, colors.background);
   const values = full ? [7, 3] : [24750, 24850, 24950, 25050, 25150];
   const top = full ? 28 : 24,
-    bottom = full ? 672 : 286,
+    bottom = full ? 678 : 286,
     step = (w - 126) / values.length;
   rect(88, top, 1, bottom - top, colors.axis);
   rect(88, bottom, w - 126, 1, colors.axis);

@@ -1687,7 +1687,8 @@ function checkChart(event, model, expect) {
     if (model.full)
       expect(
         rect[0] === 0 &&
-          rect[1] === 48 &&
+          // Directly below the toolbar, which is as high as that of the table.
+          rect[1] === 42 &&
           rect[2] > 1100 &&
           rect[3] > 700 &&
           !labels.includes('SQL editor'),
