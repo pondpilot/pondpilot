@@ -57,7 +57,7 @@ function contents(record, binary) {
   expected(docs + 'COMPONENTS.tsv', sha256(components));
   expected(docs + 'LINUX-ABI.tsv', sha256(abi));
   const source = files.get(docs + 'native-source.tar.gz');
-  const release = JSON.parse(read('package.json')).version;
+  const release = read('native/VERSION').trim();
   check(
     hash(source) && version === release + '-native.' + source.slice(0, 12) + '\n',
     'Unverified source snapshot',

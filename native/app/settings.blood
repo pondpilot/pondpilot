@@ -277,10 +277,10 @@ priv fn settings_update(mut s: State, move action: SettingsAction)
         .GitHub => settings_link(mut s, "")
         .Docs => settings_link(mut s, "/blob/main/README.md")
         .Issues => settings_link(mut s, "/issues")
-        .Releases => settings_link(mut s, "/releases")
+        .Releases => settings_link(mut s, "/releases?q=desktop&expanded=true")
         .ViewRelease => {
             let tag = settings_entry(s, s.settings.release).tag
-            settings_link(mut s, "/releases/tag/$tag")
+            settings_link(mut s, "/releases/tag/$SETTINGS_TAG$tag")
         }
     }
 }

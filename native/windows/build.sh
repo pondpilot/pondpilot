@@ -30,15 +30,15 @@ unset BLOOD_DAEMON BLOOD_TOOLCHAIN BLOOD_TARGET BLOOD_NATIVE_TARGET CPATH C_INCL
 (
     cd ..
     tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-        --format=gnu -cf - LICENSE package.json docs/sample-data/regional_sales_metrics_2024.csv \
+        --format=gnu -cf - LICENSE docs/sample-data/regional_sales_metrics_2024.csv \
         public/assets/pwa-icons/512.png tests/fixtures/readstat/sample.{dta,sas7bdat,sav,zsav,por,xpt} \
-        native/{app,duck-extensions.sha256,package.lock,packaging,patches,setup.sh,windows,workspace.blood} \
+        native/{VERSION,app,duck-extensions.sha256,package.lock,packaging,patches,setup.sh,windows,workspace.blood} \
         native/tests/{duck_abi.c,remote.c,remote.py} native/tests/windows* | gzip -n
 ) > "$stage/native-source.tar.gz"
 tar xf "$stage/native-source.tar.gz" -C "$stage/source"
 cd "$stage/source/native"
 source packaging/fetch.sh
-version=$(awk -F '"' '/^  "version":/{print $4; exit}' ../package.json)
+version=$(<VERSION)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
 source_hash=$(sha256sum < "$stage/native-source.tar.gz")
 name=pondpilot-$version-native.${source_hash:0:12}-windows-x64

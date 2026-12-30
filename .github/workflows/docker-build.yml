@@ -30,7 +30,10 @@ env:
 
 jobs:
   build-and-push:
-    if: github.repository == 'pondpilot/pondpilot'
+    # The image is the web app. Releases of the desktop app do not change it.
+    if: >-
+      github.repository == 'pondpilot/pondpilot' &&
+      !(github.event_name == 'release' && startsWith(github.event.release.tag_name, 'desktop-'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

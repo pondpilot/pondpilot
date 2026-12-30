@@ -173,11 +173,11 @@ register('317888795ab6a996', {}, [
 register('55bce356657c8d11', {}, [
   welcome({ mark: 'guide' }),
   click('Release notes', {
-    show: ["What's New", 'More reliable workspaces', 'Close   Esc'],
+    show: ["What's New", 'PondPilot on your desktop', 'Close   Esc'],
     verify: (e) => {
       check(e.view.some((v) => v.startsWith('Bundled release notes')), 'No offline release notes');
       check(e.view.some((v) => v.startsWith('Each script tab has its own DuckDB session.')), 'Missing release detail');
-      check(e.controls.some((c) => c.selected && c.focused && c.name.startsWith('v0.10.0')), 'Missing release focus');
+      check(e.controls.some((c) => c.selected && c.focused && c.name.startsWith('v' + read('native/VERSION').trim())), 'Missing release focus');
     },
   }, { ...frame }),
   click('Got it!', { ...atGuide, focus: 'Release notes', hide: ["What's New", editor] },

@@ -1,12 +1,17 @@
 namespace pond
 
-test "settings uses the actual PondPilot release order and compares numeric versions" {
-    assert settings_release(0).tag == SETTINGS_VERSION
-    assert settings_release(0).title.contains("workspaces")
-    assert settings_release(1).title.contains("SQL linting")
-    for i in 1..SETTINGS_RELEASES {
-        assert settings_newer(settings_release(i - 1).tag, settings_release(i).tag)
+// Three releases that would be newer than the one with the bundled notes.
+priv fn settings_test_feed() -> Vec<SettingsRelease> {
+    let items: Vec<SettingsRelease> = []
+    for tag in ["v0.4.0", "v0.3.0", "v0.2.0"] {
+        items.push(SettingsRelease { tag: tag.clone(), date: "2027-01-01", title: "Notes for $tag", changes: ["Change in $tag"] })
     }
+    move items
+}
+
+test "settings has notes for its own version and compares numeric versions" {
+    assert settings_release(0).tag == SETTINGS_VERSION && SETTINGS_RELEASES == 1
+    assert settings_version(SETTINGS_VERSION).is_some()
     assert settings_newer("v0.10.0", "0.9.0")
     assert !settings_newer("v0.9.0", "v0.10.0")
     assert !settings_newer("0.10.0", "v0.10.0")
@@ -257,7 +262,7 @@ test "settings worker rejects invalid targets and returns results to the matchin
 
 test "settings release alert persists until dismissed and opens the selected version" {
     provide { std.sys.Host, ui.WindowHost, Duck } {
-        let s = State { folder: "saved", seen_release: "v0.8.0" }
+        let s = State { folder: "saved", seen_release: "v0.0.8" }
         assert settings_release_unread(s)
         provide { std.sys.MemFs } {
             assert save(s)
@@ -276,13 +281,20 @@ test "settings release alert persists until dismissed and opens the selected ver
         let versions = panes.child("versions")
         assert scene.focused() == versions.child("v0")
         assert scene.a11y.speak(versions.child("v0")).contains("New")
+        assert scene.rect_of(versions.child("v1")).is_none()
+        // The bundled notes end with this version. Online ones can have more.
+        s.settings.feed.items = settings_test_feed()
+        s.seen_release = "v0.2.0"
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
         assert scene.a11y.speak(versions.child("v1")).contains("New")
         assert !scene.a11y.speak(versions.child("v2")).contains("New")
         settings_test_input(mut scene, mut s, .Key { key: .Down })
         assert s.settings.release == 1 && scene.focused() == versions.child("v1")
         assert scene.rect_of(panes.child("detail1")).is_some()
-        settings_test_click(mut scene, mut s, versions.child("v3"))
-        assert s.settings.release == 3 && scene.rect_of(panes.child("detail3")).is_some()
+        settings_test_click(mut scene, mut s, versions.child("v2"))
+        assert s.settings.release == 2 && scene.rect_of(panes.child("detail2")).is_some()
+        s.seen_release = "v0.0.9"
         assert scene.rect_of(panes.child("detail1")).is_none()
         settings_test_click(mut scene, mut s, releases.child("actions").child("done"))
         assert !s.settings.open && !settings_release_unread(s)
@@ -293,7 +305,7 @@ test "settings release alert persists until dismissed and opens the selected ver
             assert after.seen_release == SETTINGS_VERSION && !settings_release_unread(after)
         }
         for key in ["close", "cancel"] {
-            let old = State { seen_release: "v0.9.0" }
+            let old = State { seen_release: "v0.0.9" }
             let fresh = ui.Scene.open<Msg>(512, 850.0, 550.0)
             fresh.prefer(.Instant)
             let _ = fresh.step_with(old, mut sh, ui.OutlineText {}, settings_test_draw)
@@ -622,7 +634,7 @@ test "settings font preview tracks point size dragging and exact font weights" {
 
 test "settings help returns from release notes and reporting to the original control" {
     provide { std.sys.Host, ui.WindowHost, Duck } {
-        let s = State { seen_release: "v0.9.0" }
+        let s = State { seen_release: "v0.0.9" }
         settings_test_action(mut s, .Open)
         settings_test_action(mut s, .Search { text: "help" })
         let scene = ui.Scene.open<Msg>(512, 850.0, 550.0)
@@ -651,12 +663,14 @@ test "settings feeds require a valid origin, a successful response and stable ve
         assert settings_feed_base(url).is_empty()
     }
     let items: Vec<SettingsFeedItem> = [
-        SettingsFeedItem { tag_name: "v0.9.0", published_at: "2026-05-13T00:00:00Z", body: "Older release" }
-        SettingsFeedItem { tag_name: "v0.10.0", published_at: "2026-07-11T00:00:00Z", name: "Workspace fixes",
-            body: "# Workspace fixes\r\n\r\n## Changes\r\n- More reliable workspaces" }
-        SettingsFeedItem { tag_name: "v0.9.0", published_at: "2026-05-13T00:00:00Z", body: "Duplicate" }
-        SettingsFeedItem { tag_name: "v0.10.0/other", published_at: "2026-07-11T00:00:00Z", body: "Invalid link" }
-        SettingsFeedItem { tag_name: "v0.10.0", published_at: "2026-07-11T00:00:00Z", draft: true, body: "Draft" }
+        SettingsFeedItem { tag_name: "desktop-v0.9.0", published_at: "2026-05-13T00:00:00Z", body: "Older release" }
+        SettingsFeedItem { tag_name: "desktop-v0.10.0", published_at: "2026-07-11T00:00:00Z", name: "Workspace fixes",
+            body: "# Workspace fixes\r\n\r\n## Changes\r\n- More reliable workspaces", prerelease: true }
+        SettingsFeedItem { tag_name: "desktop-v0.9.0", published_at: "2026-05-13T00:00:00Z", body: "Duplicate" }
+        SettingsFeedItem { tag_name: "desktop-v0.10.0/other", published_at: "2026-07-11T00:00:00Z", body: "Invalid link" }
+        SettingsFeedItem { tag_name: "desktop-v0.11.0", published_at: "2026-07-11T00:00:00Z", draft: true, body: "Draft" }
+        // The web app shares the list, but not the versions.
+        SettingsFeedItem { tag_name: "v0.12.0", published_at: "2026-12-11T00:00:00Z", body: "Web release" }
     ]
     let encoded = std.json.encode(items)
     let output = std.sys.Output { status: .Code { code: 0 }, stdout: "$encoded\n200", stderr: "" }
@@ -689,7 +703,7 @@ test "settings loading online releases is opt in and late or failed requests can
                 settings_test_action(mut s, .CancelReleases)
                 assert !settings_loading_releases(s)
             }
-            settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: cancel, releases: [settings_release(1)] })
+            settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: cancel, releases: settings_test_feed() })
             assert s.settings.feed.items.is_empty() && s.settings.feed.failed
             settings_test_action(mut s, .Back)
             assert s.seen_release == "v0.0.0"
@@ -698,10 +712,9 @@ test "settings loading online releases is opt in and late or failed requests can
         settings_test_action(mut s, .LoadReleases)
         let .Some(job) = s.settings.transfer.queued.take() else { assert false; return }
         s.settings.transfer.running = .Some(job.ticket)
-        settings_test_action(mut s, .Release { index: 7 })
-        settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: true, releases: [settings_release(0), settings_release(1)] })
-        assert settings_release_count(s) == 2 && s.settings.release == 0
-        settings_test_action(mut s, .Release { index: 2 })
+        settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: true, releases: settings_test_feed() })
+        assert settings_release_count(s) == 3 && s.settings.release == 0
+        settings_test_action(mut s, .Release { index: 3 })
         assert s.settings.release == 0 && s.seen_release == "v0.0.0"
         settings_test_action(mut s, .Back)
         assert s.seen_release == SETTINGS_VERSION && s.settings.feed.items.is_empty()

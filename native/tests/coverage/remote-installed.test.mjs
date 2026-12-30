@@ -14,7 +14,7 @@ import {
   remoteResults,
   verifyRemoteTrace,
 } from './remote-installed.mjs';
-import { root, sha256 } from './source.mjs';
+import { read as readSource, root, sha256 } from './source.mjs';
 
 const joined = 'connector.https-private.join';
 const denied = 'connector.https-private.denied';
@@ -336,7 +336,7 @@ function recording(id = joined) {
         const fields = ['UI Bug', 'Reporter\nAnonymous', 'Connection test returned an error.'];
         const context = [
           'Technical context',
-          'PondPilot v0.10.0 · Desktop · Linux',
+          'PondPilot v' + readSource('native/VERSION').trim() + ' · Desktop · Linux',
           'Window  1280 × 800',
           'Tabs  2     Scripts  2     Tabs with errors  0',
           'Data sources  2',

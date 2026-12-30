@@ -30,7 +30,8 @@ jobs:
               'documentation',
               'skip-changelog',
               'chore',
-              'infra'
+              'infra',
+              'desktop'
             ];
             const prLabels = context.payload.pull_request.labels.map(label => label.name);
 

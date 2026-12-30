@@ -850,7 +850,8 @@ priv fn run_workspace(folder: str, exe: str, args: [str], opening: bool) -> u8
         if !cleanup_imports(folder) { std.sys.Stdio.eprintln("PondPilot could not clean up clipboard staging files.") }
     }
     if s.system_theme { s.light = follows_light_theme() }
-    if s.seen_release.is_empty() { s.seen_release = SETTINGS_VERSION; s.dirty = true }
+    // Builds from before the first desktop release carry a web version.
+    if s.seen_release.is_empty() || settings_newer(s.seen_release, SETTINGS_VERSION) { s.seen_release = SETTINGS_VERSION; s.dirty = true }
     s.catalog.background = true
     s.catalog.opening = true
     prepare_catalog(mut s)

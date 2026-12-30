@@ -2,6 +2,8 @@ namespace pond
 
 // Feed data is transient. Opening What's New always shows the bundled notes
 // first. Only the button displaying the origin can start a request.
+priv const SETTINGS_FEED_LIMIT: u64 = 50
+
 priv struct SettingsFeed {
     base: str = ""
     items: Vec<SettingsRelease> = []
@@ -30,9 +32,10 @@ priv fn settings_feed_base(value: str) -> str {
 }
 
 priv fn settings_feed_notes(item: SettingsFeedItem) -> Option<SettingsRelease> {
-    let tag = item.tag_name
+    // Web releases share the list. Previews count, as the first ones all are.
+    let tag = std.text.strip_prefix(item.tag_name, SETTINGS_TAG) ?? ""
     let time = item.published_at
-    if item.draft || item.prerelease || tag.len() > 18 || !tag.starts_with("v") ||
+    if item.draft || tag.len() > 18 || !tag.starts_with("v") ||
         settings_version(tag).is_none() || time.len() < 10 || !time.is_char_boundary(10) { return .None }
     let date = time[..10].clone()
     for i in 0..10 {
@@ -68,7 +71,7 @@ priv fn settings_parse_releases(output: std.sys.Output) -> Vec<SettingsRelease> 
     let items = std.json.decode<Vec<SettingsFeedItem>>(output.stdout[..at]) catch {
         std.json.Bad { .. } => return []
     }
-    if items.len() > 20 { return [] }
+    if items.len() > SETTINGS_FEED_LIMIT { return [] }
     let releases: Vec<SettingsRelease> = []
     let tags: Vec<str> = []
     for item in items {
@@ -87,7 +90,7 @@ priv fn settings_parse_releases(output: std.sys.Output) -> Vec<SettingsRelease> 
 
 priv fn settings_fetch_releases(base: str) -> Vec<SettingsRelease> needs { std.sys.Process } {
     if base.is_empty() || settings_feed_base(base) != base { return [] }
-    let cmd = settings_bounded_request("$base/repos/pondpilot/pondpilot/releases?per_page=20", false, 1048576)
+    let cmd = settings_bounded_request("$base/repos/pondpilot/pondpilot/releases?per_page=$SETTINGS_FEED_LIMIT", false, 1048576)
     let output = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return [] }
     settings_parse_releases(output)
 }

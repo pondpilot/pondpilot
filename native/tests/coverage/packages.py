@@ -32,11 +32,11 @@ def checksum(stream):
 def source_inputs(platform, root):
     """These roots mirror packaging/build.sh, macos/package.py and windows/build.sh."""
     names = [
-        "LICENSE", "package.json", "docs/sample-data/regional_sales_metrics_2024.csv",
+        "LICENSE", "docs/sample-data/regional_sales_metrics_2024.csv",
         "public/assets/pwa-icons/512.png",
         *(f"tests/fixtures/readstat/sample.{ext}" for ext in ("dta", "sas7bdat", "sav", "zsav", "por", "xpt")),
         *(f"native/{part}" for part in (
-            "app", "duck-extensions.sha256", "package.lock", "packaging",
+            "VERSION", "app", "duck-extensions.sha256", "package.lock", "packaging",
             "patches", "setup.sh", "workspace.blood",
         )),
     ]
@@ -167,7 +167,7 @@ def read_bounded(stream, limit):
 
 
 def inspect_package(path, platform, root=ROOT):
-    version = json.loads((root / "package.json").read_text())["version"]
+    version = (root / "native/VERSION").read_text().strip()
     mac = platform == "macos"
     windows = platform == "windows"
     docs = "Contents/Resources/docs/" if mac else "share/doc/pondpilot/"

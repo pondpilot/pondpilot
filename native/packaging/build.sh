@@ -28,17 +28,17 @@ archive() {
 (
     cd ..
     archive --exclude='__pycache__' --exclude='*.pyc' --exclude='.*' \
-        LICENSE package.json docs/sample-data/regional_sales_metrics_2024.csv \
+        LICENSE docs/sample-data/regional_sales_metrics_2024.csv \
         public/favicon.svg public/assets/pwa-icons/{192,512}.png \
         tests/fixtures/readstat/sample.{dta,sas7bdat,sav,zsav,por,xpt} \
-        native/{app,cc.sh,desktop,duck-extensions.sha256,justfile,package.lock,packaging,patches,setup.sh,setup-duck.sh,tests,workspace.blood}
+        native/{VERSION,app,cc.sh,desktop,duck-extensions.sha256,justfile,package.lock,packaging,patches,setup.sh,setup-duck.sh,tests,workspace.blood}
 ) > "$stage/native-source.tar.gz"
 mkdir "$stage/source"
 tar -xzf "$stage/native-source.tar.gz" -C "$stage/source"
 cd "$stage/source/native"
 source packaging/fetch.sh
 
-version=$(awk -F '"' '/^  "version":/{print $4; exit}' ../package.json)
+version=$(<VERSION)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
 name=pondpilot-$version-linux-x86_64
 root=$stage/$name

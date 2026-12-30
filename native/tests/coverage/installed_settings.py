@@ -27,7 +27,7 @@ ROOT = Path.cwd()
 DATABASE = FOLDER / "pondpilot.db"
 PLAN = Path("../settings.json")
 LINKS = ROOT / "links"
-RELEASES = "/repos/pondpilot/pondpilot/releases?per_page=20"
+RELEASES = "/repos/pondpilot/pondpilot/releases?per_page=50"
 SCHEME = ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"]
 FIELDS = (EDITOR, "Search settings", "Search or go to…", "Description", "Email for follow-up",
           "Trusted proxy URL", "Destination")
