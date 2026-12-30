@@ -10,9 +10,9 @@ The **Desktop release** workflow signs and notarizes the app and puts it on a di
 2. To try the signing, run the workflow on `main`. It stops before the release.
 3. Push the tag `desktop-v<version>`, approve the signing job and check the draft release. Publish it as a pre-release while the version is a preview, so that the web app stays the latest release.
 
-`macos/sign.sh` signs with the hardened runtime. The one entitlement lets the app load extensions that DuckDB signed. `tests/macos-dmg.sh` then opens the finished image and starts the app from it.
+`macos/sign.sh` signs with the hardened runtime. The one entitlement lets the app load the extensions that a user downloads, which DuckDB signed. `tests/macos-dmg.sh` then opens the finished image and starts the app from it.
 
-HTTPFS and Avro are in the bundle as compressed data, because another signature would break the one of DuckDB. The app unpacks them to ~/Library/Application Support/PondPilot/extensions on its first start, checks both digests, and replaces a damaged copy.
+HTTPFS and Avro come with the app. DuckDB puts a description and its signature behind each library, and Apple refuses to notarize a file like that, also inside of an archive. The build checks DuckDB's signature, keeps the library in front of it, and `sign.sh` signs that like the rest of the app. `macos/extensions.tsv` has the size and digest of both libraries. Update it together with `duck-extensions.sha256`.
 
 ## Install a local build
 

@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tarfile
 import sys
+import time
 import tempfile
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -79,15 +80,16 @@ def launch(app, work, env, state, metal):
     assert (resources / "fonts/NotoEmoji.ttf").stat().st_size > 0
     with tarfile.open(resources / "licenses/resvg-notices.tar.gz") as notices:
         assert len(notices.getnames()) >= 100
-    names = [f"{name}.duckdb_extension" for name in ("avro", "httpfs")]
-    assert {path.name for path in (resources / "extensions").iterdir()} == {f"{name}.gz" for name in names}
-    # Program files other than these three would need a signature from Apple.
-    # One of them has a universal header.
-    programs = {contents / name for name in ("MacOS/pondpilot", "MacOS/resvg", "Frameworks/libduckdb.dylib")}
+    extensions = [f"{name}.duckdb_extension" for name in ("avro", "httpfs")]
+    assert {path.name for path in (contents / "Frameworks").iterdir()} == {"libduckdb.dylib", *extensions}
+    # Apple finds every program file, also in an archive. sign.sh signs these.
+    programs = {path for name in ("MacOS", "Frameworks") for path in (contents / name).iterdir()}
     for path in contents.rglob("*"):
         if path.is_file() and not path.is_symlink():
             with path.open("rb") as data:
-                assert (data.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")) == (path in programs), path
+                magic = data.read(4)
+            assert (magic in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")) == (path in programs), path
+            assert magic[:2] != b"\x1f\x8b" or path.name.endswith(".tar.gz"), path
     sample = resources / "sample-data" / package.SAMPLE
     env = {key: env[key] for key in ("HOME", "XDG_STATE_HOME", "TMPDIR")}
     env.update(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8")
@@ -96,18 +98,26 @@ def launch(app, work, env, state, metal):
     png = subprocess.check_output([contents / "MacOS/resvg", "--zoom", "2", "-", "-c"],
                                   input=svg, cwd=work, env=env, timeout=15)
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", png[16:24]) == (200, 160)
-    unpacked = Path(env["HOME"], "Library/Application Support/PondPilot/extensions/v2.0.1/osx_arm64")
     workspace(contents / "MacOS/pondpilot", work, env, state, sample, metal)
-    pins = dict(reversed(line.split()) for line in (NATIVE / "duck-extensions.sha256").read_text().splitlines())
-    for name in names:
-        assert package.digest(unpacked / name) == pins[f"osx_arm64/{name}"], name
-    assert {path.name for path in unpacked.iterdir()} == set(names), "Left a partial extension behind"
-    # Installing the app again would not replace a damaged copy. The app does.
-    damaged = unpacked / "httpfs.duckdb_extension"
-    damaged.write_bytes(damaged.read_bytes()[:4096])
-    subprocess.run([contents / "MacOS/pondpilot", "--headless-render", work / "repaired.png", "--frames", "48"],
-                   cwd=work, env=env, timeout=90)
-    assert package.digest(damaged) == pins[f"osx_arm64/{damaged.name}"], "Kept a damaged extension"
+    if metal:
+        loads(contents / "MacOS/pondpilot", work, env, sample, extensions)
+
+
+def loads(binary, work, env, sample, extensions):
+    app = subprocess.Popen([binary, "--headless-render", work / "loads.png", "--frames", "100000", sample],
+                           cwd=work, env=env)
+    try:
+        for _ in range(150):
+            mapped = subprocess.run(["lsof", "-a", "-p", str(app.pid), "-d", "txt", "-Fn"],
+                                    capture_output=True, text=True).stdout
+            if all(f"/Frameworks/{name}\n" in mapped for name in extensions):
+                return
+            assert app.poll() is None, "The app ended early"
+            time.sleep(0.2)
+        raise AssertionError(f"The app did not load {extensions}")
+    finally:
+        app.kill()
+        app.wait()
 
 
 def workspace(binary, work, env, state, sample, metal):

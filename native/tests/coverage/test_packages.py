@@ -43,9 +43,9 @@ def fixture(root):
         path.write_bytes(b"validator fixture")
     (root / "native/VERSION").write_text("0.0.0\n")
     (root / "native/packaging/extensions.lock").write_text("httpfs fixture\n")
+    (root / "native/macos/extensions.tsv").write_text(f"httpfs\t9\t{digest(PLATFORM_ABIS['macos'].encode())}\n")
     (root / "native/duck-extensions.sha256").write_text("".join(
-        f"{digest(abi.encode())}  {abi}/httpfs.duckdb_extension{end}\n"
-        for abi in PLATFORM_ABIS.values() for end in ("", ".gz")
+        f"{digest(abi.encode())}  {abi}/httpfs.duckdb_extension\n" for abi in PLATFORM_ABIS.values()
     ))
 
 
@@ -101,8 +101,7 @@ def build(root, platform, fault=None):
         ]
     files.update({name: b"fixture" for name in assets})
     abi = PLATFORM_ABIS[platform]
-    path = ("Contents/Resources/extensions/httpfs.duckdb_extension.gz" if mac else
-            f"bin/extensions/v2.0.1/{abi}/httpfs.duckdb_extension")
+    path = "Contents/Frameworks/httpfs.duckdb_extension" if mac else f"bin/extensions/v2.0.1/{abi}/httpfs.duckdb_extension"
     files[path] = b"changed" if fault == "extension" else abi.encode()
     files[checksums] = "".join(f"{digest(raw)}  {name}\n" for name, raw in files.items()).encode()
     if fault == "payload":

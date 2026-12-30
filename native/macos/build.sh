@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# A clean, local Apple Silicon build. Never re-sign the verified DuckDB
-# extension files. Their embedded signatures cover the complete binary.
+# A clean, local Apple Silicon build. sign.sh signs the result for a release.
 set -euo pipefail
 umask 022
 ulimit -c 0
@@ -73,7 +72,8 @@ cmp "$stage/package.lock" package.lock
 root=$stage/release
 app=$root/PondPilot.app/Contents
 res=$app/Resources
-mkdir -p "$app/MacOS" "$app/Frameworks" "$res"/{docs,extensions,fonts,sample-data,licenses/Blood}
+ext=extensions/v2.0.1/osx_arm64
+mkdir -p "$app/MacOS" "$app/Frameworks" "$res"/{docs,fonts,sample-data,licenses/Blood}
 install -m755 pondpilot .blood/resvg "$app/MacOS/"
 install -m755 .blood/lib/libduckdb.dylib "$app/Frameworks/"
 install -m644 "$stage/native-source.tar.gz" "$res/docs/"
@@ -97,14 +97,18 @@ sed -e '/^wgpu-native/d' -e "s/@VERSION@/$version/" \
     -e 's|lib/libduckdb.so|Frameworks/libduckdb.dylib|' -e 's|share/pondpilot/fonts|Resources/fonts|' \
     packaging/COMPONENTS.tsv > "$components"
 printf 'resvg\t0.51.0\tApache-2.0 OR MIT, bundled notices\tMacOS/resvg\n' >> "$components"
-# As data, because a second signature would break the one of DuckDB. The app
-# unpacks them on its first start.
+# DuckDB adds a description and its signature after the end of the library.
+# Apple refuses to sign or notarize a library with something behind it, so the
+# app gets the part before that. DuckDB loaded and checked the whole file above.
 while read -r name rev; do
-    file=$name.duckdb_extension.gz
+    file=$name.duckdb_extension
     checksum=$(awk -v file="osx_arm64/$file" '$2 == file {print $1}' duck-extensions.sha256)
-    fetch_checked "https://extensions.duckdb.org/v2.0.1/osx_arm64/$file" "$checksum" "$POND_PACKAGE_CACHE/packed/$file"
-    install -m644 "$POND_PACKAGE_CACHE/packed/$file" "$res/extensions/"
-    printf 'DuckDB %s\t%s\tMIT, bundled notices\tResources/extensions/%s\n' "$name" "$rev" "$file" >> "$components"
+    matches_digest "$checksum" ".blood/$ext/$file"
+    read -r size checksum < <(awk -v name="$name" '$1 == name {print $2, $3}' macos/extensions.tsv)
+    head -c "$size" ".blood/$ext/$file" > "$app/Frameworks/$file"
+    matches_digest "$checksum" "$app/Frameworks/$file"
+    codesign --verify --strict "$app/Frameworks/$file"
+    printf 'DuckDB %s\t%s\tMIT, bundled notices\tFrameworks/%s\n' "$name" "$rev" "$file" >> "$components"
 done < packaging/extensions.lock
 
 licenses=$res/licenses

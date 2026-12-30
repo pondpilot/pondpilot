@@ -13,6 +13,8 @@ bool pond_plugin_unpack(const char *name, const char *archive, const char *stage
 // extension loads another one itself, which DuckDB's own access setting has to
 // permit. No query may run until this returns. Loading twice is harmless.
 bool pond_plugin_load(duckdb_connection conn, const char *name, const char *path, bool nested, char *error, size_t size);
+// Only for a library inside of the application, which the signature of the application covers.
+bool pond_plugin_load_ours(duckdb_connection conn, const char *name, const char *path, char *error, size_t size);
 
 #ifdef __cplusplus
 }

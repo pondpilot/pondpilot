@@ -528,28 +528,6 @@ bool pond_plugin_install(const char *name) {
     return ok;
 }
 
-#if defined(__APPLE__)
-// Apple wants its own signature on every program file in an application, and
-// that would break the one of DuckDB. The Mac app brings the extensions that
-// load at startup as compressed data, and unpacks them to the user's folder
-// the first time. The archive and its contents both have to match their pins.
-static void unpack_extension(const char *name) {
-    char exe[4096];
-    uint32_t size = sizeof(exe);
-    char *slash = _NSGetExecutablePath(exe, &size) ? NULL : strrchr(exe, '/');
-    if (!slash) return;
-    *slash = 0;
-    char *archive = format("%s/../Resources/extensions/%s.duckdb_extension.gz", exe, name);
-    char *file = plugin_file(name);
-    char *staged = file ? format("%s.%d.new", file, getpid()) : NULL;
-    if (archive && staged && !extension_access(archive) && make_folders(file) &&
-        (!pond_plugin_unpack(name, archive, staged) || rename(staged, file))) remove(staged);
-    free(staged);
-    free(file);
-    free(archive);
-}
-#endif
-
 // A workspace that already loaded the extension keeps using it until it closes.
 bool pond_plugin_remove(const char *name) {
     char *file = plugin_file(name);
@@ -610,13 +588,22 @@ void pond_let_go(uint64_t id) {
     cache_used(w);
 }
 
-static bool load_startup_extension(Query *q, const char *name) {
-    char *file = extension_file(name);
-    char *path = file ? literal(file) : NULL;
-    bool ok = path && query(q, NULL, "LOAD %s", path);
-    free(path);
+// Apple wants the signature of the application on every library in it, and that
+// replaces the one of DuckDB. macos/build.sh checks DuckDB's before it is gone.
+static char *own_extension(const char *name) {
+#if defined(__APPLE__)
+    char exe[4096];
+    uint32_t size = sizeof(exe);
+    char *slash = _NSGetExecutablePath(exe, &size) ? NULL : strrchr(exe, '/');
+    if (!slash) return NULL;
+    *slash = 0;
+    char *file = format("%s/../Frameworks/%s.duckdb_extension", exe, name);
+    if (file && !extension_access(file)) return file;
     free(file);
-    return ok;
+#else
+    (void)name;
+#endif
+    return NULL;
 }
 
 // Connectors load when they are first used. HTTPFS has settings that must be
@@ -624,15 +611,15 @@ static bool load_startup_extension(Query *q, const char *name) {
 // which only LOAD supports, and that stops working then too.
 static bool load_extensions(Query *q) {
     for (size_t i = 0; i < 2; i++) {
-        bool ok = load_startup_extension(q, extensions[i]);
-#if defined(__APPLE__)
-        // Missing on the first start. A damaged copy gets one more chance too.
-        if (!ok) {
-            unpack_extension(extensions[i]);
-            ok = load_startup_extension(q, extensions[i]);
-        }
-#endif
-        if (ok) q->workspace->extensions |= 1u << i;
+        char *own = own_extension(extensions[i]);
+        char *file = own ? NULL : extension_file(extensions[i]);
+        char *path = file ? literal(file) : NULL;
+        Workspace *w = q->workspace;
+        if (own ? pond_plugin_load_ours(q->conn, extensions[i], own, w->load_error, sizeof(w->load_error)) :
+                  path && query(q, NULL, "LOAD %s", path)) w->extensions |= 1u << i;
+        free(path);
+        free(file);
+        free(own);
     }
     q->error[0] = 0;
 #ifdef POND_WINDOWS_STATIC_EXTENSIONS
