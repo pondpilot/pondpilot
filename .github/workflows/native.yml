@@ -1,0 +1,114 @@
+# The desktop app. The web app has its own workflow, and neither waits for the other.
+name: Desktop
+
+on:
+  pull_request:
+    paths: &paths
+      - 'native/**'
+      - '.github/workflows/native.yml'
+      # Everything below is part of the package.
+      - 'LICENSE'
+      - 'package.json'
+      - 'docs/sample-data/**'
+      - 'public/favicon.svg'
+      - 'public/assets/pwa-icons/**'
+      - 'tests/fixtures/readstat/**'
+  push:
+    branches:
+      - main
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux package
+    # The oldest system the package supports. See native/packaging/ubuntu.sh.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache verified downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/pondpilot/packages
+            ${{ runner.temp }}/pondpilot/tools/downloads
+          key: desktop-linux-${{ hashFiles('native/packaging/**', 'native/setup*.sh', 'native/package.lock', 'native/duck-extensions.sha256') }}
+          restore-keys: desktop-linux-
+
+      - name: Install pinned build tools
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/pondpilot"
+          mkdir -p "$root"/{tmp,packages,dist}
+          export TMPDIR="$root/tmp"
+          bash packaging/ubuntu.sh "$root/tools"
+          echo "$root/tools/bin" >> "$GITHUB_PATH"
+          {
+            echo "TMPDIR=$TMPDIR"
+            echo "POND_PACKAGE_CACHE=$root/packages"
+            echo "POND_ARCHIVE=$root/dist/pondpilot-linux-x86_64.tar.gz"
+          } >> "$GITHUB_ENV"
+
+      - name: Test the app and build the package
+        env:
+          POND_BUILD_CHECKS: 1
+        run: bash packaging/build.sh "$POND_ARCHIVE"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pondpilot-linux-x86_64
+          path: ${{ runner.temp }}/pondpilot/dist
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Install, start, upgrade, roll back and remove it
+        run: |
+          set -euo pipefail
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
+            bubblewrap jq libglib2.0-bin libvulkan1 mesa-vulkan-drivers shared-mime-info sway wtype \
+            x11-utils xdotool xvfb
+          # The test runs the app in a sandbox without network or build tools.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bash tests/package.sh "$POND_ARCHIVE"
+
+  checks:
+    name: Test scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Some checks read the reviewed web revision.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: '.node-version'
+
+      - run: corepack enable
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Lint
+        run: yarn eslint native --quiet
+
+      - name: Test the verifiers
+        run: node --test native/tests/parity.test.mjs native/tests/coverage/*.test.mjs
