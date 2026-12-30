@@ -2,9 +2,9 @@
   "schema": 1,
   "base": "b493fea3a73866c8f1cf9c5137ddaf0dea15ad21",
   "duckdb": "13fe37d5f7e6f03d357f97d2e3982d836adff879",
-  "reviewedWeb": "b493fea3a73866c8f1cf9c5137ddaf0dea15ad21",
+  "reviewedWeb": "12adc828e93ec66c1138e7667cd2c7dd37508f6c",
   "web": {
-    "root": "2919b6bfcf21ab043a88501a9d176c52db6fcdd15b6365efd6d5bf72af0099eb",
+    "root": "39c4b56f5cce13cc5227d1540b4973c9f251e3e598b917cbcf20e7e8982d7500",
     "docs": "7f338a2e9b77bb92677b9f071399035bb5b83ee54b071dbc9bd9c21085b11d5a",
     "docs/sample-data": "0f12512bdd1b207ce43173b27796d5329ecacf4a3e4c0fffd1054149ec75e52a",
     "docs/testing": "87e4ba4ee4d81d82d1893a01e94c070a397090eb3095ef3f28ab4008440ce49c",
@@ -30,7 +30,7 @@
     "tests/compatibility": "9e3742366b1886ec10bf120b2189e5a5e51e4d16d98b3ec0a2bab689ed8dae91",
     "tests/component": "337aa0700ce583f64fa8bba47f0fd9891bd9a0357b50a8a7bb2340802ed17d90",
     "tests/fixtures": "bcd3741436fe736761717dc6b6e4eacf848d8c7aceeaaa0a5826f095b0534e2a",
-    "tests/integration": "8bdddbf2f36a6c91ed0a542bd6affcea8f097da81becb70453793136bb953e12",
+    "tests/integration": "3c95717b4865e431355597f29c04025abefaaecfa920be839cb55ed5f568facd",
     "tests/unit": "2d77da2e5f2d941c02fea872b13b9420844167b5e1eb475017ef592e903c2029",
     "tests": "ff79bd7ee783c4557b5c96acf3b2be21b0cce69620a39cfb4b5fe8ef1a0e703f"
   },
@@ -87,7 +87,7 @@
     "yarn.lock": "975320cbc5ae619b3457db4939eb87e53d44352d"
   },
   "inventory": {
-    "web": "ddcb9b4ca44fcaae78cfde754e28140efb17c09789612e618e9f44588d74f189",
+    "web": "9133bc248ec4eeace677f2e2f5ad0f426ded345f6cba1fb1fbd52c3f1a05b9d4",
     "controls": "b51233b7c2845b75a53e8e145bff2e49ad0ee9b3dd397d7ef2a8402725a45885",
     "duckdb": "0944f8e14cad397d97a122518d8c58f8f8a0f8684a30bdff4f2d6e5c6ee567a5",
     "branchSources": "7c5ed5032ab9c1ae43325dc4867908d5554e5375909ca9aa8bd97eb7a325ef4c",
