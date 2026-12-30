@@ -791,6 +791,8 @@ priv fn run_window(mut s: State) -> u8
                 let controls = titlebar_controls(s, window.session.scene)
                 runner.restore_slot(slot, move window)
                 if controls != s.titlebar { Duck.titlebar(controls); s.titlebar = move controls }
+                let busy = s.grid.busy || s.chart.busy
+                if busy != s.cancel_key { Duck.cancel_key(busy); s.cancel_key = busy }
             }
             if handle != 0 && s.editor_cursor_pending {
                 let cursor: Option<ui.ImeCursor> = .None

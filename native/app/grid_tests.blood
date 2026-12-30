@@ -1018,7 +1018,7 @@ test "the status bar carries counts, pages and totals without overlap at every w
                 // One row of tools at every width, inside the workspace.
                 let .Some(filter) = scene.rect_of(tools.child("filterBox")) else { assert false; return }
                 let .Some(refresh) = scene.rect_of(tools.child("refresh")) else { assert false; return }
-                let .Some(export) = scene.rect_of(tools.child("export")) else { assert false; return }
+                let .Some(export) = scene.rect_of(tools.child("outputs").child("export")) else { assert false; return }
                 assert filter.x >= s.sidebar && filter.x + filter.w <= refresh.x && export.x + export.w <= width
             }
         }
@@ -1059,12 +1059,60 @@ test "the status bar carries counts, pages and totals without overlap at every w
         scene_test_input(mut scene, mut s, .Down { x: table.x + 200.0, y })
         scene_test_input(mut scene, mut s, .Up { x: table.x + 200.0, y })
         assert grid_one_cell(s.grid.selection) && s.status.is_empty() && scene.focused() == workspace.child("grid")
-        scene_test_click(mut scene, mut s, tools.child("export"))
+        scene_test_click(mut scene, mut s, tools.child("outputs").child("export"))
         let _ = scene_test_dispatch(mut s, .Grid { action: .Input { event: ui.InputEvent { kind: .Blur, x: 0.0, y: 0.0, mods: ui.Mods {}, rect: table, time_ns: 0 } } }, ui.Cmds.new<Msg>())
         assert s.dialog.kind == "results" && menu_items(s).len() == 2
         scene_test_click(mut scene, mut s, menu_item("advanced"))
         assert s.dialog.kind.is_empty() && s.exporting.open && s.exporting.format == "csv"
         scene_test_input(mut scene, mut s, .Key { key: .Escape })
         assert !s.exporting.open && scene.focused() == grid_id(s)
+    }
+}
+
+test "switching between table and chart moves none of the shared controls" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-switch")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        new_script(mut s, "query", "SELECT 1")
+        run_query(mut s.grid, "", "SELECT 'North' AS region, i AS amount FROM range(12) t(i)")
+        grid_test_poll(mut s.grid)
+        let workspace = ui.key("root").child("body").child("workspace")
+        for width in [640.0f32, 700.0, 850.0, 1000.0, 1180.0, 1260.0, 1440.0, 1920.0] {
+            s.live_width = width
+            s.live_height = 820.0
+            s.sidebar = if width < 700.0 { 0.0 } else { 265.0 }
+            let places = ""
+            for step in ["table", "loading", "chart"] {
+                if step == "loading" { chart_update(mut s, .Open) }
+                if step == "chart" {
+                    while s.chart.busy { Duck.wait(s.grid.id); chart_poll(mut s) }
+                    assert s.chart.data.count > 0
+                }
+                let scene = ui.Scene.open<Msg>(4096, width, s.live_height)
+                scene.prefer(.Instant)
+                let sh = ui.Window.headless(.Light)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+                let bar = if step == "table" { workspace.child("resultTools") } else { workspace.child("chart").child("chartTools") }
+                let outputs = bar.child("outputs")
+                let last = if step == "table" { outputs.child("export") } else if step == "chart" { outputs.child("savePng") } else { outputs.child("waiting").child("button") }
+                let copy = if step == "table" { outputs.child("copy") } else if step == "chart" { outputs.child("copyPng") } else { outputs.child("waiting").child("copy") }
+                let found: Vec<ui.Rect> = []
+                // A narrow switch shows only the other view.
+                let half = if output_tight(grid_workspace_width(s, width)) { outputs } else { outputs.child("switch").child("chart") }
+                for id in [bar, outputs, outputs.child("switch"), half, last] {
+                    let .Some(rect) = scene.rect_of(id) else { assert false; return }
+                    found.push(rect)
+                }
+                // The icon is centered in its place, whatever the height of that is.
+                let .Some(icon) = scene.rect_of(copy) else { assert false; return }
+                found.push(ui.Rect.new(icon.x, icon.y + icon.h * 0.5, icon.w, 0.0))
+                let text = std.text.join(Vec.from_fn(found.len(), { i => "${found[i].x} ${found[i].y} ${found[i].w} ${found[i].h}" }), ", ")
+                if places.is_empty() { places = move text } else { assert "$width $places" == "$width $text" }
+            }
+            chart_update(mut s, .Table)
+        }
     }
 }

@@ -41,6 +41,9 @@ int64_t pond_desktop_drop(char *dst, size_t cap);
 bool pond_desktop_file_drag(uint64_t host);
 bool pond_desktop_clipboard_unreadable(uint64_t host);
 
+// Queue the last press and release of the secondary button once more.
+void pond_desktop_press_again(uint64_t host);
+
 // On the UI thread, get the current portal parent identifier. If the host
 // cannot export a parent or the buffer is short, return false and an empty ID.
 bool pond_desktop_parent(uint64_t host, char *dst, size_t cap);

@@ -192,6 +192,7 @@ priv struct State {
     tip_shown: bool = false
     // What the Mac title bar was told last.
     titlebar: Vec<f32> = []
+    cancel_key: bool = false
     focused: bool = false
     editor_cursor_pending: bool = false
     dragging: bool = false

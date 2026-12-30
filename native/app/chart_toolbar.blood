@@ -21,17 +21,17 @@ priv fn chart_toolbar_size(chart: ChartState, c: ChartConfig, width: f32) -> Cha
     let group = c.kind != .Pie && !chart_comparing(c) && !chart_first(chart.columns, .Category, "").is_empty()
     let compare = c.kind != .Pie && !c.y.is_empty() && !chart_first(chart.columns, .Number, c.y).is_empty()
     let series = chart_grouped(c)
-    let compact = width < 460.0
+    let compact = output_tight(width)
     let rows: u64 = if compact { 3 } else if width < 830.0 { 2 } else { 1 }
-    let pad: f32 = if compact { 6.0 } else if width < 980.0 { 9.0 } else { 16.0 }
+    let pad = OUTPUT_PAD
     let icon: f32 = if rows == 1 && width < 980.0 { 26.0 } else { 28.0 }
-    let outputs: f32 = if compact { 143.0 } else if width < 980.0 { 221.0 } else { 240.0 }
+    let outputs = output_width(compact)
     let controls: f32 = 4.0 + (if series { 1.0 } else { 0.0 }) + (if compare { 1.0 } else { 0.0 })
     let tools = (icon + 2.0) * controls - 2.0
     let available = width - pad * 2.0 - if rows == 1 { 178.0 + 2.0 + 24.0 + tools + outputs }
         else if rows == 2 { tools + 8.0 } else { 0.0 }
     let axes = if rows == 1 { std.num.min(available, if group { 380.0 } else { 250.0 }) } else { available }
-    ChartToolbar { rows, height: if rows == 1 { 48.0 } else if rows == 2 { 78.0 } else { 113.0 },
+    ChartToolbar { rows, height: GRID_TOOLS + if rows == 1 { 0.0 } else if rows == 2 { 39.0 } else { 74.0 },
         compact, group, compare, series, pad, axes, tools, outputs, icon }
 }
 
@@ -144,10 +144,17 @@ priv fn chart_outputs(chart: ChartState, t: ChartToolbar, width: f32, height: f3
     v.row("outputs", ui.Box { w: .Fixed { pt: t.outputs }, h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center }) { mut v =>
         view_switch(p, mut v, true, t.compact, chart_message(.Table))
         if enabled {
-            chart_tool("copyPng", "Copy PNG", .Copy, false, .Export { width, height, clipboard: true }, p, mut v, 28.0, true)
-            v.button_box("savePng", if t.compact { "PNG" } else { "Export PNG" }, .Fill, .Fixed { pt: 26.0 },
-                v.style(export_style(p, if t.outputs < 240.0 { 12.0 } else { 13.0 })), chart_message(.Export { width, height, clipboard: false }))
+            chart_tool("copyPng", "Copy PNG", .Copy, false, .Export { width, height, clipboard: true }, p, mut v, OUTPUT_ICON, true)
+            v.button_box("savePng", if t.compact { "PNG" } else { "Export PNG" }, .Fixed { pt: output_button(t.compact) }, .Fixed { pt: 26.0 },
+                v.style(export_style(p, 12.0)), chart_message(.Export { width, height, clipboard: false }))
             v.describe(0, "Save PNG")
+        } else {
+            // Loading keeps the place of both, so nothing appears or moves after it.
+            v.row("waiting", ui.Box { h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                v.row("copy", ui.Box { w: .Fixed { pt: OUTPUT_ICON }, align: .Center, justify: .Center }) { mut v => sized_icon(mut v, "glyph", .Copy, p.border, 16.0) }
+                v.rect("button", ui.Box { w: .Fixed { pt: output_button(t.compact) }, h: .Fixed { pt: 26.0 }, style: v.style(ui.Style { bg: .Some(p.border), radius: 13.0 }) })
+            }
+            v.decorative()
         }
     }
 }
@@ -158,9 +165,8 @@ priv fn chart_divider(key: str, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn chart_toolbar(chart: ChartState, c: ChartConfig, t: ChartToolbar, width: f32, height: f32, p: Palette, mut v: ui.View<Msg>) {
-    let row = ui.Box { h: .Fixed { pt: if t.rows == 1 { t.height } else { 39.0 } },
-        gap: 4.0, align: .Center, pad: ui.Insets.xy(t.pad, 0.0) }
-    v.row("chartTools", row) { mut v =>
+    let row = ui.Box { h: .Fixed { pt: 39.0 }, gap: 4.0, align: .Center, pad: ui.Insets.xy(t.pad, 0.0) }
+    v.row("chartTools", ui.Box { h: .Fixed { pt: GRID_TOOLS }, ..row }) { mut v =>
         if t.compact { chart_chooser("type", chart_type_label(c.kind), .Type, chart.menu, .Fill, p, mut v) }
         else {
             chart_quick_types(c, chart.menu, p, mut v)

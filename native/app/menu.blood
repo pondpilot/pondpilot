@@ -38,6 +38,8 @@ priv enum MenuAction {
     Enter { key: str, focus: ui.Id }
     Leave { focus: ui.Id }
     Focus { id: ui.Id }
+    // Close, and give the press to what is under the menu.
+    Again
 }
 
 priv struct MenuItem {
@@ -99,7 +101,7 @@ priv fn open_menu(mut s: State, move target: MenuTarget, at: MenuAnchor) needs {
     if at.id.is_none() { s.dialog.menu.place = .Some(ui.Rect.new(at.x, at.y, 0.0, 0.0)) }
 }
 
-priv fn menu_update(mut s: State, move action: MenuAction, mut cmds: ui.Cmds<Msg>) {
+priv fn menu_update(mut s: State, move action: MenuAction, mut cmds: ui.Cmds<Msg>) needs { Duck } {
     if !menu_kind(s.dialog.kind) { return }
     match move action {
         .Place { rect } => {
@@ -111,6 +113,15 @@ priv fn menu_update(mut s: State, move action: MenuAction, mut cmds: ui.Cmds<Msg
         .Enter { key, focus } => { s.dialog.menu.open = move key; cmds.focus(focus) }
         .Leave { focus } => { s.dialog.menu.open = ""; cmds.focus(focus) }
         .Focus { id } => cmds.focus(id)
+        .Again => {
+            close_dialog(mut s)
+            if s.host == 0 { return }
+            match std.os.target() {
+                .Linux => Duck.press_again(s.host)
+                .MacOs => Duck.mac_press_again(s.host)
+                _ => ()
+            }
+        }
     }
 }
 
@@ -274,7 +285,9 @@ priv fn menu_view(s: State, p: Palette, mut v: ui.View<Msg>) {
             // Separators, padding and disabled entries reach the backdrop too.
             v.on_input { move e =>
                 if !(e.kind is .Down { .. }) { return .Pass }
-                if main.contains(e.x, e.y) || sub.contains(e.x, e.y) { .Take } else { .Send(.Dismiss) }
+                if main.contains(e.x, e.y) || sub.contains(e.x, e.y) { .Take }
+                else if e.kind is .Down { button: .Right, .. } { .Send(menu_action(.Again)) }
+                else { .Send(.Dismiss) }
             }
             v.decorative()
             if main.w == 0.0 { return }

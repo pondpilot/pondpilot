@@ -260,6 +260,10 @@ enum { POND_SECONDARY = 1 << 16 };
 static bool pond_secondary;
 static bool pond_right_down;
 
+// Option+Q cancels a query and types a letter or a sign at all other times.
+static bool pond_busy;
+void pond_desktop_busy(bool busy) { pond_busy = busy; }
+
 // A click with Control is the secondary click of a mouse with one button.
 static bool pond_control_click(NSEventModifierFlags flags) {
     return (flags & NSEventModifierFlagControl) && !(flags & NSEventModifierFlagCommand);
@@ -274,7 +278,7 @@ static bool pond_option_key(NSEventModifierFlags modifiers, unichar key, unichar
     if (flags == (NSEventModifierFlagOption | NSEventModifierFlagShift)) return key == 'f' || key == 'i' || key == '.';
     if (flags != NSEventModifierFlagOption) return false;
     bool latin = (typed >= 0xC0 && typed <= 0x24F) || (typed >= 0x1E00 && typed <= 0x1EFF);
-    return key == 'q' || (key == 'z' && !latin);
+    return (key == 'q' && pond_busy) || (key == 'z' && !latin);
 }
 
 static bool pond_option_chord(NSEvent *e) {

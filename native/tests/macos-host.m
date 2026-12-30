@@ -146,7 +146,11 @@ static void titlebar(void) {
 
 static void input(void) {
     NSEventModifierFlags option = NSEventModifierFlagOption, shift = NSEventModifierFlagShift;
-    assert(pond_option_key(option, 'z', 0x03A9) && pond_option_key(option, 'q', 0x0153)); // Ω and œ, US
+    assert(pond_option_key(option, 'z', 0x03A9) && !pond_option_key(option, 'q', 0x0153)); // Ω and œ, US
+    pond_desktop_busy(true);
+    assert(pond_option_key(option, 'q', 0x0153));
+    pond_desktop_busy(false);
+    assert(!pond_option_key(option, 'q', 0x0153));
     assert(!pond_option_key(option, 'z', 0x017C)); // ż, Polish
     assert(!pond_option_key(option, 'l', '@') && !pond_option_key(option, 'f', 0x0192));
     assert(pond_option_key(option | shift, 'f', 0x00CF) && pond_option_key(option | shift, 'i', 0x02C6));

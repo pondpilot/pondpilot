@@ -14,7 +14,29 @@
  
  #define INBOX_CAP 256
  #define BENCH_MAX 512
-@@ -1420,6 +1421,15 @@
+@@ -642,7 +643,21 @@
+     return written;
+ }
+ 
++static HostEvent pond_press;
++static bool inbox_push(MacShell *s, HostEvent ev);
++// A menu closes with the press outside of it. Send that press again, so it can
++// open the menu of what it hit.
++void pond_desktop_press_again(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || pond_press.kind != 4u) return;
++    HostEvent ev = pond_press;
++    pond_press = (HostEvent){0};
++    inbox_push(s, ev);
++    ev.kind = 5u;
++    inbox_push(s, ev);
++}
+ static bool inbox_push(MacShell *s, HostEvent ev) {
++    if (ev.kind == 4u && (ev.mods & POND_SECONDARY)) pond_press = ev;
+     if (!s) return false;
+     pthread_mutex_lock(&s->mu);
+     bool pushed = inbox_push_locked(s, ev);
+@@ -1420,6 +1435,15 @@
  }
  
  @implementation UiMetalView
@@ -30,7 +52,7 @@
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
-@@ -1443,23 +1453,31 @@
+@@ -1443,23 +1467,31 @@
  }
  #endif
  
@@ -65,7 +87,7 @@
  }
  
  - (void)updateTrackingAreas {
-@@ -1942,6 +1960,21 @@
+@@ -1942,6 +1974,21 @@
  @end
  
  @implementation UiAppDelegate
@@ -87,7 +109,7 @@
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
      // shell_mac.m pumps AppKit with nextEventMatchingMask: rather than [NSApp run], so returning
-@@ -2614,6 +2647,7 @@
+@@ -2614,6 +2661,7 @@
          // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
          UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
          mv.shellHandle = handle;
@@ -95,7 +117,7 @@
          mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
          mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
          mv.wantsLayer = YES;
-@@ -2884,14 +2918,13 @@
+@@ -2884,14 +2932,13 @@
      }
      bool waited = false;
      if (!ui_shell_core_is_closing(&s->core) && s->inbox_head == s->inbox_tail && !s->fd_overflow && !s->quit_pending) {
@@ -114,7 +136,7 @@
              ev_buf[0] = (HostEvent){ .kind = 10u, .t_ns = quit_ts };
              return 1u;
          }
-@@ -3204,7 +3237,8 @@
+@@ -3204,7 +3251,8 @@
                              // drag that ended somewhere else.
                              if (dst->metal_view) {
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
@@ -124,7 +146,7 @@
                                  if (!NSPointInRect(pt, dst->metal_view.bounds)) {
                                      inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
                                  } else {
-@@ -3247,6 +3281,16 @@
+@@ -3247,6 +3295,16 @@
                          }
                      } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
                          bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
@@ -141,7 +163,7 @@
                          if (!over_overlay) {
                              end_shell_borrow(dst);
                              dst = NULL;
-@@ -3288,7 +3332,7 @@
+@@ -3288,7 +3346,7 @@
                              if (!by_menu) dst = borrow_shell(dst_handle);
                          }
                          bool by_ime = false;

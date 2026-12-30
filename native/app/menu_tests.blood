@@ -155,6 +155,16 @@ test "arrow keys walk a source menu and its submenus, and Enter runs the choice"
     }
 }
 
+test "a secondary press outside closes the menu before it is sent again" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { tabs: [tab("query", "SELECT 1")] }
+        let cmds = scene_test_dispatch(mut s, .Popup { target: .Editor, at: MenuAnchor { x: 300.0, y: 200.0 } }, ui.Cmds.new<Msg>())
+        assert s.dialog.kind == "editor"
+        let _ = scene_test_dispatch(mut s, menu_action(.Again), move cmds)
+        assert s.dialog.kind.is_empty()
+    }
+}
+
 test "every menu choice closes the menu or opens the dialog it names" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
         let temp = std.r#test.TempDir.with_prefix("pond-choices")?

@@ -44,12 +44,21 @@ priv fn grid_filter(g: Grid, p: Palette, width: f32, mut v: ui.View<Msg>) {
     }
 }
 
-// The table and the chart have the same switch in the same place.
+// The table and the chart end their toolbars with the same three controls. They
+// have the same size and place in both, so switching moves nothing.
+priv const OUTPUT_PAD: f32 = 9.0
+priv const OUTPUT_ICON: f32 = 28.0
+
+priv fn output_tight(width: f32) -> bool { width < 460.0 }
+priv fn output_switch(tight: bool) -> f32 { if tight { 53.0 } else { 92.0 } }
+priv fn output_button(tight: bool) -> f32 { if tight { 78.0 } else { 96.0 } }
+priv fn output_width(tight: bool) -> f32 { output_switch(tight) + 4.0 + OUTPUT_ICON + 4.0 + output_button(tight) }
+
 priv fn view_switch(p: Palette, mut v: ui.View<Msg>, chart: bool, small: bool, move msg: Msg) {
     let base = ui.Style { radius: 12.0, pad: ui.Insets.xy(2.0, 2.0), color: .Some(p.ink), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center) }
     let fill = ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }
     let selected = if p.surface.g < 0.5 { rgb(0x5b6b86) } else { rgb(0xe5e9f2) }
-    v.row("switch", ui.Box { w: .Fixed { pt: if small { 53.0 } else { 92.0 } }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(4.0),
+    v.row("switch", ui.Box { w: .Fixed { pt: output_switch(small) }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(4.0),
         align: .Center, style: v.style(ui.Style { bg: .Some(p.panel), radius: 15.0 }) }) { mut v =>
         for table in [true, false] {
             let active = table != chart
@@ -75,9 +84,9 @@ priv fn export_style(p: Palette, size: f32) -> ui.Style {
         font: ui.Font.aligned(size, ui.FACE_MEDIUM, .Center), hover_bg: .Some(rgb(0x384bcc)), pressed_bg: .Some(rgb(0x26349e)) }
 }
 
-priv fn grid_export(p: Palette, mut v: ui.View<Msg>) {
+priv fn grid_export(p: Palette, tight: bool, mut v: ui.View<Msg>) {
     let id = v.scope_id().child("export")
-    v.row("export", ui.Box { w: .Fixed { pt: 84.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, gap: 5.0,
+    v.row("export", ui.Box { w: .Fixed { pt: output_button(tight) }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, gap: 5.0,
         style: v.style(export_style(p, 12.0)) }) { mut v =>
         v.text("label", "Export", v.style(ink(rgb(0xffffff), 12.0, ui.FACE_MEDIUM)))
         v.decorative()
@@ -103,7 +112,7 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
     let kind = grid_kind(s)
     let small = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
     // Without a background of its own, which would clip the names of its icons.
-    let controls = ui.Box { h: .Fixed { pt: layout.tools }, align: .Center, gap: 4.0, pad: ui.Insets.xy(9.0, 0.0) }
+    let controls = ui.Box { h: .Fixed { pt: layout.tools }, align: .Center, gap: 4.0, pad: ui.Insets.xy(OUTPUT_PAD, 0.0) }
     v.row("resultTools", controls) { mut v =>
         if g.busy {
             v.text("progress", grid_progress(g), small)
@@ -116,16 +125,21 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
                 v.button_styled("refresh", if kind == "file" { "Refresh" } else { "Run script" }, grid_button(p, true, mut v), .Run)
             }
         } else if !g.headers.is_empty() && g.error.is_empty() {
-            let tight = w < 430.0
-            grid_filter(g, p, std.num.clamp(w - if tight { 226.0 } else { 265.0 }, 84.0, 260.0), mut v)
+            let tight = output_tight(w)
+            // Its own padding, the refresh icon and the gaps take the other 63 pt.
+            grid_filter(g, p, std.num.clamp(w - output_width(tight) - 63.0, 84.0, 260.0), mut v)
             if w >= 600.0 { v.text("elapsed", "  ${g.elapsed} ms", small) }
             stretch(mut v)
             if kind != "comparison" {
                 side_icon(s, p, mut v, "refresh", .Refresh, "Refresh", if kind == "file" { .Run } else { .Grid { action: .Refresh } }, false, false, true)
             }
-            view_switch(p, mut v, false, tight, .Chart { action: .Open })
-            side_icon(s, p, mut v, "tableCopy", .Copy, "Copy table", .Export { action: .CopyTable }, false, false, true)
-            grid_export(p, mut v)
+            v.row("outputs", ui.Box { w: .Fixed { pt: output_width(tight) }, h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center }) { mut v =>
+                view_switch(p, mut v, false, tight, .Chart { action: .Open })
+                v.row("copy", ui.Box { w: .Fixed { pt: OUTPUT_ICON }, align: .Center, justify: .Center }) { mut v =>
+                    side_icon(s, p, mut v, "tableCopy", .Copy, "Copy table", .Export { action: .CopyTable }, false, false, true)
+                }
+                grid_export(p, tight, mut v)
+            }
         } else {
             v.text("title", "Results", v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
             v.describe_heading()
