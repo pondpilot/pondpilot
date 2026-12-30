@@ -178,14 +178,15 @@ priv fn editor_caret(t: Tab, row: EditorLine, m: EditorMetrics, p: Palette, mut 
 priv fn editor_lines(t: Tab, frame: EditorFrame, focused: bool, p: Palette, mut v: ui.View<Msg>) {
     let m = frame.m
     let bracket = editor_match_bracket(t, t.selection.caret)
-    let symbol: Option<flowscope.Span> = if focused && t.panel == .None && t.extra.is_empty() && t.composition.is_empty() {
+    let symbol: Option<flowscope.Span> = if t.panel == .None && t.extra.is_empty() && t.composition.is_empty() {
         editor_symbol_word(t)
     } else { .None }
     let statement = nearest_statement(t, t.selection.caret)
+    // Without the focus only the caret goes away.
     v.col("lines", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
         for index in 0..frame.lines.len() {
             let row = frame.lines[index]
-            let active = editor_caret_here(t, row, t.selection.caret) && focused
+            let active = editor_caret_here(t, row, t.selection.caret)
             let style = if active { v.style(background(p.panel)) } else { ui.StyleId.none() }
             let current = statement.start <= row.last && row.offsets[0] < statement.end
             v.stack_ix(index, ui.Box { h: .Fixed { pt: m.line }, style }) { mut v =>

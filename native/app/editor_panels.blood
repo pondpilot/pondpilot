@@ -262,14 +262,12 @@ priv fn editor_hint(s: State, signature: EditorSignature) -> str {
         let hint = editor_hover(s, at)
         if !hint.is_empty() { return move hint }
     }
-    if s.focused {
-        if !signature.text.is_empty() { return signature.text.clone() }
-        if editor_issue_at(t, t.selection.caret) is .Some(i) {
-            // A style suggestion at the initial caret must not obscure a
-            // missing relation. Explicit hover and Problems still show it.
-            if t.source_hint.is_empty() || t.issues[i].severity != "info" {
-                return "${t.issues[i].code}    ${t.issues[i].message}"
-            }
+    if !signature.text.is_empty() { return signature.text.clone() }
+    if editor_issue_at(t, t.selection.caret) is .Some(i) {
+        // A style suggestion at the initial caret must not obscure a
+        // missing relation. Explicit hover and Problems still show it.
+        if t.source_hint.is_empty() || t.issues[i].severity != "info" {
+            return "${t.issues[i].code}    ${t.issues[i].message}"
         }
     }
     if t.selection.anchor != t.selection.caret { return "${std.text.grapheme_count(selected(t))} selected" }

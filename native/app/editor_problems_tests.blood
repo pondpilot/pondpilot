@@ -271,6 +271,9 @@ test "web transfer exposes missing inputs until both the alias and database reso
     let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 3, sql: sql.clone(), schema: [sales, places] }))
     assert s.tabs[0].source_hint.is_empty() && s.tabs[0].doc.text() == sql
     assert editor_hint(s, EditorSignature {}).starts_with("LINT_LT_005")
+    // A click on the table takes the focus, not the message.
+    s.focused = false
+    assert editor_hint(s, EditorSignature {}).starts_with("LINT_LT_005")
     let cte = analyze_sql(EditorJob { ticket: 4, sql: "WITH data AS (SELECT 1) SELECT * FROM data" })
     assert cte.source_hint.is_empty()
 }
