@@ -170,7 +170,7 @@ static bool detach_script(Query *q, const char *alias) {
     bool allowed = file && oid && !strcmp(file->oid, oid);
     free(oid);
     if (!allowed) return fail(q, "Use the explorer to disconnect this catalog.");
-    if (!stage_detach(q, file->alias)) return false;
+    if (!stage_detach(q, file->alias, NULL)) return false;
     file->removed = true;
     q->changing_attachments = true;
     return true;

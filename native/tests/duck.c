@@ -2153,6 +2153,68 @@ static void test_plugins(const char *base) {
     free(lite); free(old_home); free(old_data); free(old_bundle); free(part); free(file); free(home);
 }
 
+// One view that no longer works must not take the rest of the file, or any
+// other source, out of the explorer.
+static void test_sqlite(const char *base) {
+    char *path = format("%s.broken'views.sqlite", base), *file = literal(path);
+    char *dir = literal(getenv("POND_DUCKDB_EXTENSIONS"));
+    duckdb_database db = NULL;
+    duckdb_connection conn = NULL;
+    assert(file && dir && !duckdb_open(NULL, &db) && !duckdb_connect(db, &conn));
+    char *setup = format("SET extension_directory=%s; LOAD sqlite_scanner; ATTACH %s AS made (TYPE sqlite); "
+        "CREATE TABLE made.orders AS SELECT 7 AS id; CREATE TABLE made.gone AS SELECT 1 AS id; "
+        "CREATE VIEW made.healthy AS SELECT id FROM made.orders; CREATE VIEW made.stale AS SELECT id FROM made.gone; "
+        "DROP TABLE made.gone; DETACH made", dir, file);
+    duckdb_result result = {0};
+    if (duckdb_query(conn, setup, &result)) { fprintf(stderr, "SQLite fixture: %s\n", duckdb_result_error(&result)); abort(); }
+    duckdb_destroy_result(&result);
+    duckdb_disconnect(&conn);
+    duckdb_close(&db);
+
+    uint64_t root = pond_open(), reader = pond_session(root);
+    submit(root, "CREATE TABLE pondpilot.main.mine AS SELECT 1 AS n");
+    assert(root && reader && pond_register(root, path, "l'ite", ""));
+    finished(root);
+    expect(root, 8, 0, 3, "\"l'ite\".\"main\".\"orders\"");
+    assert(pond_describe(root));
+    finished(root);
+    const char *tables[] = {"\"l'ite\".\"main\".\"healthy\"", "\"l'ite\".\"main\".\"orders\"", "\"l'ite\".\"main\".\"stale\"",
+                            "\"pondpilot\".\"main\".\"mine\""};
+    const char *types[] = {"VIEW", "BASE TABLE", "VIEW", "BASE TABLE"};
+    assert(pond_count(root, 4) == 4);
+    for (uint64_t i = 0; i < 4; i++) {
+        expect(root, 4, i, 0, tables[i]);
+        expect(root, 4, i, 4, types[i]);
+    }
+    submit(reader, "SELECT a.id + b.id FROM \"l'ite\".main.orders a, \"l'ite\".main.healthy b");
+    expect(reader, 2, 0, 0, "14");
+    rejects(reader, "SELECT * FROM \"l'ite\".main.stale", "no such table");
+    // A change that fails keeps the source.
+    char *bad = format("%s.bad.duckdb", base);
+    write_text(bad, "not a database");
+    assert(pond_replace(root, "l'ite", bad, "l'ite", ""));
+    failed(root, "");
+    assert(pond_count(root, 8) == 1);
+    submit(reader, "SELECT id FROM \"l'ite\".main.orders");
+    expect(reader, 2, 0, 0, "7");
+    assert(pond_remove(root, "l'ite"));
+    finished(root);
+    assert(pond_count(root, 8) == 0 && pond_count(root, 4) == 1 && !pond_protected_path(reader, path));
+
+    // Nobody can remove a file that is gone if this has to read it once more.
+    assert(pond_register(root, path, "l'ite", ""));
+    finished(root);
+    assert(!rename(path, bad) && pond_remove(root, "l'ite"));
+    finished(root);
+    assert(!rename(bad, path));
+    free(bad);
+    assert(pond_count(root, 8) == 0 && pond_count(root, 4) == 1 && !pond_protected_path(reader, path));
+    pond_close(reader);
+    pond_close(root);
+    assert(!remove(path));
+    free(setup); free(dir); free(file); free(path);
+}
+
 static void test_policy(void) {
     uint64_t id = pond_open();
     assert(id);
@@ -2307,6 +2369,7 @@ int main(int argc, char **argv) {
     test_readstat_chunks(argv[1]);
     test_formats(argv[1]);
     test_policy();
+    test_sqlite(argv[1]);
     test_plugins(argv[1]);
     puts("DuckDB integration checks passed");
 }

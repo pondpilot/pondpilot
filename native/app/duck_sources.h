@@ -324,6 +324,46 @@ static bool workbook(const char *path, PondFileId id, Sheets *s) {
 // MotherDuck keeps an internal catalog attached whenever its plug-in is loaded.
 #define SQL_LIVE(name) " AND NOT starts_with(" name ", '" PENDING_CATALOG "') AND " name " <> 'md_information_schema' "
 
+// DuckDB cannot list the views of an SQLite file when one of them no longer
+// works, for example after its table is gone. The error also ends a listing of
+// every other database. Read the names of these views from SQLite instead.
+// Opening a broken one reports what is wrong with it.
+static char *sqlite_tables(const char *catalog) {
+    return format("SELECT database_name AS table_catalog, schema_name AS table_schema, table_name, "
+        "'BASE TABLE' AS table_type FROM system.main.duckdb_tables() WHERE database_name=%s "
+        "UNION ALL SELECT %s, 'main', name, 'VIEW' FROM sqlite_query(%s, "
+        "'SELECT name FROM sqlite_master WHERE type=''view''')", catalog, catalog, catalog);
+}
+
+static char *all_tables(Query *q) {
+    Rows files = {0};
+    if (!execute(q, "SELECT database_name FROM system.main.duckdb_databases() WHERE type='sqlite'", &files)) return NULL;
+    char *skip = strdup("''"), *lists = strdup("");
+    for (idx_t i = 0; skip && lists && i < files.rows; i++) {
+        char *name = cell_string(&files, i, 0);
+        char *label = literal(name);
+        // A source on its way out is still attached under an internal name.
+        bool gone = name && !strncmp(name, PENDING_CATALOG, sizeof(PENDING_CATALOG) - 1);
+        char *tables = !label ? NULL : gone ? strdup("") : sqlite_tables(label);
+        char *names = tables ? format("%s,%s", skip, label) : NULL;
+        char *parts = names ? format("%s%s%s", lists, gone ? "" : " UNION ALL ", tables) : NULL;
+        free(name);
+        free(label);
+        free(tables);
+        free(skip);
+        free(lists);
+        skip = names;
+        lists = parts;
+    }
+    release(&files);
+    char *sql = skip && lists ? format("SELECT table_catalog, table_schema, table_name, table_type "
+        "FROM information_schema.tables WHERE table_catalog NOT IN (%s)%s", skip, lists) : NULL;
+    free(skip);
+    free(lists);
+    if (!sql) fail(q, "Out of memory reading the catalog.");
+    return sql;
+}
+
 static void free_metadata(Metadata *m) {
     release(&m->tables);
     release(&m->columns);
@@ -335,28 +375,31 @@ static void free_metadata(Metadata *m) {
 
 static bool load_metadata(Query *q, Metadata *m, Source *sources, uint64_t revision) {
     m->revision = revision;
-    return execute(q, "SELECT " SQL_TABLE ", table_catalog, table_schema, table_name, table_type "
-        "FROM information_schema.tables WHERE NOT (table_catalog='temp' AND table_name IN " SQL_INTERNAL ") "
+    char *tables = all_tables(q);
+    bool ok = tables && query(q, &m->tables, "SELECT " SQL_TABLE ", table_catalog, table_schema, table_name, table_type "
+        "FROM (%s) WHERE NOT (table_catalog='temp' AND table_name IN " SQL_INTERNAL ") "
         SQL_LIVE("table_catalog")
-        "ORDER BY table_catalog, table_schema, table_name", &m->tables) &&
+        "ORDER BY table_catalog, table_schema, table_name", tables);
+    free(tables);
+    return ok &&
         execute(q, "WITH members AS (SELECT database_name, schema_name, table_name, constraint_type, "
-        "unnest(constraint_column_names) AS column_name FROM duckdb_constraints() "
+        "unnest(constraint_column_names) AS column_name FROM system.main.duckdb_constraints() "
         "WHERE constraint_type='PRIMARY KEY' OR (constraint_type='UNIQUE' AND len(constraint_column_names)=1)), "
         "keys AS (SELECT database_name, schema_name, table_name, column_name, "
         "bool_or(constraint_type='PRIMARY KEY') AS pk, bool_or(constraint_type='UNIQUE') AS uq "
         "FROM members GROUP BY ALL) "
         "SELECT " SQL_COLUMN ", column_name, data_type, coalesce(keys.pk, false)::VARCHAR, "
         "(NOT c.is_nullable)::VARCHAR, coalesce(keys.uq, false)::VARCHAR "
-        "FROM duckdb_columns() c LEFT JOIN keys USING "
+        "FROM system.main.duckdb_columns() c LEFT JOIN keys USING "
         "(database_name, schema_name, table_name, column_name) WHERE NOT c.internal AND "
         "NOT (database_name='temp' AND table_name IN " SQL_INTERNAL ") " SQL_LIVE("database_name")
         "ORDER BY database_name, schema_name, table_name, column_index", &m->columns) &&
         execute(q, "SELECT " SQL_COLUMN ", unnest(constraint_column_names), "
         SQL_QUALIFIED("database_name", "schema_name", "referenced_table")
-        ", unnest(referenced_column_names) FROM duckdb_constraints() WHERE constraint_type='FOREIGN KEY' "
+        ", unnest(referenced_column_names) FROM system.main.duckdb_constraints() WHERE constraint_type='FOREIGN KEY' "
         SQL_LIVE("database_name")
         "ORDER BY database_name, schema_name, table_name, constraint_index", &m->links) &&
-        execute(q, "SELECT database_name, schema_name FROM duckdb_schemas() "
+        execute(q, "SELECT database_name, schema_name FROM system.main.duckdb_schemas() "
         "WHERE database_name NOT IN ('system','temp')" SQL_LIVE("database_name") "ORDER BY 1,2", &m->schemas) &&
         clone_sources(sources, &m->sources, NULL, false);
 }
@@ -464,11 +507,13 @@ static bool install_source(Query *q, Source *source) {
         Rows r = {0};
         char *label = literal(source->alias);
         bool lite = pond_sqlite_file(source->path);
-        ok = label && (!lite || open_sqlite(q)) &&
+        char *tables = !label ? NULL : lite ? sqlite_tables(label) :
+            format("SELECT * FROM information_schema.tables WHERE table_catalog=%s", label);
+        ok = tables && (!lite || open_sqlite(q)) &&
              query(q, NULL, "ATTACH %s AS %s (%sREAD_ONLY)", file, alias, lite ? "TYPE sqlite, " : "") &&
-             query(q, &r, "SELECT " SQL_TABLE " FROM information_schema.tables WHERE table_catalog=%s "
-                   "AND table_schema<>'information_schema' "
-                   "ORDER BY table_type, table_schema, table_name LIMIT 1", label);
+             query(q, &r, "SELECT " SQL_TABLE " FROM (%s) WHERE table_schema<>'information_schema' "
+                   "ORDER BY table_type, table_schema, table_name LIMIT 1", tables);
+        free(tables);
         // A schema or sequence alone is not an explorer source. Reject it
         // before commit so a relink keeps the previous catalog and grants.
         if (ok && !r.rows) ok = fail(q, "This database has no user tables or views.");
@@ -639,24 +684,44 @@ static bool stage_file(Query *q, Source **list, const char *path, PondFileId id,
 // Hold the original under a private alias until the transaction finishes.
 // Restore or release it on a separate connection that cannot be interrupted
 // by a cancellation of the initiating query. The caller holds mutation.
-static bool stage_detach(Query *q, const char *alias) {
+//
+// The explorer reads the catalog before it commits, and DuckDB looks into every
+// attached database for that. An SQLite file would be opened again, although its
+// permission or the file itself can be gone. Detach it at once when the caller
+// gives its path, and attach it again if the transaction fails.
+static bool stage_detach(Query *q, const char *alias, const char *path) {
     Rows active = {0};
     char *name = identifier(alias), *value = literal(alias);
     bool ok = name && value && query(q, &active,
         "SELECT 1 WHERE system.main.lower(system.main.current_database())=system.main.lower(%s)", value);
     if (ok && active.rows) ok = fail(q, "Choose a different default database before detaching this catalog.");
     release(&active);
+    Rows lite = {0};
+    ok = ok && query(q, &lite, "SELECT 1 FROM system.main.duckdb_databases() WHERE database_name=%s AND type='sqlite'", value);
+    bool now = path && lite.rows;
+    release(&lite);
     free(value);
     if (!ok) { free(name); return false; }
     PendingDetach *item = calloc(1, sizeof(*item));
     char *held = format(PENDING_CATALOG "%llu", (unsigned long long)++q->workspace->next_detach);
     if (item && held) {
-        item->restore = format("ALTER DATABASE IF EXISTS %s SET ALIAS TO %s", held, name);
+        char *file = now ? literal(path) : NULL;
+        item->restore = now ? file ? format("ATTACH %s AS %s (TYPE sqlite, READ_ONLY)", file, name) : NULL :
+            format("ALTER DATABASE IF EXISTS %s SET ALIAS TO %s", held, name);
+        free(file);
         item->detach = format("DETACH IF EXISTS %s", held);
     }
     ok = item && item->restore && item->detach &&
          (q->cleanup || duckdb_connect(q->workspace->db, &q->cleanup) == DuckDBSuccess) &&
-         query(q, NULL, "ALTER DATABASE %s SET ALIAS TO %s", name, held);
+         (now || query(q, NULL, "ALTER DATABASE %s SET ALIAS TO %s", name, held));
+    if (ok && now) {
+        char *sql = format("DETACH %s", name);
+        duckdb_result result = {0};
+        ok = sql && duckdb_query(q->cleanup, sql, &result) == DuckDBSuccess;
+        if (!ok) fail(q, duckdb_result_error(&result));
+        duckdb_destroy_result(&result);
+        free(sql);
+    }
     if (ok) {
         item->next = q->detach;
         q->detach = item;
@@ -726,7 +791,7 @@ static bool stage_batch(Query *q, Source **staged) {
 }
 
 static bool drop_source(Query *q, const Source *s) {
-    if (s->database) return stage_detach(q, s->alias);
+    if (s->database) return stage_detach(q, s->alias, s->path);
     Rows owned = {0};
     char *name = literal(s->alias);
     bool ok = name && query(q, &owned, FILE_VIEW_NAMES " AND view_name=%s", name);
@@ -810,8 +875,8 @@ static bool change_source(Query *q, const char *path, PondFileId id, const Sourc
     if (ok) ok = execute(q, "COMMIT", NULL);
     if (!ok) {
         rollback(q);
-        settle_detach(q, false);
         apply_grants(q, w->sources);
+        settle_detach(q, false);
         free_metadata(&next);
         free_sources(staged);
         return false;
