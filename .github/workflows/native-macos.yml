@@ -1,7 +1,22 @@
 name: Native macOS installer
 
 on:
+  pull_request:
+    paths:
+      - 'native/macos/**'
+      - 'native/tests/macos*'
+      - '.github/workflows/native-macos.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-macos.yml'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

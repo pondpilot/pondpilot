@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Build the exact source snapshot that will accompany the Linux executable.
+# Set POND_BUILD_CHECKS to run the app tests and lint on it as well.
 set -euo pipefail
 ulimit -c 0
 export LC_ALL=C
@@ -90,6 +91,14 @@ unzip -q "$cache/wgpu.zip" 'include/*' -d "$stage"
     ln -s "$root/lib" .blood/lib
     cp package.lock "$stage/package.lock"
     just --tempdir "$TMPDIR" setup test-duckdb test-export
+    if [[ -n ${POND_BUILD_CHECKS:-} ]]; then
+        # Blood starts its test programs without LD_LIBRARY_PATH.
+        printf '#!/bin/sh\nexec "%s/packaging/cc.sh" -Wl,-rpath,"%s/lib" "$@"\n' "$PWD" "$root" > "$stage/test-cc"
+        chmod 755 "$stage/test-cc"
+        POND_DUCKDB_EXTENSIONS="$PWD/.blood/extensions" POND_CC="$stage/test-cc" BLOOD_CC="$PWD/cc.sh" \
+            blood test app/ --timeout 120
+        blood lint app/
+    fi
     POND_CC="$PWD/packaging/cc.sh" BLOOD_CC="$PWD/cc.sh" blood build pond.main --release -o pondpilot
     cmp "$stage/package.lock" package.lock
 )

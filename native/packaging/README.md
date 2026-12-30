@@ -64,7 +64,11 @@ To check compatibility offline, run `~/.local/bin/pondpilot-manage --check-mothe
 
 PondPilot is distributed under AGPL-3.0-only. See the [license](share/licenses/pondpilot/PondPilot-LICENSE), [third-party notices](share/licenses/pondpilot/), and [native source archive](share/doc/pondpilot/native-source.tar.gz). The source archive includes the package scripts, pinned dependency manifests and local patches. Extract the source archive into an empty directory and build from its native directory with a disk-backed TMPDIR.
 
+The program needs at least the glibc of the system it was built on. Build a release on Ubuntu 24.04, where `packaging/ubuntu.sh` installs the pinned tools. That package runs with glibc 2.38 or newer, for example on Ubuntu 24.04 and Debian 13. Set `POND_BUILD_CHECKS=1` to run the app tests and lint in the same build, as the Desktop workflow does.
+
 ~~~
+bash packaging/ubuntu.sh "$HOME/pondpilot-tools"
+export PATH="$HOME/pondpilot-tools/bin:$PATH"
 bash packaging/build.sh /path/to/pondpilot-linux-x86_64.tar.gz
 bash tests/package.sh /path/to/pondpilot-linux-x86_64.tar.gz
 bash tests/package.sh /path/to/pondpilot-linux-x86_64.tar.gz --workflow

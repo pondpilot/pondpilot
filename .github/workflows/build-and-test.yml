@@ -5,6 +5,10 @@ on:
   # called on main from cloudflare pages deploy
   workflow_call:
   pull_request:
+    # The desktop app has its own workflow and shares no code with the web app.
+    paths-ignore:
+      - 'native/**'
+      - '.github/workflows/native*.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}-${{ github.event.pull_request.number || github.sha }}

@@ -9,6 +9,10 @@ on:
       - main
     tags:
       - 'v*.*.*'
+    # Does not apply to tags.
+    paths-ignore:
+      - 'native/**'
+      - '.github/workflows/native*.yml'
   release:
     types: [published]
   # Releases published by the release workflow use GITHUB_TOKEN, whose events
