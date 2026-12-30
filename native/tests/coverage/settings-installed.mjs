@@ -8,7 +8,7 @@ import { PNG } from 'playwright-core/lib/utilsBundle';
 import { file, installedHost } from './installed.mjs';
 import { check, read, sameSet, sha256 } from './source.mjs';
 
-const version = 'v0.10.0';
+const version = 'v' + read('native/VERSION').trim();
 const editor = 'SQL editor';
 const search = 'Search settings';
 const spot = 'Search or go to…';
@@ -18,7 +18,7 @@ const alert = 'PondPilot ' + version + ' is here';
 const notes = "What's New";
 const load = 'Load online releases';
 const online = '^Latest release notes';
-const body = 'More reliable workspaces';
+const body = 'PondPilot on your desktop';
 const reportTitle = 'Report a Bug or Request a Feature';
 const reportButton = 'Report a bug';
 const cancel = 'Cancel   Esc';
@@ -60,6 +60,12 @@ const feed = [...fixture.matchAll(/body: '([^']+)',\s+tag_name: '([^']+)',\s+nam
   .map(([, body, tag_name, name, html_url, published_at]) =>
     ({ body: body.replaceAll('\\n', '\n'), tag_name, name, html_url, published_at }));
 check(equal(feed.map((item) => item.tag_name), ['v1.0.0', 'v0.9.0', 'v0.5.0']), 'Review pinned release feed');
+// The app lists desktop releases only. Serve the same notes under its tags,
+// next to a newer web release that must not show up.
+const served = [
+  { ...feed[0], tag_name: 'v9.0.0', name: 'v9.0.0', body: '- Web only' },
+  ...feed.map((item) => ({ ...item, tag_name: 'desktop-' + item.tag_name, prerelease: true })),
+];
 const details = ['Mock feature 1', 'Older feature', 'Initial feature'];
 const webVersion = (i) => '^' + feed[i].tag_name.replaceAll('.', '\\.') + '   ·   New    ';
 
@@ -112,7 +118,7 @@ const upgrade = (steps, config = {}) => scenario({}, [
   launch(welcome, { hide: [alert] }), click('Get started', { wait: guide }), quit,
   launch(alert, { seed: 'v0.0.0', marker: 'v0.0.0', onboarded: true }), ...steps,
 ], config);
-const browse = (...steps) => upgrade([readNotes, ...steps, done], { routes: ['accept'], feed });
+const browse = (...steps) => upgrade([readNotes, ...steps, done], { routes: ['accept'], feed: served });
 const dismiss = (button, repeat, name) => upgrade([
   ...(repeat ? restart(alert, { marker: 'v0.0.0', frame: name + '-before.png' }) : []),
   click(button, { hide: [alert], marker: version, save: true, ...shot }),
@@ -209,7 +215,7 @@ const releases = {
     readNotes, click(load, { wait: '^Could not load releases', show: [body], marker: 'v0.0.0', ...shot }),
     click(close, { wait: alert, marker: 'v0.0.0', save: true }), ...restart(alert, { marker: 'v0.0.0' }),
     readNotes, visit({ frame: 'online.png' }), done,
-  ], { feed, routes: ['offline', 'accept'] }),
+  ], { feed: served, routes: ['offline', 'accept'] }),
 };
 
 const navigation = {
@@ -474,6 +480,7 @@ function payload(event, wanted, origin) {
 
 function releaseList(event, index) {
   const tags = event.view.filter((v) => /^v\d+\.\d+\.\d+ {3}· {3}New {4}/.test(v));
+  check(!event.view.some((v) => v.includes('v9.0.0')), 'Listed a release of the web app');
   const expected = feed.map((item) => item.tag_name + '   ·   New    ' + item.published_at.slice(0, 10));
   check(equal(tags, expected) && equal(event.selected.filter((value) => tags.includes(value)), [tags[index]]) &&
     event.view.filter((value) => /^v\d+\.\d+\.\d+ +(?:· +New +)?\d{4}-\d{2}-\d{2}$/.test(value)).length === 3 &&
@@ -582,11 +589,11 @@ function checkNetwork(procedure, events) {
       } else {
         const path = isProxy
           ? (count === 0 ? '/pending/health' : '/new/health')
-          : '/repos/pondpilot/pondpilot/releases?per_page=20';
+          : '/repos/pondpilot/pondpilot/releases?per_page=50';
         check(request.method === 'GET' && request.path === path && !request.body && !request.contentType &&
           (isProxy || prior.view.some((name) => name.endsWith('Online source: ' + origin))),
         'Non-public release or proxy request');
-        data = isProxy ? { status: 'ok' } : route === 'offline' ? { message: 'Offline' } : feed;
+        data = isProxy ? { status: 'ok' } : route === 'offline' ? { message: 'Offline' } : served;
       }
       previous.push({ request, data, status: route === 'offline' ? 503 : 200 });
       pending = route === 'delay';

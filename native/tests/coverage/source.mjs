@@ -138,7 +138,6 @@ export function nativeBuild() {
   return digest([
     ...snapshot([
       ...paths,
-      'package.json',
       'LICENSE',
       'docs/sample-data',
       'tests/fixtures/readstat',

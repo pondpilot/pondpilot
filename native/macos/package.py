@@ -2,7 +2,6 @@
 
 import gzip
 import hashlib
-import json
 from pathlib import Path
 import plistlib
 import re
@@ -14,14 +13,14 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 IDENTIFIER = "io.pondpilot.PondPilot"
-VERSION = json.loads((ROOT / "package.json").read_text())["version"]
+VERSION = (ROOT / "native/VERSION").read_text().strip()
 SAMPLE = "regional_sales_metrics_2024.csv"
 INPUTS = (
-    "LICENSE", "package.json", f"docs/sample-data/{SAMPLE}", "public/favicon.svg",
+    "LICENSE", f"docs/sample-data/{SAMPLE}", "public/favicon.svg",
     "public/assets/pwa-icons/192.png", "public/assets/pwa-icons/512.png",
     *(f"tests/fixtures/readstat/sample.{ext}" for ext in ("dta", "sas7bdat", "sav", "zsav", "por", "xpt")),
     *(f"native/{name}" for name in (
-        "app", "cc.sh", "desktop", "duck-extensions.sha256", "justfile", "macos",
+        "VERSION", "app", "cc.sh", "desktop", "duck-extensions.sha256", "justfile", "macos",
         "package.lock", "packaging", "patches", "setup.sh", "setup-duck.sh", "tests", "workspace.blood",
     )),
 )

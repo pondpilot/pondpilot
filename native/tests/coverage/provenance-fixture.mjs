@@ -5,7 +5,7 @@ import { read, sha256 } from './source.mjs';
 export function provenanceFixture(library, binary, launchPids = [[101], [102]]) {
   const docs = 'share/doc/pondpilot/',
     licenses = 'share/licenses/pondpilot/';
-  const release = JSON.parse(read('package.json')).version;
+  const release = read('native/VERSION').trim();
   const source = sha256('unit test source');
   const version = release + '-native.' + source.slice(0, 12) + '\n';
   const mapped = {

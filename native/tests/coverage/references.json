@@ -87,8 +87,8 @@
     "yarn.lock": "975320cbc5ae619b3457db4939eb87e53d44352d"
   },
   "inventory": {
-    "web": "9133bc248ec4eeace677f2e2f5ad0f426ded345f6cba1fb1fbd52c3f1a05b9d4",
-    "controls": "b51233b7c2845b75a53e8e145bff2e49ad0ee9b3dd397d7ef2a8402725a45885",
+    "web": "8a31b3b8dc17b5e0410dd1a999ad5f839acec3bff4a2032a68f99f6c2b1b2017",
+    "controls": "28d10476cd4d88e27b271ddf13a0545eadad257cdc9d2cdb58512c8af60c0fe0",
     "duckdb": "0944f8e14cad397d97a122518d8c58f8f8a0f8684a30bdff4f2d6e5c6ee567a5",
     "branchSources": "7c5ed5032ab9c1ae43325dc4867908d5554e5375909ca9aa8bd97eb7a325ef4c",
     "registries": "b64416e87ba6e88baa893099b6b93f6ddf0a75e7b1a8dde6b8b16e87b37b21ab",

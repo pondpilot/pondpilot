@@ -41,7 +41,7 @@ def fixture(root):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"validator fixture")
-    (root / "package.json").write_text('{"version":"0.0.0"}')
+    (root / "native/VERSION").write_text("0.0.0\n")
     (root / "native/packaging/extensions.lock").write_text("httpfs fixture\n")
     (root / "native/duck-extensions.sha256").write_text("".join(
         f"{digest(abi.encode())}  {abi}/httpfs.duckdb_extension\n" for abi in PLATFORM_ABIS.values()

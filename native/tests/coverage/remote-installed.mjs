@@ -11,7 +11,7 @@ import ts from 'typescript';
 import { connectors } from './connectors.mjs';
 import { file, installedHost } from './installed.mjs';
 import { verifyProvenance } from './provenance.mjs';
-import { check, duckdb, root, sameSet, sha256 } from './source.mjs';
+import { check, duckdb, read as readSource, root, sameSet, sha256 } from './source.mjs';
 
 const matrix = connectors({
   auth: ['none', 'oauth2', 'bearer', 'sigv4'],
@@ -1807,7 +1807,7 @@ function specific(run, e, cmd, expected, artifact) {
       const [width, height] = e.size;
       const fields = ['UI Bug', 'Reporter\nAnonymous', 'Connection test returned an error.'];
       const header =
-        'Technical context\nPondPilot v0.10.0 · Desktop · Linux\nWindow  ' +
+        'Technical context\nPondPilot v' + readSource('native/VERSION').trim() + ' · Desktop · Linux\nWindow  ' +
         width +
         ' × ' +
         height +
