@@ -211,20 +211,37 @@ priv fn request(mut g: Grid, path: str, sql: str) needs { Duck, std.sys.Clock } 
     g.error = ""
     g.progress = 0
     g.started = std.sys.Clock.now()
+    g.view.long = false
     g.busy = g.id != 0 && (start_query(g, path, sql) ?? false)
     if !g.busy { g.error = "Could not start DuckDB. Check the query and connection." }
 }
 
-priv fn run_query(mut g: Grid, path: str, sql: str) needs { Duck, std.sys.Clock } {
+priv fn run_query(mut g: Grid, path: str, sql: str, hold: bool = true) needs { Duck, std.sys.Clock } {
     if g.busy { return }
     if sql.trim().is_empty() { g.error = "Enter a statement to run."; return }
     if g.id == 0 { g.id = Duck.open() }
     let id = g.id
     let widths = move g.widths
     let headers = move g.headers
+    let old = Grid {}
+    if hold && !g.stale && g.error.is_empty() && !g.rows.is_empty() {
+        old = Grid { rows: std.mem.replace(mut g.rows, []), types: std.mem.replace(mut g.types, []), order: std.mem.replace(mut g.order, []),
+            total: g.total, offset: g.offset, top: g.top, left: g.left, elapsed: g.elapsed,
+            filter: g.applied.clone(), applied: g.applied.clone() }
+    }
     g = Grid { id, widths: move widths, headers: move headers, job: "query" }
     let preview = !path.is_empty() && path != "alias:" && sql == DEFAULT_SQL
     request(mut g, path, if preview { "" } else { sql })
+    if !g.busy || old.rows.is_empty() { return }
+    g.rows = std.mem.replace(mut old.rows, [])
+    g.types = std.mem.replace(mut old.types, [])
+    g.order = std.mem.replace(mut old.order, [])
+    g.filter = std.mem.replace(mut old.filter, "")
+    g.applied = std.mem.replace(mut old.applied, "")
+    g.total = old.total
+    g.left = old.left
+    g.elapsed = old.elapsed
+    grid_hold(mut g, RowPosition { offset: old.offset, top: old.top })
 }
 
 // A file preview may be re-read. Preserve the sort by label and occurrence
@@ -266,6 +283,7 @@ priv fn restore_order(mut g: Grid) needs { Duck, std.sys.Clock } {
 
 priv fn refresh(mut g: Grid) needs { Duck, std.sys.Clock } {
     if g.busy || g.stale || g.headers.is_empty() { return }
+    let old = RowPosition { offset: g.offset, top: g.top }
     g.top = 0
     g.offset = 0
     g.applied = g.filter.clone()
@@ -273,6 +291,7 @@ priv fn refresh(mut g: Grid) needs { Duck, std.sys.Clock } {
     g.summary = ""
     g.job = "sort"
     request(mut g, "", "")
+    grid_hold(mut g, old)
 }
 
 priv fn scroll_rows(mut g: Grid, delta: i64, visible: u64) needs { Duck, std.sys.Clock } {
@@ -293,11 +312,13 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
     if g.handoff { Duck.resume(g.id); g.handoff = false }
     if !Duck.ready(g.id) {
         g.progress = Duck.progress(g.id)
+        if !g.view.long && std.sys.Clock.now().saturating_sub(g.started) >= GRID_PATIENCE { g.view.long = true }
         // A filter shows its first matches while DuckDB counts the others. The
         // engine waits until they were read, whatever asked for them.
         if g.job is "query" | "sort" | "page" {
             let available = Duck.count(g.id, 14)
             if available > 0 {
+                grid_arrive(mut g)
                 g.total = available
                 if !g.streaming {
                     g.streaming = true
@@ -310,6 +331,7 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
         return
     }
     g.streaming = false
+    if g.job != "summary" { grid_arrive(mut g) }
     g.busy = false
     let buf = Vec.filled<u8>(CELL_BYTES, 0)
     let error = read_value(g.id, 0, 0, 0, mut buf) ?? "Query failed."
@@ -326,6 +348,11 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
     if !g.error.is_empty() && (grid_recover(mut g) || grid_keep_preview(mut g)) { return }
     g.view.recovering = false
     g.retry = .None
+    // A reload applies its order in a second step. Until then its own rows
+    // would show without it, so those from before stay.
+    let sorting = g.job == "query" && g.error.is_empty() && !g.reload.headers.is_empty() &&
+        (!g.reload.order.is_empty() || !g.reload.filter.is_empty())
+    let before = if sorting { std.mem.replace(mut g.rows, []) } else { [] }
     g.rows.clear()
     if g.job == "query" {
         g.columns.clear()
@@ -338,7 +365,11 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
     if !g.error.is_empty() { g.headers.clear(); g.total = 0; return }
     g.total = Duck.count(g.id, 0)
     load_page(mut g, mut buf)
-    if g.job == "query" && !g.reload.headers.is_empty() { restore_order(mut g) }
+    if g.job == "query" && !g.reload.headers.is_empty() {
+        let headers = g.reload.headers.clone()
+        restore_order(mut g)
+        if g.busy && !before.is_empty() && headers == g.headers { g.rows = move before }
+    }
 }
 
 priv fn load_page(mut g: Grid, mut buf: Vec<u8>) needs { Duck } {

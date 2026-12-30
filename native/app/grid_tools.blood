@@ -114,7 +114,8 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
     // Without a background of its own, which would clip the names of its icons.
     let controls = ui.Box { h: .Fixed { pt: layout.tools }, align: .Center, gap: 4.0, pad: ui.Insets.xy(OUTPUT_PAD, 0.0) }
     v.row("resultTools", controls) { mut v =>
-        if g.busy {
+        let held = grid_held(g)
+        if g.busy && !held {
             v.text("progress", grid_progress(g), small)
             stretch(mut v)
             v.button_styled("cancel", "Cancel", grid_button(p, true, mut v), .Cancel)
@@ -128,7 +129,10 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
             let tight = output_tight(w)
             // Its own padding, the refresh icon and the gaps take the other 63 pt.
             grid_filter(g, p, std.num.clamp(w - output_width(tight) - 63.0, 84.0, 260.0), mut v)
-            if w >= 600.0 { v.text("elapsed", "  ${g.elapsed} ms", small) }
+            if grid_long(g) {
+                if w >= 600.0 { v.text("progress", grid_progress(g), small) }
+                v.button_styled("cancel", "Cancel", grid_button(p, true, mut v), .Cancel)
+            } else if w >= 600.0 { v.text("elapsed", "  ${g.elapsed} ms", small) }
             stretch(mut v)
             if kind != "comparison" {
                 side_icon(s, p, mut v, "refresh", .Refresh, "Refresh", if kind == "file" { .Run } else { .Grid { action: .Refresh } }, false, false, true)
@@ -140,6 +144,8 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
                 }
                 grid_export(p, tight, mut v)
             }
+            // They act on the new rows only, see dispatch.
+            if held && g.job != "summary" { v.decorative() }
         } else {
             v.text("title", "Results", v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
             v.describe_heading()
@@ -160,7 +166,7 @@ priv fn grid_on_screen(s: State) -> bool {
     }
 }
 
-priv fn grid_starting(g: Grid) -> bool { g.busy && !g.streaming && g.job == "query" }
+priv fn grid_starting(g: Grid) -> bool { g.busy && !g.streaming && g.job == "query" && !grid_held(g) }
 
 priv struct GridPager { columns: str = "", rows: str = "", pages: bool = false, jump: bool = false, width: f32 = 0.0 }
 
@@ -169,7 +175,7 @@ priv const GRID_JUMP: f32 = 54.0
 priv fn grid_pager(s: State, w: f32, mut v: ui.View<Msg>) -> GridPager {
     let g = s.grid
     let pages = !g.stale && g.total > GRID_PAGE
-    let pager = GridPager { rows: grid_count(g), pages, jump: pages && g.total > 500 && w >= 640.0 && !g.busy }
+    let pager = GridPager { rows: grid_count(g), pages, jump: pages && g.total > 500 && w >= 640.0 && (!g.busy || grid_held(g)) }
     if w >= if g.selection.kind.is_empty() { 560.0 } else { 1000.0 } {
         let unit = if g.headers.len() == 1 { "column" } else { "columns" }
         pager.columns = "${g.headers.len()} $unit"

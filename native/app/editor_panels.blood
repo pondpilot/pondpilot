@@ -388,7 +388,7 @@ priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) 
     let btn = v.style(editor_button(p, false))
     let run = if t.selection.anchor != t.selection.caret { "Run selection" } else { "Run current" }
     let current = s.prefs.run_current
-    let busy = s.grid.busy || s.chart.busy
+    let busy = grid_long(s.grid) || s.chart.busy
     v.row("actions", ui.Box { h: .Fixed { pt: EDITOR_BAR }, align: .Center,
         gap: 4.0, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
         let primary = v.style(ui.Style { bg: .Some(if busy { rgb(0xc12146) } else { rgb(0x4957c1) }),

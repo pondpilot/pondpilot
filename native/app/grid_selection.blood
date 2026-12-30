@@ -338,6 +338,7 @@ priv fn grid_summarize(mut g: Grid) needs { Duck, std.sys.Clock } {
         g.busy = true
         g.job = "summary"
         g.started = std.sys.Clock.now()
+        g.view.long = false
         g.progress = 0
     } else { g.summary = "Could not start the selection summary." }
 }

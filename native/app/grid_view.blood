@@ -373,10 +373,15 @@ priv fn grid_table(s: State, p: Palette, w: f32, h: f32, mut v: ui.View<Msg>) {
     if band > 0.0 { cmp_grid_band(s, p, columns, band, mut v) }
     v.stack("grid", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
         if s.grid.view.detail { grid_detail(s, p, w, mut v); return }
-        if loading { grid_message(s, p, mut v); return }
-        let description = if cmp_formatted(s) { cmp_grid_description(s.grid) } else { grid_description(s.grid) }
-        v.describe(ui.READ_ONLY | ui.SELECTABLE, description)
+        let held = grid_held(s.grid) && s.grid.job != "summary"
+        if loading && !held && !s.grid.streaming { grid_message(s, p, mut v); return }
+        // Assistive tools wait for the new rows.
+        if !held {
+            let description = if cmp_formatted(s) { cmp_grid_description(s.grid) } else { grid_description(s.grid) }
+            v.describe(ui.READ_ONLY | ui.SELECTABLE, description)
+        }
         grid_body(s, p, w, h, columns, mut v)
+        if held { v.decorative() }
         grid_tooltip(s, p, w, h, columns, mut v)
     }
     v.on_input { move e =>

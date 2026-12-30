@@ -274,6 +274,15 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     needs { ui.WindowHost, Duck, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if msg is .FocusNext { back } { s.focus_walk = .Some(FocusWalk { back }); return }
     if msg is .FocusAt { id } { cmds.focus(id); return }
+    if msg is .Export { action: .Open | .QuickCsv | .CopyTable } | .Popup { target: .Results, .. } | .Chart { action: .Open } && s.grid.busy {
+        if s.grid.job != "summary" { return }
+        // Totals give way to a command for the whole result, and come back later.
+        Duck.cancel(s.grid.id)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        s.grid.summary = ""
+        s.grid.view.summarize = true
+    }
     let i = s.active
     if msg is .Tab { action: .Move { index, event, .. } } && !(event.kind is .Start) {
         // Capture can outlive Escape or a tab replacement. A late release

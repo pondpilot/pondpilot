@@ -116,8 +116,8 @@ priv fn grid_reveal(mut g: Grid, row: u64, col: u64, w: f32, h: f32) needs { Duc
         grid_page(mut g, row / GRID_PAGE)
     }
     let visible = grid_visible(h)
-    if row < g.top { g.top = row }
-    if row >= g.top + visible { g.top = row + 1 - visible }
+    if row < grid_first(g) { grid_set_first(mut g, row) }
+    if row >= grid_first(g) + visible { grid_set_first(mut g, row + 1 - visible) }
     if col < g.left { g.left = col }
     let width = w - grid_index_width(g) - GRID_BAR
     let used = grid_width(g, col)

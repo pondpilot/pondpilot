@@ -18,6 +18,47 @@ priv enum GridAction {
     Apply, ResetFilter, Refresh, Jump, Copy, Clear, Inspect, Close
 }
 
+@derive(Copy)
+priv struct RowPosition { offset: u64, top: u64 }
+
+// Most work ends before the next frames. Showing its progress would only flash.
+priv const GRID_PATIENCE: u64 = 350000000
+
+// The rows on screen are still those from before the work that is going on.
+priv fn grid_held(g: Grid) -> bool {
+    g.busy && (g.job == "summary" || (g.view.next.is_some() && (g.job != "query" || !g.view.long)))
+}
+
+priv fn grid_long(g: Grid) -> bool { g.busy && g.view.long }
+
+// Call after the request, which reads the new position.
+priv fn grid_hold(mut g: Grid, old: RowPosition) {
+    if !g.busy || g.rows.is_empty() { return }
+    g.view.next = .Some(RowPosition { offset: g.offset, top: g.top })
+    g.offset = old.offset
+    g.top = old.top
+}
+
+priv fn grid_arrive(mut g: Grid) {
+    let .Some(next) = std.mem.replace(mut g.view.next, .None) else { return }
+    g.offset = next.offset
+    g.top = next.top
+    if g.job != "query" { return }
+    g.order.clear()
+    g.selection = Selection {}
+    g.summary = ""
+    g.filter = ""
+    g.applied = ""
+    g.left = 0
+}
+
+// The first row on screen, or the one that will be there.
+priv fn grid_first(g: Grid) -> u64 { if g.view.next is .Some(next) { next.top } else { g.top } }
+
+priv fn grid_set_first(mut g: Grid, top: u64) {
+    if g.view.next is .Some(next) { g.view.next = .Some(RowPosition { offset: next.offset, top }) } else { g.top = top }
+}
+
 priv struct GridPosition {
     offset: u64
     top: u64
@@ -38,6 +79,11 @@ priv struct GridView {
     summarize: bool = false
     pending: Vec<GridAction> = []
     previous: Option<GridPosition> = .None
+    // Where the requested rows belong. The current rows stay on screen at their
+    // own position until those are here.
+    next: Option<RowPosition> = .None
+    // The work takes long enough to show its progress.
+    long: bool = false
     recovering: bool = false
     notice: str = ""
     detail: bool = false
@@ -193,6 +239,7 @@ priv fn grid_recover(mut g: Grid) -> bool needs { Duck, std.sys.Clock } {
     g.job = "page"
     g.view.recovering = true
     request(mut g, "", "")
+    grid_hold(mut g, RowPosition { offset: g.offset, top: g.top })
     g.busy
 }
 
@@ -229,12 +276,14 @@ priv fn grid_page(mut g: Grid, index: u64) needs { Duck, std.sys.Clock } {
     let first = grid_offset(g.total, index)
     let changed = g.offset != first
     if changed { grid_remember(mut g) }
+    let old = RowPosition { offset: g.offset, top: g.top }
     g.top = first
     grid_hide_hint(mut g)
     if !changed { return }
     g.offset = first
     g.job = "page"
     request(mut g, "", "")
+    grid_hold(mut g, old)
 }
 
 priv fn grid_keys(s: State, mut v: ui.View<Msg>) {
@@ -329,7 +378,7 @@ priv fn grid_update(mut s: State, move action: GridAction)
             s.grid.page_input = ""
             let target = n - 1
             grid_page(mut s.grid, target / GRID_PAGE)
-            s.grid.top = target
+            grid_set_first(mut s.grid, target)
             s.dirty = true
         }
         .Key { key, mods } => grid_key(mut s, key, mods)

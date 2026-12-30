@@ -84,7 +84,7 @@ priv fn tab_chip(s: State, p: Palette, i: u64, width: f32, mut v: ui.View<Msg>) 
     let t = s.tabs[i]
     let active = i == s.active
     let at = s.tab_drag_id != 0 && s.move_tab == i
-    let busy = if active { s.grid.busy } else { t.meta.parked.busy }
+    let busy = if active { grid_long(s.grid) } else { t.meta.parked.busy }
     let name = t.meta.info.name
     let font = text_face(s.fonts, name, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
     let label = grid_fit(name, width - 72.0, ui.Font.sized(13.0, font), mut v)
@@ -335,11 +335,14 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         let saved = if s.folder.is_empty() { "Saving disabled" } else if s.save_error { "Save failed" }
             else if unsaved(s) || s.saving { "Saving…" } else { "Saved locally" }
         if grid && width < 720.0 && !warning { saved = "" }
-        let jobs = if has_jobs(s) { "Query running" } else { "" }
+        let jobs = if grid_long(s.grid) || (has_jobs(s) && !s.grid.busy) { "Query running" } else { "" }
         let pager = if grid { grid_pager(s, width, mut v) } else { GridPager {} }
         // The middle has all of the room that the other labels leave.
         let room = width - 26.0 - sign - 12.0 - if grid { pager.width + 12.0 } else { 0.0 }
-        for other in [jobs.clone(), saved.clone()] { if !other.is_empty() { room -= v.measure_text(other, font) + 12.0 } }
+        // Every change is saved a moment later. The text changes, its place does not.
+        let slot = if saved.is_empty() { 0.0 } else { std.num.max(v.measure_text(saved, font), v.measure_text("Saved locally", font)) + 1.0 }
+        if !jobs.is_empty() { room -= v.measure_text(jobs, font) + 12.0 }
+        if slot > 0.0 { room -= slot + 12.0 }
         let message = workspace_notice(s)
         // A selection is more useful than progress in the background.
         let selected = grid && s.status.is_empty() && (!s.grid.selection.kind.is_empty() || !s.grid.view.notice.is_empty())
@@ -365,7 +368,8 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         if !jobs.is_empty() { v.text("jobs", jobs, small) }
         if grid { grid_pages(s, p, pager, mut v) }
         if !saved.is_empty() {
-            v.text("saved", saved, if warning { v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)) } else { small })
+            let look = if warning { ink(p.gold, 12.0, ui.FACE_MEDIUM) } else { normal }
+            v.text_box("saved", saved, .Fixed { pt: slot }, .Hug, v.style(ui.Style { text_align: .Some(.Right), ..look }))
             if !s.storage_warning.is_empty() { v.describe(0, s.storage_warning) }
         }
     }

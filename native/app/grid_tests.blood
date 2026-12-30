@@ -1116,3 +1116,71 @@ test "switching between table and chart moves none of the shared controls" {
         }
     }
 }
+
+// Every node with its place, apart from the text inside of the table.
+priv fn grid_layout_trace(s: State, mut sh: ui.Window) -> str needs { ui.WindowHost } {
+    let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+    let out = ""
+    for id in scene.slab.v.decl.id {
+        let .Some(r) = scene.rect_of(id) else { continue }
+        out.push("${id.bits} ${r.x} ${r.y} ${r.w} ${r.h}\n")
+    }
+    move out
+}
+
+test "a sort, a page, totals and a repeated query change nothing around the rows while they load" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-hold")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        new_script(mut s, "query", "SELECT i AS id, 'North' AS region FROM range(900) t(i)")
+        s.live_width = 1260.0
+        s.live_height = 820.0
+        s.sidebar = 265.0
+        gallery_action(mut s, .Run)
+        grid_test_poll(mut s.grid)
+        s.status = ""
+        s.dirty = false
+        let sh = ui.Window.headless(.Light)
+        for action in ["sort", "page", "back", "run"] {
+            let before = grid_layout_trace(s, mut sh)
+            let rows = s.grid.rows.clone()
+            let offset = s.grid.offset
+            match action {
+                "sort" => grid_update(mut s, .Sort { col: 0, append: false })
+                "page" => grid_update(mut s, .Page { index: 3 })
+                "back" => grid_update(mut s, .Page { index: 0 })
+                _ => gallery_action(mut s, .Run)
+            }
+            assert s.grid.busy && grid_held(s.grid) && s.grid.rows == rows && s.grid.offset == offset
+            assert grid_layout_trace(s, mut sh) == before
+            // Commands for the result wait for the new rows.
+            let _ = scene_test_dispatch(mut s, .Export { action: .Open }, ui.Cmds.new<Msg>())
+            assert !s.exporting.open && s.status.is_empty()
+            grid_test_poll(mut s.grid)
+            assert !s.grid.busy && s.grid.view.next.is_none()
+            assert s.grid.offset == if action == "page" { 300 } else { 0 }
+        }
+        // Slow work shows its progress and Cancel beside the rows.
+        grid_update(mut s, .Sort { col: 0, append: false })
+        s.grid.view.long = true
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let tools = ui.key("root").child("body").child("workspace").child("resultTools")
+        assert scene.rect_of(tools.child("cancel")).is_some() && scene.rect_of(tools.child("filterBox")).is_some()
+        grid_test_poll(mut s.grid)
+        // Totals of a column leave the toolbar alone and give way to an export.
+        grid_pick(mut s.grid, "column", 0, 0, ui.Mods {})
+        grid_summarize(mut s.grid)
+        assert s.grid.busy && s.grid.job == "summary" && grid_held(s.grid)
+        let _ = scene_test_dispatch(mut s, .Export { action: .Open }, ui.Cmds.new<Msg>())
+        assert s.exporting.open && !s.grid.busy && s.grid.summary.is_empty()
+        gallery_action(mut s, .Export { action: .Close })
+        grid_test_poll(mut s.grid)
+    }
+}
