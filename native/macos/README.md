@@ -2,6 +2,18 @@
 
 This build targets macOS 15 or newer on Apple Silicon with Metal. It uses Blood UI's AppKit and Metal host. The app contains DuckDB 2.0.1, Excel, ReadStat, the HTTP/S3 and Avro extensions, the chart renderer, a sample CSV and a scalable emoji font. These components work without installing a compiler or a package manager.
 
+## Release
+
+The **Desktop release** workflow signs and notarizes the app and puts it on a disk image. A person publishes the result.
+
+1. Set the version in `native/VERSION` and `app/settings_releases.blood`, write `native/RELEASE.md`, and merge that.
+2. To try the signing, run the workflow on `main`. It stops before the release.
+3. Push the tag `desktop-v<version>`, approve the signing job and check the draft release. Publish it as a pre-release while the version is a preview, so that the web app stays the latest release.
+
+`macos/sign.sh` signs with the hardened runtime. The one entitlement lets the app load extensions that DuckDB signed. `tests/macos-dmg.sh` then opens the finished image and starts the app from it.
+
+HTTPFS and Avro are in the bundle as compressed data, because another signature would break the one of DuckDB. The app unpacks them to ~/Library/Application Support/PondPilot/extensions on its first start, checks both digests, and replaces a damaged copy.
+
 ## Install a local build
 
 This is a local development package. It has no Developer ID signature or notarization. Gatekeeper may prevent opening a downloaded copy. Keep system security settings enabled. Verify the ZIP against the checksum from its builder before extraction. The inner checksums detect damaged files, and do not establish publisher identity.

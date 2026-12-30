@@ -73,8 +73,7 @@ cmp "$stage/package.lock" package.lock
 root=$stage/release
 app=$root/PondPilot.app/Contents
 res=$app/Resources
-ext=extensions/v2.0.1/osx_arm64
-mkdir -p "$app/MacOS" "$app/Frameworks/$ext" "$res"/{docs,fonts,sample-data,licenses/Blood}
+mkdir -p "$app/MacOS" "$app/Frameworks" "$res"/{docs,extensions,fonts,sample-data,licenses/Blood}
 install -m755 pondpilot .blood/resvg "$app/MacOS/"
 install -m755 .blood/lib/libduckdb.dylib "$app/Frameworks/"
 install -m644 "$stage/native-source.tar.gz" "$res/docs/"
@@ -98,12 +97,14 @@ sed -e '/^wgpu-native/d' -e "s/@VERSION@/$version/" \
     -e 's|lib/libduckdb.so|Frameworks/libduckdb.dylib|' -e 's|share/pondpilot/fonts|Resources/fonts|' \
     packaging/COMPONENTS.tsv > "$components"
 printf 'resvg\t0.51.0\tApache-2.0 OR MIT, bundled notices\tMacOS/resvg\n' >> "$components"
+# As data, because a second signature would break the one of DuckDB. The app
+# unpacks them on its first start.
 while read -r name rev; do
-    file=$name.duckdb_extension
+    file=$name.duckdb_extension.gz
     checksum=$(awk -v file="osx_arm64/$file" '$2 == file {print $1}' duck-extensions.sha256)
-    matches_digest "$checksum" ".blood/$ext/$file"
-    install -m644 ".blood/$ext/$file" "$app/Frameworks/$ext/"
-    printf 'DuckDB %s\t%s\tMIT, bundled notices\tFrameworks/%s/%s\n' "$name" "$rev" "$ext" "$file" >> "$components"
+    fetch_checked "https://extensions.duckdb.org/v2.0.1/osx_arm64/$file" "$checksum" "$POND_PACKAGE_CACHE/packed/$file"
+    install -m644 "$POND_PACKAGE_CACHE/packed/$file" "$res/extensions/"
+    printf 'DuckDB %s\t%s\tMIT, bundled notices\tResources/extensions/%s\n' "$name" "$rev" "$file" >> "$components"
 done < packaging/extensions.lock
 
 licenses=$res/licenses

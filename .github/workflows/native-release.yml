@@ -1,0 +1,165 @@
+# Builds, signs and drafts a release of the desktop app. A person publishes it.
+#
+# 1. Set native/VERSION and the notes in native/RELEASE.md, and merge that.
+# 2. Optional: run this workflow on main. It signs everything and drafts nothing.
+# 3. Push the tag desktop-v<version>, approve the signing job, check the draft.
+name: Desktop release
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          version=$(< native/VERSION)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fq "SETTINGS_VERSION: str = \"v$version\"" native/app/settings_releases.blood ||
+            { echo "::error::The app does not say v$version."; exit 1; }
+          grep -Fxq "# PondPilot Desktop $version" native/RELEASE.md ||
+            { echo "::error::native/RELEASE.md has no notes for $version."; exit 1; }
+          if [[ -n $TAG ]]; then
+            [[ $TAG == "desktop-v$version" ]] || { echo "::error::The tag is $TAG, but native/VERSION is $version."; exit 1; }
+            git merge-base --is-ancestor HEAD origin/main || { echo '::error::The tag is not on main.'; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    uses: ./.github/workflows/native.yml
+
+  macos:
+    needs: version
+    uses: ./.github/workflows/native-macos.yml
+
+  sign:
+    name: Sign and notarize for macOS
+    needs: [version, linux, macos]
+    runs-on: macos-15
+    timeout-minutes: 90
+    # Asks for approval, and holds the certificate.
+    environment: desktop-release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pondpilot-macos-arm64
+          path: ${{ runner.temp }}/package
+
+      - name: Import the certificate
+        env:
+          CERTIFICATE: ${{ secrets.DESKTOP_MACOS_CERTIFICATES_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DESKTOP_MACOS_CERTIFICATES_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          base64 --decode <<< "$CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+      - name: Sign, notarize and staple
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          APPLE_ID: ${{ secrets.DESKTOP_MACOS_APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.DESKTOP_MACOS_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.DESKTOP_MACOS_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          export TMPDIR=$RUNNER_TEMP
+          (cd "$RUNNER_TEMP/package" && shasum -a 256 -c pondpilot-macos-arm64.zip.sha256)
+          mkdir "$RUNNER_TEMP/dist"
+          bash native/macos/sign.sh "$RUNNER_TEMP/package/pondpilot-macos-arm64.zip" \
+            "$RUNNER_TEMP/dist/PondPilot-$VERSION-macos-arm64.dmg"
+
+      - name: Remove the certificate
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
+      - name: Check the download
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          APPLE_TEAM_ID: ${{ secrets.DESKTOP_MACOS_TEAM_ID }}
+        run: |
+          export TMPDIR=$RUNNER_TEMP
+          bash native/tests/macos-dmg.sh "$RUNNER_TEMP/dist/PondPilot-$VERSION-macos-arm64.dmg" "$APPLE_TEAM_ID"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pondpilot-macos-signed
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    name: Draft the release
+    needs: [version, sign]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pondpilot-linux-x86_64
+          path: dist
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pondpilot-macos-signed
+          path: dist
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          for sum in *.sha256; do sha256sum -c "$sum"; done
+          mv pondpilot-linux-x86_64.tar.gz "PondPilot-$VERSION-linux-x86_64.tar.gz"
+          rm ./*.sha256
+          sha256sum PondPilot-* > SHA256SUMS
+          # The heading is the title. A preview never becomes the latest release,
+          # which is the one of the web app.
+          tail -n +2 ../native/RELEASE.md > ../notes.md
+          gh release create "desktop-v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
+            --latest=false --title "PondPilot Desktop $VERSION" --notes-file ../notes.md PondPilot-* SHA256SUMS

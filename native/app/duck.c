@@ -528,6 +528,28 @@ bool pond_plugin_install(const char *name) {
     return ok;
 }
 
+#if defined(__APPLE__)
+// Apple wants its own signature on every program file in an application, and
+// that would break the one of DuckDB. The Mac app brings the extensions that
+// load at startup as compressed data, and unpacks them to the user's folder
+// the first time. The archive and its contents both have to match their pins.
+static void unpack_extension(const char *name) {
+    char exe[4096];
+    uint32_t size = sizeof(exe);
+    char *slash = _NSGetExecutablePath(exe, &size) ? NULL : strrchr(exe, '/');
+    if (!slash) return;
+    *slash = 0;
+    char *archive = format("%s/../Resources/extensions/%s.duckdb_extension.gz", exe, name);
+    char *file = plugin_file(name);
+    char *staged = file ? format("%s.%d.new", file, getpid()) : NULL;
+    if (archive && staged && !extension_access(archive) && make_folders(file) &&
+        (!pond_plugin_unpack(name, archive, staged) || rename(staged, file))) remove(staged);
+    free(staged);
+    free(file);
+    free(archive);
+}
+#endif
+
 // A workspace that already loaded the extension keeps using it until it closes.
 bool pond_plugin_remove(const char *name) {
     char *file = plugin_file(name);
@@ -588,16 +610,29 @@ void pond_let_go(uint64_t id) {
     cache_used(w);
 }
 
+static bool load_startup_extension(Query *q, const char *name) {
+    char *file = extension_file(name);
+    char *path = file ? literal(file) : NULL;
+    bool ok = path && query(q, NULL, "LOAD %s", path);
+    free(path);
+    free(file);
+    return ok;
+}
+
 // Connectors load when they are first used. HTTPFS has settings that must be
 // in place before the configuration locks. Avro uses DuckDB's C interface,
 // which only LOAD supports, and that stops working then too.
 static bool load_extensions(Query *q) {
     for (size_t i = 0; i < 2; i++) {
-        char *file = extension_file(extensions[i]);
-        char *path = file ? literal(file) : NULL;
-        if (path && query(q, NULL, "LOAD %s", path)) q->workspace->extensions |= 1u << i;
-        free(path);
-        free(file);
+        bool ok = load_startup_extension(q, extensions[i]);
+#if defined(__APPLE__)
+        // Missing on the first start. A damaged copy gets one more chance too.
+        if (!ok) {
+            unpack_extension(extensions[i]);
+            ok = load_startup_extension(q, extensions[i]);
+        }
+#endif
+        if (ok) q->workspace->extensions |= 1u << i;
     }
     q->error[0] = 0;
 #ifdef POND_WINDOWS_STATIC_EXTENSIONS
