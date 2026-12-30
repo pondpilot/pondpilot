@@ -20,6 +20,8 @@ priv enum GridAction {
 
 priv struct GridRows { headers: Vec<str>, widths: Vec<u64>, types: Vec<str>, rows: Vec<Vec<Option<str>>>, left: u64 }
 
+priv struct GridHeadings { headers: Vec<str>, widths: Vec<u64> }
+
 // Exchange what the table shows. Returns the rows from before.
 priv fn grid_swap_rows(mut g: Grid, move rows: GridRows) -> GridRows {
     let old = GridRows { headers: std.mem.replace(mut g.headers, rows.headers), widths: std.mem.replace(mut g.widths, rows.widths),
@@ -33,6 +35,10 @@ priv struct RowPosition { offset: u64, top: u64 }
 
 // Most work ends before the next frames. Showing its progress would only flash.
 priv const GRID_PATIENCE: u64 = 350000000
+
+// A table opens over the one before it. Its first rows do not wait as long as
+// those of a repeated query: the old rows belong to another table.
+priv const GRID_OPENING: u64 = 100000000
 
 // The rows on screen are still those from before the work that is going on.
 priv fn grid_held(g: Grid) -> bool {
@@ -60,6 +66,41 @@ priv fn grid_arrive(mut g: Grid) {
     g.filter = ""
     g.applied = ""
     g.left = 0
+}
+
+priv const GRID_LEND_CELLS: u64 = 10000
+
+// What stays on screen while another table opens.
+priv fn grid_lend(g: Grid) -> Option<Grid> {
+    if (g.busy && !grid_held(g)) || g.view.detail || !g.error.is_empty() || g.rows.is_empty() { return .None }
+    if g.rows.len() * g.headers.len() > GRID_LEND_CELLS { return .None }
+    .Some(Grid { headers: g.headers.clone(), widths: g.widths.clone(), types: g.types.clone(), rows: g.rows.clone(),
+        order: g.order.clone(), filter: g.applied.clone(), applied: g.applied.clone(),
+        total: g.total, offset: g.offset, top: g.top, left: g.left, elapsed: g.elapsed })
+}
+
+// Call after the request. It must not read anything of the other table.
+priv fn grid_borrow(mut g: Grid, move old: Grid) {
+    if !g.busy || g.job != "query" || !g.rows.is_empty() || g.view.next.is_some() { return }
+    g.view.own = .Some(GridHeadings { headers: std.mem.replace(mut g.headers, std.mem.replace(mut old.headers, [])),
+        widths: std.mem.replace(mut g.widths, std.mem.replace(mut old.widths, [])) })
+    g.rows = std.mem.replace(mut old.rows, [])
+    g.types = std.mem.replace(mut old.types, [])
+    g.order = std.mem.replace(mut old.order, [])
+    g.filter = std.mem.replace(mut old.filter, "")
+    g.applied = std.mem.replace(mut old.applied, "")
+    g.total = old.total
+    g.left = old.left
+    g.elapsed = old.elapsed
+    grid_hold(mut g, RowPosition { offset: old.offset, top: old.top })
+}
+
+// New rows take over the widths of columns with the same names. Those of the
+// other table have nothing to do with them.
+priv fn grid_own_headings(mut g: Grid) {
+    let .Some(own) = g.view.own else { return }
+    g.headers = own.headers.clone()
+    g.widths = own.widths.clone()
 }
 
 // The first row on screen, or the one that will be there.
@@ -95,6 +136,8 @@ priv struct GridView {
     // The first rows of work that is not over. They wait here beside the old
     // ones, and show when the work turns out to be long.
     early: Option<GridRows> = .None
+    // The rows on screen belong to another table. These headings do not.
+    own: Option<GridHeadings> = .None
     // The work takes long enough to show its progress.
     long: bool = false
     recovering: bool = false

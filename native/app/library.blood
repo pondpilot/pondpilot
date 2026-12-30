@@ -106,7 +106,10 @@ priv fn switch_to(mut s: State, index: u64) needs { Duck, std.sys.Clock } {
     record_source_visit(mut s)
     s.history = History {}
     select_active_item(mut s)
-    if !catalog_busy(s) { preview_if_needed(mut s) }
+    let shown = std.mem.replace(mut s.leaving, .None)
+    if catalog_busy(s) { return }
+    preview_if_needed(mut s)
+    if move shown is .Some(old) { grid_borrow(mut s.grid, move old) }
 }
 
 // Restoring a workspace selects the active item without recording a visit,

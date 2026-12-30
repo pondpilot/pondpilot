@@ -1205,3 +1205,75 @@ test "a sort, a page, totals and a repeated query change nothing around the rows
         grid_test_poll(mut s.grid)
     }
 }
+
+test "another table replaces the one on screen in one step" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-open")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        execute_sql(mut s, "CREATE TABLE pondpilot.main.first AS SELECT i AS id, 'North' AS region FROM range(900) t(i); CREATE TABLE pondpilot.main.second AS SELECT 7 AS id, 'x' AS other")
+        grid_test_poll(mut s.grid)
+        assert s.grid.error.is_empty()
+        s.refresh_catalog = true
+        wait_sources(mut s)
+        s.live_width = 1260.0
+        s.live_height = 820.0
+        s.sidebar = 265.0
+        let first = "\"pondpilot\".\"main\".\"first\""
+        let second = "\"pondpilot\".\"main\".\"second\""
+        open_object(mut s, first, false)
+        // Nothing to show before the first table.
+        assert s.grid.busy && s.grid.rows.is_empty() && !grid_held(s.grid)
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 900
+        grid_resize(mut s.grid, 0, 333.0)
+        grid_page(mut s.grid, 2)
+        grid_test_poll(mut s.grid)
+        s.dirty = false
+        let sh = ui.Window.headless(.Light)
+        let rows = s.grid.rows.clone()
+
+        open_object(mut s, second, false)
+        assert s.tabs[s.active].meta.info.object == second && s.leaving.is_none()
+        assert s.grid.busy && grid_held(s.grid) && s.grid.rows == rows && s.grid.offset == 200
+        // The other table is only on screen. It is not saved, sorted or copied.
+        assert grid_snapshot(s.grid).headers.is_empty()
+        grid_update(mut s, .Sort { col: 1, append: false })
+        assert s.grid.view.pending.is_empty()
+        let _ = scene_test_dispatch(mut s, .Export { action: .CopyTable }, ui.Cmds.new<Msg>())
+        assert !s.exporting.open && s.exporting.job == 0
+        // The toolbar, the headings and the status bar stay as they were.
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let work = ui.key("root").child("body").child("workspace")
+        assert scene.rect_of(work.child("resultTools").child("filterBox")).is_some()
+        assert scene.rect_of(work.child("resultTools").child("outputs")).is_some()
+        assert scene.rect_of(work.child("resultTools").child("cancel")).is_none()
+        while s.grid.busy {
+            assert grid_held(s.grid) && s.grid.rows == rows
+            Duck.wait(s.grid.id)
+            poll(mut s.grid)
+        }
+        assert s.grid.error.is_empty() && s.grid.headers == ["id", "other"] && s.grid.rows == [[.Some("7"), .Some("x")]]
+        // A column of the same name does not take over the width.
+        assert s.grid.offset == 0 && s.grid.total == 1 && s.grid.order.is_empty() && grid_width(s.grid, 0) == 200.0
+        assert s.grid.view.own.is_none() && s.grid.view.next.is_none()
+
+        // A slow table shows its own progress, and a failed one its error.
+        open_object(mut s, first, false)
+        assert grid_held(s.grid)
+        s.grid.view.long = true
+        assert !grid_held(s.grid)
+        grid_test_poll(mut s.grid)
+        assert s.grid.total == 900
+        let old = grid_lend(s.grid)
+        run_query(mut s.grid, "alias:", "SELECT error('stop')", false)
+        if move old is .Some(shown) { grid_borrow(mut s.grid, move shown) }
+        assert grid_held(s.grid)
+        while s.grid.busy { Duck.wait(s.grid.id); poll(mut s.grid) }
+        assert !s.grid.error.is_empty() && s.grid.headers.is_empty() && s.grid.rows.is_empty()
+    }
+}

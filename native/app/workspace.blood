@@ -193,6 +193,7 @@ priv struct State {
     // What the Mac title bar was told last.
     titlebar: Vec<f32> = []
     cancel_key: bool = false
+    leaving: Option<Grid> = .None
     focused: bool = false
     editor_cursor_pending: bool = false
     dragging: bool = false
@@ -268,6 +269,8 @@ priv fn swap_result(mut s: State, i: u64) {
 priv fn activate(mut s: State, i: u64) {
     if i >= s.tabs.len() || s.active == i { return }
     let old = s.active
+    let opening = s.tabs[old].meta.info.kind == "file" && s.tabs[i].meta.info.kind == "file" && s.tabs[i].meta.pending_preview
+    s.leaving = if opening && !s.chart.open { grid_lend(s.grid) } else { .None }
     s.tabs[old].meta.convert = ""
     grid_blur(mut s.grid)
     s.chart.fullscreen = false

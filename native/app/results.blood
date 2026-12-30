@@ -326,6 +326,7 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
                 let preview = Vec.filled<u8>(CELL_BYTES, 0)
                 let old = GridRows { headers: g.headers.clone(), widths: g.widths.clone(), types: g.types.clone(),
                     rows: std.mem.replace(mut g.rows, []), left: g.left }
+                grid_own_headings(mut g)
                 load_page(mut g, mut preview)
                 g.handoff = true
                 if g.view.next.is_some() {
@@ -333,8 +334,10 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
                     g.streaming = false
                 }
             }
-            if g.view.long && std.mem.replace(mut g.view.early, .None) is .Some(rows) {
+            let waited = g.view.long || (g.view.own.is_some() && std.sys.Clock.now().saturating_sub(g.started) >= GRID_OPENING)
+            if waited && std.mem.replace(mut g.view.early, .None) is .Some(rows) {
                 grid_arrive(mut g)
+                g.view.own = .None
                 let _ = grid_swap_rows(mut g, move rows)
                 g.streaming = true
             }
@@ -346,6 +349,11 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
     g.view.early = .None
     if g.job != "summary" { grid_arrive(mut g) }
     g.busy = false
+    if g.view.own.is_some() {
+        grid_own_headings(mut g)
+        g.view.own = .None
+        g.rows.clear()
+    }
     let buf = Vec.filled<u8>(CELL_BYTES, 0)
     let error = read_value(g.id, 0, 0, 0, mut buf) ?? "Query failed."
     if g.job == "summary" {

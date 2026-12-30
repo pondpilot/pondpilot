@@ -521,6 +521,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     needs { ui.WindowHost, Duck, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    s.leaving = .None
     let id = s.tabs[s.active].meta.info.id
     let revision = s.tabs[s.active].doc.rev()
     let caret = s.tabs[s.active].selection
@@ -658,6 +659,7 @@ priv fn work_news(s: State, now: u64) -> bool needs { Duck } {
         return since >= 60000000
     }
     if since >= 100000000 || grid_news(s.grid) { return true }
+    if s.grid.view.own.is_some() && s.grid.view.early.is_some() && now >= s.grid.started + GRID_OPENING { return true }
     for t in s.tabs { if grid_news(t.meta.parked) { return true } }
     let catalog = s.db != 0 && !s.catalog.current.kind.is_empty() && s.catalog.discovering.is_empty()
     if catalog { if Duck.ready(s.db) { return true } }

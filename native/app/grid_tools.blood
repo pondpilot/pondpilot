@@ -115,7 +115,7 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
     let controls = ui.Box { h: .Fixed { pt: layout.tools }, align: .Center, gap: 4.0, pad: ui.Insets.xy(OUTPUT_PAD, 0.0) }
     v.row("resultTools", controls) { mut v =>
         let held = grid_held(g)
-        if g.busy && !held {
+        if g.busy && !held && !g.streaming {
             // Short work has its result before anyone could read this.
             if grid_long(g) {
                 v.text("progress", grid_progress(g), small)
@@ -135,7 +135,7 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
             if grid_long(g) {
                 if w >= 600.0 { v.text("progress", grid_progress(g), small) }
                 v.button_styled("cancel", "Cancel", grid_button(p, true, mut v), .Cancel)
-            } else if w >= 600.0 { v.text("elapsed", "  ${g.elapsed} ms", small) }
+            } else if w >= 600.0 && (!g.busy || held) { v.text("elapsed", "  ${g.elapsed} ms", small) }
             stretch(mut v)
             if kind != "comparison" {
                 side_icon(s, p, mut v, "refresh", .Refresh, "Refresh", if kind == "file" { .Run } else { .Grid { action: .Refresh } }, false, false, true)
@@ -148,7 +148,7 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
                 grid_export(p, tight, mut v)
             }
             // They act on the new rows only, see dispatch.
-            if held && g.job != "summary" { v.decorative() }
+            if g.busy && g.job != "summary" { v.decorative() }
         } else {
             v.text("title", "Results", v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
             v.describe_heading()
