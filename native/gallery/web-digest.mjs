@@ -6,6 +6,7 @@ export function webDigest() {
   const paths = [
     'reference.mjs',
     'web-browser.mjs',
+    'web-frame.mjs',
     'web-scenes.mjs',
     'web-digest.mjs',
     'web.json',

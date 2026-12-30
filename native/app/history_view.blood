@@ -88,7 +88,8 @@ priv fn history_entry(s: State, p: Palette, mut v: ui.View<Msg>, i: u64, limit: 
     let quiet = if selected { ui.Color.mix_srgb(p.muted, p.ink, 0.4) } else { p.muted }
     let muted = v.style(ink(quiet, 11.5, ui.FACE_REGULAR))
     let style = v.style(ui.Style { bg: .Some(if selected { p.active } else { ui.Color.clear() }), hover_bg: .Some(if selected { p.active } else { row_hover(p) }),
-        pressed_bg: .Some(p.active), radius: 6.0, ..control_edge(p) })
+        // The keyboard focus shows on a selected entry as well.
+        pressed_bg: .Some(if selected { ui.Color.mix_srgb(p.active, p.accent, 0.14) } else { p.active }), radius: 6.0, ..control_edge(p) })
     v.row("entry$i", ui.Box { gap: 9.0, align: .Start, pad: ui.Insets.xy(8.0, 7.0), style }) { mut v =>
         sized_icon(mut v, "kind", history_icon(item.kind), if selected { p.accent } else { p.muted }, 15.0)
         v.col("text", ui.Box { gap: 4.0 }) { mut v =>
