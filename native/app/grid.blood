@@ -18,6 +18,16 @@ priv enum GridAction {
     Apply, ResetFilter, Refresh, Jump, Copy, Clear, Inspect, Close
 }
 
+priv struct GridRows { headers: Vec<str>, widths: Vec<u64>, types: Vec<str>, rows: Vec<Vec<Option<str>>>, left: u64 }
+
+// Exchange what the table shows. Returns the rows from before.
+priv fn grid_swap_rows(mut g: Grid, move rows: GridRows) -> GridRows {
+    let old = GridRows { headers: std.mem.replace(mut g.headers, rows.headers), widths: std.mem.replace(mut g.widths, rows.widths),
+        types: std.mem.replace(mut g.types, rows.types), rows: std.mem.replace(mut g.rows, rows.rows), left: g.left }
+    g.left = rows.left
+    move old
+}
+
 @derive(Copy)
 priv struct RowPosition { offset: u64, top: u64 }
 
@@ -82,6 +92,9 @@ priv struct GridView {
     // Where the requested rows belong. The current rows stay on screen at their
     // own position until those are here.
     next: Option<RowPosition> = .None
+    // The first rows of work that is not over. They wait here beside the old
+    // ones, and show when the work turns out to be long.
+    early: Option<GridRows> = .None
     // The work takes long enough to show its progress.
     long: bool = false
     recovering: bool = false

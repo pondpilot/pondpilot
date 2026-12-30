@@ -246,6 +246,7 @@ priv fn poll_app(mut s: State)
     }
     poll_functions(mut s)
     poll_tabs(mut s)
+    if !s.grid.busy && s.status == "Cancelling…" { s.status = "" }
     if s.picker.kind.is_empty() && !s.exporting.open && s.exporting.job == 0 && !s.chart.busy && !s.remote.busy {
         grid_ready(mut s)
         step_catalog(mut s)
@@ -654,7 +655,7 @@ priv fn working(s: State) -> bool {
 
 priv fn grid_news(g: Grid) -> bool needs { Duck } {
     g.busy && (g.handoff || Duck.ready(g.id) ||
-        (!g.streaming && g.job is "query" | "sort" | "page" && Duck.count(g.id, 14) > 0))
+        (!g.streaming && g.view.early.is_none() && g.job is "query" | "sort" | "page" && Duck.count(g.id, 14) > 0))
 }
 
 // A query only needs a new frame when it has rows, or for its progress.

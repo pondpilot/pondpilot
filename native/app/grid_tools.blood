@@ -116,9 +116,12 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
     v.row("resultTools", controls) { mut v =>
         let held = grid_held(g)
         if g.busy && !held {
-            v.text("progress", grid_progress(g), small)
-            stretch(mut v)
-            v.button_styled("cancel", "Cancel", grid_button(p, true, mut v), .Cancel)
+            // Short work has its result before anyone could read this.
+            if grid_long(g) {
+                v.text("progress", grid_progress(g), small)
+                stretch(mut v)
+                v.button_styled("cancel", "Cancel", grid_button(p, true, mut v), .Cancel)
+            }
         } else if g.stale {
             v.text("cached", "Saved preview", v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)))
             stretch(mut v)
@@ -266,7 +269,8 @@ priv fn grid_message(s: State, p: Palette, mut v: ui.View<Msg>) {
                     }
                 }
                 v.text_box("error", g.error, .Fill, .Hug, v.style(ink(p.red, 13.0, text_face(s.fonts, g.error, ui.FACE_MONO))))
-            } else if g.busy {
+            } else if g.busy && !grid_long(g) { () }
+            else if g.busy {
                 v.text("loading", grid_progress(g), v.style(ink(p.accent, 14.0, ui.FACE_MEDIUM)))
             } else {
                 let prompt = if grid_kind(s) == "comparison" { "Run the comparison to see its results." } else { "Run a query to see its results." }

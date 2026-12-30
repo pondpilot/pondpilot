@@ -317,20 +317,30 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
         // engine waits until they were read, whatever asked for them.
         if g.job is "query" | "sort" | "page" {
             let available = Duck.count(g.id, 14)
-            if available > 0 {
-                grid_arrive(mut g)
-                g.total = available
-                if !g.streaming {
-                    g.streaming = true
-                    let preview = Vec.filled<u8>(CELL_BYTES, 0)
-                    load_page(mut g, mut preview)
-                    g.handoff = true
+            if available > 0 && !g.streaming && g.view.early.is_none() {
+                // Reading them lets the engine go on.
+                g.streaming = true
+                let preview = Vec.filled<u8>(CELL_BYTES, 0)
+                let old = GridRows { headers: g.headers.clone(), widths: g.widths.clone(), types: g.types.clone(),
+                    rows: std.mem.replace(mut g.rows, []), left: g.left }
+                load_page(mut g, mut preview)
+                g.handoff = true
+                if g.view.next.is_some() {
+                    g.view.early = .Some(grid_swap_rows(mut g, move old))
+                    g.streaming = false
                 }
             }
+            if g.view.long && std.mem.replace(mut g.view.early, .None) is .Some(rows) {
+                grid_arrive(mut g)
+                let _ = grid_swap_rows(mut g, move rows)
+                g.streaming = true
+            }
+            if g.streaming { g.total = available }
         }
         return
     }
     g.streaming = false
+    g.view.early = .None
     if g.job != "summary" { grid_arrive(mut g) }
     g.busy = false
     let buf = Vec.filled<u8>(CELL_BYTES, 0)

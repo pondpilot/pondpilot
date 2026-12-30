@@ -895,8 +895,9 @@ function verifyPie(r, points, colors, expect) {
     bottom = 0;
   const coverage = points.map(() => 0);
   const palette = new Map(colors.slice(0, points.length).map((rgb, i) => [rgb, i]));
-  for (let y = 32; y < h; y += 2)
-    for (let x = 8; x < w - 100; x += 2) {
+  // Every pixel, because a radius that is off by one or two already fails.
+  for (let y = 32; y < h; y++)
+    for (let x = 8; x < w - 100; x++) {
       const i = palette.get(at(x, y));
       if (i === undefined) continue;
       coverage[i]++;

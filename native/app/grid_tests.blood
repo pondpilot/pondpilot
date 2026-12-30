@@ -1137,7 +1137,7 @@ test "a sort, a page, totals and a repeated query change nothing around the rows
         let s = restore(temp.path(), "")
         defer release_grids(mut s)
         start_catalog(mut s)
-        new_script(mut s, "query", "SELECT i AS id, 'North' AS region FROM range(900) t(i)")
+        new_script(mut s, "query", "SELECT i AS id, 'North' AS region FROM range(400000) t(i)")
         s.live_width = 1260.0
         s.live_height = 820.0
         s.sidebar = 265.0
@@ -1161,6 +1161,8 @@ test "a sort, a page, totals and a repeated query change nothing around the rows
             // Commands for the result wait for the new rows.
             let _ = scene_test_dispatch(mut s, .Export { action: .Open }, ui.Cmds.new<Msg>())
             assert !s.exporting.open && s.status.is_empty()
+            // Rows that arrive before the end wait as well.
+            while !Duck.ready(s.grid.id) { poll(mut s.grid); if s.grid.busy { assert grid_held(s.grid) && !s.grid.streaming && s.grid.rows == rows } }
             grid_test_poll(mut s.grid)
             assert !s.grid.busy && s.grid.view.next.is_none()
             assert s.grid.offset == if action == "page" { 300 } else { 0 }
