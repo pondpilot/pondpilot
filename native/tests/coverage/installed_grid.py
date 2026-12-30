@@ -273,7 +273,8 @@ class GridApp(SqlApp):
         if len(ranges) != 1 or not title.startswith(GRID + " " + ranges[0] + ". "):
             return None
         progress = [name for name in names if name.startswith("Reading rows")]
-        if "+" in title and (not progress or "Next page" not in names):
+        # Work shorter than a third of a second shows no progress text.
+        if "+" in title and "Next page" not in names:
             return None
         return dict(grid=title, footer=ranges, progress=progress, next="Next page" in names)
 

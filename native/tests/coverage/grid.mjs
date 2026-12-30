@@ -1629,9 +1629,10 @@ export function verifyGridTrace(id, events, platform, binary, frames) {
               grid ===
                 'Result grid. ' + footer[0] + '. 1 column. Use arrow keys to select a cell.' &&
                 event.first.next === true &&
-                progress?.length === 1 &&
-                /^Reading rows(?:…|\s+\d+%)$/.test(progress[0]),
-              'initial lower bound missing query progress or Next page',
+                Array.isArray(progress) &&
+                progress.length <= 1 &&
+                progress.every((text) => /^Reading rows(?:…|\s+\d+%)$/.test(text)),
+              'initial lower bound with wrong query progress or without Next page',
             );
           }
           observed.push('First displayed ' + footer[0]);

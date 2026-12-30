@@ -232,10 +232,14 @@ test('an exact first total cannot satisfy the web lower bound even if both page 
   preview.grid = preview.grid.replace('101 rows', '101+ rows');
   preview.footer = ['1-100 out of 101+ rows'];
   assert.equal(check().status, 'failed');
-  preview.progress = ['Reading rows…'];
+  preview.progress = [];
   assert.equal(check().status, 'failed');
   preview.next = true;
   assert.equal(check().status, 'passed');
+  preview.progress = ['Reading rows…'];
+  assert.equal(check().status, 'passed');
+  preview.progress = ['Running…'];
+  assert.equal(check().status, 'failed');
 });
 
 test('installed grid binds focused control, measured cell, private workspace and exact clipboard bytes', () => {
