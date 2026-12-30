@@ -1262,6 +1262,20 @@ test "another table replaces the one on screen in one step" {
         assert s.grid.offset == 0 && s.grid.total == 1 && s.grid.order.is_empty() && grid_width(s.grid, 0) == 200.0
         assert s.grid.view.own.is_none() && s.grid.view.next.is_none()
 
+        // Rows that still arrive have the whole toolbar, but nothing to press.
+        s.grid.busy = true
+        s.grid.streaming = true
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let tools = work.child("resultTools")
+        assert scene.rect_of(tools.child("filterBox")).is_some() && scene.rect_of(tools.child("outputs")).is_some()
+        assert scene.a11y.speak(tools.child("filterBox").child("filter")).is_empty()
+        s.grid.busy = false
+        s.grid.streaming = false
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        assert !scene.a11y.speak(tools.child("filterBox").child("filter")).is_empty()
+
         // A slow table shows its own progress, and a failed one its error.
         open_object(mut s, first, false)
         assert grid_held(s.grid)

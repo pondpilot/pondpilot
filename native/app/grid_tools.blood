@@ -131,7 +131,10 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
         } else if !g.headers.is_empty() && g.error.is_empty() {
             let tight = output_tight(w)
             // Its own padding, the refresh icon and the gaps take the other 63 pt.
+            // The controls keep their places while rows arrive, but none of
+            // them can act before the last one.
             grid_filter(g, p, std.num.clamp(w - output_width(tight) - 63.0, 84.0, 260.0), mut v)
+            if g.streaming { v.decorative() }
             if grid_long(g) {
                 if w >= 600.0 { v.text("progress", grid_progress(g), small) }
                 v.button_styled("cancel", "Cancel", grid_button(p, true, mut v), .Cancel)
@@ -139,6 +142,7 @@ priv fn grid_tools(s: State, p: Palette, layout: GridLayout, mut v: ui.View<Msg>
             stretch(mut v)
             if kind != "comparison" {
                 side_icon(s, p, mut v, "refresh", .Refresh, "Refresh", if kind == "file" { .Run } else { .Grid { action: .Refresh } }, false, false, true)
+                if g.streaming { v.decorative() }
             }
             v.row("outputs", ui.Box { w: .Fixed { pt: output_width(tight) }, h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center }) { mut v =>
                 view_switch(p, mut v, false, tight, .Chart { action: .Open })
