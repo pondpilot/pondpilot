@@ -1,0 +1,224 @@
+namespace pond
+
+priv fn sql_keyword(word: str) -> bool {
+    match word {
+        "SELECT" | "DISTINCT" | "WITH" | "RECURSIVE" | "AS" | "FROM" | "WHERE" | "GROUP" | "BY"
+        | "HAVING" | "ORDER" | "LIMIT" | "OFFSET" | "ASC" | "DESC" | "FETCH" | "FIRST" | "LAST"
+        | "NULLS" | "QUALIFY" | "WINDOW" | "PARTITION" | "RANGE" | "ROWS" | "OVER" | "FILTER"
+        | "JOIN" | "INNER" | "OUTER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "LATERAL" | "ON"
+        | "USING" | "UNION" | "ALL" | "INTERSECT" | "EXCEPT" | "AND" | "OR" | "IN" | "NOT"
+        | "CASE" | "WHEN" | "THEN" | "ELSE" | "END" | "BETWEEN" | "IS" | "NULL" | "TRUE" | "FALSE"
+        | "ILIKE" | "LIKE" | "EXISTS" | "INSERT" | "INTO" | "UPDATE" | "DELETE" | "VALUES"
+        | "CREATE" | "TEMP" | "TEMPORARY" | "TABLE" | "VIEW" | "DROP" | "REPLACE" | "IF" | "ALTER"
+        | "PRIMARY" | "FOREIGN" | "REFERENCES" | "KEY" | "UNIQUE" | "DEFAULT" | "SET" | "VARIABLE"
+        | "RESET" | "USE" | "CALL" | "SHOW" | "DESCRIBE" | "SUMMARIZE" | "PIVOT" | "UNPIVOT"
+        | "EXPLAIN" | "ANALYZE" | "ATTACH" | "DETACH" | "DATABASE" | "SCHEMA" | "RETURNING" => true
+        _ => false
+    }
+}
+
+priv fn block_keyword(word: str, next: str) -> bool {
+    match word {
+        "SELECT" | "WITH" | "FROM" | "WHERE" | "HAVING" | "LIMIT" | "OFFSET" | "QUALIFY" | "WINDOW"
+        | "RETURNING" | "VALUES" => true
+        "ORDER" | "GROUP" => next == "BY"
+        _ => false
+    }
+}
+
+priv fn join_keyword(word: str) -> bool {
+    word is "LEFT" | "RIGHT" | "FULL" | "OUTER" | "INNER" | "CROSS" | "NATURAL" | "ASOF" | "SEMI" | "ANTI"
+}
+
+priv fn format_break(mut out: str, indent: u64) {
+    if out.is_empty() { return }
+    out.push("\n")
+    out.push(std.text.repeat("  ", indent))
+}
+
+priv struct FormattedSql {
+    text: str
+    problem: str = ""
+}
+
+@derive(Copy)
+priv struct FormatContext {
+    depth: u64
+    base: u64
+}
+
+priv fn editor_format_problem(sql: str, ts: Vec<flowscope.Token>, mut multiline: Set<u64>) -> str {
+    if ts.is_empty() { return "Empty SQL query" }
+    let opened: Vec<u64> = []
+    for i in 0..ts.len() {
+        let tok = ts[i]
+        let raw = sql[tok.start..tok.end]
+        let next = if i + 1 < ts.len() { ts[i + 1].upper } else { "" }
+        if raw.starts_with("'") && (raw.len() < 2 || !raw.ends_with("'")) { return "Unclosed string" }
+        if raw.starts_with("\"") && (raw.len() < 2 || !raw.ends_with("\"")) { return "Unclosed quoted name" }
+        if raw.starts_with("/*") && !raw.ends_with("*/") { return "Unclosed block comment" }
+        if raw.starts_with(r#"$$"#) && (raw.len() < 4 || !raw.ends_with(r#"$$"#)) { return "Unclosed dollar string" }
+        if raw.starts_with("$") && raw.len() > 1 && !raw.ends_with("$") &&
+            !(raw.byte(1) >= '0' && raw.byte(1) <= '9') && raw.byte(1) != '"' { return "Unsupported named parameter" }
+        if tok.text is "(" | "{" | "[" {
+            opened.push(i)
+            if next is "WITH" | "SELECT" | "FROM" | "WHERE" | "PARTITION" | "ORDER" | "VALUES" | "CASE" { multiline.insert(i) }
+        } else if tok.text is ")" | "}" | "]" {
+            let start = opened.pop() catch { NotFound {} => return "Unmatched closing bracket" }
+            if editor_pair(ts[start].text) != tok.text { return "Mismatched brackets" }
+            if tok.start > ts[start].end + 50 { multiline.insert(start) }
+        } else if !opened.is_empty() && tok.upper is "AND" | "OR" | "CASE" {
+            let start = opened[opened.len() - 1]
+            if ts[start].text == "(" { multiline.insert(start) }
+        }
+    }
+    if !opened.is_empty() { return "Unclosed bracket" }
+    ""
+}
+
+priv fn format_upper(word: str, prev: str, next: str) -> bool {
+    if prev == "." { return false }
+    match word {
+        "OVER" | "FILTER" | "KEY" | "FIRST" | "NULLS" | "LAST" | "SHOW" => false
+        "REPLACE" => prev == "OR"
+        "RANGE" | "ROWS" | "GROUPS" => next == "BETWEEN"
+        "BEGIN" => next == "TRANSACTION"
+        "LOCAL" | "SESSION" | "GLOBAL" => prev is "SET" | "RESET"
+        "COMMIT" | "ROLLBACK" | "TRANSACTION" | "TRUNCATE" | "ANALYSE" | "ANY" | "BOTH" | "CHECK"
+        | "COLLATE" | "COLUMN" | "CONSTRAINT" | "DO" | "FOR" | "GRANT" | "SOME" | "VACUUM"
+        | "PREPARE" | "EXECUTE" | "DEALLOCATE" | "ABORT" | "COPY" | "TO" | "INSTALL" | "LOAD"
+        | "MACRO" | "SEQUENCE" | "INDEX" | "ALTER" | "RENAME" | "FUNCTION" | "EXPORT" | "IMPORT"
+        | "IS" | "SIMILAR" | "NATURAL" | "ANTI" | "SEMI" | "ASOF" | "POSITIONAL" | "SAMPLE" => true
+        _ => sql_keyword(word)
+    }
+}
+
+priv fn format_clause_start(word: str, prev: str, next: str) -> bool {
+    if prev == "." { return false }
+    if word == "FROM" && prev is "DELETE" | "DISTINCT" { return false }
+    if word == "SET" { return !(next is "VARIABLE" | "LOCAL" | "GLOBAL" | "SESSION" | "DEFAULT" | "NOT" | "DATA" | "TYPE") }
+    if word == "USING" && next == "SAMPLE" { return true }
+    if word == "PARTITION" && next == "BY" { return true }
+    if word == "INSERT" { return true }
+    block_keyword(word, next)
+}
+
+priv fn format_clause_end(word: str, prev: str, next: str, starts: bool) -> bool {
+    if starts {
+        if word is "ORDER" | "GROUP" | "PARTITION" | "INSERT" | "USING" { return false }
+        if word == "SELECT" && next is "DISTINCT" | "ALL" { return false }
+        if word == "WITH" && next == "RECURSIVE" { return false }
+        return true
+    }
+    if word == "BY" && prev is "ORDER" | "GROUP" | "PARTITION" { return next != "ALL" }
+    if word == "INTO" && prev is "INSERT" | "REPLACE" { return true }
+    if word == "SAMPLE" && prev == "USING" { return true }
+    if word == "RECURSIVE" && prev == "WITH" { return true }
+    if word is "DISTINCT" | "ALL" && prev == "SELECT" { return true }
+    false
+}
+
+priv fn format_paren_tight(ts: Vec<flowscope.Token>, index: u64) -> bool {
+    if index == 0 || !ts[index - 1].ident() { return false }
+    let prev = ts[index - 1].upper
+    let before = if index > 1 { ts[index - 2].upper } else { "" }
+    if prev is "DECIMAL" | "NUMERIC" | "VARCHAR" | "CHAR" | "TIMESTAMP" { return true }
+    if before is "TABLE" | "INTO" | "AS" | "RECURSIVE" | "WITH" { return false }
+    !(prev is "AS" | "IN" | "ON" | "WHERE" | "AND" | "OR" | "VALUES" | "EXISTS" | "OVER"
+        | "FROM" | "USING" | "EXCLUDE" | "SELECT" | "BY" | "WHEN" | "THEN" | "ELSE" | "RETURNING")
+}
+
+priv fn editor_try_format(sql: str) -> FormattedSql {
+    let ts = flowscope.lex_with_comments(sql, "duckdb")
+    let multiline: Set<u64> = Set.new()
+    let problem = editor_format_problem(sql, ts, mut multiline)
+    if !problem.is_empty() { return FormattedSql { text: sql.clone(), problem: move problem } }
+    let out = ""
+    let stack: Vec<FormatContext> = []
+    let base: u64 = 0
+    let depth: u64 = 0
+    let cases: u64 = 0
+    let after_clause = false
+    let between = false
+    let unary = false
+    let delimiters: u64 = 0
+    for i in 0..ts.len() {
+        let token = ts[i]
+        let word = token.upper
+        let prev = if i == 0 { "" } else { ts[i - 1].upper }
+        let next = if i + 1 < ts.len() { ts[i + 1].upper } else { "" }
+        let raw = sql[token.start..token.end]
+        let prev_comment = i > 0 && ts[i - 1].kind == "comment"
+        let closes = word is ")" | "}" | "]"
+        if closes && delimiters > 0 { delimiters -= 1 }
+        let closes_block = closes && !stack.is_empty() && stack[stack.len() - 1].depth == delimiters
+        if closes_block {
+            let _ = stack.pop() catch { NotFound {} => return FormattedSql { text: sql.clone(), problem: "Unmatched bracket" } }
+            base = if stack.is_empty() { 0 } else { stack[stack.len() - 1].base }
+            depth = if stack.is_empty() { 0 } else { stack[stack.len() - 1].depth + 1 }
+        }
+        if word == "END" && cases > 0 { cases -= 1 }
+        let top = delimiters == depth
+        let starts = top && token.kind == "word" && format_clause_start(word, prev, next)
+        let join = (word == "JOIN" && !join_keyword(prev)) || (join_keyword(word) &&
+            !join_keyword(prev) && (next == "JOIN" || join_keyword(next)))
+        let logical = (word == "OR" && next != "REPLACE") || (word == "AND" && !between)
+        let body = base + 1 + cases
+        let tight = word is "," | ")" | ";" | "." | "]" | "::" | "}" | ":" ||
+            prev is "(" | "." | "[" | "{" | "::" || unary || (word == "(" && format_paren_tight(ts, i))
+        if prev == ";" { out.push("\n\n") }
+        else if starts || (top && word is "UNION" | "EXCEPT" | "INTERSECT") { format_break(mut out, base) }
+        else if closes_block || after_clause || (top && (prev == "," || join || logical)) || prev_comment ||
+            (word is "WHEN" | "ELSE" && cases > 0) || word == "END" { format_break(mut out, body) }
+        else if !tight && !out.is_empty() { out.push(" ") }
+        if token.kind == "word" && format_upper(word, prev, next) { out.push(word) }
+        else { out.push(raw) }
+        after_clause = top && format_clause_end(word, prev, next, starts)
+        if word == "CASE" { cases += 1 }
+        if top && word == "BETWEEN" { between = !(prev is "ROWS" | "RANGE" | "GROUPS") }
+        if top && word is "AND" | ";" { between = false }
+        unary = (word == "-" || word == "+") && (prev is "(" | "[" | "," | "=" | "SELECT" | "*" | "/" | "-" | "+")
+        if word is "(" | "{" | "[" {
+            if multiline.contains(i) {
+                let list = !(next is "SELECT" | "WITH" | "FROM" | "WHERE" | "PARTITION" | "ORDER" | "VALUES")
+                base += if list { 1 } else { 2 }
+                depth = delimiters + 1
+                stack.push(FormatContext { depth: delimiters, base })
+                after_clause = list
+            }
+            delimiters += 1
+        }
+    }
+    // Changing whitespace must never alter lexical boundaries. In particular
+    // two adjacent minus signs must not turn into a SQL line comment.
+    let check = flowscope.lex_with_comments(out, "duckdb")
+    let problem = "Formatting would change SQL tokens"
+    if check.len() != ts.len() { return FormattedSql { text: sql.clone(), problem } }
+    for i in 0..ts.len() {
+        if ts[i].kind != check[i].kind || ts[i].upper != check[i].upper {
+            return FormattedSql { text: sql.clone(), problem }
+        }
+    }
+    FormattedSql { text: move out }
+}
+
+priv fn editor_format(sql: str) -> str { editor_try_format(sql).text.clone() }
+
+priv fn format_editor(mut t: Tab) {
+    let selected = t.selection.caret != t.selection.anchor
+    let _ = editor_query(mut t, selected, true)
+    if t.message.is_empty() { t.message = if selected { "Selection formatted" } else { "SQL formatted" } }
+}
+
+test "format matches DuckDB web examples without changing literals and selected statements" {
+    assert editor_format("select x,count(*) as n from data where x<3 and y<>1 group by x order by 1 desc limit 42;") ==
+        "SELECT\n  x,\n  count(*) AS n\nFROM\n  data\nWHERE\n  x < 3\n  AND y <> 1\nGROUP BY\n  x\nORDER BY\n  1 DESC\nLIMIT\n  42;"
+    let sql = "select 'a;🦆',1+2 as x; -- then\nselect * from tbl;"
+    assert editor_format(sql) == "SELECT\n  'a;🦆',\n  1 + 2 AS x;\n\n-- then\nSELECT\n  *\nFROM\n  tbl;"
+    let t = tab("", sql)
+    place(mut t, t.doc.len(), false)
+    assert editor_query(mut t, true, true) == "SELECT\n  *\nFROM\n  tbl"
+    assert t.doc.text().starts_with("select 'a;🦆',1+2 as x; -- then\n")
+    edit(mut t, .Undo)
+    assert t.doc.text() == sql
+}

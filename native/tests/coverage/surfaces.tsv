@@ -1,0 +1,101 @@
+source	kind	control	cases
+src/pages/main-page/main-page.tsx	hotkey	Ctrl+F	nav.shortcuts
+src/pages/main-page/main-page.tsx	hotkey	Ctrl+D	nav.ctrl-d
+src/pages/main-page/main-page.tsx	hotkey	Ctrl+I	nav.shortcuts
+src/pages/main-page/main-page.tsx	hotkey	Alt+mod+F	nav.shortcuts
+src/pages/main-page/main-page.tsx	hotkey	Ctrl+Alt+N	nav.shortcuts
+src/pages/main-page/main-page.tsx	hotkey	Ctrl+Alt+C	nav.shortcuts
+src/components/table/table.tsx	hotkey	mod+C	b652d077cc525538 41b62278711b490f
+src/components/table/table.tsx	hotkey	Escape	grid.escape
+src/components/explorer-tree/explorer-tree.tsx	hotkey	Escape	source.tree-focus
+src/components/explorer-tree/explorer-tree.tsx	hotkey	mod+a	source.tree-focus
+src/components/explorer-tree/hooks/use-delete-hotkey.ts	hotkey	mod+Backspace	source.multi-delete library.delete
+src/components/data-loading-overlay/data-loading-overlay.tsx	hotkey	Alt+Q	sql.cancel
+src/features/start-guide/start-guide.tsx	key	create-new-script	4789baa560866973
+src/features/start-guide/start-guide.tsx	key	create-new-comparison	nav.guide-actions
+src/features/start-guide/start-guide.tsx	key	import-script	nav.guide-actions
+src/features/start-guide/start-guide.tsx	key	add-file	nav.guide-actions
+src/features/start-guide/start-guide.tsx	key	add-folder	nav.guide-actions
+src/features/start-guide/start-guide.tsx	key	add-remote-database	nav.guide-actions
+src/features/start-guide/start-guide.tsx	key	go-to-menu	317888795ab6a996
+src/features/start-guide/start-guide.tsx	key	onboarding	nav.reopen-onboarding
+src/features/start-guide/start-guide.tsx	key	whats-new-modal	55bce356657c8d11
+src/components/explorer-tree/utils/multi-select-menu.ts	label	Delete selected	source.multi-delete library.delete
+src/components/explorer-tree/utils/multi-select-menu.ts	label	Show Schema	schema.selection
+src/components/explorer-tree/components/tree-node/use-tree-node-context-menu.ts	label	Rename	source.alias-failure library.rename
+src/components/explorer-tree/components/tree-node/use-tree-node-context-menu.ts	label	Delete	9bf7927af16acea8 library.delete
+src/features/data-explorer/builders/file-system-node-builder.ts	label	Copy name	source.copy-name
+src/features/data-explorer/builders/file-system-node-builder.ts	label	Copy Name	source.copy-name
+src/features/data-explorer/builders/file-system-node-builder.ts	label	Copy Full Name	duck.copy-qualified
+src/features/data-explorer/builders/file-system-node-builder.ts	label	Show Schema	schema.scope
+src/features/data-explorer/builders/file-system-node-builder.ts	label	Create a Query	0d1b7da89a2600c4
+src/features/data-explorer/builders/file-system-node-builder.ts	label	Toggle columns	150574dd11d90a09
+src/features/data-explorer/builders/database-node-builder.ts	label	Copy name	source.database-menu
+src/features/data-explorer/builders/database-node-builder.ts	label	Copy Name	source.database-menu
+src/features/data-explorer/builders/database-node-builder.ts	label	Copy Full Name	source.database-menu
+src/features/data-explorer/builders/database-node-builder.ts	label	Create a Query	source.database-menu
+src/features/data-explorer/builders/database-node-builder.ts	label	Show Schema	schema.scope
+src/features/data-explorer/builders/database-node-builder.ts	label	Toggle columns	source.database-menu
+src/features/data-explorer/builders/database-node-builder.ts	label	File Views	source.database-menu
+src/features/data-explorer/builders/database-node-builder.ts	label	Comparisons	source.database-menu
+src/features/data-explorer/builders/database-tree-builder.ts	label	Copy name	remote.actions
+src/features/data-explorer/builders/database-tree-builder.ts	label	Show Schema	schema.scope
+src/features/data-explorer/builders/database-tree-builder.ts	label	Refresh	remote.actions
+src/features/data-explorer/builders/database-tree-builder.ts	label	Copy URL	remote.actions
+src/features/data-explorer/builders/database-tree-builder.ts	label	Copy Endpoint	remote.actions
+src/features/data-explorer/builders/database-tree-builder.ts	label	Disconnect	remote.reconnect
+src/features/data-explorer/builders/database-tree-builder.ts	label	Reconnect	remote.reconnect
+src/features/data-explorer/utils/comparison-menu-items.ts	label	Comparison	compare.context
+src/features/data-explorer/utils/comparison-menu-items.ts	submenu	Set as Source A	compare.context
+src/features/data-explorer/utils/comparison-menu-items.ts	submenu	Set as Source B	compare.context
+src/features/data-explorer/utils/comparison-menu-items.ts	submenu	Add to Comparison	compare.context
+src/features/script-explorer/script-explorer.tsx	label	Copy name	library.rename
+src/features/script-explorer/script-explorer.tsx	label	Share script	library.share
+src/features/script-explorer/script-explorer.tsx	label	Export script	a615cc977e249adb
+src/features/editor/sql-editor.tsx	id	pondpilot.disableLintRule	editor.disable-rule
+src/features/editor/sql-editor.tsx	id	editor.action.findReferences	editor.cte-count
+src/features/editor/sql-editor.tsx	provider	CompletionItem	editor.completion
+src/features/editor/sql-editor.tsx	provider	Hover	editor.functions
+src/features/editor/sql-editor.tsx	provider	FoldingRange	editor.layout editor.large-analysis
+src/features/editor/sql-editor.tsx	provider	SignatureHelp	editor.functions
+src/features/editor/sql-editor.tsx	provider	Definition	editor.references
+src/features/editor/sql-editor.tsx	provider	Reference	editor.references
+src/features/editor/sql-editor.tsx	provider	DocumentSymbol	editor.outline
+src/features/editor/sql-editor.tsx	provider	Rename	editor.references
+src/features/editor/sql-editor.tsx	provider	CodeLens	editor.cte-count
+src/features/editor/sql-editor.tsx	provider	LinkedEditingRange	editor.cte-count
+src/features/editor/sql-editor.tsx	provider	CodeAction	editor.lint
+src/features/comparison/algorithms/registry.ts	algorithm	HashBucketAlgorithm	compare.hash compare.auto
+src/features/comparison/algorithms/registry.ts	algorithm	JoinAlgorithm	compare.join compare.documented-modes
+src/features/comparison/algorithms/registry.ts	algorithm	SamplingAlgorithm	compare.sample
+src/features/duckdb-context/duckdb-context.tsx	flag	DEV	host.clean-build
+src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_ALLOW_UNSIGNED_EXTENSIONS	access.extensions
+src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_LOG_QUERIES	access.redaction
+src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_WASM_ENABLE_COI	duck.threads
+src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_WASM_FORCE_MVP	duck.threads
+src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_WASM_MAIN_MODULE	host.clean-build
+src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_WASM_MAIN_WORKER	host.clean-build
+src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_WASM_PTHREAD_WORKER	host.clean-build
+src/features/duckdb-context/duckdb-context.tsx	flag	VITE_READ_STAT_EXTENSION_URL	duck.readstat
+src/utils/env.ts	flag	DEV	host.clean-build
+src/utils/env.ts	flag	VITE_CORS_PROXY_URL	remote.proxy-auto remote.proxy-manual
+src/utils/env.ts	flag	VITE_QUACK_WASM_EXTENSION_URL	duck.quack-core
+src/services/slack-bug-report.ts	flag	VITE_BUG_REPORT_PROXY_URL	nav.report-unavailable nav.report-send
+src/features/tab-view/components/data-view/data-view.tsx	flag	DEV	grid.page-boundary
+src/features/data-explorer/builders/database-node-builder.ts	flag	DEV	source.database-menu
+src/features/app-context/app-context.tsx	flag	DEV	host.clean-build
+src/features/duckdb-persistence-context/duckdb-persistence-context.tsx	flag	DEV	host.clean-build
+src/features/tab-view/hooks/use-data-adapter.ts	flag	DEV	grid.partial grid.sort
+src/features/tab-view/hooks/use-data-adapter.ts	flag	__INTEGRATION_TEST__	grid.partial grid.sort
+src/utils/bug-report-context.ts	flag	__INTEGRATION_TEST__	nav.report-consent
+src/utils/test-id.ts	flag	DEV	host.clean-build
+src/utils/test-id.ts	flag	__INTEGRATION_TEST__	host.clean-build
+src/workers/flowscope-worker.ts	flag	DEV	flowscope.utf8-offset
+src/router/router.tsx	flag	DEV	5b96cabb40419db1 host.clean-build
+src/router/router.tsx	flag	__INTEGRATION_TEST__	5b96cabb40419db1 host.clean-build
+src/router/router.tsx	flag	BASE_URL	library.share 818d174e198a2aaf
+src/router/router.tsx	path	error-test	5b96cabb40419db1
+src/router/router.tsx	path	settings	settings.appearance
+src/router/router.tsx	path	shared-script/:encodedScript	library.share library.malformed
+src/router/router.tsx	path	/	9cceecc0acb2882c
+src/router/router.tsx	path	*	818d174e198a2aaf

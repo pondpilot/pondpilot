@@ -1,0 +1,274 @@
+namespace pond
+
+// This wire format is also consumed by the web shared-script route.
+@derive(std.Json)
+priv struct SharedScript { name: str, content: str }
+
+@derive(std.Json)
+priv struct Version {
+    name: str = ""
+    description: str = ""
+    kind: str
+    time: i64
+    content: str
+    // Zero lines marks a workspace saved before metadata was recorded.
+    lines: u64 = 0
+    characters: u64 = 0
+}
+
+@derive(Copy)
+priv struct ScriptSize { lines: u64 = 1, characters: u64 = 0 }
+
+// Match the web editor's split("\n").length and JS string.length (UTF-16),
+// including the final line when the document ends in a newline.
+priv fn script_size(text: str) -> ScriptSize {
+    let size = ScriptSize {}
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 10 { size.lines += 1 }
+        if b < 128 || b >= 192 { size.characters += if b >= 240 { 2 } else { 1 } }
+    }
+    size
+}
+
+priv fn version_size(version: Version) -> ScriptSize {
+    if version.lines == 0 { return script_size(version.content) }
+    ScriptSize { lines: version.lines, characters: version.characters }
+}
+
+priv fn remember(mut versions: Vec<Version>, kind: str, sql: str, time: i64) -> bool {
+    if !versions.is_empty() {
+        let last = versions[versions.len() - 1]
+        if last.content == sql { return false }
+        if kind == "auto" && time >= last.time && time.saturating_sub(last.time) < 1000000000 { return false }
+    }
+    let size = script_size(sql)
+    versions.push(Version { kind: if kind == "close" { "auto" } else { kind.clone() }, time, content: sql.clone(),
+        lines: size.lines, characters: size.characters })
+    true
+}
+
+priv fn version_label(version: Version) -> str {
+    let stamp = std.time.Timestamp { ns: version.time }
+    let date = std.time.format_civil(std.time.utc(stamp), "%Y-%m-%d %H:%M:%S")
+    let label = if version.name.is_empty() { version.kind.clone() } else { version.name.clone() }
+    "$date UTC   $label"
+}
+
+// The editor normalizes CRLF to LF. Preserve the imported convention through
+// persistence and sharing, including files that mix the two conventions.
+priv fn script_endings(sql: str) -> str {
+    if !sql.contains("\r\n") { return "" }
+    let flags = ""
+    let all = true
+    for i in 0..sql.len() {
+        if sql.byte(i) != 10 { continue }
+        if i != 0 && sql.byte(i - 1) == 13 { flags.push("1") }
+        else { flags.push("0"); all = false }
+    }
+    if all { "crlf" } else { move flags }
+}
+
+priv fn external_sql(sql: str, endings: str) -> str {
+    if endings.is_empty() { return sql.clone() }
+    if endings == "crlf" { return sql.replace("\n", "\r\n") }
+    let text = ""
+    let pos: u64 = 0
+    let line: u64 = 0
+    for i in 0..sql.len() {
+        if sql.byte(i) != 10 { continue }
+        if line < endings.len() && endings.byte(line) == 49 {
+            text.push(sql[pos..i])
+            text.push("\r")
+            pos = i
+        }
+        line += 1
+    }
+    text.push(sql[pos..sql.len()])
+    move text
+}
+
+priv const SCRIPT_LINK_LIMIT: u64 = 16777216
+
+priv fn script_link(script: SharedScript) -> str {
+    let json = std.json.encode(script)
+    if json.len() > SCRIPT_LINK_LIMIT { return "" }
+    let compressed = std.compress.gzip.compress(json)
+    let payload = std.enc.base64_str(compressed, .UrlNoPad)
+    if payload.len() > SCRIPT_LINK_LIMIT { return "" }
+    "https://app.pondpilot.io/shared-script/$payload"
+}
+
+priv fn decode_component(input: str) -> str {
+    let text = ""
+    std.enc.push_percent_decode(mut text, input) catch { std.Malformed {} => return "" }
+    move text
+}
+
+priv fn script_from_link(link: str) -> Option<SharedScript> {
+    let parts = link.trim().split("/shared-script/")
+    if parts.len() != 2 || parts[1].len() < 10 || parts[1].len() > SCRIPT_LINK_LIMIT || parts[1].contains("/") { return .None }
+    if !parts[0].is_empty() {
+        let url = parts[0].split("://")
+        if url.len() != 2 || !(url[0] is "http" | "https") || url[1].is_empty() || url[1].starts_with("/") { return .None }
+        for c in url[1].chars() { if c < 33 || c == '?' || c == '#' || c == '\\' { return .None } }
+    }
+    let data = decode_component(parts[1]).replace("+", "-").replace("/", "_")
+    if data.len() < 10 || (data.contains("=") && data.len() % 4 != 0) { return .None }
+    let encoded = std.text.strip_suffix(data, "==") ?? (std.text.strip_suffix(data, "=") ?? data.clone())
+    if encoded.contains("=") { return .None }
+    let bytes = std.enc.base64_decode_vec(encoded, .UrlNoPad) ?? []
+    if bytes.len() < 2 { return .None }
+    let json = if bytes[0] == 31 && bytes[1] == 139 {
+        let raw = std.compress.gzip.decompress(bytes, SCRIPT_LINK_LIMIT) ?? []
+        std.text.from_utf8(raw) ?? ""
+    } else {
+        // Original links contain URI-encoded JSON, without gzip.
+        decode_component(std.text.from_utf8(bytes) ?? "")
+    }
+    if !json.starts_with("{") || !json.ends_with("}") { return .None }
+    let item = std.json.decode<SharedScript>(json) catch { std.json.Bad { .. } => return .None }
+    if item.name.trim().is_empty() || item.name.contains("\0") || item.content.contains("\0") { return .None }
+    .Some(move item)
+}
+
+// Only archive leaf names are imported. No entry is ever extracted to a path.
+priv fn script_filename(name: str) -> str {
+    let safe = ""
+    let space = false
+    let start: u64 = 0
+    let end = name.len()
+    while start < end && name.byte(start) == 46 { start += 1 }
+    while start < end && name.byte(end - 1) == 46 { end -= 1 }
+    if start != 0 { safe.push("_") }
+    for c in name[start..end].chars() {
+        if std.text.is_whitespace(c) || c == 65279 { space = !safe.is_empty(); continue }
+        if space { safe.push(" "); space = false }
+        if c < 32 || c == 127 || c == '<' || c == '>' || c == ':' || c == '"' || c == '\\' ||
+            c == '|' || c == '?' || c == '*' || c == '/' { safe.push("_") }
+        else { std.text.push_char(mut safe, c) }
+    }
+    if end < name.len() {
+        if space { safe.push(" ") }
+        safe.push("_")
+    }
+    if safe.is_empty() { return "query.sql" }
+    "$safe.sql"
+}
+
+priv fn scripts_zip(scripts: [SharedScript]) -> Vec<u8> fails { zip.Error } {
+    let archive = zip.Archive.new()
+    let names = Map.new<str, bool>()
+    for script in scripts {
+        let filename = script_filename(script.name)
+        let n: u64 = 1
+        while names.contains(std.text.lower(filename)) {
+            filename = script_filename("${script.name}_$n")
+            n += 1
+        }
+        names.insert(std.text.lower(filename), true)
+        archive.put(filename, script.content, .Deflated)?
+    }
+    archive.to_bytes()
+}
+
+priv fn script_without_bom(text: str) -> str {
+    if text.len() >= 3 && text.byte(0) == 239 && text.byte(1) == 187 && text.byte(2) == 191 {
+        return text[3..text.len()].clone()
+    }
+    text.clone()
+}
+
+priv fn load_zip(bytes: [u8]) -> Vec<SharedScript> fails { zip.Error, std.Malformed } {
+    let archive = zip.Archive.from_bytes(bytes)?
+    let scripts: Vec<SharedScript> = []
+    for item in archive.entries() {
+        let name = filename(item.path)
+        if !std.text.lower(name).ends_with(".sql") || name.len() <= 4 { continue }
+        let sql = std.text.from_utf8(archive.bytes(item.path, zip.Options.default())?)?
+        let nul = std.text.find(sql, "\0") ?? sql.len()
+        if nul != sql.len() { fail std.Malformed { at: nul } }
+        scripts.push(SharedScript { name: name[0..name.len() - 4].clone(), content: script_without_bom(sql) })
+    }
+    move scripts
+}
+
+@derive(Copy)
+priv struct HistoryRow { left: u64 = 0, right: u64 = 0, changed: bool = false }
+
+priv struct HistoryDiff {
+    left: Vec<str> = []
+    right: Vec<str> = []
+    rows: Vec<HistoryRow> = []
+    changes: Vec<u64> = []
+    added: u64 = 0
+    removed: u64 = 0
+}
+
+// A line number of zero leaves a blank cell, keeping the two sides of an
+// insertion or deletion aligned. Terminate both inputs to distinguish an
+// empty final line from a change to the text of the previous line.
+priv fn version_diff(before: str, after: str) -> HistoryDiff {
+    let d = HistoryDiff { left: before.split("\n"), right: after.split("\n") }
+    let edits = diff.diff_lines("$before\n", "$after\n")
+    let at: u64 = 0
+    while at < edits.len() {
+        let e = edits[at]
+        if e.op is .Equal {
+            for i in 0..e.a_len {
+                d.rows.push(HistoryRow { left: e.a_start + i + 1, right: e.b_start + i + 1 })
+            }
+            at += 1
+            continue
+        }
+        let a: u64 = 0
+        let b: u64 = 0
+        while at < edits.len() && !(edits[at].op is .Equal) {
+            a += edits[at].a_len
+            b += edits[at].b_len
+            at += 1
+        }
+        d.changes.push(d.rows.len())
+        d.added += b
+        d.removed += a
+        for i in 0..std.num.max(a, b) {
+            d.rows.push(HistoryRow { changed: true, left: if i < a { e.a_start + i + 1 } else { 0 },
+                right: if i < b { e.b_start + i + 1 } else { 0 } })
+        }
+    }
+    move d
+}
+
+test "shared links interoperate with web gzip and legacy URI payloads" {
+    let web = "H4sIAKXTL2sAA6tWykvMTVWyUipPTVLSUUrOzytJzSsB8oNdfVydQxTUP8xf1qauo2BiZK1UCwAbW6_TLQAAAA"
+    let legacy = "JTdCJTIybmFtZSUyMiUzQSUyMndlYiUyMiUyQyUyMmNvbnRlbnQlMjIlM0ElMjJTRUxFQ1QlMjAnJUYwJTlGJUE2JTg2JyUyQyUyMDQyJTNCJTIyJTdE"
+    for payload in [web, legacy] {
+        let item = script_from_link("https://app.pondpilot.io/shared-script/$payload")
+        assert item is .Some(_)
+        if item is .Some(script) {
+            assert script.name == "web" && script.content == "SELECT '🦆', 42;"
+            let same = script_from_link(script_link(script))
+            assert same is .Some(s) && s.content == script.content
+        }
+    }
+    assert script_from_link("xxx") is .None
+    assert script_from_link("/shared-script/invalidxxxxxx") is .None
+}
+
+test "ZIP export preserves distinct names, CRLF and unicode without paths" {
+    let scripts = [SharedScript { name: "a/b", content: "SELECT '鴨'\r\n" }, SharedScript { name: "a_b", content: "SELECT 2" }]
+    let items = load_zip(scripts_zip(scripts)?)?
+    assert items.len() == 2 && items[0].content == scripts[0].content
+    assert items[0].name == "a_b" && items[1].name == "a_b_1"
+}
+
+test "script history suppresses duplicate saves, rate limits typing and shows diffs" {
+    let v: Vec<Version> = []
+    assert remember(mut v, "auto", "SELECT 1", 1)
+    assert !remember(mut v, "auto", "SELECT 2", 2)
+    assert remember(mut v, "run", "SELECT 2", 3)
+    assert !remember(mut v, "manual", "SELECT 2", 4)
+    let rows = version_diff(v[0].content, v[1].content)
+    assert rows.rows.len() == 1 && rows.rows[0].changed && rows.left == ["SELECT 1"] && rows.right == ["SELECT 2"]
+    assert version_label(v[1]).contains("1970")
+}

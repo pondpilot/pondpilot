@@ -1,0 +1,72 @@
+source	cases
+tests/compatibility/core-browser-compatibility.spec.ts	host.renderer host.no-renderer
+tests/component/schema-loading.test.tsx	schema.loading schema.cancel
+tests/unit/components/spotlight/filtered-actions.test.ts	nav.spotlight-mode nav.spotlight-actions
+tests/unit/components/spotlight/utils.test.ts	nav.spotlight-create nav.spotlight-lru
+tests/unit/components/table/get-table-sizing.test.ts	grid.first-paint grid.range
+tests/unit/controllers/data-source/data-view-source.test.ts	source.remove-failure source.workbook-change
+tests/unit/controllers/db-persistence/db-persistence-controller.test.ts	storage.live storage.clear-db storage.clear-app
+tests/unit/controllers/db/data-source.test.ts	source.alias-failure source.csv-diagnostics duck.file-view
+tests/unit/controllers/db/duckdb-meta.test.ts	source.database-menu schema.scope
+tests/unit/controllers/file-system/file-system-controller.test.ts	source.join source.ignore source.move
+tests/unit/controllers/tab/pure.test.ts	nav.preview nav.close
+tests/unit/controllers/tab/serialize.test.ts	nav.reorder schema.refresh
+tests/unit/controllers/tab/tab-controller.test.ts	nav.preview nav.close library.diff-close
+tests/unit/duckdb-connection-pool/checkpoint-scheduling.test.ts	duck.checkpoint-target storage.kill-commit
+tests/unit/duckdb-connection-pool/pinning.test.ts	session.same-name session.busy session.claim-failure duck.pending duck.reader
+tests/unit/features/chart-view/components/chart-error-boundary.test.tsx	chart.unsupported chart.cancel
+tests/unit/features/chart-view/utils/column-suggestions.test.ts	chart.suggestions
+tests/unit/features/chart-view/utils/sanitize-label.test.ts	chart.labels
+tests/unit/features/data-explorer/builders/database-tree-builder.test.ts	source.database-menu remote.actions
+tests/unit/features/data-explorer/builders/file-system-node-builder.test.ts	source.copy-name duck.copy-qualified
+tests/unit/features/data-explorer/components/connection-state-icon.test.tsx	remote.reconnect remote.actions
+tests/unit/features/data-explorer/components/data-explorer-filters.test.tsx	d67319c586d0ca96 375a4789068d78d6 14c398a2239ca2d9
+tests/unit/features/data-explorer/hooks/use-filter-nodes.test.ts	source.fuzzy
+tests/unit/features/data-explorer/utils/convert-to-menu-items.test.ts	export.convert 5c5e8ebe89a6580a
+tests/unit/features/data-explorer/utils/filter-nodes.test.ts	source.fuzzy 375a4789068d78d6
+tests/unit/features/data-explorer/utils/fuzzy-search.test.ts	source.fuzzy
+tests/unit/features/data-explorer/utils/multi-select-handlers.test.ts	source.multi-delete 71c1e414700d4093
+tests/unit/features/data-explorer/utils/validation.test.ts	remote.url-policy remote.alias
+tests/unit/features/datasource-wizard/datasource-wizard.test.ts	remote.empty remote.cancel
+tests/unit/features/duckdb-context/duckdb-bundles.test.ts	duck.threads
+tests/unit/features/duckdb-context/opfs-database-files.test.ts	duck.empty-file duck.wal
+tests/unit/features/duckdb-context/worker-log-filter.test.ts	access.redaction
+tests/unit/features/editor/auto-complete.test.ts	editor.completion editor.functions
+tests/unit/features/tab-view/views/attach-statement-regex.test.ts	remote.sql
+tests/unit/hooks/use-tab-coordination.test.ts	f7a509c31ae5acb4 dfdcdc51acf1ecef 98644bfe914f69d1
+tests/unit/models/export-format-registry.test.ts	export.convert export.quick
+tests/unit/range-hashdiff-helpers.test.ts	compare.hash compare.nulls
+tests/unit/row-count-cache.test.ts	duck.count grid.snapshot
+tests/unit/sql-generator.test.ts	compare.mapping compare.join compare.filter
+tests/unit/store/comparison-actions.test.ts	compare.rebuild 1cf87ebfa3777cbe
+tests/unit/store/core-ready-rebase.test.ts	036cbc4140923918 20a3e337b38dfb27
+tests/unit/store/pending-convert.test.ts	export.convert
+tests/unit/store/restore-migration.test.ts	storage.kill-migration release.prototype
+tests/unit/store/script-session.test.ts	session.same-name e74b6f37515e4c6d 4d2d36bc735654db
+tests/unit/store/tab-actions.test.ts	nav.preview nav.close nav.reorder
+tests/unit/utils/attach-cors-rewriter.test.ts	remote.proxy-auto remote.proxy-manual remote.proxy-denied
+tests/unit/utils/attach-detach-handler.test.ts	remote.sql remote.sql-restore remote.auth-scope
+tests/unit/utils/attach-parser.test.ts	remote.sql access.attach
+tests/unit/utils/bug-report-context.test.ts	nav.report-consent access.redaction
+tests/unit/utils/cors-proxy-config.test.ts	remote.proxy-auto remote.proxy-manual remote.proxy-denied
+tests/unit/utils/create-secret-parser.test.ts	remote.auth-scope access.redaction
+tests/unit/utils/data-adapter-chart.test.ts	chart.group chart.limit chart.multiples
+tests/unit/utils/data-adapter.test.ts	grid.summary grid.partial duck.count
+tests/unit/utils/data-source.test.ts	source.copy-name source.alias-failure
+tests/unit/utils/duckdb/identifier.test.ts	source.copy-name schema.scope sql.readback
+tests/unit/utils/editor/spans.test.ts	sql.error-span editor.stale
+tests/unit/utils/editor/sql-use.test.ts	sql.pre-use sql.readback
+tests/unit/utils/error-classification.test.ts	remote.proxy-auto source.no-access
+tests/unit/utils/export-data.test.ts	export.sql-options export.xml-options export.markdown export.reopen
+tests/unit/utils/helpers.test.ts	export.quick grid.unbounded-copy
+tests/unit/utils/iceberg-catalog.test.ts	remote.alias remote.auth-scope
+tests/unit/utils/iceberg-credential-resolution.test.ts	remote.auth-scope remote.auth-expiry
+tests/unit/utils/lint-config.test.ts	editor.lint 0d36bfab206d7b2d
+tests/unit/utils/motherduck.test.ts	duck.motherduck duck.motherduck-version
+tests/unit/utils/quack.test.ts	duck.quack-core duck.quack-wizard
+tests/unit/utils/remote-database-validation.test.ts	remote.url-policy remote.alias
+tests/unit/utils/sanitize-error.test.ts	access.redaction nav.report-consent
+tests/unit/utils/schema-error-detection.test.ts	source.workbook-change source.csv-diagnostics
+tests/unit/utils/script-query-persistence.test.ts	storage.clear-db grid.snapshot session.missing
+tests/unit/utils/sql-builder.test.ts	sql.readback source.copy-name remote.sql
+tests/unit/utils/table-access.test.ts	nav.spotlight-lru source.recency

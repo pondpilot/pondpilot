@@ -1,0 +1,23 @@
+namespace pond
+
+// Ctrl+K shows Spotlight immediately. Only the SQL input can arm a second
+// stroke, and using the palette returns its normal shortcuts to the field.
+priv fn editor_chord_keys(mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    let keys: Vec<(u32, EditorCommand)> = [
+        ('c', .AddComment), ('d', .MatchAfter), ('u', .RemoveComment),
+        ('i', .Hint), (',', .ManualFold), ('0', .FoldAll), ('/', .FoldComments),
+        ('-', .FoldRest), ('8', .FoldRegions), ('[', .FoldTree), ('.', .RemoveManual),
+        ('l', .ToggleFold), ('j', .UnfoldAll), ('=', .UnfoldRest), ('9', .UnfoldRegions),
+        (']', .UnfoldTree)
+    ]
+    for (ch, command) in keys {
+        v.key(.Char { ch }, ctrl, .EditorChord { command })
+    }
+    for level in 1..8 {
+        v.key(.Char { ch: 48 + level.to_u32() }, ctrl, .EditorChord { command: .FoldLevel { level } })
+    }
+    v.key(.Char { ch: 'l' }, ui.Mods { cmd: true, shift: true }, .EditorChord { command: .ToggleTree })
+    v.key(.F { n: 12 }, ctrl, .EditorChord { command: .Definition })
+    v.key(.F { n: 12 }, ui.Mods {}, .EditorChord { command: .Definition })
+}

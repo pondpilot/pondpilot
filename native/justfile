@@ -1,0 +1,138 @@
+export POND_CC := env("BLOOD_CC", if path_exists(env("HOME") + "/.local/bin/blood-ui-cc") == "true" { env("HOME") + "/.local/bin/blood-ui-cc" } else { "clang" })
+export BLOOD_CC := justfile_directory() / "cc.sh"
+export PATH := if os() == "macos" { justfile_directory() / ".blood" + ":" + env("PATH") } else { env("PATH") }
+export POND_DUCKDB_EXTENSIONS := justfile_directory() / ".blood/extensions"
+
+default:
+    just --list
+
+setup: duck
+    bash setup.sh
+    if [ "$(uname -s)" = Linux ]; then bash desktop/setup.sh; fi
+    if [ "$(uname -s)" = Darwin ]; then bash macos/setup.sh; fi
+    bash packaging/fonts.sh
+    blood pkg fetch
+
+build: setup
+    blood build pond.main -o pondpilot
+
+run *args: build
+    ./pondpilot {{quote(args)}}
+
+check: _validate build
+
+_validate: setup test-duckdb test-export test-remote
+    blood test app/ --timeout 120
+    blood check app/
+    blood lint app/
+
+test-duckdb: duck
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d "${TMPDIR:?}/pondpilot-test.XXXXXXXX")
+    trap 'rm -rf "$dir"' EXIT
+    clang -std=c23 -DDUCKDB_API_ALLOW_DEPRECATED=0 -DPOND_PHASE_TIMEOUT=30 -Wall -Wextra -Werror tests/duck.c -pthread -L.blood -lpondduck -lstdc++ -lduckdb -larchive -lexpat -lz -lm -o "$dir/test"
+    timeout 90 "$dir/test" "$dir/sales.duckdb" "$dir/sales' data.parquet"
+
+test-export: duck
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d "${TMPDIR:?}/pondpilot-export.XXXXXXXX")
+    trap 'rm -rf "$dir"' EXIT
+    clang -std=c23 -Wall -Wextra -Werror tests/export.c app/export.c app/duck.c -pthread -L.blood -lpondduck -lstdc++ -lduckdb -larchive -lexpat -lz -lm -o "$dir/test-export"
+    timeout 90 "$dir/test-export" "$dir"
+
+duck:
+    bash setup-duck.sh
+
+parity:
+    node tests/parity.mjs
+    node --test tests/parity.test.mjs tests/coverage/*.test.mjs
+    node tests/editor-fixtures.mjs
+    node tests/editor-commands.mjs
+    node tests/scripts-web.mjs
+
+test-remote: duck
+    uv run --offline --no-project --python /usr/bin/python python tests/remote.py
+
+# Reads from the real service. See tests/motherduck.sh for the fixture.
+test-motherduck token database: duck
+    bash tests/motherduck.sh {{quote(token)}} {{quote(database)}}
+
+test-scripts: build
+    bash tests/scripts-ui.sh
+
+test-editor: build
+    bash tests/editor-ui.sh
+
+test-spotlight: build
+    uv run --offline --no-project --python /usr/bin/python python tests/spotlight.py
+
+test-performance: build
+    bash tests/workspace.sh performance
+
+test-installed-performance archive:
+    bash tests/workspace.sh performance {{quote(archive)}}
+
+test-workspace: build
+    bash tests/workspace.sh
+
+test-states: setup
+    BLOOD_NO_VERDICT_CACHE=1 blood test app/ --timeout 120 -k 'PondPilot state gallery'
+    uv run --offline --no-project --python /usr/bin/python python -B -m unittest discover -s gallery -p 'test_*.py'
+
+gallery dest *args: setup
+    uv run --offline --no-project --python /usr/bin/python python -B gallery/capture.py {{quote(dest)}} {{if args == "" { "" } else { quote(args) }}}
+    uv run --offline --no-project --python /usr/bin/python python -B gallery/check.py {{quote(dest)}}
+
+reference dest:
+    node gallery/reference.mjs --out {{quote(dest)}}
+
+compare-states native web report:
+    uv run --offline --no-project --python /usr/bin/python python -B gallery/check.py {{quote(native)}} --web {{quote(web)}} --report {{quote(report)}}
+    node gallery/review.test.mjs {{quote(report)}}
+
+test-picker: build
+    bash tests/picker.sh
+
+test-desktop: setup
+    BLOOD_CC="$POND_CC" bash tests/desktop.sh
+
+package dest:
+    bash packaging/build.sh {{quote(dest)}}
+
+test-package archive:
+    bash tests/package.sh {{quote(archive)}}
+
+test-installed archive:
+    bash tests/package.sh {{quote(archive)}} --workflow
+
+# Rerun installed cases affected by a change. Add suite or case names to narrow it.
+test-installed-dev archive out *args:
+    node tests/installed-dev.mjs {{quote(archive)}} {{quote(out)}} {{args}}
+
+# Record every suite on both displays for a release candidate.
+record-installed evidence out operator:
+    node tests/installed-dev.mjs --release {{quote(operator)}} {{quote(evidence)}} {{quote(out)}}
+
+test-lifecycle archive previous evidence:
+    POND_PREVIOUS_PACKAGE={{quote(previous)}} POND_INSTALLED_EVIDENCE={{quote(evidence)}} POND_INSTALLED_SCENARIO=lifecycle bash tests/package.sh {{quote(archive)}} --workflow
+
+test-formats archive:
+    bash tests/package.sh {{quote(archive)}} --formats
+
+package-macos dest:
+    bash macos/build.sh {{quote(dest)}}
+
+test-macos archive:
+    bash tests/macos.sh {{quote(archive)}}
+
+package-windows dest:
+    bash windows/build.sh {{quote(dest)}}
+
+test-windows archive:
+    bash tests/windows.sh {{quote(archive)}}
+
+# Draw the states of gallery/states.json and check them. Add --web for the React app, --baseline DIR to compare with an earlier run.
+ui-states dest *args: setup
+    /usr/bin/python3 -B gallery/states.py {{quote(dest)}} {{args}}

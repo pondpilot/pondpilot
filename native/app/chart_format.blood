@@ -1,0 +1,152 @@
+namespace pond
+
+priv fn chart_type_label(kind: ChartType) -> str {
+    match kind {
+        .Bar => "Bar"
+        .Horizontal => "Horizontal bar"
+        .Stacked => "Stacked bar"
+        .Line => "Line"
+        .Area => "Area"
+        .Scatter => "Scatter"
+        .Pie => "Pie"
+    }
+}
+
+priv fn chart_agg_label(agg: ChartAggregation) -> str {
+    match agg {
+        .Sum => "Sum"
+        .Average => "Average"
+        .Count => "Count"
+        .Min => "Min"
+        .Max => "Max"
+        .None => "None"
+    }
+}
+
+priv fn chart_sort_label(sort: ChartSort) -> str {
+    match sort {
+        .Default => "Default order"
+        .XAsc => "X ascending"
+        .XDesc => "X descending"
+        .YAsc => "Y ascending"
+        .YDesc => "Y descending"
+    }
+}
+
+priv fn chart_scheme_label(scheme: ChartScheme) -> str {
+    match scheme {
+        .Default => "Default"
+        .Blue => "Blue"
+        .Green => "Green"
+        .Orange => "Orange"
+        .Purple => "Purple"
+        .Monochrome => "Monochrome"
+    }
+}
+
+priv fn chart_color(scheme: ChartScheme, index: u64) -> ui.Color {
+    let colors: [u32; 10] = match scheme {
+        .Default => [0x4957c1, 0x4cae4f, 0xf4a462, 0xef486f, 0x06b6d4, 0x8b5cf6, 0xf59e0b, 0x84cc16, 0xec4899, 0x6366f1]
+        .Blue => [0x4957c1, 0x737ecf, 0x26349e, 0x98a0dc, 0x4c61ff, 0x6681ff, 0x869fff, 0x384bcc, 0x2c3b93, 0xcad8ff]
+        .Green => [0x4cae4f, 0x75c277, 0x99d29b, 0xb8e0ba, 0x2b612c, 0xd2ebd3, 0xe6f4e6, 0x163317, 0x10b981, 0x14b8a6]
+        .Orange => [0xf4a462, 0xf7b987, 0xf9cca6, 0xfbdbc2, 0xa8520c, 0xfce8d8, 0x4e2605, 0xf59e0b, 0xfbbf24, 0xef4444]
+        .Purple => [0x8b5cf6, 0xef486f, 0xf37391, 0xa78bfa, 0xf698ae, 0x990d2e, 0xc4b5fd, 0x6366f1, 0xf9b8c7, 0x4a0616]
+        .Monochrome => [0x212328, 0x3e434b, 0x6f7785, 0x9096a3, 0xaeb2bb, 0xc7cad0, 0xdbdde1, 0xebecee, 0xf6f6f7, 0xfdfdfd]
+    }
+    rgb(colors[index % 10])
+}
+
+priv fn chart_fit(label: str, limit: u64) -> str {
+    let text = chart_label(label).trim()
+    if std.text.str_width(text) <= limit { return text }
+    if limit < 2 { return "…" }
+    let used: u64 = 0
+    for (at, ch) in std.text.char_indices(text) {
+        used += std.text.char_width(ch)
+        if used >= limit {
+            let boundary = ui.snap_utf8_cluster(text, 0, text.len(), at)
+            return "${text[0..boundary]}…"
+        }
+    }
+    move text
+}
+
+priv fn chart_decimal(value: f64, decimals: u64) -> str {
+    let s = std.text.fmt_f64_fixed(value, decimals)
+    if !s.contains(".") { return move s }
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == 48 { end -= 1 }
+    if end > 0 && s.byte(end - 1) == 46 { end -= 1 }
+    s[0..end].clone()
+}
+
+priv fn chart_compact(value: f64) -> str {
+    let a = value.abs()
+    if a == 0.0 { return "0" }
+    if a >= 1.0e14 || a < 0.005 {
+        let exponent = std.f64.floor(std.f64.log10(a))
+        let divisor = std.f64.pow(10.0, exponent)
+        if divisor > 0.0 { return "${chart_decimal(value / divisor, 1)}e${exponent.to_i64()}" }
+        return "$value"
+    }
+    if a >= 1000000000.0 { return "${chart_decimal(value / 1000000000.0, 1)}B" }
+    if a >= 1000000.0 { return "${chart_decimal(value / 1000000.0, 1)}M" }
+    if a >= 1000.0 { return "${chart_decimal(value / 1000.0, 1)}K" }
+    chart_decimal(value, if a < 1.0 { 2 } else { 1 })
+}
+
+priv fn chart_tooltip_value(point: ChartPoint) -> str {
+    // Keep the original digits for wide integer results. f64 is for geometry.
+    let raw = point.raw
+    let value = point.value
+    let number = if !raw.contains(".") && !raw.contains("e") && !raw.contains("E") { raw.clone() }
+        else if value.abs() >= 1.0e14 || (value.abs() > 0.0 && value.abs() < 0.005) { return raw.clone() }
+        else { chart_decimal(value, 2) }
+    let dot = number.find(".") ?? number.len()
+    let start: u64 = if number.starts_with("-") { 1 } else { 0 }
+    let result = if start == 1 { "-" } else { "" }
+    for i in start..dot {
+        if i > start && (dot - i) % 3 == 0 { result.push(",") }
+        result.push(number[i..i + 1])
+    }
+    result.push(number[dot..number.len()])
+    move result
+}
+
+priv fn chart_effective_type(c: ChartConfig) -> ChartType {
+    if chart_comparing(c) && c.kind != .Line && c.kind != .Area { .Bar } else { c.kind }
+}
+
+// Layout also runs when no window exists (PNG export). Use proportional
+// advances in ems with room for both the UI font and the SVG fallback.
+// The native renderer checks the actual glyph run before painting.
+priv fn chart_advance(ch: std.text.Char) -> f32 {
+    if ch == 'i' || ch == 'l' || ch == 'I' || ch == '.' || ch == ',' || ch == ':' || ch == ' ' { return 0.34 }
+    if ch == 'f' || ch == 'r' || ch == 't' || ch == 'j' || ch == '-' || ch == '(' || ch == ')' { return 0.45 }
+    if ch == 'M' || ch == 'W' || ch == 'w' || ch == 'm' || ch == '%' || ch == '…' { return 1.0 }
+    if ch >= 'A' && ch <= 'Z' { return 0.76 }
+    if ch < 128 { return 0.65 }
+    if std.text.char_width(ch) == 0 { return 0.0 }
+    1.05
+}
+
+priv fn chart_width(text: str, size: f32, bold: bool = false) -> f32 {
+    let units: f32 = 0.0
+    for ch in text.chars() { units += chart_advance(ch) }
+    std.f32.ceil(units * size * (if bold { 1.09 } else { 1.0 })) + 3.0
+}
+
+priv fn chart_fit_width(text: str, size: f32, width: f32, bold: bool = false) -> str {
+    let label = chart_label(text).trim()
+    if chart_width(label, size, bold) <= width { return move label }
+    let used = chart_width("…", size, bold)
+    let factor = size * (if bold { 1.09 } else { 1.0 })
+    for (at, ch) in std.text.char_indices(label) {
+        used += chart_advance(ch) * factor
+        if used > width {
+            let boundary = ui.snap_utf8_cluster(label, 0, label.len(), at)
+            return "${label[0..boundary]}…"
+        }
+    }
+    move label
+}

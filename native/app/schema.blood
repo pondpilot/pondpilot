@@ -1,0 +1,362 @@
+namespace pond
+
+// Keep names, never indices, across catalog refreshes and workspace restores.
+@derive(std.Json)
+priv struct SchemaPosition { table: str, x: f32, y: f32 }
+
+@derive(std.Json, Eq)
+priv struct SchemaSelection {
+    table: str = ""
+    column: str = ""
+    target: str = ""
+    referenced: str = ""
+}
+
+@derive(std.Json)
+priv struct SchemaConfig {
+    scope: str = ""
+    objects: Vec<str> = []
+    horizontal: bool = false
+    minimap: bool = true
+    locked: bool = false
+    page: u64 = 0
+    link_page: u64 = 0
+    positions: Vec<SchemaPosition> = []
+    selected: SchemaSelection = SchemaSelection {}
+    // Zero means fit automatically, including on resize. Otherwise x,y are world coordinates at the viewport center.
+    zoom: f32 = 0.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+@derive(Copy)
+priv enum SchemaPanel { Diagram, Sources, Tables, Links, Details, Keys }
+
+@derive(Copy)
+priv enum SchemaDrag { None, Pan, Move, Map }
+
+priv struct DiagramState {
+    panel: SchemaPanel = .Diagram
+    search: str = ""
+    offset: u64 = 0
+    marked: Vec<str> = []
+    drag: SchemaDrag = .None
+    moved: bool = false
+    hit: SchemaSelection = SchemaSelection {}
+    camera: SchemaCamera = SchemaCamera {}
+    map: SchemaCamera = SchemaCamera {}
+    x: f32 = 0.0
+    y: f32 = 0.0
+    origin: ui.Rect = ui.Rect.zero()
+}
+
+priv enum SchemaAction {
+    Direction { horizontal: bool }
+    Fit, Reset, ToggleMap, ToggleLock
+    Zoom { camera: SchemaCamera, amount: f32 }
+    Page { page: u64, links: bool }
+    Panel { panel: SchemaPanel }
+    Search { text: str }
+    Scope { scope: str }
+    Mark { table: str }
+    ShowMarked, ClearMarked
+    BrowsePage { offset: u64 }
+    Jump { selection: SchemaSelection, w: f32, h: f32 }
+    Input { event: ui.InputEvent }
+}
+
+priv fn schema_msg(move action: SchemaAction) -> Msg { .Schema { action: move action } }
+
+priv fn schema_place(mut c: SchemaConfig, id: str, x: f32, y: f32) {
+    for pos in mut c.positions {
+        if pos.table == id { pos.x = x; pos.y = y; return }
+    }
+    c.positions.push(SchemaPosition { table: id.clone(), x, y })
+}
+
+priv fn schema_focus(mut c: SchemaConfig, g: SchemaGraph, tables: Vec<CatalogTable>, w: f32, h: f32) {
+    let bounds = ui.Rect.zero()
+    if g.edge is .Some(i) {
+        let e = g.edges[i]
+        bounds = schema_union(schema_union(g.nodes[e.source].box, g.nodes[e.target].box), schema_route_bounds(g.routes[i]))
+    } else if g.active is .Some(i) {
+        let node = g.nodes[i]
+        bounds = node.box
+        // Focus a readable slice of a tall table, following the selected row.
+        let visible = std.num.max(SCHEMA_HEADER, (h - 44.0) / 1.15)
+        if bounds.h > visible {
+            bounds.h = visible
+            if schema_column(tables[node.table], c.selected.column) is .Some(j) {
+                let row = SCHEMA_HEADER + (j.to_f32() + 0.5) * SCHEMA_ROW
+                bounds.y += std.num.clamp(row - visible / 2.0, 0.0, node.box.h - visible)
+            }
+        }
+    } else { return }
+    let target = schema_auto_fit(bounds, ui.Rect.new(0.0, 0.0, w, h), c.minimap, 1.15)
+    c.zoom = target.zoom
+    c.x = target.x
+    c.y = target.y
+}
+
+priv fn schema_cycle(current: Option<u64>, count: u64, forward: bool) -> u64 {
+    let .Some(i) = current else { return if forward { 0 } else { count - 1 } }
+    if forward { (i + 1) % count } else if i == 0 { count - 1 } else { i - 1 }
+}
+
+priv fn schema_navigate(mut c: SchemaConfig, mut g: SchemaGraph, tables: Vec<CatalogTable>, relations: Vec<Relation>,
+    key: ui.KeyIn, mods: ui.Mods, camera: SchemaCamera) {
+    if g.nodes.is_empty() { return }
+    let x: f32 = if key is .Left { -1.0 } else if key is .Right { 1.0 } else { 0.0 }
+    let y: f32 = if key is .Up { -1.0 } else if key is .Down { 1.0 } else { 0.0 }
+    if (x != 0.0 || y != 0.0) && (mods.cmd || mods.ctrl || mods.shift) {
+        c.zoom = camera.zoom
+        c.x = camera.x
+        c.y = camera.y
+        if mods.shift && !c.locked && g.active is .Some(i) {
+            let box = g.nodes[i].box
+            let dx = 16.0 * x / c.zoom
+            let dy = 16.0 * y / c.zoom
+            schema_place(mut c, c.selected.table.clone(), box.x + dx, box.y + dy)
+        } else {
+            c.x += 48.0 * x / c.zoom
+            c.y += 48.0 * y / c.zoom
+        }
+        return
+    }
+    match key {
+        .Left | .Right | .Home | .End => {
+            let i = if key is .Home { 0 } else if key is .End { g.nodes.len() - 1 }
+                else { schema_cycle(g.active, g.nodes.len(), key is .Right) }
+            g.active = .Some(i)
+            g.edge = .None
+            c.selected = SchemaSelection { table: tables[g.nodes[i].table].qualified.clone() }
+        }
+        .Up | .Down => {
+            let i = g.active ?? 0
+            let t = g.nodes[i].table
+            let n = tables[t].columns.len()
+            if n == 0 { return }
+            let j = schema_cycle(schema_column(tables[t], c.selected.column), n, key is .Down)
+            c.selected = SchemaSelection { table: tables[t].qualified.clone(), column: tables[t].columns[j].name.clone() }
+            g.active = .Some(i)
+            g.edge = .None
+        }
+        .PageUp | .PageDown => {
+            if g.edges.is_empty() { return }
+            let i = schema_cycle(g.edge, g.edges.len(), key is .PageDown)
+            g.edge = .Some(i)
+            g.active = .None
+            c.selected = schema_relation(relations[g.edges[i].relation])
+        }
+        .Space => if g.active.is_none() && g.edge.is_none() {
+            g.active = .Some(0)
+            c.selected = SchemaSelection { table: tables[g.nodes[0].table].qualified.clone() }
+        }
+        .Escape => { c.selected = SchemaSelection {}; return }
+        .Char { ch } => {
+            if ch == '0' || ch == 'f' { c.zoom = 0.0 }
+            if ch == '-' || ch == '+' || ch == '=' {
+                schema_zoom(mut c, camera, camera.frame.w / 2.0, camera.frame.h / 2.0, if ch == '-' { 0.8 } else { 1.25 })
+            }
+            return
+        }
+        _ => return
+    }
+    schema_focus(mut c, g, tables, camera.frame.w, camera.frame.h)
+}
+
+priv fn schema_drag(mut c: SchemaConfig, mut d: DiagramState, x: f32, y: f32) {
+    let dx = (x - d.x) / d.camera.zoom
+    let dy = (y - d.y) / d.camera.zoom
+    if !d.moved && std.f32.abs(x - d.x) + std.f32.abs(y - d.y) < 4.0 { return }
+    d.moved = true
+    match d.drag {
+        .Move => {
+            c.zoom = d.camera.zoom
+            c.x = d.camera.x
+            c.y = d.camera.y
+            c.selected = d.hit.clone()
+            schema_place(mut c, d.hit.table, d.origin.x + dx, d.origin.y + dy)
+        }
+        .Pan => {
+            c.zoom = d.camera.zoom
+            c.x = d.camera.x - dx
+            c.y = d.camera.y - dy
+        }
+        .Map => {
+            c.zoom = d.camera.zoom
+            c.x = schema_world_x(d.map, x)
+            c.y = schema_world_y(d.map, y)
+        }
+        .None => ()
+    }
+}
+
+priv fn schema_stale(g: SchemaGraph, c: SchemaConfig) -> bool {
+    !c.selected.table.is_empty() && g.active.is_none() && g.edge.is_none()
+}
+
+priv fn schema_reconcile(mut c: SchemaConfig, g: SchemaGraph) {
+    c.page = g.page
+    c.link_page = g.link_page
+    if schema_stale(g, c) {
+        c.selected = SchemaSelection {}
+        c.zoom = 0.0
+    }
+}
+
+priv fn schema_input(mut c: SchemaConfig, mut d: DiagramState, tables: Vec<CatalogTable>, relations: Vec<Relation>, e: ui.InputEvent) -> str {
+    match e.kind {
+        .Cancel | .Blur => { d.drag = .None; return "" }
+        .Move => { if !(d.drag is .None) { schema_drag(mut c, mut d, e.x, e.y) }; return "" }
+        .Up { .. } => {
+            if d.drag is .None { return "" }
+            schema_drag(mut c, mut d, e.x, e.y)
+            if !d.moved {
+                c.selected = if c.selected == d.hit { SchemaSelection {} } else { d.hit.clone() }
+            }
+            d.drag = .None
+            return ""
+        }
+        _ => ()
+    }
+    let g = schema_graph(tables, relations, c)
+    schema_reconcile(mut c, g)
+    let camera = schema_camera(g, c, e.rect.w, e.rect.h)
+    let map = schema_minimap(camera, g.bounds)
+    let on_map = c.minimap && map.frame.contains(e.x, e.y) && !g.nodes.is_empty()
+    match e.kind {
+        .Down { .. } => {
+            d.x = e.x
+            d.y = e.y
+            d.camera = camera
+            d.map = map
+            d.moved = on_map
+            if on_map {
+                d.drag = .Map
+                schema_drag(mut c, mut d, e.x, e.y)
+                return ""
+            }
+            d.drag = .Pan
+            d.hit = schema_hit(g, tables, relations, camera, e.x, e.y)
+            if !c.locked && !d.hit.table.is_empty() && d.hit.target.is_empty() && d.hit.column.is_empty() {
+                for node in g.nodes {
+                    if tables[node.table].qualified == d.hit.table {
+                        d.drag = .Move
+                        d.origin = node.box
+                        break
+                    }
+                }
+            }
+        }
+        .Wheel { dy, precise, .. } => {
+            if dy == 0.0 { return "" }
+            let amount = if precise { std.f32.pow(1.005, -std.num.clamp(dy, -80.0, 80.0)) }
+                else if dy < 0.0 { 1.2 } else { 1.0 / 1.2 }
+            if on_map {
+                c.x = schema_world_x(map, e.x)
+                c.y = schema_world_y(map, e.y)
+                c.zoom = std.num.clamp(camera.zoom * amount, 0.05, 2.0)
+            } else { schema_zoom(mut c, camera, e.x, e.y, amount) }
+        }
+        .Key { key, .. } => {
+            let before = c.selected.clone()
+            schema_navigate(mut c, mut g, tables, relations, key, e.mods, camera)
+            // Readers can suppress similar name changes on the focused diagram.
+            // Announce only the changed selection, without repeating the key guide.
+            if c.selected != before {
+                if c.selected.table.is_empty() { return "Schema diagram, selection cleared" }
+                return "Schema diagram, ${schema_summary(g, c, tables)}"
+            }
+        }
+        .Text { text } => if text.len() == 1 {
+            schema_navigate(mut c, mut g, tables, relations, .Char { ch: text.byte(0).to_u32() }, e.mods, camera)
+        }
+        _ => ()
+    }
+    ""
+}
+
+priv fn schema_apply(mut c: SchemaConfig, mut d: DiagramState, tables: Vec<CatalogTable>, relations: Vec<Relation>, move action: SchemaAction) -> str {
+    match move action {
+        .Direction { horizontal } => if c.horizontal != horizontal {
+            c.horizontal = horizontal
+            c.positions.clear()
+            c.zoom = 0.0
+        }
+        .Fit => c.zoom = 0.0
+        .Reset => { c.positions.clear(); c.zoom = 0.0 }
+        .ToggleMap => c.minimap = !c.minimap
+        .ToggleLock => c.locked = !c.locked
+        .Zoom { camera, amount } => {
+            if !c.selected.table.is_empty() {
+                let g = schema_graph(tables, relations, c)
+                schema_reconcile(mut c, g)
+            }
+            schema_zoom(mut c, camera, camera.frame.w / 2.0, camera.frame.h / 2.0, amount)
+        }
+        .Page { page, links } => {
+            if links { c.link_page = page } else { c.page = page; c.link_page = 0 }
+            c.zoom = 0.0
+            c.selected = SchemaSelection {}
+        }
+        .Panel { panel } => {
+            if d.panel is .Diagram { d.marked = c.objects.clone() }
+            d.search = ""
+            d.offset = schema_choice_offset(tables, relations, panel, c)
+            d.panel = panel
+            d.drag = .None
+        }
+        .Search { text } => { d.search = move text; d.offset = 0 }
+        .BrowsePage { offset } => d.offset = offset
+        .ClearMarked => d.marked.clear()
+        .Scope { scope } => {
+            c = SchemaConfig { scope: move scope, horizontal: c.horizontal, minimap: c.minimap, locked: c.locked }
+            d = DiagramState {}
+        }
+        .Mark { table } => {
+            for i in 0..d.marked.len() {
+                if d.marked[i] == table {
+                    let _ = d.marked.remove(i) ?? ""
+                    return ""
+                }
+            }
+            d.marked.push(move table)
+        }
+        .ShowMarked => if !d.marked.is_empty() {
+            d.marked.sort()
+            c = SchemaConfig { objects: std.mem.replace(mut d.marked, []), horizontal: c.horizontal, minimap: c.minimap, locked: c.locked }
+            d = DiagramState {}
+        }
+        .Jump { selection, w, h } => {
+            c.selected = move selection
+            let g = schema_graph(tables, relations, c)
+            if g.active.is_none() && g.edge.is_none() {
+                // A search can reach another scope or a link between pages. Show those exact objects.
+                c.scope = ""
+                c.objects = [c.selected.table.clone()]
+                if !c.selected.target.is_empty() && c.selected.target != c.selected.table { c.objects.push(c.selected.target.clone()) }
+                c.objects.sort()
+                c.page = 0
+                c.link_page = 0
+                c.positions.clear()
+                c.zoom = 0.0
+                g = schema_graph(tables, relations, c)
+            }
+            schema_reconcile(mut c, g)
+            schema_focus(mut c, g, tables, w, h)
+            d = DiagramState {}
+        }
+        .Input { event } => return schema_input(mut c, mut d, tables, relations, event)
+    }
+    ""
+}
+
+priv fn schema_update(mut s: State, move action: SchemaAction) needs { ui.WindowHost } {
+    if s.active >= s.tabs.len() { return }
+    let i = s.active
+    let d = std.mem.replace(mut s.tabs[i].meta.diagram, DiagramState {})
+    let notice = schema_apply(mut s.tabs[i].meta.info.schema_view, mut d, s.tables, s.relations, move action)
+    s.tabs[i].meta.diagram = move d
+    if s.host != 0 && !notice.is_empty() { let _ = ui.WindowHost.a11y_announce(s.host, notice, 1) }
+}

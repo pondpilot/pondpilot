@@ -1,0 +1,601 @@
+namespace pond
+
+priv const DEFAULT_SQL: str = "SELECT *\nFROM data"
+priv const SAMPLE: str = "../docs/sample-data/regional_sales_metrics_2024.csv"
+priv const WORKSPACE_VERSION: u64 = 1
+
+@derive(std.Json)
+priv struct LocalSource {
+    path: str
+    alias: str
+    sheet: str = ""
+    workbook: str = ""
+    folder: str = ""
+    identity: str = ""
+    recent: i64 = 0
+}
+
+@derive(std.Json)
+priv struct SessionDefaults {
+    catalog: str = ""
+    schema: str = ""
+    search_path: str = ""
+}
+
+@derive(std.Json)
+priv struct ViewCache {
+    headers: Vec<str> = []
+    types: Vec<str> = []
+    rows: Vec<Vec<Option<str>>> = []
+    offset: u64 = 0
+    top: u64 = 0
+    left: u64 = 0
+    total: u64 = 0
+    filter: str = ""
+    order: Vec<i64> = []
+    widths: Vec<u64> = []
+}
+
+@derive(std.Json)
+priv struct TabInfo {
+    line_endings: str = ""
+    schema_view: SchemaConfig = SchemaConfig {}
+    comparison: ComparisonConfig = ComparisonConfig {}
+    chart: ChartConfig = ChartConfig {}
+    chart_mode: bool = false
+    id: u64 = 0
+    name: str = ""
+    kind: str = "script"
+    binding: str = ""
+    object: str = ""
+    defaults: SessionDefaults = SessionDefaults {}
+    used_session_state: bool = false
+    versions: Vec<Version> = []
+    recent: i64 = 0
+    preview: bool = false
+    withheld: bool = false
+    caret: u64 = 0
+    anchor: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Script {
+    path: str
+    sql: str
+    info: TabInfo = TabInfo {}
+    cache: ViewCache = ViewCache {}
+}
+
+@derive(std.Json)
+priv struct Session {
+    managed_catalog: str = ""
+    table_access: Map<str, i64> = Map.new()
+    remotes: Vec<RemoteSource> = []
+    version: u64 = 0
+    prefs: EditorPrefs = EditorPrefs {}
+    proxy_manual: bool = false
+    proxy_url: str = ""
+    onboarded: bool = false
+    tabs: Vec<Script>
+    closed: Vec<Script> = []
+    sources: Vec<LocalSource> = []
+    source_exclusions: Vec<SourceExclusion> = []
+    folders: Vec<str> = []
+    active: u64 = 0
+    sidebar: u64 = 280
+    sidebar_width: u64 = 0
+    explorer: ExplorerLayout = ExplorerLayout {}
+    light: bool = false
+    system_theme: bool = false
+    seen_release: str = ""
+    next_id: u64 = 1
+}
+
+// Only inactive tabs own a parked grid. Switching moves its live connection,
+// reader and visible rows together, without replaying any SQL.
+priv struct TabMeta {
+    diagram: DiagramState = DiagramState {}
+    compare: ComparisonState = ComparisonState {}
+    sensitive: bool = false
+    local_only: bool = false
+    convert: str = ""
+    info: TabInfo = TabInfo {}
+    parked: Grid = Grid {}
+    parked_chart: ChartState = ChartState {}
+    changed: bool = false
+    transient: bool = false
+    pending_preview: bool = false
+    pending_restore: bool = false
+}
+
+priv struct CatalogTable {
+    qualified: str
+    catalog: str
+    schema: str
+    name: str
+    kind: str
+    path: str = ""
+    columns: Vec<flowscope.ColumnSchema> = []
+    not_null: Vec<str> = []
+    unique: Vec<str> = []
+}
+
+priv struct Relation { source: str, column: str, target: str, referenced: str }
+
+priv struct State {
+    table_access: Map<str, i64> = Map.new()
+    settings: SettingsState = SettingsState {}
+    chart: ChartState = ChartState {}
+    remote: RemoteState = RemoteState {}
+    plugin: PluginState = PluginState {}
+    remotes: Vec<RemoteSource> = []
+    prefs: EditorPrefs = EditorPrefs {}
+    editor_ticket: u64 = 0
+    functions: Vec<SqlFunction> = []
+    functions_job: u64 = 0
+    fonts: EditorFonts = EditorFonts {}
+    exporting: ExportState = ExportState {}
+    dialog: Dialog = Dialog {}
+    picker: Picker = Picker {}
+    script_inputs: Set<str> = Set.new()
+    tree: Explorer = Explorer {}
+    history: History = History {}
+    proxy_manual: bool = false
+    proxy_url: str = ""
+    onboarded: bool = false
+    block: bool = false
+    storage_warning: str = ""
+    owner: str = ""
+    executable: str = ""
+    handoff: str = ""
+    heartbeat: u64 = 0
+    clear: str = ""
+    discard: bool = false
+    tab_start: u64 = 0
+    side_last: f32 = 280.0
+    // A tiling compositor can assign less than our requested minimum.
+    // In that case the explorer temporarily occupies its own pane.
+    wide_sidebar: Option<f32> = .None
+    // Set by Tab in a dialog until the next control is in view.
+    focus_walk: Option<FocusWalk> = .None
+    tab_drag_id: u64 = 0
+    tab_drag_x: f32 = 0.0
+    side_drag: f32 = 0.0
+    notice: str = ""
+    notice_until: u64 = 0
+    restart: bool = false
+    quit_requested: bool = false
+    move_tab: u64 = 0
+    live_width: f32 = 1260.0
+    live_height: f32 = 820.0
+    tabs: Vec<Tab> = []
+    closed: Vec<Script> = []
+    sources: Vec<LocalSource> = []
+    folders: Vec<str> = []
+    active: u64 = 0
+    next_id: u64 = 1
+    grid: Grid = Grid {}
+    db: u64 = 0
+    catalog: Catalog = Catalog {}
+    tables: Vec<CatalogTable> = []
+    relations: Vec<Relation> = []
+    schemas: Vec<SessionDefaults> = []
+    refresh_catalog: bool = false
+    light: bool = false
+    system_theme: bool = false
+    seen_release: str = ""
+    host: u64 = 0
+    file_drag: bool = false
+    // The icon under the pointer. Its name appears when the pointer rests.
+    tip: ui.Id = ui.Id.none()
+    tip_at: u64 = 0
+    tip_shown: bool = false
+    // What the Mac title bar was told last.
+    titlebar: Vec<f32> = []
+    cancel_key: bool = false
+    leaving: Option<Grid> = .None
+    focused: bool = false
+    editor_cursor_pending: bool = false
+    dragging: bool = false
+    status: str = ""
+    folder: str = ""
+    sidebar: f32 = 280.0
+    dirty: bool = false
+    save_at: u64 = 0
+    // When a scroll or a caret became the only thing to save.
+    moved_at: u64 = 0
+    // When to send the next .Tick and .Poll. Zero while there is no reason to.
+    tick_at: u64 = 0
+    poll_at: u64 = 0
+    polled: u64 = 0
+    looked: u64 = 0
+    saving: bool = false
+    save_error: bool = false
+}
+
+priv fn filename(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn stem(path: str) -> str {
+    let name = filename(path)
+    let end = std.text.rfind(name, ".") ?? name.len()
+    if end == 0 { name.clone() } else { name[0..end].clone() }
+}
+
+priv fn sql_name(name: str) -> str {
+    let escaped = name.replace("\"", "\"\"")
+    "\"$escaped\""
+}
+
+priv fn same_name(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+priv fn used_name(s: State, name: str, except: u64) -> bool {
+    for t in s.tabs {
+        if t.meta.info.kind is "script" | "comparison" && t.meta.info.id != except && same_name(t.meta.info.name, name) { return true }
+    }
+    for item in s.closed {
+        if item.info.kind is "script" | "comparison" && item.info.id != except && same_name(item.info.name, name) { return true }
+    }
+    false
+}
+
+priv fn script_name(s: State, proposed: str) -> str {
+    let base = if proposed.trim().is_empty() { "query" } else { proposed.trim() }
+    let name = base.clone()
+    let suffix: u64 = 0
+    while used_name(s, name, 0) {
+        suffix += 1
+        name = "${base}_$suffix"
+    }
+    move name
+}
+
+priv fn new_info(mut s: State, kind: str, title: str) -> TabInfo {
+    let name = script_name(s, title)
+    let id = s.next_id
+    s.next_id += 1
+    TabInfo { id, name: move name, kind: kind.clone() }
+}
+
+// The result and its chart share one DuckDB session, even while a read
+// is in flight. Move both whenever the active slot changes ownership.
+priv fn swap_result(mut s: State, i: u64) {
+    std.mem.swap(mut s.grid, mut s.tabs[i].meta.parked)
+    std.mem.swap(mut s.chart, mut s.tabs[i].meta.parked_chart)
+}
+
+priv fn activate(mut s: State, i: u64) {
+    if i >= s.tabs.len() || s.active == i { return }
+    let old = s.active
+    let opening = s.tabs[old].meta.info.kind == "file" && s.tabs[i].meta.info.kind == "file" && s.tabs[i].meta.pending_preview
+    s.leaving = if opening && !s.chart.open { grid_lend(s.grid) } else { .None }
+    s.tabs[old].meta.convert = ""
+    grid_blur(mut s.grid)
+    s.chart.fullscreen = false
+    chart_menu(mut s.chart, .Hidden)
+    swap_result(mut s, old)
+    s.active = i
+    swap_result(mut s, i)
+    s.focused = false
+    s.dragging = false
+    s.status = ""
+    s.dirty = true
+}
+
+priv fn push_tab(mut s: State, move item: Tab) {
+    let index = s.tabs.len()
+    s.tabs.push(move item)
+    activate(mut s, index)
+    s.dirty = true
+}
+
+priv fn document_tab(mut s: State, path: str, sql: str, title: str) -> Tab {
+    let t = tab(path, sql)
+    t.meta.info = new_info(mut s, "script", title)
+    t.meta.local_only = remote_sensitive_sql(sql)
+    move t
+}
+
+priv fn saved_tab(t: Tab, g: Grid) -> Script {
+    let info = t.meta.info.clone()
+    info.caret = t.selection.caret
+    info.anchor = t.selection.anchor
+    let temporary = remote_sensitive_sql(t.doc.text())
+    let pending = !(t.meta.compare.phase is .Idle)
+    if info.kind == "comparison" && sensitive_comparison(info.comparison) {
+        info.comparison = ComparisonConfig {}
+        temporary = true
+    }
+    let cache = if temporary || pending || t.meta.sensitive { ViewCache {} } else { grid_snapshot(g) }
+    // Keep the last safe version when private connection details enter the
+    // document. Both the new text and its preview stay out of the workspace.
+    let sql = if !temporary { t.doc.to_str() }
+        else if info.versions.is_empty() { "" }
+        else { info.versions[info.versions.len() - 1].content.clone() }
+    if temporary { info.withheld = true; info.caret = 0; info.anchor = 0 }
+    Script { path: t.path.clone(), sql: move sql, info: move info, cache: move cache }
+}
+
+priv fn restore_tab(item: Script) -> Tab {
+    let t = tab(item.path, item.sql)
+    t.meta.info = item.info.clone()
+    t.meta.local_only = remote_sensitive_sql(item.sql)
+    t.meta.pending_restore = true
+    t.meta.transient = item.info.kind == "script" && item.info.used_session_state
+    t.meta.parked = cached_grid(item.cache)
+    t.meta.pending_preview = (!item.path.is_empty() || item.info.kind == "file") && item.cache.headers.is_empty()
+    let at = std.num.min(t.doc.len(), item.info.caret)
+    place(mut t, at, false)
+    t.selection.anchor = ui.doc.boundary(t.doc.text(), std.num.min(t.doc.len(), item.info.anchor), .Before)
+    move t
+}
+
+priv fn snapshot(s: State) -> Session {
+    let sidebar = s.wide_sidebar ?? s.sidebar
+    let saved = Session {
+        managed_catalog: "pondpilot", table_access: s.table_access.clone()
+        remotes: s.remotes.clone(), prefs: s.prefs.clone(), proxy_manual: s.proxy_manual, proxy_url: s.proxy_url.clone(), onboarded: s.onboarded
+        version: WORKSPACE_VERSION, next_id: s.next_id, tabs: [], closed: s.closed.clone()
+        active: s.active, sidebar: if sidebar <= EXPLORER_RAIL { 0 } else { sidebar.to_u64() }
+        sidebar_width: s.side_last.to_u64(), explorer: s.tree.layout, light: s.light, system_theme: s.system_theme
+        seen_release: s.seen_release.clone()
+        sources: s.sources.clone(), folders: s.folders.clone()
+        source_exclusions: s.catalog.exclusions.clone()
+    }
+    for i in 0..s.tabs.len() {
+        let t = s.tabs[i]
+        if i == s.active { saved.tabs.push(saved_tab(t, s.grid)) }
+        else { saved.tabs.push(saved_tab(t, t.meta.parked)) }
+    }
+    move saved
+}
+
+priv fn private_folder(folder: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() { return false }
+    if !(std.sys.Fs.exists(folder) ?? true) {
+        let parent = std.path.parent(folder) ?? "."
+        std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => return false }
+        // Simultaneous first launches can both arrive before the workspace
+        // lock exists. Let both reach that lock once the directory is ready.
+        std.sys.Fs.create_dir_mode(folder, 448) catch {
+            std.sys.IoError { kind, .. } => if !(kind is .Exists) { return false }
+        }
+    }
+    let st = std.sys.Fs.stat(folder) catch { std.sys.IoError { .. } => return false }
+    st.kind is .Dir
+}
+
+priv fn durable_write(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, 384) catch { std.sys.IoError { .. } => return false }
+    file.write_all(bytes) catch {
+        std.sys.IoError { .. } => { std.sys.AtomicFile.abort(move file); return false }
+    }
+    std.sys.AtomicFile.commit_durable(move file, .Stable) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+// Publish a message for another running window. Readers never see part of it,
+// and it means nothing after a power failure, so do not wait for the disk.
+priv fn publish_marker(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, 384) catch { std.sys.IoError { .. } => return false }
+    file.write_all(text) catch {
+        std.sys.IoError { .. } => { std.sys.AtomicFile.abort(move file); return false }
+    }
+    std.sys.AtomicFile.commit(move file) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn save(s: State) -> bool needs { std.sys.Fs } {
+    if s.saving { return false }
+    commit_session(s.folder, snapshot(s))
+}
+
+priv fn flush(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if s.folder.is_empty() || s.saving { return false }
+    prepare_versions(mut s)
+    s.save_at = 0
+    s.moved_at = 0
+    let ok = save(s)
+    s.dirty = false
+    saved_result(mut s, ok)
+    ok
+}
+
+priv fn sample_path(exe: str) -> str needs { std.sys.Fs } {
+    let dir = std.path.parent(exe) ?? "."
+    for relative in ["../Resources/sample-data/regional_sales_metrics_2024.csv", "../share/pondpilot/sample-data/regional_sales_metrics_2024.csv", "regional_sales_metrics_2024.csv", SAMPLE] {
+        let adjacent = std.path.join(dir, relative)
+        if std.sys.Fs.exists(adjacent) ?? false { return std.sys.Fs.resolve(adjacent) ?? adjacent.clone() }
+    }
+    std.sys.Fs.resolve(SAMPLE) ?? SAMPLE
+}
+
+// A corrupt ID must never collide with another script or overflow at startup.
+priv fn valid_identity(saved: Session) -> bool {
+    if saved.next_id > 9007199254740991 { return false }
+    let ids = Map.new<u64, bool>()
+    for t in saved.tabs {
+        let id = t.info.id
+        if id == 0 && saved.version == 0 { continue }
+        if id == 0 || id > 9007199254740991 || ids.contains(id) { return false }
+        ids.insert(id, true)
+    }
+    for t in saved.closed {
+        let id = t.info.id
+        if id == 0 || id > 9007199254740991 || ids.contains(id) { return false }
+        ids.insert(id, true)
+    }
+    true
+}
+
+// History has two ingress points. New versions pass through user_version,
+// and disk versions pass through here once, including previously closed tabs.
+priv fn restore_history(mut item: Script) {
+    item.info.versions.retain { v =>
+        !remote_sensitive_sql(v.content) && !remote_sensitive_sql(v.name) && !remote_sensitive_sql(v.description)
+    }
+}
+
+priv fn restore_saved(mut s: State, move saved: Session) {
+    migrate_view_names(mut saved)
+    s.next_id = std.num.max(1, saved.next_id)
+    s.remotes = move saved.remotes
+    s.prefs = move saved.prefs
+    s.prefs.font_size = std.num.clamp(s.prefs.font_size, 8, 40)
+    s.prefs.lines = std.num.clamp(s.prefs.lines, 2, 120)
+    s.proxy_manual = saved.proxy_manual
+    s.proxy_url = if remote_proxy_valid(saved.proxy_url) { move saved.proxy_url } else { "" }
+    if !(s.prefs.font_weight is 300 | 400 | 600 | 700) { s.prefs.font_weight = 400 }
+    if s.prefs.severity > 2 { s.prefs.severity = 2 }
+    s.onboarded = saved.onboarded
+    s.light = saved.light
+    s.system_theme = saved.system_theme
+    s.seen_release = move saved.seen_release
+    let width = if saved.sidebar_width == 0 { saved.sidebar } else { saved.sidebar_width }
+    if width != 0 { s.side_last = std.num.clamp(width, 200, 400).to_f32() }
+    s.sidebar = if saved.sidebar == 0 { EXPLORER_RAIL } else { explorer_width(s) }
+    s.tree.layout = saved.explorer
+    s.sources = move saved.sources
+    s.catalog.exclusions = move saved.source_exclusions
+    s.table_access = move saved.table_access
+    s.folders = move saved.folders
+    s.closed = move saved.closed
+    for item in mut s.closed {
+        if remote_sensitive_sql(item.sql) { item.sql = ""; item.cache = ViewCache {} }
+        restore_history(mut item)
+        if sensitive_comparison(item.info.comparison) { item.info.comparison = ComparisonConfig {}; item.cache = ViewCache {} }
+    }
+    for item in s.closed { s.next_id = std.num.max(s.next_id, item.info.id + 1) }
+    for item in mut saved.tabs {
+        restore_history(mut item)
+        let t = restore_tab(item)
+        if t.meta.info.id == 0 { t.meta.info = new_info(mut s, "script", "query") }
+        s.next_id = std.num.max(s.next_id, t.meta.info.id + 1)
+        s.tabs.push(move t)
+    }
+    if saved.active < s.tabs.len() { s.active = saved.active }
+    if !s.tabs.is_empty() {
+        let i = s.active
+        std.mem.swap(mut s.grid, mut s.tabs[i].meta.parked)
+        select_active_item(mut s)
+    }
+}
+
+priv fn restore(folder: str, path: str) -> State needs { std.sys.Fs } {
+    let s = State { folder: folder.clone() }
+    let file = "$folder/workspace.json"
+    if !folder.is_empty() && (std.sys.Fs.exists(file) ?? true) {
+        let text = std.sys.Fs.read_text(file) ?? ""
+        let saved = std.json.decode<Session>(text) catch {
+            std.json.Bad { .. } => {
+                s.storage_warning = "Cannot read workspace.json. Saving is disabled. Check file permissions or restore a valid backup, then reopen PondPilot."
+                s.folder = ""
+                Session { tabs: [] }
+            }
+        }
+        if saved.version > WORKSPACE_VERSION {
+            s.storage_warning = "Newer workspace version ${saved.version}. Saving is disabled. Open the workspace with a newer version of PondPilot."
+            s.folder = ""
+        } else if !s.folder.is_empty() && !valid_identity(saved) {
+            s.storage_warning = "Invalid script IDs in workspace.json. Saving is disabled. Restore a valid backup and reopen PondPilot."
+            s.folder = ""
+        } else if !s.folder.is_empty() {
+            if saved.version == 0 {
+                let backup = "$folder/workspace.before-v1.json"
+                if !(std.sys.Fs.exists(backup) ?? true) && !durable_write(backup, text) {
+                    s.storage_warning = "Cannot back up workspace.json before migration. Check free space and permissions, then reopen PondPilot."
+                    s.folder = ""
+                }
+            }
+            restore_saved(mut s, move saved)
+        }
+        if s.folder.is_empty() { s.status = s.storage_warning.clone() }
+    }
+    if !path.is_empty() {
+        for i in 0..s.tabs.len() {
+            if s.tabs[i].path == path { activate(mut s, i); return move s }
+        }
+        let t = document_tab(mut s, path, DEFAULT_SQL, "query")
+        t.meta.pending_preview = true
+        push_tab(mut s, move t)
+    }
+    if s.tabs.is_empty() {
+        let t = document_tab(mut s, "", "", "Start")
+        t.meta.info.kind = "guide"
+        s.tabs.push(move t)
+    }
+    move s
+}
+
+test "an unreadable or newer workspace is preserved on exit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("old")?
+        for body in ["{", "{}", r#"{"version":999,"tabs":[]}"#] {
+            std.sys.write_text("old/workspace.json", body)?
+            let s = restore("old", "sales.csv")
+            assert !save(s)
+            if body.contains("999") { assert s.storage_warning.contains("Newer workspace version 999") }
+            else { assert s.storage_warning.contains("workspace.json") }
+            assert std.sys.Fs.read_text("old/workspace.json")? == body
+        }
+    }
+}
+
+test "session restores separate scripts, selection and theme" {
+    provide { std.sys.MemFs } {
+        let s = restore("session", "sales.csv")
+        let t = document_tab(mut s, "sales.csv", "SELECT count(*) FROM data", "query")
+        place(mut t, 6, false)
+        push_tab(mut s, move t)
+        s.light = true
+        assert save(s)
+        let restored = restore("session", "")
+        assert restored.light && restored.active == 1 && restored.tabs.len() == 2
+        assert restored.tabs[1].doc.text() == "SELECT count(*) FROM data"
+        assert restored.tabs[1].selection.caret == 6
+        assert restored.tabs[1].meta.info.name == "query_1"
+    }
+}
+
+test "migration backs up a prototype workspace and keeps per-tab file bindings" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("old")?
+        let body = r#"{"tabs":[{"path":"a.csv","sql":"SELECT 1"},{"path":"b.csv","sql":"SELECT 2"}],"active":1,"light":true}"#
+        std.sys.write_text("old/workspace.json", body)?
+        let s = restore("old", "")
+        assert s.tabs.len() == 2 && s.tabs[1].path == "b.csv" && s.active == 1
+        assert s.tabs[0].meta.info.id != s.tabs[1].meta.info.id
+        assert save(s) && std.sys.Fs.read_text("old/workspace.before-v1.json")? == body
+    }
+}
+
+priv fn sensitive_comparison(config: ComparisonConfig) -> bool {
+    (config.query_a && remote_sensitive_sql(config.left)) || (config.query_b && remote_sensitive_sql(config.right)) ||
+        remote_sensitive_sql(config.filter_a) || remote_sensitive_sql(config.filter_b) || remote_sensitive_sql(config.common_filter)
+}
+
+test "a session-only edit preserves the last safe version without saving text or results" {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let session = "$root/pondpilot-private-${std.time.wall_ns()}"
+        defer { let _ = try std.sys.Fs.remove_tree(session) }
+        let s = restore(session, "")
+        let t = document_tab(mut s, "", "SELECT 1", "orders")
+        user_version(mut t, "manual")
+        insert(mut t, "SET motherduck_token='fake-private-value'; ")
+        t.meta.changed = true
+        push_tab(mut s, move t)
+        s.grid.headers = ["value"]
+        s.grid.rows = [[.Some("fake-private-result")]]
+        s.grid.total = 1
+        assert flush(mut s)
+        assert s.tabs[s.active].meta.local_only
+        assert !std.sys.Fs.read_text("$session/workspace.json")?.contains("fake-private")
+        let restored = restore(session, "")
+        let open = restored.tabs[restored.active]
+        assert open.meta.info.withheld && open.doc.text() == "SELECT 1"
+        assert restored.grid.headers.is_empty()
+    }
+}

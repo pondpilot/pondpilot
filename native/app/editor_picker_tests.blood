@@ -1,0 +1,147 @@
+namespace pond
+
+test "line navigation counts UTF-16 units and never splits an extended grapheme" {
+    let t = tab("", "🦆x\néá-z")
+    for input in ["1:3", "1,3", "1#3", "-2:3"] {
+        t.query.set(input)
+        assert editor_goto_target(t) == .Some(flowscope.Span { start: 4, end: 4 })
+    }
+    t.query.set("1:2")
+    assert editor_goto_target(t) == .Some(flowscope.Span { start: 0, end: 0 })
+    t.query.set("-1:3")
+    assert editor_goto_target(t) == .Some(flowscope.Span { start: 8, end: 8 })
+    t.query.set("-1:4")
+    assert editor_goto_target(t) == .Some(flowscope.Span { start: 11, end: 11 })
+    for input in ["", "0", "-3", "3", "1:0", "1:3:4", "abc"] {
+        t.query.set(input)
+        assert editor_goto_target(t).is_none()
+    }
+}
+
+test "statement picker derives relation labels, grouped filtering and current location from SQL" {
+    let sql = "CREATE OR REPLACE VIEW main.nums AS SELECT 1; INSERT INTO nums VALUES (2); SELECT 'FROM bogus', (SELECT 2 FROM hidden) FROM main.\"Order Lines\"; WITH foo AS (SELECT 2) SELECT * FROM foo; DROP TABLE IF EXISTS others"
+    let t = tab("", sql)
+    place(mut t, sql.len(), false)
+    let cmds = ui.Cmds.new<Msg>()
+    editor_open(mut t, .Outline, mut cmds)
+    assert t.picker.items.len() == 5 && t.menu_index == 4
+    assert t.picker.items[0].label == "CREATE VIEW main.nums"
+    assert t.picker.items[1].label == "INSERT INTO nums"
+    assert t.picker.items[2].label == "SELECT FROM main.\"Order Lines\""
+    assert t.picker.items[3].label == "WITH foo" && t.picker.items[3].group == "SELECT"
+    assert t.picker.items[4].label == "DROP TABLE others"
+    t.query.set(":")
+    editor_picker_filter(mut t)
+    assert t.picker.visible == [0, 4, 1, 2, 3]
+    t.query.set("orln")
+    editor_picker_filter(mut t)
+    assert t.picker.visible == [2] && t.picker.preview == .Some(t.statements[2])
+    t.query.set("missing")
+    editor_picker_filter(mut t)
+    editor_picker_accept(mut t, false)
+    assert t.panel == .Outline && t.selection.caret == sql.len()
+    assert t.picker.visible.is_empty() && t.message == "No matching statements"
+}
+
+test "F1 navigates command groups and pages with field focus and no accidental execution" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "SELECT n FROM data"
+        let s = State { tabs: [tab("", sql)], live_width: 850.0, live_height: 550.0, sidebar: 265.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let editor = editor_id().child("code")
+        let query = editor_id().child("find").child("query")
+        let choices = editor_id().child("choices")
+        let cmd = ui.Mods { cmd: true }
+        let alt = ui.Mods { opt: true }
+        let both = ui.Mods { cmd: true, opt: true }
+        scene_test_click(mut scene, mut s, editor)
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 1 } })
+        assert scene.focused() == query && s.tabs[0].panel == .Commands
+        let n = s.tabs[0].picker.items.len()
+        assert n > 50 && s.tabs[0].menu_index == 0
+        scene_test_input(mut scene, mut s, .Key { key: .Down, mods: cmd })
+        assert s.tabs[0].menu_index == 1
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown })
+        assert s.tabs[0].menu_index == 4 && scene.rect_of(choices.child("cmd4")).is_some()
+        scene_test_input(mut scene, mut s, .Key { key: .PageUp, mods: both })
+        assert s.tabs[0].menu_index == 1
+        scene_test_input(mut scene, mut s, .Key { key: .Down, mods: both })
+        let i = s.tabs[0].menu_index
+        assert s.tabs[0].picker.items[i].group == "Editing" && s.tabs[0].picker.items[i - 1].group == "Find"
+        scene_test_input(mut scene, mut s, .Key { key: .Up, mods: alt })
+        assert s.tabs[0].menu_index == 0
+        scene_test_input(mut scene, mut s, .Key { key: .End, mods: cmd })
+        assert s.tabs[0].menu_index == n - 1 && scene.rect_of(choices.child("cmd${n - 1}")).is_some()
+        scene_test_input(mut scene, mut s, .Key { key: .Home, mods: both })
+        assert s.tabs[0].menu_index == 0 && s.tabs[0].picker.first == 0
+        scene_test_input(mut scene, mut s, .Commit { text: "toggle line comment" })
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.tabs[0].picker.visible.len() == 1 && s.tabs[0].doc.text() == sql && scene.focused() == query
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert s.tabs[0].doc.text() == "-- SELECT n FROM data" && scene.focused() == editor
+    }
+}
+
+test "symbol and line picker preview is reversible, Right accepts in the background, Enter returns to SQL" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = std.text.repeat("SELECT 1;\n", 20)
+        sql.push("SELECT 42 AS answer FROM final_data")
+        let s = State { tabs: [tab("", sql)], live_width: 850.0, live_height: 550.0, sidebar: 265.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let editor = editor_id().child("code")
+        let query = editor_id().child("find").child("query")
+        let cmd = ui.Mods { cmd: true }
+        let both = ui.Mods { cmd: true, shift: true }
+        scene_test_click(mut scene, mut s, editor)
+        scene_test_input(mut scene, mut s, .Key { key: .Home, mods: cmd })
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'o' }, mods: both })
+        assert s.tabs[0].panel == .Outline && scene.focused() == query
+        scene_test_input(mut scene, mut s, .Key { key: .End, mods: cmd })
+        assert s.tabs[0].menu_index == 20 && s.tabs[0].selection.caret == 0
+        assert s.tabs[0].picker.preview == .Some(s.tabs[0].statements[20])
+        let v = ui.View.new<Msg>(32, 850.0, 550.0)
+        let frame = editor_frame(s.tabs[0], editor_test_metrics(true, 290.0, 3), mut v)
+        assert frame.lines[1].pos.line == 20
+        let .Some(code) = scene.rect_of(editor) else { assert false; return }
+        scene_test_input(mut scene, mut s, .Move { x: code.x + 90.0, y: code.y + 10.0 })
+        assert s.tabs[0].first == 0 && s.tabs[0].hover.is_none()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.tabs[0].selection.caret == 0 && s.tabs[0].first == 0 && s.tabs[0].picker.preview.is_none()
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'o' }, mods: both })
+        scene_test_input(mut scene, mut s, .Commit { text: "final" })
+        assert scene.focused() == query && s.tabs[0].query.value == "final"
+        assert s.tabs[0].query.selection.caret == 5
+        scene_test_input(mut scene, mut s, .Key { key: .Left })
+        assert s.tabs[0].query.selection.caret == 4
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.tabs[0].selection.caret == 0
+        let .Some(field) = scene.rect_of(query) else { assert false; return }
+        let x = field.x + 5.0
+        let y = field.y + field.h * 0.5
+        scene_test_input(mut scene, mut s, .Down { x, y })
+        scene_test_input(mut scene, mut s, .Move { x: x + 100.0, y })
+        scene_test_input(mut scene, mut s, .Up { x: x + 100.0, y })
+        assert s.tabs[0].query.selected() == "final" && !s.tabs[0].picker.dragging
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.tabs[0].selection.caret == 0 && s.tabs[0].query.selection.empty()
+        scene_test_input(mut scene, mut s, .Key { key: .Right, mods: ui.Mods { opt: true } })
+        assert scene.focused() == query && s.tabs[0].selection.caret == s.tabs[0].starts[20]
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert scene.focused() == editor && s.tabs[0].selection.caret == s.tabs[0].starts[20]
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'g' }, mods: cmd })
+        scene_test_input(mut scene, mut s, .Commit { text: "3#4" })
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert scene.focused() == query && s.tabs[0].selection.caret == s.tabs[0].starts[2] + 3
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'a' }, mods: cmd })
+        scene_test_input(mut scene, mut s, .Commit { text: "-1" })
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert scene.focused() == editor && s.tabs[0].selection.caret == s.tabs[0].starts[20]
+        assert s.tabs[0].doc.text() == sql && s.tabs[0].undo.is_empty()
+    }
+}

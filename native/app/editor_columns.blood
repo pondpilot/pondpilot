@@ -1,0 +1,260 @@
+namespace pond
+
+// Input handlers and drag timers can reach rows outside the painted page.
+// Use the same shaping code and font slots as the View's measurement cache.
+priv fn editor_input_width(host: u64, text: view str, size: f32, face: u8) -> f32 needs { ui.WindowHost } {
+    if host != 0 {
+        let width = ui.WindowHost.measure_text(host, text, size, face.to_u64(), "")
+        if width > 0.0 && std.f32.is_finite(width) { return width }
+    }
+    ui.engine.HostText.headless().line(ui.Font.sized(size, face), std.bytes.of_str(text), 0, text.len().to_u32()).w
+}
+
+priv fn editor_input_row(t: Tab, pos: EditorPosition, m: EditorMetrics, host: u64) -> EditorLine needs { ui.WindowHost } {
+    editor_row(t, pos, 0, m) { part, face => editor_input_width(host, part, m.size, face) }
+}
+
+priv fn editor_input_start(t: Tab, at: u64, m: EditorMetrics, host: u64) -> EditorPosition needs { ui.WindowHost } {
+    editor_visual_start(t, line_at(t, at), at, m) { part, face => editor_input_width(host, part, m.size, face) }
+}
+
+// Monaco keeps two rows in common between successive pages.
+priv fn editor_page_rows(rows: u64) -> u64 {
+    if rows > 2 { rows - 2 } else { 1 }
+}
+
+priv fn editor_row_step(t: Tab, pos: EditorPosition, down: bool, count: u64, m: EditorMetrics, host: u64) -> EditorPosition needs { ui.WindowHost } {
+    let cursor = pos
+    for _ in 0..count {
+        let next = if down { editor_next_position(t, editor_input_row(t, cursor, m, host)) }
+            else { editor_before(t, cursor, m) { part, face => editor_input_width(host, part, m.size, face) } }
+        let .Some(row) = next else { break }
+        cursor = row
+    }
+    cursor
+}
+
+
+@derive(Copy)
+priv struct EditorPoint {
+    pos: EditorPosition
+    x: f32
+}
+
+@derive(Copy)
+priv struct EditorRectangle {
+    origin: EditorPoint
+    head: EditorPoint
+}
+
+priv fn editor_point_before(a: EditorPoint, b: EditorPoint) -> bool {
+    a.pos.line < b.pos.line || (a.pos.line == b.pos.line && a.pos.part < b.pos.part)
+}
+
+priv fn editor_prefix_width(t: Tab, pos: EditorPosition, at: u64, m: EditorMetrics, host: u64) -> f32 needs { ui.WindowHost } {
+    let sql = t.doc.text()
+    let i = t.starts[pos.line] + pos.part
+    let x: f32 = 0.0
+    while i < at {
+        let next = std.text.next_grapheme(sql, i)
+        x += editor_width(sql, i, next, x, m) { part, face => editor_input_width(host, part, m.size, face) }
+        i = next
+    }
+    x
+}
+
+priv fn editor_row_till(t: Tab, pos: EditorPosition, x: f32, m: EditorMetrics, host: u64) -> EditorLine needs { ui.WindowHost } {
+    let metrics = m
+    if !metrics.wrap { metrics.width = std.num.max(m.width, x + 4.0 * m.space) }
+    editor_input_row(t, pos, metrics, host)
+}
+
+priv fn editor_point(t: Tab, at: u64, known: Option<EditorPosition>, m: EditorMetrics, host: u64) -> EditorPoint needs { ui.WindowHost } {
+    let pos = if known is .Some(current) { current } else { editor_input_start(t, at, m, host) }
+    let x = if m.wrap { 0.0 } else { editor_prefix_width(t, pos, at, m, host) }
+    let row = editor_row_till(t, pos, x, m, host)
+    EditorPoint { pos, x: row.x[editor_stop(row, at)] }
+}
+
+priv fn editor_rectangle(t: Tab, hit: EditorHit, host: u64) -> EditorRectangle needs { ui.WindowHost } {
+    let m = hit.m
+    if t.rectangle is .Some(previous) { return previous }
+    let point = editor_point(t, t.selection.caret, hit.current, m, host)
+    EditorRectangle { origin: point, head: point }
+}
+
+// Stop on grapheme boundaries. Short rows are omitted only if a non-empty
+// rectangle misses them. With all rows past their ends keep one caret per row.
+priv fn editor_set_rectangle(mut t: Tab, rect: EditorRectangle, limit_right: bool, m: EditorMetrics, host: u64) needs { ui.WindowHost } {
+    let reverse = editor_point_before(rect.head, rect.origin)
+    let pos = if reverse { rect.head.pos } else { rect.origin.pos }
+    let stop = if reverse { rect.origin.pos } else { rect.head.pos }
+    let left = std.num.min(rect.origin.x, rect.head.x)
+    let right = std.num.max(rect.origin.x, rect.head.x)
+    let furthest: f32 = 0.0
+    let clipped = true
+    let cursors: Vec<ui.doc.Selection> = []
+    let affinity = false
+    loop {
+        let row = editor_row_till(t, pos, right, m, host)
+        let anchor = editor_nearest(row, rect.origin.x)
+        let caret = editor_nearest(row, rect.head.x)
+        let a = row.x[editor_stop(row, anchor)]
+        let b = row.x[editor_stop(row, caret)]
+        let fits = left == right || (std.num.min(a, b) <= right && std.num.max(a, b) >= left)
+        if fits && clipped { cursors.clear(); clipped = false }
+        if fits || clipped {
+            if reverse || cursors.is_empty() { affinity = row.continued && caret == row.last }
+            cursors.push(if fits { ui.doc.Selection { anchor, caret } }
+                else { ui.doc.Selection { anchor: row.last, caret: row.last } })
+        }
+        if limit_right {
+            for x in row.x { furthest = std.num.max(furthest, x) }
+        }
+        if pos == stop { break }
+        let .Some(next) = editor_next_position(t, row) else { break }
+        if next.line > stop.line || (next.line == stop.line && next.part > stop.part) { break }
+        pos = next
+    }
+    // Keep the starting row primary and preserve outward cursor order.
+    if reverse {
+        for i in 0..cursors.len() / 2 {
+            let j = cursors.len() - i - 1
+            cursors.swap(i, j)
+        }
+    }
+    let main = cursors.remove(0) ?? ui.doc.Selection {}
+    t.selection = main
+    place(mut t, main.caret, true)
+    t.end_affinity = affinity
+    t.extra = move cursors
+    editor_reveal(mut t, true)
+    let active = rect
+    if limit_right && active.head.x > furthest {
+        active.head.x = std.num.max(furthest, std.num.max(0.0, active.head.x - m.space))
+    }
+    t.rectangle = .Some(active)
+    t.drag_step = 0
+}
+
+priv fn editor_column_key(mut t: Tab, key: ui.KeyIn, hit: EditorHit, host: u64) needs { ui.WindowHost } {
+    let rect = editor_rectangle(t, hit, host)
+    let m = hit.m
+    match key {
+        .Left => rect.head.x = std.num.max(0.0, rect.head.x - m.space)
+        .Right => rect.head.x += m.space
+        .Up | .Down | .PageUp | .PageDown => {
+            let step = if key is .PageUp | .PageDown { editor_page_rows(m.rows) } else { 1 }
+            rect.head.pos = editor_row_step(t, rect.head.pos, key is .Down | .PageDown, step, m, host)
+        }
+        _ => return
+    }
+    editor_set_rectangle(mut t, rect, key is .Right, m, host)
+}
+
+priv fn editor_column_pointer(mut t: Tab, hit: EditorHit, x: f32, fresh: bool, host: u64) needs { ui.WindowHost } {
+    let m = hit.m
+    let left = if m.wrap || hit.left == 0 { 0.0 } else {
+        editor_prefix_width(t, hit.row, offset_at(t, hit.line, hit.left), m, host)
+    }
+    let column = (std.num.max(0.0, (x - m.gutter + left) / m.space) + 0.5).to_u64()
+    let point = EditorPoint { pos: hit.row, x: column.to_f32() * m.space }
+    let rect = if fresh { EditorRectangle { origin: point, head: point } } else { editor_rectangle(t, hit, host) }
+    rect.head = point
+    editor_set_rectangle(mut t, rect, false, m, host)
+}
+
+priv fn editor_column_scroll(mut t: Tab, host: u64) needs { ui.WindowHost } {
+    let .Some(previous) = t.rectangle else { return }
+    let .Some(m) = t.metrics else { t.drag_step = 0; return }
+    let step = t.drag_step
+    let rect = previous
+    rect.head.pos = editor_row_step(t, rect.head.pos, step > 0, 1, m, host)
+    if previous.head.pos == rect.head.pos { t.drag_step = 0; return }
+    editor_set_rectangle(mut t, rect, false, m, host)
+    t.drag_step = step
+}
+
+
+@derive(Copy)
+priv struct EditorTarget {
+    at: u64
+    end_affinity: bool = false
+    desired: Option<f32> = .None
+}
+
+priv fn editor_visual_target(t: Tab, caret: u64, current: Option<EditorPosition>, preferred: Option<f32>,
+    key: ui.KeyIn, m: EditorMetrics, host: u64) -> EditorTarget needs { ui.WindowHost } {
+    let pos = if current is .Some(row) { row } else { editor_input_start(t, caret, m, host) }
+    let start = t.starts[pos.line]
+    let end = line_end(t, pos.line)
+    if key is .Home {
+        let sql = t.doc.text()
+        if pos.part > 0 {
+            let row = editor_input_row(t, pos, m, host)
+            let a = start + pos.part
+            let indent = a + indentation(sql[a..row.last])
+            let target = if indent == row.last { a } else { indent }
+            if caret != target { return EditorTarget { at: target } }
+        }
+        let indent = start + indentation(sql[start..end])
+        return EditorTarget { at: if caret == indent || indent == end { start } else { indent } }
+    }
+    if key is .End {
+        if m.wrap {
+            let row = editor_input_row(t, pos, m, host)
+            if row.continued && caret != row.last { return EditorTarget { at: row.last, end_affinity: true } }
+        }
+        return EditorTarget { at: end }
+    }
+    let x = if preferred is .Some(w) { w } else { editor_point(t, caret, .Some(pos), m, host).x }
+    let step = if key is .PageUp | .PageDown { editor_page_rows(m.rows) } else { 1 }
+    let down = key is .Down | .PageDown
+    let to = editor_row_step(t, pos, down, step, m, host)
+    if pos == to { return EditorTarget { at: if down { end } else { start }, desired: .Some(x) } }
+    let row = editor_row_till(t, to, x, m, host)
+    let at = editor_nearest(row, x)
+    EditorTarget { at, end_affinity: row.continued && at == row.last, desired: .Some(x) }
+}
+
+priv fn editor_visual_move(mut t: Tab, key: ui.KeyIn, extend: bool, hit: EditorHit, host: u64) needs { ui.WindowHost } {
+    let adjacent: Option<u64> = if key is .Up { hit.up } else if key is .Down { hit.down } else { .None }
+    let target = if adjacent is .Some(offset) && hit.left == 0 && hit.desired < hit.m.width - hit.m.space {
+        EditorTarget { at: offset, desired: .Some(hit.desired) }
+    } else {
+        editor_visual_target(t, t.selection.caret, hit.current, t.desired, key, hit.m, host)
+    }
+    let others: Vec<ui.doc.Selection> = []
+    if !t.linked && !t.extra.is_empty() {
+        let taken = Set.new<u64>()
+        let _ = taken.insert(target.at)
+        for sel in t.extra {
+            let to = editor_visual_target(t, sel.caret, .None, .None, key, hit.m, host)
+            if !taken.insert(to.at) { continue }
+            others.push(ui.doc.Selection { anchor: if extend { sel.anchor } else { to.at }, caret: to.at })
+        }
+    }
+    place(mut t, target.at, extend)
+    t.end_affinity = target.end_affinity
+    t.desired = target.desired
+    t.extra = move others
+}
+
+priv fn editor_scroll_key(mut t: Tab, key: ui.KeyIn, hit: EditorHit, host: u64) needs { ui.WindowHost } {
+    let count = if key is .PageUp | .PageDown { editor_page_rows(hit.m.rows) } else { 1 }
+    let target = hit.pos
+    if key is .Down | .PageDown {
+        // Stop on the final full page, even when rows wrap or contain folds.
+        let rows = hit.m.rows
+        let positions: Vec<EditorPosition> = [hit.pos]
+        for _ in 1..rows + count {
+            let from = positions[positions.len() - 1]
+            let .Some(next) = editor_next_position(t, editor_input_row(t, from, hit.m, host)) else { break }
+            positions.push(next)
+        }
+        if positions.len() > rows { target = positions[positions.len() - rows] }
+    } else { target = editor_row_step(t, hit.pos, false, count, hit.m, host) }
+    t.first = target.line
+    t.part = target.part
+    t.reveal = false
+}

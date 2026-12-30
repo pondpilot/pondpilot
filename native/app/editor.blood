@@ -1,0 +1,524 @@
+namespace pond
+
+@derive(std.Json)
+priv struct EditorPrefs {
+    font_size: u64 = 14
+    font_weight: u64 = 400
+    wrap: bool = true
+    minimap: bool = false
+    high_contrast: bool = false
+    format_on_run: bool = false
+    run_current: bool = false
+    lint: bool = true
+    severity: u64 = 2
+    disabled: Vec<str> = ["LINT_AM_004"]
+    lines: u64 = 8
+}
+
+priv struct SqlFunction {
+    name: str
+    parameters: str
+    description: str
+    example: str = ""
+    types: str = ""
+    result: str = ""
+}
+
+@derive(Copy)
+priv struct EditorOverload { call: u64, index: u64 }
+
+@derive(Copy, Eq)
+priv enum EditorPanel { None, Find, Replace, Rename, GoTo, GoToMatch, Outline, References, Issues, QuickFix, Actions, Commands }
+
+// Search recall is local to the open editor. It is never serialized with SQL.
+priv struct EditorTerms {
+    values: Vec<str> = []
+    cursor: u64 = 0
+}
+
+priv struct EditorSearch {
+    text: ui.TextField = ui.TextField {}
+    source: Option<str> = .None
+    replace: ui.TextField = ui.TextField {}
+    queries: EditorTerms = EditorTerms {}
+    replacements: EditorTerms = EditorTerms {}
+    history_at: u64 = 0
+    exact: bool = false
+    whole: bool = false
+    pattern: bool = false
+    preserve: bool = false
+    in_selection: Option<flowscope.Span> = .None
+    matches: Vec<flowscope.Span> = []
+    error: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum EditorFoldKind { Statement, Group, Comment, Region, Manual }
+
+@derive(Copy)
+priv struct EditorFold {
+    line: u64
+    last: u64
+    kind: EditorFoldKind = .Statement
+    depth: u64 = 1
+}
+
+priv struct EditorHistory {
+    count: u64 = 1
+    selection: ui.doc.Selection
+    extra: Vec<ui.doc.Selection> = []
+    truncated: bool = false
+    linked: bool = false
+}
+
+priv struct Tab {
+    path: str
+    meta: TabMeta = TabMeta {}
+    doc: ui.doc.Document
+    selection: ui.doc.Selection = ui.doc.Selection {}
+    extra: Vec<ui.doc.Selection> = []
+    // Ctrl+D from a collapsed caret matches exact words until the selection changes.
+    match_word: bool = false
+    reveal_last: bool = false
+    metrics: Option<EditorMetrics> = .None
+    column_mode: bool = false
+    rectangle: Option<EditorRectangle> = .None
+    end_affinity: bool = false
+    auto_open: bool = false
+    linked: bool = false
+    starts: Vec<u64> = [0]
+    utf16: Vec<u32> = [0]
+    last_ascii: bool = true
+    tokens: Vec<flowscope.Token> = []
+    statements: Vec<flowscope.Span> = []
+    folds: Vec<EditorFold> = []
+    hidden: Vec<u64> = []
+    first: u64 = 0
+    part: u64 = 0
+    left: u64 = 0
+    desired: Option<f32> = .None
+    rows: u64 = 8
+    capacity: u64 = 80
+    wrap: bool = true
+    reveal: bool = true
+    panel: EditorPanel = .None
+    owner: ui.Id = ui.Id.none()
+    ime_rect: ui.Rect = ui.Rect.zero()
+    overwrite: bool = false
+    mark: Option<flowscope.Span> = .None
+    search: EditorSearch = EditorSearch {}
+    query: ui.TextField = ui.TextField {}
+    picker: EditorPicker = EditorPicker {}
+    menu_index: u64 = 0
+    refs: EditorReferenceView = EditorReferenceView {}
+    signature: bool = true
+    overload: Option<EditorOverload> = .None
+    hint_open: bool = false
+    tip: EditorTipState = EditorTipState {}
+    preview: bool = false
+    manual_empty: bool = false
+    message: str = ""
+    composition: str = ""
+    compose_at: u64 = 0
+    hover: Option<u64> = .None
+    hover_wait: u64 = 0
+    resize: Option<(u64, u64)> = .None
+    drag_step: i64 = 0
+    drag_col: u64 = 0
+    suggestions: Vec<flowscope.CompletionItem> = []
+    choice: u64 = 0
+    suggest_first: u64 = 0
+    suggest_width: f32 = 360.0
+    suggest_rows: u64 = 8
+    suggest_resize: Option<(f32, u64, f32, u64)> = .None
+    prefix: u64 = 0
+    completion_end: u64 = 0
+    fixes: EditorFixMenu = EditorFixMenu {}
+    issue: u64 = 0
+    issue_number: u64 = 0
+    problem_move: Option<EditorProblemMove> = .None
+    issues: Vec<flowscope.Issue> = []
+    hidden_fixes: Vec<EditorHiddenFix> = []
+    nodes: Vec<flowscope.Node> = []
+    source_hint: str = ""
+    joins: Vec<flowscope.Edge> = []
+    dirty: bool = true
+    analysis_wait: u64 = 0
+    quick: bool = false
+    ticket: u64 = 0
+    // Fix all runs on the worker. The revision rejects a reply to old text.
+    fix_wanted: bool = false
+    fix_ticket: u64 = 0
+    fix_rev: u64 = 0
+    // By recording groups independently of ui.doc's atomic splices, typed words
+    // undo as a unit, while paste, format and multi-cursor replacements undo once.
+    undo: Vec<EditorHistory> = []
+    redo: Vec<EditorHistory> = []
+    last_key: u64 = 0
+}
+
+priv fn tab(path: str, sql: str) -> Tab {
+    let t = Tab {
+        path: path.clone(), doc: ui.doc.Document.new(sql.replace("\r\n", "\n"),
+            ui.doc.HistoryLimit { edits: 1024, bytes: 33554432 })
+    }
+    index_sql(mut t)
+    move t
+}
+
+priv fn line_at(t: Tab, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = t.starts.len()
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if t.starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+priv fn line_end(t: Tab, line: u64) -> u64 {
+    if line + 1 == t.starts.len() { t.doc.len() } else { t.starts[line + 1] - 1 }
+}
+
+// UTF-8 byte and UTF-16 unit counts coincide only on an ASCII line.
+// The final line has no next offset. Incremental edits accept ASCII only.
+priv fn editor_ascii_line(t: Tab, line: u64) -> bool {
+    if line + 1 == t.starts.len() { return t.last_ascii }
+    (t.utf16[line + 1] - t.utf16[line]).to_u64() == t.starts[line + 1] - t.starts[line]
+}
+
+priv fn column_at(t: Tab, line: u64, at: u64) -> u64 {
+    if editor_ascii_line(t, line) { return at - t.starts[line] }
+    std.text.grapheme_count(t.doc.text()[t.starts[line]..at])
+}
+
+priv fn offset_at(t: Tab, line: u64, column: u64) -> u64 {
+    let cursor = t.starts[line]
+    let end = line_end(t, line)
+    if editor_ascii_line(t, line) { return cursor + std.num.min(column, end - cursor) }
+    for _ in 0..column {
+        if cursor >= end { break }
+        cursor = std.text.next_grapheme(t.doc.text(), cursor)
+    }
+    cursor
+}
+
+priv fn token_at(t: Tab, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = t.tokens.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if t.tokens[mid].end <= at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+priv fn editor_word(t: Tab, at: u64) -> Option<flowscope.Span> {
+    let i = token_at(t, at)
+    if i < t.tokens.len() && t.tokens[i].start <= at && t.tokens[i].ident() {
+        return .Some(t.tokens[i].span())
+    }
+    if i > 0 && t.tokens[i - 1].end == at && t.tokens[i - 1].ident() {
+        return .Some(t.tokens[i - 1].span())
+    }
+    .None
+}
+
+priv fn nearest_statement(t: Tab, at: u64) -> flowscope.Span {
+    if t.statements.is_empty() { return flowscope.Span { start: 0, end: t.doc.len() } }
+    t.statements[editor_statement_index(t, at)]
+}
+
+priv fn add_fold(mut folds: Vec<EditorFold>, first: u64, last: u64, kind: EditorFoldKind) {
+    if first < last { folds.push(EditorFold { line: first, last, kind }) }
+}
+
+priv fn index_sql(mut t: Tab) {
+    t.starts = [0]
+    t.utf16 = [0]
+    let units: u32 = 0
+    let sql = t.doc.text()
+    for i in 0..sql.len() {
+        let b = sql.byte(i)
+        if b < 128 || b >= 192 { units += if b >= 240 { 2u32 } else { 1u32 } }
+        if b == 10 { t.starts.push(i + 1); t.utf16.push(units) }
+    }
+    let last = t.starts.len() - 1
+    t.last_ascii = (units - t.utf16[last]).to_u64() == sql.len() - t.starts[last]
+    t.tokens = flowscope.lex_with_comments(sql, "duckdb")
+    t.statements = flowscope.statement_spans(sql, "duckdb")
+    let folds: Vec<EditorFold> = []
+    let opened: Vec<u64> = []
+    let regions: Vec<u64> = []
+    for span in t.statements { add_fold(mut folds, line_at(t, span.start), line_at(t, span.end), .Statement) }
+    for token in t.tokens {
+        if token.text == "(" { opened.push(token.start) }
+        if token.text == ")" && !opened.is_empty() {
+            let start = opened.pop() ?? 0
+            add_fold(mut folds, line_at(t, start), line_at(t, token.end), .Group)
+        }
+        if token.kind == "comment" {
+            let line = line_at(t, token.start)
+            add_fold(mut folds, line, line_at(t, token.end), .Comment)
+            if token.text.starts_with("--") {
+                let tag = flowscope.lower(token.text[2..token.text.len()].clone().trim())
+                if tag.starts_with("#region") || tag.starts_with("region") { regions.push(line) }
+                if (tag.starts_with("#endregion") || tag.starts_with("endregion")) && !regions.is_empty() {
+                    let first = regions.pop() ?? line
+                    add_fold(mut folds, first, line, .Region)
+                }
+            }
+        }
+    }
+    editor_sort_folds(mut folds)
+    t.folds = move folds
+    t.hidden.clear()
+    t.part = 0
+    t.first = std.num.min(t.first, t.starts.len() - std.num.min(t.starts.len(), t.rows))
+    editor_changed(mut t)
+}
+
+priv fn editor_changed(mut t: Tab) {
+    editor_end_fixes(mut t)
+    t.issues.clear()
+    t.hidden_fixes.clear()
+    t.nodes.clear()
+    t.source_hint = ""
+    t.joins.clear()
+    editor_hide_tip(mut t)
+    t.issue = 0
+    t.dirty = true
+    t.ticket = 0
+    t.drag_step = 0
+    t.desired = .None
+    t.message = ""
+    t.mark = .None
+    t.composition = ""
+    t.extra.clear()
+    t.match_word = false
+    t.reveal_last = false
+    t.last_key = 0
+    t.search.matches.clear()
+    t.search.in_selection = .None
+}
+
+priv fn selected_span(sel: ui.doc.Selection) -> flowscope.Span {
+    flowscope.Span { start: std.num.min(sel.anchor, sel.caret), end: std.num.max(sel.anchor, sel.caret) }
+}
+
+priv fn selected(t: Tab) -> str {
+    let span = selected_span(t.selection)
+    t.doc.text()[span.start..span.end].clone()
+}
+
+priv fn editor_reveal_caret(t: Tab) -> u64 {
+    if t.reveal_last && !t.extra.is_empty() { t.extra[t.extra.len() - 1].caret } else { t.selection.caret }
+}
+
+priv fn editor_reveal(mut t: Tab, last: bool = false) {
+    t.reveal = true
+    t.reveal_last = last
+    let line = line_at(t, editor_reveal_caret(t))
+    if !t.hidden.is_empty() {
+        for fold in t.folds {
+            if fold.line < line && line <= fold.last { t.hidden.retain { i => i != fold.line } }
+        }
+    }
+    if line < t.first { t.first = line; t.part = 0 }
+    if line >= t.first + t.rows {
+        let first = line + 1 - t.rows
+        if !t.hidden.is_empty() {
+            first = line
+            for _ in 1..t.rows {
+                if first <= t.first { break }
+                first = editor_visible_line(t, first - 1)
+            }
+        }
+        if first != t.first { t.first = first; t.part = 0 }
+    }
+}
+
+priv fn place(mut t: Tab, at: u64, extend: bool) {
+    editor_end_fixes(mut t)
+    t.auto_open = false
+    t.match_word = false
+    t.problem_move = .None
+    t.rectangle = .None
+    t.end_affinity = false
+    t.linked = false
+    t.manual_empty = false
+    editor_hide_tip(mut t)
+    t.signature = true
+    let caret = ui.doc.boundary(t.doc.text(), at, .Before)
+    t.selection = ui.doc.Selection { caret, anchor: if extend { t.selection.anchor } else { caret } }
+    t.suggestions.clear()
+    t.quick = false
+    t.choice = 0
+    t.last_key = 0
+    t.desired = .None
+    editor_reveal(mut t)
+}
+
+priv fn editor_select(mut t: Tab, start: u64, end: u64) {
+    t.extra.clear()
+    t.selection.anchor = ui.doc.boundary(t.doc.text(), start, .Before)
+    place(mut t, ui.doc.boundary(t.doc.text(), end, .After), true)
+}
+
+// ui.doc evicts splices by bytes as well as count. A partially evicted
+// group cannot safely restore its original selections.
+priv fn editor_trim_history(mut entries: Vec<EditorHistory>, limit: u64) {
+    let remain = limit
+    let cut: u64 = 0
+    for i in 0..entries.len() {
+        let idx = entries.len() - 1 - i
+        if remain == 0 { cut = idx + 1; break }
+        if entries[idx].count > remain {
+            entries[idx].count = remain
+            entries[idx].truncated = true
+        }
+        remain -= entries[idx].count
+    }
+    if cut != 0 { entries.drop_front(cut) }
+}
+
+priv fn edit(mut t: Tab, move op: ui.doc.Edit) {
+    let undo = op is .Undo
+    let redo = op is .Redo
+    let restore: Option<EditorHistory> = if undo { .Some(t.undo.pop() catch { NotFound {} => return }) }
+        else if redo { .Some(t.redo.pop() catch { NotFound {} => return }) } else { .None }
+    let count = if restore is .Some(group) { group.count } else { 1 }
+    let rev = t.doc.rev()
+    let .Some(delta) = t.doc.apply(rev, op) else { return }
+    let caret = delta.at + delta.inserted_len
+    let applied: u64 = 1
+    for _ in 1..count {
+        let base = t.doc.rev()
+        let .Some(d) = t.doc.apply(base, if undo { .Undo } else { .Redo }) else { break }
+        caret = d.at + d.inserted_len
+        applied += 1
+    }
+    if !undo && !redo { t.redo.clear() }
+    let record = EditorHistory { count: applied, selection: t.selection, linked: t.linked, extra: std.mem.replace(mut t.extra, []) }
+    if undo { t.redo.push(move record) } else { t.undo.push(move record) }
+    editor_trim_history(mut t.undo, t.doc.undo_len())
+    editor_trim_history(mut t.redo, t.doc.redo_len())
+    if applied == 1 && (editor_incremental_index(mut t, delta) || editor_statement_edit(mut t, delta) ||
+        editor_comment_edit(mut t, delta)) { editor_changed(mut t) }
+    else { index_sql(mut t) }
+    // Avoid creating and discarding full-document diagnostics for each
+    // keystroke on a large script. Completions still update every tick.
+    t.analysis_wait = if t.doc.len() > 50000 { 3 } else { 0 }
+    if restore is .Some(group) && count == applied && !group.truncated {
+        t.selection = group.selection
+        place(mut t, group.selection.caret, true)
+        t.extra = group.extra.clone()
+        t.linked = group.linked
+    } else { place(mut t, caret, false) }
+}
+
+priv fn editor_replace(mut t: Tab, span: flowscope.Span, text: str) {
+    edit(mut t, .Replace { selection: ui.doc.Selection { anchor: span.start, caret: span.end }, text: text.clone() })
+}
+
+priv fn insert(mut t: Tab, text: str) {
+    let value = text.replace("\r\n", "\n")
+    if !t.extra.is_empty() {
+        insert_carets(mut t, value)
+        return
+    }
+    let selection = t.selection
+    edit(mut t, .Replace { selection, text: move value })
+}
+
+priv fn editor_carets(t: Tab) -> Vec<flowscope.Span> {
+    let spans: Vec<flowscope.Span> = [selected_span(t.selection)]
+    for sel in t.extra { spans.push(selected_span(sel)) }
+    spans.sort_by { a, b => a.start.cmp(b.start).then(b.end.cmp(a.end)) }
+    let merged: Vec<flowscope.Span> = []
+    for span in spans {
+        if !merged.is_empty() {
+            let i = merged.len() - 1
+            if span.start < merged[i].end || span.start == merged[i].start ||
+                (span.start == span.end && span.start == merged[i].end) {
+                merged[i].end = std.num.max(span.end, merged[i].end)
+                continue
+            }
+        }
+        merged.push(span)
+    }
+    move merged
+}
+
+priv fn insert_carets(mut t: Tab, text: str) {
+    let spans = editor_carets(t)
+    let linked = t.linked
+    let first = spans[0].start
+    let out = ""
+    let prev = first
+    let positions: Vec<u64> = []
+    let lines: Vec<str> = if text.contains("\n") { text.split("\n") } else { [] }
+    for i in 0..spans.len() {
+        let span = spans[i]
+        out.push(t.doc.text()[prev..span.start])
+        if lines.len() == spans.len() { out.push(lines[i]) } else { out.push(text) }
+        positions.push(first + out.len())
+        prev = span.end
+    }
+    // Paste lines map to document order. Focus next/previous follows the
+    // order in which the cursors were created, including after an edit.
+    let seen = Set.new<u64>()
+    let cursors: Vec<ui.doc.Selection> = []
+    for i in 0..=t.extra.len() {
+        let sel = if i == 0 { t.selection } else { t.extra[i - 1] }
+        let start = selected_span(sel).start
+        let low: u64 = 0
+        let high = spans.len()
+        while low + 1 < high {
+            let mid = low + (high - low) / 2
+            if spans[mid].start <= start { low = mid } else { high = mid }
+        }
+        let pos = positions[low]
+        if seen.insert(pos) { cursors.push(ui.doc.Selection { anchor: pos, caret: pos }) }
+    }
+    let head = cursors.remove(0) ?? t.selection
+    editor_replace(mut t, flowscope.Span { start: first, end: prev }, out)
+    place(mut t, head.caret, false)
+    t.extra = move cursors
+    t.linked = linked
+}
+
+priv fn neighbor(t: Tab, right: bool) -> u64 { neighbor_at(t, t.selection.caret, right) }
+
+priv fn neighbor_at(t: Tab, p: u64, right: bool) -> u64 {
+    if right {
+        if p >= t.doc.len() { return p }
+        return std.text.next_grapheme(t.doc.text(), p)
+    }
+    if p == 0 { return 0 }
+    std.text.prev_grapheme(t.doc.text(), p)
+}
+
+priv fn editor_query_span(t: Tab, current: bool) -> flowscope.Span {
+    if !current { flowscope.Span { start: 0, end: t.doc.len() } }
+        else if t.selection.anchor != t.selection.caret { selected_span(t.selection) }
+        else { nearest_statement(t, t.selection.caret) }
+}
+
+priv fn editor_query(mut t: Tab, current: bool, format: bool) -> str {
+    let span = editor_query_span(t, current)
+    t.suggestions.clear()
+    editor_hide_tip(mut t)
+    t.quick = false
+    let sql = t.doc.text()[span.start..span.end].clone()
+    if !format { return move sql }
+    t.message = ""
+    let result = editor_try_format(sql)
+    if !result.problem.is_empty() { t.message = result.problem.clone(); return move sql }
+    let formatted = move result.text
+    if formatted != sql {
+        editor_replace(mut t, span, formatted)
+        if current { editor_select(mut t, span.start, span.start + formatted.len()) }
+    }
+    move formatted
+}

@@ -1,0 +1,284 @@
+namespace pond
+
+// FlowScope supplies relation names and name spans. Nested WITH clauses may
+// share a graph node, and a graph span can describe just the declaration.
+// Resolve each use within its query block before applying linked edits.
+@derive(Copy)
+priv struct EditorCte {
+    name: flowscope.Span
+    body: flowscope.Span
+    limit: u64
+    recursive: bool
+}
+
+priv fn editor_sql_tokens(t: Tab, stmt: flowscope.Span) -> Vec<u64> {
+    let indexes: Vec<u64> = []
+    let k = token_at(t, stmt.start)
+    while k < t.tokens.len() && t.tokens[k].start < stmt.end {
+        if t.tokens[k].kind != "comment" { indexes.push(k) }
+        k += 1
+    }
+    move indexes
+}
+
+priv fn editor_group_close(t: Tab, tokens: Vec<u64>, open: u64) -> u64 {
+    let depth = t.tokens[tokens[open]].depth
+    for i in open + 1..tokens.len() {
+        let token = t.tokens[tokens[i]]
+        if token.depth == depth && token.text == ")" { return i }
+    }
+    tokens.len()
+}
+
+priv fn editor_declarations(t: Tab, tokens: Vec<u64>, key: str) -> Vec<EditorCte> {
+    let declarations: Vec<EditorCte> = []
+    let n = tokens.len()
+    for i in 0..n {
+        let clause = t.tokens[tokens[i]]
+        if clause.upper != "WITH" { continue }
+        let limit = t.tokens[tokens[n - 1]].end
+        if clause.depth > 0 {
+            for j in i + 1..n {
+                if t.tokens[tokens[j]].depth < clause.depth { limit = t.tokens[tokens[j]].start; break }
+            }
+        }
+        let j = i + 1
+        let recursive = j < n && t.tokens[tokens[j]].upper == "RECURSIVE"
+        if recursive { j += 1 }
+        while j < n {
+            let name = t.tokens[tokens[j]]
+            if !name.ident() || name.depth != clause.depth { break }
+            j += 1
+            if j < n && t.tokens[tokens[j]].text == "(" { j = editor_group_close(t, tokens, j) + 1 }
+            if j >= n || t.tokens[tokens[j]].upper != "AS" { break }
+            j += 1
+            if j < n && t.tokens[tokens[j]].upper == "NOT" { j += 1 }
+            if j < n && t.tokens[tokens[j]].upper == "MATERIALIZED" { j += 1 }
+            if j >= n || t.tokens[tokens[j]].text != "(" { break }
+            let close = editor_group_close(t, tokens, j)
+            if close == n { break }
+            if key.is_empty() || editor_id_name(name.text) == key {
+                let body = flowscope.Span { start: t.tokens[tokens[j]].start, end: t.tokens[tokens[close]].end }
+                declarations.push(EditorCte { name: name.span(), body, limit, recursive })
+            }
+            j = close + 1
+            if j >= n || t.tokens[tokens[j]].text != "," { break }
+            j += 1
+        }
+    }
+    move declarations
+}
+
+priv fn editor_cte_for(declarations: Vec<EditorCte>, word: flowscope.Span) -> Option<EditorCte> {
+    let best: Option<EditorCte> = .None
+    for cte in declarations {
+        if cte.name == word { return .Some(cte) }
+        let first = if cte.recursive { cte.name.end } else { cte.body.end }
+        if first > word.start || word.end > cte.limit { continue }
+        if best is .Some(other) && other.name.start > cte.name.start { continue }
+        best = .Some(cte)
+    }
+    best
+}
+
+priv fn editor_in_from(t: Tab, tokens: Vec<u64>, i: u64) -> bool {
+    let depth = t.tokens[tokens[i]].depth
+    let k = i
+    while k > 0 {
+        k -= 1
+        let token = t.tokens[tokens[k]]
+        if token.depth < depth { return false }
+        if token.depth > depth { continue }
+        if token.upper is "FROM" | "JOIN" { return true }
+        if token.upper is "WHERE" | "ON" | "SELECT" | "ORDER" | "LIMIT" | "QUALIFY" | "HAVING" | "UNION" | "GROUP" { return false }
+    }
+    false
+}
+
+priv fn editor_alias_scope(t: Tab, tokens: Vec<u64>, i: u64) -> flowscope.Span {
+    let scope = flowscope.Span { start: t.tokens[tokens[i]].start, end: t.tokens[tokens[i]].end }
+    let depth = t.tokens[tokens[i]].depth
+    let k = i
+    while k > 0 {
+        k -= 1
+        let token = t.tokens[tokens[k]]
+        if token.depth < depth || (token.depth == depth && token.upper is "UNION" | "EXCEPT" | "INTERSECT") { break }
+        scope.start = token.start
+    }
+    for j in i + 1..tokens.len() {
+        let token = t.tokens[tokens[j]]
+        if token.depth < depth || (token.depth == depth && token.upper is "UNION" | "EXCEPT" | "INTERSECT") { break }
+        scope.end = token.end
+    }
+    scope
+}
+
+// FlowScope groups tables by their qualified identities across statements.
+// A reported name span can be the first qualifier (SELECT t.n FROM t),
+// or exclude identifier quotes. Use it to locate each statement, then resolve
+// its relation tokens and unshadowed qualifiers before changing a selection.
+priv fn editor_table_refs(t: Tab, word: flowscope.Span, key: str, document: bool) -> Vec<flowscope.Span> {
+    if t.statements.is_empty() { return [] }
+    let current = editor_statement_index(t, word.start)
+    let bindings: Vec<(u64, u64)> = []
+    let names: Vec<str> = []
+    for node in t.nodes {
+        if node.node_type == "cte" || editor_id_name(node.label) != key { continue }
+        let index = names.len()
+        names.push(flowscope.lower(node.qualified_name ?? node.label.clone()))
+        for span in node.name_spans {
+            if !valid_sql_span(t.doc.text(), span) { continue }
+            let stmt = editor_statement_index(t, span.start)
+            if document || stmt == current { bindings.push((stmt, index)) }
+        }
+    }
+    bindings.sort()
+    bindings.dedup()
+    let selected: Option<u64> = .None
+    let hits: Vec<(flowscope.Span, u64)> = []
+    let cursor: u64 = 0
+    while cursor < bindings.len() {
+        let start = cursor
+        let stmt = bindings[start].0
+        while cursor < bindings.len() && bindings[cursor].0 == stmt { cursor += 1 }
+        let tokens = editor_sql_tokens(t, t.statements[stmt])
+        let declarations = editor_declarations(t, tokens, key)
+        let aliases: Vec<flowscope.Span> = []
+        let qualifiers: Vec<(flowscope.Span, u64)> = []
+        for i in 0..tokens.len() {
+            let token = t.tokens[tokens[i]]
+            if !token.ident() || editor_id_name(token.text) != key { continue }
+            let span = token.span()
+            let first = i
+            let path = key.clone()
+            while first >= 2 && t.tokens[tokens[first - 1]].text == "." && t.tokens[tokens[first - 2]].ident() {
+                first -= 2
+                path = "${editor_id_name(t.tokens[tokens[first]].text)}.$path"
+            }
+            if first == i && editor_cte_for(declarations, span).is_some() { continue }
+            let previous = if first == 0 { "" } else { t.tokens[tokens[first - 1]].upper }
+            let qualifier = i + 1 < tokens.len() && t.tokens[tokens[i + 1]].text == "."
+            let relation = previous is "FROM" | "JOIN" | "UPDATE" | "INTO" | "USING" | "TABLE" | "VIEW" | "DESCRIBE" | "SUMMARIZE" ||
+                (previous == "," && editor_in_from(t, tokens, first))
+            if !relation && !qualifier && i > 0 && first == i &&
+                (previous is "AS" | ")" || t.tokens[tokens[i - 1]].ident()) && editor_in_from(t, tokens, i) {
+                aliases.push(editor_alias_scope(t, tokens, i))
+            }
+            if relation == qualifier { continue }
+            let owner: Option<u64> = .None
+            for j in start..cursor {
+                let candidate = bindings[j].1
+                if names[candidate] == path { owner = .Some(candidate); break }
+                if !names[candidate].ends_with(".$path") { continue }
+                if owner is .Some(id) && names[id] != names[candidate] {
+                    owner = .None
+                    break
+                }
+                owner = .Some(candidate)
+            }
+            let .Some(id) = owner else { continue }
+            if qualifier { qualifiers.push((span, id)) }
+            else {
+                if span == word { selected = .Some(id) }
+                hits.push((span, id))
+            }
+        }
+        for (span, id) in qualifiers {
+            if (aliases.any { range => range.start <= span.start && span.end <= range.end }) { continue }
+            if span == word { selected = .Some(id) }
+            hits.push((span, id))
+        }
+    }
+    let .Some(target) = selected else { return [] }
+    let refs: Vec<flowscope.Span> = []
+    for (span, id) in hits {
+        if names[id] == names[target] { refs.push(span) }
+    }
+    refs.sort_by_key { span => span.start }
+    move refs
+}
+
+priv fn editor_refs(t: Tab, at: u64, cte_only: bool, document: bool = false) -> Vec<flowscope.Span> {
+    let .Some(word) = editor_word(t, at) else { return [] }
+    let sql = t.doc.text()
+    let key = editor_id_name(sql[word.start..word.end].clone())
+    let stmt = nearest_statement(t, at)
+    if key.is_empty() || word.start < stmt.start || word.end > stmt.end { return [] }
+    let tokens = editor_sql_tokens(t, stmt)
+    let declarations = editor_declarations(t, tokens, key)
+    let index = token_at(t, word.start)
+    let qualified = index > 0 && t.tokens[index - 1].text == "."
+    let bound: Option<EditorCte> = if qualified { .None } else { editor_cte_for(declarations, word) }
+    let .Some(selected) = bound else {
+        if cte_only { return [] }
+        return editor_table_refs(t, word, key, document)
+    }
+    let spans: Vec<flowscope.Span> = [selected.name]
+    let qualifiers: Vec<flowscope.Span> = []
+    let aliases: Vec<flowscope.Span> = []
+    for i in 0..tokens.len() {
+        let token = t.tokens[tokens[i]]
+        if !token.ident() || editor_id_name(token.text) != key { continue }
+        let span = token.span()
+        let alias = editor_cte_for(declarations, span)
+        if alias is .Some(item) && item.name == span { continue }
+        let previous = if i == 0 { "" } else { t.tokens[tokens[i - 1]].upper }
+        let qualifier = i + 1 < tokens.len() && t.tokens[tokens[i + 1]].text == "."
+        let relation = previous is "FROM" | "JOIN" | "UPDATE" | "INTO" | "USING" ||
+            (previous == "," && editor_in_from(t, tokens, i))
+        if !relation && !qualifier && i > 0 && previous != "." &&
+            (previous is "AS" | ")" || t.tokens[tokens[i - 1]].ident()) && editor_in_from(t, tokens, i) {
+            aliases.push(editor_alias_scope(t, tokens, i))
+            continue
+        }
+        let .Some(current) = alias else { continue }
+        if current.name != selected.name || previous == "." { continue }
+        if qualifier {
+            if !relation && previous != "." { qualifiers.push(span) }
+        } else if relation { spans.push(span) }
+    }
+    for span in qualifiers {
+        if (aliases.any { range => range.start <= span.start && span.end <= range.end }) { continue }
+        spans.push(span)
+    }
+    if !spans.contains(word) { return [] }
+    spans.sort_by { a, b => a.start.cmp(b.start) }
+    move spans
+}
+test "renaming a nested CTE isolates the child, parent, aliases and other statements" {
+    let original = "WITH items AS (SELECT 1 AS n), c AS (WITH items AS (SELECT 2 AS n) SELECT items.n FROM items) SELECT items.n FROM items"
+    let t = tab("", original)
+    let report = analyze_sql(EditorJob { sql: original.clone(), ticket: 1 })
+    t.nodes = move report.nodes
+    place(mut t, 76, false)
+    t.query.set("child")
+    editor_rename(mut t)
+    assert t.doc.text() == "WITH items AS (SELECT 1 AS n), c AS (WITH child AS (SELECT 2 AS n) SELECT child.n FROM child) SELECT items.n FROM items"
+    edit(mut t, .Undo)
+    place(mut t, 5, false)
+    t.query.set("parent")
+    editor_rename(mut t)
+    assert t.doc.text() == "WITH parent AS (SELECT 1 AS n), c AS (WITH items AS (SELECT 2 AS n) SELECT items.n FROM items) SELECT parent.n FROM parent"
+    let u = tab("", "WITH x AS (SELECT 1) SELECT x.z FROM data x WHERE x.z IN (SELECT * FROM x); SELECT x.z FROM x")
+    assert editor_refs(u, 28, true).is_empty()
+    place(mut u, 5, false)
+    u.query.set("child")
+    editor_rename(mut u)
+    assert u.doc.text() == "WITH child AS (SELECT 1) SELECT x.z FROM data x WHERE x.z IN (SELECT * FROM child); SELECT x.z FROM x"
+}
+
+test "recursive CTE, materialization, qualified names and self-references resolve to the right binding" {
+    let recursive = tab("", "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM t WHERE n<5) SELECT * FROM t")
+    let refs = editor_refs(recursive, 15, true)
+    assert refs.len() == 3
+    let t = tab("", "WITH t AS NOT MATERIALIZED (SELECT n FROM t) SELECT t.n FROM t JOIN main.t other ON t.n=other.n;")
+    place(mut t, 5, false)
+    t.query.set("stage")
+    editor_rename(mut t)
+    assert t.doc.text() == "WITH stage AS NOT MATERIALIZED (SELECT n FROM t) SELECT stage.n FROM stage JOIN main.t other ON stage.n=other.n;"
+    let s = State { tabs: [tab("", "WITH items AS (SELECT 1 AS n) SELECT items.n FROM items")] }
+    s.tabs[0].preview = true
+    assert editor_hover(s, 39) == "items AS (SELECT 1 AS n)"
+    s.tabs[0].preview = false
+    assert editor_hover(s, 39).contains("2 references")
+}

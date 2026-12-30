@@ -1,0 +1,219 @@
+namespace pond
+
+test "quick fix keys preview the chosen patch, cancel cleanly and commit exactly once" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "SELECT a,b FROM t"
+        let cmd = ui.Mods { cmd: true }
+        for width in [850.0f32, 1260.0] {
+            let s = State { tabs: [tab("", sql)], live_width: width, live_height: 550.0, sidebar: 265.0 }
+            let report = analyze_sql(EditorJob { ticket: 5, sql: sql.clone() })
+            s.tabs[0].issues = move report.issues
+            let scene = ui.Scene.open<Msg>(4096, width, s.live_height)
+            scene.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+            let editor = editor_id().child("code")
+            let panel = editor_id().child("fixes")
+            scene_test_click(mut scene, mut s, editor)
+            place(mut s.tabs[0], 8, false)
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch: '.' }, mods: cmd })
+            assert s.tabs[0].panel == .QuickFix && s.tabs[0].fixes.items.len() == 3
+            let .Some(r) = scene.rect_of(panel) else { assert false; return }
+            let .Some(close) = scene.rect_of(panel.child("close")) else { assert false; return }
+            assert close.right() <= r.right() && r.right() <= width
+            assert s.tabs[0].selection.caret == 8 && s.tabs[0].selection.anchor == 8
+            scene_test_input(mut scene, mut s, .Key { key: .Down })
+            assert s.tabs[0].fixes.index == 1
+            scene_test_input(mut scene, mut s, .Key { key: .Enter, mods: cmd })
+            assert s.tabs[0].fixes.preview && !s.grid.busy && s.grid.id == 0
+            assert editor_fix_details(s.tabs[0], s.tabs[0].fixes.items[1]).contains("\"\" → \" \"")
+            scene_test_input(mut scene, mut s, .Key { key: .Up, mods: cmd })
+            assert s.tabs[0].fixes.index == 0 && s.tabs[0].doc.text() == sql
+            assert editor_fix_details(s.tabs[0], s.tabs[0].fixes.items[0]).contains("\" \" → \"\\n    \"")
+            scene_test_input(mut scene, mut s, .Key { key: .Escape })
+            assert scene.rect_of(panel).is_none() && scene.focused() == editor
+            assert s.tabs[0].selection.caret == 8 && s.tabs[0].doc.text() == sql && s.tabs[0].undo.is_empty()
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch: '.' }, mods: ui.Mods { opt: true, shift: true } })
+            assert s.tabs[0].panel == .QuickFix && s.tabs[0].fixes.items.len() == 2
+            scene_test_click(mut scene, mut s, panel.child("preview"))
+            assert scene.focused() == editor && s.tabs[0].fixes.preview
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch: '.' }, mods: cmd })
+            assert s.tabs[0].doc.text() == "SELECT\n    a,\n    b\nFROM t" && s.tabs[0].panel == .None
+            assert s.tabs[0].undo.len() == 1 && s.tabs[0].dirty && s.tabs[0].issues.is_empty()
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'z' }, mods: cmd })
+            assert s.tabs[0].doc.text() == sql && s.tabs[0].selection.caret == 8
+        }
+    }
+}
+
+test "auto fix is limited to safe lint edits at the caret and stale fixes disappear" {
+    let sql = "SELECT red FROM data"
+    let t = tab("", sql)
+    let span = flowscope.Span { start: 7, end: 10 }
+    let patch = flowscope.IssuePatchEdit { span, replacement: "blue" }
+    let issue = flowscope.Issue { code: "LINT_TEST", severity: "warning", span: .Some(span), message: "Replace red" }
+    let cmds = ui.Cmds.new<Msg>()
+    for applicability in ["displayOnly", "unsafe", "safe"] {
+        issue.autofix = .Some(flowscope.IssueAutofix { applicability: applicability.clone(), edits: [patch.clone()] })
+        t.issues = [issue.clone()]
+        place(mut t, 14, false)
+        editor_document_command(mut t, .AutoFix, mut cmds)
+        assert t.doc.text() == sql && t.undo.is_empty()
+        editor_document_command(mut t, .QuickFix, mut cmds)
+        assert t.panel == .None && t.doc.text() == sql && t.selection.caret == 14
+        place(mut t, 8, false)
+        editor_document_command(mut t, .AutoFix, mut cmds)
+        if applicability == "safe" {
+            assert t.doc.text() == "SELECT blue FROM data"
+            break
+        }
+        assert t.doc.text() == sql && t.undo.is_empty()
+        editor_document_command(mut t, .QuickFix, mut cmds)
+        assert (t.panel == .QuickFix) == (applicability != "displayOnly")
+    }
+    edit(mut t, .Undo)
+    t.issues = [issue.clone()]
+    place(mut t, 8, false)
+    editor_document_command(mut t, .QuickFix, mut cmds)
+    assert t.panel == .QuickFix
+    insert(mut t, "z")
+    assert t.panel == .None && t.fixes.items.is_empty() && t.issues.is_empty()
+    assert t.doc.text() == "SELECT rzed FROM data"
+    for command in [EditorCommand.Source, .Refactor] {
+        editor_document_command(mut t, command, mut cmds)
+        assert t.panel == .None && !t.message.is_empty() && t.doc.text() == "SELECT rzed FROM data"
+    }
+}
+
+test "disable rule uses the active lint marker, persists and rechecks all open scripts" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "SELECT a,b FROM t"
+        let s = State { tabs: [tab("", sql), tab("", "SELECT 2")], live_width: 850.0, live_height: 550.0, sidebar: 265.0 }
+        let report = analyze_sql(EditorJob { ticket: 5, sql: sql.clone() })
+        s.tabs[0].issues = move report.issues
+        s.tabs[0].issue = 0
+        s.tabs[1].dirty = false
+        s.tabs[1].ticket = 9
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        scene_test_click(mut scene, mut s, editor_id().child("code"))
+        place(mut s.tabs[0], 8, false)
+        let .Some(index) = editor_lint_at(s.tabs[0], 8) else { assert false; return }
+        let code = s.tabs[0].issues[index].code.clone()
+        assert !s.prefs.disabled.contains(code)
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { shift: true } })
+        // The whole menu fits a small window, over the closed panel.
+        assert s.dialog.kind == "editor" && s.tabs[0].panel == .None
+        let .Some(menu) = scene.rect_of(menu_panel("main")) else { assert false; return }
+        assert menu.right() <= s.live_width && menu.y >= 0.0 && menu.y + menu.h <= s.live_height
+        scene_test_click(mut scene, mut s, menu_item("disable"))
+        assert s.tabs[0].panel == .None && s.tabs[0].issues.is_empty() && s.tabs[0].doc.text() == sql
+        assert s.tabs[1].dirty && s.tabs[1].ticket == 0 && s.prefs.disabled.contains(code)
+        assert s.dirty && snapshot(s).prefs.disabled.contains(code)
+        let check = analyze_sql(EditorJob { ticket: 6, sql: sql.clone(), disabled: s.prefs.disabled.clone() })
+        assert !(check.issues.any { issue => issue.code == code })
+    }
+}
+
+test "severity changes hide markers while preserving overlapping actions and all enabled fixes" {
+    let sql = "SELECT * FROM A a JOIN B b on a.id=b.id"
+    let s = State { tabs: [tab("", sql)] }
+    s.tabs[0].ticket = 1
+    let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 1, sql: sql.clone(), severity: 1, disabled: ["LINT_AM_004"] }))
+    assert s.tabs[0].issues.len() == 4 && !s.tabs[0].hidden_fixes.is_empty()
+    assert !(s.tabs[0].issues.any { issue => issue.severity == "info" })
+    place(mut s.tabs[0], 30, false)
+    editor_quick_fix(mut s.tabs[0], false)
+    assert s.tabs[0].panel == .None && s.tabs[0].fixes.items.is_empty()
+    place(mut s.tabs[0], 16, false)
+    editor_quick_fix(mut s.tabs[0], false)
+    assert s.tabs[0].panel == .QuickFix && s.tabs[0].fixes.items.len() == 3
+    assert s.tabs[0].fixes.items[1] is .Hidden { .. } && s.tabs[0].fixes.items[2] == .All
+    let hidden = s.tabs[0].fixes.items[1]
+    assert editor_fix_details(s.tabs[0], hidden).starts_with("LINT_CP_002")
+    editor_use_fix(mut s.tabs[0], hidden)
+    assert s.tabs[0].doc.text() == "SELECT * FROM A A JOIN B b on a.id=b.id"
+    assert s.tabs[0].hidden_fixes.is_empty() && s.tabs[0].issues.is_empty() && s.tabs[0].fixes.items.is_empty()
+    edit(mut s.tabs[0], .Undo)
+    assert s.tabs[0].doc.text() == sql
+    s.tabs[0].ticket = 2
+    let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 2, sql: sql.clone(), severity: 1, disabled: ["LINT_AM_004", "LINT_CP_002"] }))
+    assert !(s.tabs[0].hidden_fixes.any { item => item.issue.code == "LINT_CP_002" })
+    editor_refresh(mut s)
+    assert s.tabs[0].hidden_fixes.is_empty() && s.tabs[0].issues.is_empty()
+}
+
+test "whole document quick fixes visit each diagnostic once despite duplicate and nested marker spans" {
+    let t = tab("", std.text.repeat("x", 10000))
+    for i in 0..t.doc.len() {
+        let span = flowscope.Span { start: i, end: i + 1 }
+        let patch = flowscope.IssuePatchEdit { span, replacement: "y" }
+        let fix = flowscope.IssueAutofix { applicability: "safe", edits: [move patch] }
+        t.issues.push(flowscope.Issue { code: "LINT_TEST", severity: "warning", message: "Replace x",
+            span: .Some(span), autofix: .Some(move fix) })
+    }
+    let outer = flowscope.Span { start: 2, end: 10 }
+    let inner = flowscope.Span { start: 3, end: 5 }
+    let last = flowscope.Span { start: 9999, end: 10000 }
+    let menu = editor_marker_menu(t, [last, inner, outer, inner, outer], false)
+    assert menu.items.len() == 9 && menu.items[0] == .One { issue: 2 } && menu.items[8] == .One { issue: 9999 }
+    editor_select(mut t, 0, t.doc.len())
+    editor_quick_fix(mut t, false)
+    assert t.fixes.items.len() == 10001 && t.fixes.items[10000] == .All
+    editor_use_fix(mut t, .All)
+    assert t.fix_wanted && t.panel == .None && t.undo.is_empty()
+}
+
+test "Fix all resolves overlapping findings as one undo step and drops a reply to old text" {
+  provide { std.sys.Host } {
+    let cases = [
+        ("select '🦆',1+2 from data", "select\n    '🦆',\n    1 + 2\nfrom data\n"),
+        ("SELECT a,b FROM t", "SELECT\n    a,\n    b\nFROM t\n"),
+        ("select a from t where b='x''🦆'", "select a from t\nwhere b = 'x''🦆'\n")
+    ]
+    for (sql, expected) in cases {
+        let s = State { tabs: [tab("", sql)] }
+        let report = analyze_sql(EditorJob { ticket: 1, sql: sql.clone() })
+        s.tabs[0].issues = move report.issues
+        editor_fix(mut s.tabs[0], true)
+        assert s.tabs[0].fix_wanted && s.tabs[0].doc.text() == sql
+        s.tabs[0].fix_ticket = 7
+        s.tabs[0].fix_rev = s.tabs[0].doc.rev()
+        let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 7, sql: sql.clone(), fix: true }))
+        if s.tabs[0].doc.text() != expected { std.sys.Stdio.eprintln(std.json.encode(s.tabs[0].doc.to_str())) }
+        assert s.tabs[0].doc.text() == expected && s.tabs[0].fix_ticket == 0 && s.tabs[0].undo.len() == 1
+        edit(mut s.tabs[0], .Undo)
+        assert s.tabs[0].doc.text() == sql
+        s.tabs[0].fix_ticket = 8
+        s.tabs[0].fix_rev = s.tabs[0].doc.rev()
+        insert(mut s.tabs[0], " ")
+        let edited = s.tabs[0].doc.to_str()
+        let _ = editor_deliver(mut s, analyze_sql(EditorJob { ticket: 8, sql: sql.clone(), fix: true }))
+        assert s.tabs[0].doc.text() == edited && s.tabs[0].message.contains("changed")
+    }
+  }
+}
+
+test "Fix all saves the query it changed, even after switching to another tab" {
+    provide { std.sys.Host, ui.WindowHost, std.sys.Threads.Live } {
+        let s = State { tabs: [tab("", "SELECT a,b FROM t"), tab("", "SELECT 2")] }
+        s.tabs[0].issues = analyze_sql(EditorJob { ticket: 1, sql: "SELECT a,b FROM t" }).issues
+        editor_fix(mut s.tabs[0], true)
+        let cmds = ui.Cmds.new<Msg>()
+        let code = with_editor_worker { jobs, reports =>
+            editor_poll(mut s, jobs, reports, mut cmds)
+            assert s.tabs[0].fix_ticket != 0 && editor_pending(s)
+            s.active = 1
+            // Wait for the worker, then let the poll receive its reply.
+            let report = reports.recv() catch { std.sync.ChannelClosed {} => return 1 }
+            assert reports.try_send(move report) is .Ok(_)
+            editor_poll(mut s, jobs, reports, mut cmds)
+            0
+        }
+        assert code == 0
+        assert s.tabs[0].doc.text() == "SELECT\n    a,\n    b\nFROM t\n" && s.tabs[0].meta.changed
+        assert s.dirty && s.save_at > 0 && !s.tabs[1].meta.changed && s.tabs[1].doc.text() == "SELECT 2"
+    }
+}

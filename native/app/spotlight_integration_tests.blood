@@ -1,0 +1,549 @@
+namespace pond
+
+priv fn spotlight_scene(mut s: State) -> ui.Scene<Msg> needs { ui.WindowHost } {
+    s.live_width = 850.0
+    s.live_height = 550.0
+    let scene = ui.Scene.open<Msg>(2048, s.live_width, s.live_height)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(if s.light { .Light } else { .Dark })
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, scene_test_draw)
+    move scene
+}
+
+priv fn spotlight_panel_id() -> ui.Id {
+    ui.key("root").child("dialog").child("center").child("panel")
+}
+
+priv fn spotlight_result_id(i: u64) -> ui.Id {
+    spotlight_panel_id().child("results").child("list").index(i).child("action")
+}
+
+priv fn spotlight_test_key(mut scene: ui.Scene<Msg>, mut s: State, key: ui.KeyIn)
+    needs { Duck, ui.WindowHost, Exporter, RemoteDriver, std.sys.Clock } {
+    scene_test_input(mut scene, mut s, .Key { key })
+}
+
+priv fn spotlight_test_search(mut scene: ui.Scene<Msg>, mut s: State, text: str)
+    needs { Duck, ui.WindowHost, Exporter, RemoteDriver, std.sys.Clock } {
+    scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+    assert s.dialog.kind == "spotlight" && scene.focused() == spotlight_field_id()
+    if !text.is_empty() { scene_test_input(mut scene, mut s, .Commit { text: text.clone() }) }
+    assert s.dialog.value == text
+}
+
+test "spotlight keeps the start guide visible and blocks its actions until dismissal" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        let scene = spotlight_scene(mut s)
+        let root = ui.key("root")
+        let content = root.child("body").child("workspace").child("start").child("center").child("guide")
+        let query = content.child("shortcuts").child("actions").child("query")
+        let .Some(before) = scene.rect_of(query) else { assert false; return }
+        spotlight_test_search(mut scene, mut s, "")
+        let behind = root.child("body").child("workspace").child("start")
+        let button = behind.child("center").child("guide").child("shortcuts").child("actions").child("query")
+        assert scene.rect_of(button) == .Some(before)
+        assert scene.a11y.node(button).is_none() && scene.a11y.node(spotlight_field_id()).is_some()
+        scene_test_input(mut scene, mut s, .Activate { id: button })
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide" && s.dialog.kind == "spotlight"
+        spotlight_test_key(mut scene, mut s, .Down)
+        assert s.dialog.choice == 1 && scene.focused() == spotlight_field_id()
+        spotlight_test_key(mut scene, mut s, .Escape)
+        assert s.dialog.kind.is_empty() && scene.a11y.node(query).is_some()
+        assert scene.focused() == content.child("resources").child("go")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.kind == "spotlight" && scene.focused() == spotlight_field_id()
+        spotlight_test_key(mut scene, mut s, .Escape)
+        scene_test_click(mut scene, mut s, query)
+        assert s.tabs[0].meta.info.kind == "script" && scene.focused() == editor_id().child("code")
+    }
+}
+
+test "spotlight click creates independent queries, clears explorer selection and restores editor input" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        let scene = spotlight_scene(mut s)
+        s.tree.selected = ["\"db\".\"main\".\"sales_view\""]
+        let root = ui.key("root")
+        for i in 0..2 {
+            scene_test_click(mut scene, mut s, root.child("header").child("spotlight"))
+            assert scene.focused() == spotlight_field_id() && s.dialog.choice == 0
+            scene_test_click(mut scene, mut s, spotlight_result_id(0))
+            assert s.dialog.kind.is_empty() && s.tree.selected.is_empty()
+            assert scene.focused() == editor_id().child("code")
+            scene_test_input(mut scene, mut s, .Commit { text: "select ${i + 3} as spotlight_query_${i + 1}" })
+        }
+        assert s.tabs.len() == 2
+        assert s.tabs[0].meta.info.name == "query" && s.tabs[1].meta.info.name == "query_1"
+        assert s.tabs[0].doc.text() == "select 3 as spotlight_query_1"
+        assert s.tabs[1].doc.text() == "select 4 as spotlight_query_2"
+        spotlight_test_search(mut scene, mut s, "&")
+        assert s.dialog.spotlight.entries[0].label == "query_1"
+        scene_test_click(mut scene, mut s, spotlight_result_id(1))
+        assert s.active == 0 && scene.focused() == editor_id().child("code")
+        assert s.tabs[s.active].doc.text() == "select 3 as spotlight_query_1"
+    }
+}
+
+test "spotlight handles click and keyboard close all and preserves either first or middle active query" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for keep in 0..2 {
+            let s = restore("", "")
+            for i in 0..3 { new_script(mut s, "", "select $i") }
+            switch_to(mut s, keep)
+            let scene = spotlight_scene(mut s)
+            spotlight_test_search(mut scene, mut s, "Close All But Active Tab")
+            assert s.dialog.spotlight.entries[0].msg is .Tab { action: .CloseOthers }
+            scene_test_click(mut scene, mut s, spotlight_result_id(0))
+            assert s.tabs.len() == 1 && s.active == 0 && s.closed.len() == 2
+            assert s.tabs[0].doc.text() == "select $keep" && scene.focused() == editor_id().child("code")
+            spotlight_test_search(mut scene, mut s, "&")
+            scene_test_click(mut scene, mut s, spotlight_result_id(1))
+            assert s.tabs.len() == 2 && s.closed.len() == 1
+            assert !s.tabs[s.active].meta.info.preview
+            if keep == 0 {
+                spotlight_test_search(mut scene, mut s, "Close All Tabs")
+                scene_test_click(mut scene, mut s, spotlight_result_id(0))
+            } else {
+                spotlight_test_search(mut scene, mut s, "")
+                for i in 0..8 { spotlight_test_key(mut scene, mut s, .Down) }
+                assert s.dialog.choice == 8 && s.dialog.spotlight.list.offset() > 0
+                let .Some(row) = scene.rect_of(spotlight_result_id(8)) else { assert false; return }
+                let .Some(footer) = scene.rect_of(spotlight_panel_id().child("footer")) else { assert false; return }
+                assert row.y + row.h <= footer.y
+                spotlight_test_key(mut scene, mut s, .Enter)
+            }
+            assert s.dialog.kind.is_empty() && s.closed.len() == 3
+            assert s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide"
+        }
+    }
+}
+
+test "spotlight suffix help, query and file modes, search pages, breadcrumbs and Escape preserve focus" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "anything?")
+        assert s.dialog.spotlight.entries.len() == 2
+        spotlight_test_key(mut scene, mut s, .Down)
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.value == "/" && scene.focused() == spotlight_field_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "absent" })
+        assert s.dialog.value == "/absent" && s.dialog.spotlight.entries.is_empty()
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.kind == "spotlight" && s.tabs.len() == 1
+        scene_test_click(mut scene, mut s, spotlight_panel_id().child("tip").child("modes"))
+        scene_test_click(mut scene, mut s, spotlight_result_id(0))
+        assert s.dialog.value == "&" && scene.focused() == spotlight_field_id()
+        scene_test_input(mut scene, mut s, .Preedit { text: "表" })
+        assert s.dialog.value == "&"
+        scene_test_input(mut scene, mut s, .Commit { text: "表 orders", composed: true })
+        assert s.dialog.value == "&表 orders"
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.tabs[s.active].meta.info.name == "表 orders" && s.tabs[s.active].doc.text().is_empty()
+        assert scene.focused() == editor_id().child("code")
+        spotlight_test_search(mut scene, mut s, "Data Sources")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.spotlight.page == .Sources && s.dialog.value.is_empty() && scene.focused() == spotlight_field_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "Add File" })
+        spotlight_test_key(mut scene, mut s, .Escape)
+        assert s.dialog.spotlight.page == .Home && s.dialog.value.is_empty() && scene.focused() == spotlight_field_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "Queries" })
+        let at = s.dialog.spotlight.entries.len()
+        for i in 0..at { if s.dialog.spotlight.entries[i].label == "Queries" { at = i; break } }
+        assert at < s.dialog.spotlight.entries.len()
+        scene_test_click(mut scene, mut s, spotlight_result_id(at))
+        assert s.dialog.spotlight.page == .Queries && scene.focused() == spotlight_field_id()
+        let home = spotlight_panel_id().child("path").child("home")
+        assert scene.a11y.speak(home).contains("Back to Spotlight home")
+        assert scene.a11y.node(home.child("label")).is_none()
+        scene_test_click(mut scene, mut s, home)
+        assert s.dialog.spotlight.page == .Home && scene.focused() == spotlight_field_id()
+        spotlight_test_key(mut scene, mut s, .Escape)
+        assert s.dialog.kind.is_empty() && scene.focused() == editor_id().child("code")
+    }
+}
+
+test "spotlight truncates a 75 character label but announces its entire name with selection at minimum size" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.light = true
+        let long = "ThisIsAVeryLongActionNameThatShouldBeTruncatedInTheSpotlightSearchResults12"
+        assert long.len() == 75
+        new_script(mut s, long, "select 1")
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "&")
+        let panel = spotlight_panel_id()
+        let .Some(dialog) = scene.a11y.node(panel) else { assert false; return }
+        assert dialog.role is .Dialog && dialog.bounds.w == 460.0 && dialog.bounds.y + dialog.bounds.h <= 550.0
+        let id = spotlight_result_id(0)
+        let .Some(action) = scene.a11y.node(id) else { assert false; return }
+        assert action.role is .Button && action.flags & ui.SELECTED != 0 && action.flags & ui.SELECTABLE != 0
+        let .Some(label) = scene.a11y.node(id.child("name")) else { assert false; return }
+        let bytes = scene.a11y.curr.name_bytes()
+        let full = action.value_at.to_u64()
+        let start = label.label_at.to_u64()
+        let shown = std.text.from_utf8_slice(bytes[start..start + label.label_len.to_u64()])?
+        assert shown.ends_with("…") && shown.len() < long.len()
+        assert std.text.from_utf8_slice(bytes[full..full + action.value_len.to_u64()])? == "$long.sql"
+        scene_test_input(mut scene, mut s, .Down { x: 50.0, y: 300.0 })
+        scene_test_input(mut scene, mut s, .Up { x: 50.0, y: 300.0 })
+        assert s.dialog.kind.is_empty() && scene.focused() == editor_id().child("code")
+    }
+}
+
+
+test "spotlight long list virtualizes headings, scrolls in both directions and wraps keyboard selection" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        for i in 0..3000 {
+            s.tables.push(CatalogTable { qualified: "item$i", name: "row$i", catalog: "prod", schema: "main", kind: "TABLE" })
+        }
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "/")
+        assert s.dialog.spotlight.entries.len() == 3000 && scene.a11y_count() < 160
+        assert scene.rect_of(spotlight_result_id(0)).is_some() && scene.rect_of(spotlight_result_id(2999)).is_none()
+        spotlight_test_key(mut scene, mut s, .Up)
+        assert s.dialog.choice == 2999 && scene.rect_of(spotlight_result_id(2999)).is_some()
+        assert scene.a11y_count() < 160 && scene.focused() == spotlight_field_id()
+        spotlight_test_key(mut scene, mut s, .Down)
+        assert s.dialog.choice == 0 && s.dialog.spotlight.list.offset() == 0
+        spotlight_test_key(mut scene, mut s, .PageDown)
+        assert s.dialog.choice > 1 && scene.focused() == spotlight_field_id()
+        spotlight_test_key(mut scene, mut s, .PageUp)
+        assert s.dialog.choice == 0
+        let .Some(row) = scene.rect_of(spotlight_result_id(0)) else { assert false; return }
+        let x = row.x + row.w / 2.0
+        let y = row.y + row.h / 2.0
+        scene_test_input(mut scene, mut s, .Wheel { x, y, dy: 480.0 })
+        assert s.dialog.spotlight.list.offset() > 0 && scene.rect_of(spotlight_result_id(0)).is_none()
+        let scrolled = s.dialog.spotlight.list.offset()
+        spotlight_refresh(mut s, true)
+        assert s.dialog.spotlight.list.offset() == scrolled
+        scene_test_input(mut scene, mut s, .Wheel { x, y, dy: -480.0 })
+        assert s.dialog.spotlight.list.offset() == 0
+        let .Some(track) = scene.rect_of(spotlight_panel_id().child("results").child("scrollbar")) else { assert false; return }
+        let bar = track.x + track.w / 2.0
+        scene_test_input(mut scene, mut s, .Down { x: bar, y: track.y + 5.0 })
+        scene_test_input(mut scene, mut s, .Move { x: bar, y: track.y + track.h - 1.0 })
+        scene_test_input(mut scene, mut s, .Up { x: bar, y: track.y + track.h - 1.0 })
+        assert scene.rect_of(spotlight_result_id(2999)).is_some() && scene.focused() == spotlight_field_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "row2888" })
+        assert s.dialog.spotlight.entries.len() == 1 && s.dialog.choice == 0
+        assert s.dialog.spotlight.entries[0].label == "row2888" && s.dialog.spotlight.list.offset() == 0
+    }
+}
+
+test "spotlight toggles preference off a script, routes format failure, settings, import and shortcut navigation" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "Show Minimap")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.prefs.minimap && s.dialog.kind.is_empty() && s.dirty
+        spotlight_test_search(mut scene, mut s, "Format SQL")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.status == "No active tab" && s.dialog.kind.is_empty()
+        spotlight_test_search(mut scene, mut s, "Keyboard Shortcuts")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.spotlight.page == .Shortcuts && scene.focused() == spotlight_field_id()
+        assert s.dialog.spotlight.entries.all { item => item.shortcut }
+        spotlight_test_key(mut scene, mut s, .Escape)
+        scene_test_input(mut scene, mut s, .Commit { text: "Settings" })
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.settings.open && scene.focused() == settings_search_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "severity" })
+        spotlight_test_search(mut scene, mut s, "nq")
+        spotlight_test_key(mut scene, mut s, .Escape)
+        assert s.settings.search == "severity" && scene.focused() == settings_search_id()
+        spotlight_test_search(mut scene, mut s, "Import From URL")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert !s.settings.open && s.dialog.kind == "shared" && scene.focused() == dialog_panel("dialog").child("value")
+    }
+}
+
+test "spotlight comparison source picker binds only the requested side and clears the target when dismissed" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        let expected = comparison_fixture()
+        s.tables = [
+            CatalogTable { qualified: expected.left.clone(), catalog: "memory", schema: "main", name: "source_a", kind: "TABLE", columns: expected.columns_a.clone() }
+            CatalogTable { qualified: expected.right.clone(), catalog: "memory", schema: "main", name: "source_b", kind: "VIEW", columns: expected.columns_b.clone() }
+        ]
+        open_comparison(mut s)
+        let scene = spotlight_scene(mut s)
+        comparison_update(mut s, .Pick { right: false })
+        scene.invalidate()
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, scene_test_draw)
+        spotlight_test_search(mut scene, mut s, "/source_a")
+        scene_test_click(mut scene, mut s, spotlight_panel_id().child("path").child("close"))
+        assert s.dialog.kind.is_empty() && s.dialog.spotlight.compare_right.is_none()
+        let comparison = ui.key("root").child("body").child("workspace").child("comparison")
+        assert scene.focused() == comparison.child("picker").child("header").child("spotlight")
+        assert s.tabs[0].meta.info.comparison.left.is_empty() && s.tabs[0].meta.info.comparison.right.is_empty()
+        for right in [true, false] {
+            comparison_update(mut s, .Pick { right })
+            let shell = ui.Window.headless(.Dark)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, scene_test_draw)
+            spotlight_test_search(mut scene, mut s, if right { "/source_b" } else { "/source_a" })
+            assert s.dialog.spotlight.page == .Sources && s.dialog.spotlight.compare_right == .Some(right)
+            spotlight_test_key(mut scene, mut s, .Enter)
+            assert s.dialog.kind.is_empty() && s.tabs.len() == 1
+            assert s.tabs[0].meta.compare.pane == "config" && s.tabs[0].meta.info.comparison.right == expected.right
+            if right { assert s.tabs[0].meta.info.comparison.left.is_empty() }
+        }
+        assert s.tabs[0].meta.info.comparison.left == expected.left && !s.grid.busy
+        spotlight_test_search(mut scene, mut s, "/source_a")
+        assert s.dialog.spotlight.compare_right.is_none() && s.dialog.spotlight.entries[0].msg is .OpenTable { .. }
+        spotlight_test_key(mut scene, mut s, .Escape)
+        assert s.tabs[0].meta.info.comparison.right == expected.right
+    }
+}
+
+
+test "spotlight Queries prefers an exact saved comparison over the New Comparison action" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "Sales", "select 42")
+        open_comparison(mut s)
+        let original = s.tabs[s.active].meta.info.id
+        tab_update(mut s, .Close { index: 1 })
+        assert s.closed.len() == 1 && s.tabs.len() == 1
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "Queries")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.spotlight.page == .Queries && scene.focused() == spotlight_field_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "comparison" })
+        assert s.dialog.spotlight.entries[0].msg is .NewComparison
+        assert s.dialog.spotlight.entries[s.dialog.choice].label == "Comparison"
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.kind.is_empty() && s.tabs.len() == 2 && s.closed.is_empty()
+        assert s.tabs[s.active].meta.info.id == original && !s.grid.busy
+    }
+}
+
+test "spotlight prefers an exact home command over a fuzzy document match and retains settings focus" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        let long = "ThisIsAVeryLongActionNameThatShouldBeTruncatedInTheSpotlightSearchResults12"
+        new_script(mut s, long, "select 7")
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "Settings")
+        assert s.dialog.spotlight.entries[0].script
+        assert s.dialog.spotlight.entries[s.dialog.choice].msg is .Settings { action: .Open }
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.settings.open && scene.focused() == settings_search_id()
+        spotlight_test_search(mut scene, mut s, "")
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true, opt: true } })
+        assert !s.settings.open && s.tabs.len() == 2 && s.tabs[0].doc.text() == "select 7"
+        assert s.tabs[1].doc.text().is_empty() && scene.focused() == editor_id().child("code")
+        spotlight_test_search(mut scene, mut s, "Queries")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.spotlight.page == .Queries && scene.focused() == spotlight_field_id()
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+        assert s.dialog.kind.is_empty() && scene.focused() == editor_id().child("code")
+    }
+}
+
+test "spotlight shortcuts reach the requested picker or wizard and cancellation leaves the script unchanged" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "orders", "select 7")
+        let scene = spotlight_scene(mut s)
+        for kind in ["data", "folder", "script"] {
+            spotlight_test_search(mut scene, mut s, "&orders")
+            let ch = if kind == "script" { 'i' } else { 'f' }
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true, opt: kind == "folder" } })
+            assert s.picker.kind == kind && s.dialog.kind.is_empty() && !s.remote.open
+            spotlight_test_key(mut scene, mut s, .Escape)
+            assert s.picker.kind.is_empty() && s.sources.is_empty() && s.tabs.len() == 1
+        }
+        spotlight_test_search(mut scene, mut s, "&orders")
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true } })
+        assert s.picker.kind == "data" && s.dialog.kind.is_empty() && !s.remote.open
+        spotlight_test_key(mut scene, mut s, .Escape)
+        assert s.picker.kind.is_empty() && s.sources.is_empty() && scene.focused() == editor_id().child("code")
+        for key in [false, true] {
+            spotlight_test_search(mut scene, mut s, "Add Remote Database")
+            if key { scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true, opt: true } }) }
+            else { spotlight_test_key(mut scene, mut s, .Enter) }
+            assert s.dialog.kind == "wizard" && !s.remote.open && !s.remote.busy && s.picker.kind.is_empty()
+            spotlight_test_key(mut scene, mut s, .Escape)
+            assert s.dialog.kind.is_empty() && s.remotes.is_empty() && scene.focused() == editor_id().child("code")
+        }
+        spotlight_test_search(mut scene, mut s, "&missing/title")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.kind == "spotlight" && !s.dialog.error.is_empty() && s.tabs.len() == 1
+        spotlight_test_key(mut scene, mut s, .Escape)
+        assert scene.focused() == editor_id().child("code") && s.tabs[0].doc.text() == "select 7"
+    }
+}
+
+test "spotlight formats SQL without execution and restores the originating or newly opened editor field" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "orders", "select 7")
+        let scene = spotlight_scene(mut s)
+        for key in [false, true] {
+            spotlight_test_search(mut scene, mut s, if key { "/no-match" } else { "Format SQL" })
+            if key { scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, shift: true } }) }
+            else { spotlight_test_key(mut scene, mut s, .Enter) }
+            assert s.tabs[0].doc.text() == "SELECT\n  7" && !s.grid.busy && s.grid.headers.is_empty()
+            assert s.dialog.kind.is_empty() && scene.focused() == editor_id().child("code")
+            scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            assert s.tabs[0].doc.text() == "select 7"
+        }
+        spotlight_test_search(mut scene, mut s, "Find in editor")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.tabs[0].panel == .Find && scene.focused() == editor_id().child("find").child("query")
+        scene_test_input(mut scene, mut s, .Commit { text: "select" })
+        assert s.tabs[0].search.text.value == "select" && s.tabs[0].doc.text() == "select 7"
+    }
+}
+
+test "spotlight routes disk picker responses and separates same-named SQL queries from data" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let root = std.r#test.TempDir.with_prefix("pond-spotlight-inputs")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let folder = root.join("workspace")?
+        let sales = root.join("sales.csv")?
+        let query = root.join("sales.sql")?
+        let other = root.join("交易.sql")?
+        let imports = root.join("imports")?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        std.sys.Fs.create_dir_mode(imports, 448)?
+        std.sys.Fs.create_dir_mode("$imports/nested", 448)?
+        std.sys.Fs.create_dir_mode("$imports/.git", 448)?
+        std.sys.write_text(sales, "amount\n72\n")?
+        std.sys.write_text(query, "SELECT 41")?
+        std.sys.write_text(other, "SELECT 42")?
+        std.sys.write_text("$imports/nested/orders.csv", "id\n91\n")?
+        std.sys.write_text("$imports/.git/ignored.csv", "id\n92\n")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        let scene = spotlight_scene(mut s)
+        let shell = ui.Window.headless(.Dark)
+        for command in ["Import Queries", "Add File", "Add Folder"] {
+            spotlight_test_search(mut scene, mut s, command)
+            spotlight_test_key(mut scene, mut s, .Enter)
+            assert s.dialog.kind.is_empty()
+            if command == "Import Queries" {
+                assert s.picker.kind == "script"
+                picker_finish(mut s, .Selected { paths: [query.clone(), other.clone()] })
+                assert s.tabs.len() == 2 && s.tabs[0].meta.info.name == "sales" && s.tabs[1].meta.info.name == "交易"
+                assert s.tabs[0].doc.text() == "SELECT 41" && s.tabs[1].doc.text() == "SELECT 42"
+                assert s.grid.headers.is_empty() && !s.grid.busy && !s.tabs[0].meta.parked.busy
+            } else if command == "Add File" {
+                assert s.picker.kind == "data"
+                picker_finish(mut s, .Selected { paths: [sales.clone()] })
+                wait_sources(mut s)
+                assert s.sources.len() == 1 && s.grid.rows[0][0] == .Some("72")
+            } else {
+                assert s.picker.kind == "folder"
+                picker_finish(mut s, .Selected { paths: [imports.clone()] })
+                wait_sources(mut s)
+                assert s.sources.len() == 2 && s.folders.contains(imports)
+                assert source_index(s, "orders").is_some() && source_index(s, "ignored").is_none()
+            }
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, scene_test_draw)
+        }
+        spotlight_test_search(mut scene, mut s, "&sales")
+        assert s.dialog.spotlight.entries.len() == 1 && s.dialog.spotlight.entries[0].script
+        spotlight_test_key(mut scene, mut s, .Enter)
+        let visited = s.tabs[0].meta.info.recent
+        assert s.active == 0 && s.grid.headers.is_empty() && s.tabs[0].doc.text() == "SELECT 41"
+        spotlight_test_search(mut scene, mut s, "/sales")
+        assert s.dialog.spotlight.entries.len() == 1 && s.dialog.spotlight.entries[0].label == "sales (sales.csv)"
+        spotlight_test_key(mut scene, mut s, .Enter)
+        wait_sources(mut s)
+        assert s.tabs.len() == 3 && s.tabs[s.active].meta.info.binding == "sales" && !s.tabs[s.active].meta.info.preview
+        assert s.tabs[0].meta.info.recent == visited && s.grid.rows[0][0] == .Some("72")
+        assert std.sys.Fs.read_text(sales)? == "amount\n72\n" && std.sys.Fs.read_text(query)? == "SELECT 41"
+    }
+}
+
+test "spotlight import from a web share requires explicit confirmation and leaves SQL unexecuted" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "Import From URL")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.dialog.kind == "shared" && scene.focused() == dialog_panel("dialog").child("value")
+        let web = "H4sIAKXTL2sAA6tWykvMTVWyUipPTVLSUUrOzytJzSsB8oNdfVydQxTUP8xf1qauo2BiZK1UCwAbW6_TLQAAAA"
+        scene_test_input(mut scene, mut s, .Commit { text: "https://app.pondpilot.io/shared-script/$web" })
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide"
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.name == "web"
+        assert s.tabs[0].doc.text() == "SELECT '🦆', 42;" && !s.grid.busy && s.grid.rows.is_empty()
+        assert scene.focused() == editor_id().child("code")
+    }
+}
+
+test "spotlight minimap changes the live viewport and preserves a long query across restart" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let root = std.r#test.TempDir.with_prefix("pond-spotlight-minimap")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let folder = root.join("workspace")?
+        let s = restore(folder, "")
+        let sql = ""
+        for i in 0..180 { sql.push("SELECT $i AS n;\n") }
+        new_script(mut s, "forecast", sql)
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "Show Minimap")
+        spotlight_test_key(mut scene, mut s, .Enter)
+        assert s.prefs.minimap && s.tabs[0].first == 0
+        let .Some(code) = scene.rect_of(editor_id().child("code")) else { assert false; return }
+        let x = code.x + code.w - 18.0
+        let y = code.y + code.h * 0.75
+        scene_test_input(mut scene, mut s, .Down { x, y })
+        scene_test_input(mut scene, mut s, .Up { x, y })
+        assert s.tabs[0].first > 100 && s.tabs[0].doc.text() == sql
+        assert save(s)
+        let restored = restore(folder, "")
+        assert restored.prefs.minimap && restored.tabs[0].doc.text() == sql
+        let next = spotlight_scene(mut restored)
+        spotlight_test_search(mut next, mut restored, "Hide Minimap")
+        spotlight_test_key(mut next, mut restored, .Enter)
+        assert !restored.prefs.minimap && restored.tabs[0].doc.text() == sql
+        assert next.focused() == editor_id().child("code") && restored.grid.rows.is_empty()
+    }
+}
+
+test "spotlight layout and contrast cover home, mode help, empty results and long Unicode names in both themes" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for light in [false, true] {
+            let theme = if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+            let s = restore("", "")
+            s.light = light
+            let name = "École des finances – 東京"
+            for i in 0..52 { name.push("界") }
+            new_script(mut s, name, "SELECT 1")
+            let scene = spotlight_scene(mut s)
+            for term in ["", "?", "&ecole", "/absent", "&forecast"] {
+                spotlight_test_search(mut scene, mut s, term)
+                let issues = ui.lint_layout(scene, ui.LayoutLintConfig { theme })
+                ui.lint_contrast(scene, ui.ContrastConfig { theme }, mut issues)
+                for f in issues { std.sys.Stdio.eprintln("$term ${f.rule} ${f.detail} ${f.node}") }
+                assert issues.is_empty()
+                if term == "&ecole" {
+                    let id = spotlight_result_id(0)
+                    // Access.speak is an ASCII diagnostic. Check the UTF-8
+                    // name delivered to the platform accessibility bridge.
+                    let .Some(action) = scene.a11y.node(id) else { assert false; return }
+                    let bytes = scene.a11y.curr.name_bytes()
+                    let at = action.value_at.to_u64()
+                    assert std.text.from_utf8_slice(bytes[at..at + action.value_len.to_u64()])? == "$name.sql"
+                }
+                if term == "&forecast" {
+                    spotlight_test_key(mut scene, mut s, .Enter)
+                    assert s.tabs.len() == 2 && s.tabs[1].meta.info.name == "forecast" && s.tabs[1].doc.text().is_empty()
+                } else { spotlight_test_key(mut scene, mut s, .Escape) }
+            }
+        }
+    }
+}

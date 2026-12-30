@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PondPilot
+GenericName=SQL Data Explorer
+Comment=Explore files and DuckDB databases with SQL
+Exec=pondpilot %F
+StartupWMClass=Pondpilot
+Icon=io.pondpilot.PondPilot
+Terminal=false
+Categories=Office;Database;
+Keywords=Data;SQL;DuckDB;Parquet;CSV;
+MimeType=text/csv;text/tab-separated-values;application/json;application/sql;application/zip;application/vnd.apache.parquet;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/x-duckdb;application/x-stata-dta;application/x-spss-sav;application/x-spss-por;application/x-sas-data;application/x-sas-transport;

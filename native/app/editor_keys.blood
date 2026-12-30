@@ -1,0 +1,431 @@
+namespace pond
+
+priv fn indentation(text: str) -> u64 {
+    let pos: u64 = 0
+    while pos < text.len() && (text.byte(pos) == ' ' || text.byte(pos) == '\t') { pos += 1 }
+    pos
+}
+
+priv fn editor_line_range(t: Tab) -> (u64, u64) {
+    let sel = selected_span(t.selection)
+    let first = line_at(t, sel.start)
+    let last = line_at(t, sel.end)
+    if last != first && sel.end == t.starts[last] { last -= 1 }
+    (first, last)
+}
+
+priv fn change_indent(mut t: Tab, outdent: bool, comment: bool) {
+    let (first, last) = editor_line_range(t)
+    let start = t.starts[first]
+    let end = line_end(t, last)
+    let uncomment = comment
+    if comment {
+        for i in first..=last {
+            let line = t.doc.text()[t.starts[i]..line_end(t, i)]
+            let at = indentation(line)
+            if at != line.len() && !line[at..line.len()].starts_with("--") { uncomment = false; break }
+        }
+    }
+    let out = ""
+    for i in first..=last {
+        let line = t.doc.text()[t.starts[i]..line_end(t, i)]
+        let n = indentation(line)
+        if i != first { out.push("\n") }
+        if comment {
+            out.push(line[0..n])
+            if uncomment {
+                let head = if line[n..line.len()].starts_with("-- ") { 3 } else { 2 }
+                out.push(line[std.num.min(n + head, line.len())..line.len()])
+            } else {
+                out.push("-- ")
+                out.push(line[n..line.len()])
+            }
+        } else if outdent {
+            let cut = if n > 0 && line.byte(0) == '\t' { 1 } else { std.num.min(4, n) }
+            out.push(line[cut..line.len()])
+        } else {
+            out.push("    ")
+            out.push(line)
+        }
+    }
+    let offset = t.selection.caret - start
+    let selected = t.selection.anchor != t.selection.caret || first != last
+    editor_replace(mut t, flowscope.Span { start, end }, out)
+    if selected { editor_select(mut t, start, start + out.len()) }
+    else {
+        let column = std.num.min(out.len(), (offset + out.len()) - std.num.min(offset + out.len(), end - start))
+        place(mut t, start + column, false)
+    }
+}
+
+priv fn edit_lines(mut t: Tab, down: bool, duplicate: bool) {
+    let (first, last) = editor_line_range(t)
+    let start = t.starts[first]
+    let end = line_end(t, last)
+    let src = t.doc.text()[start..end].clone()
+    let before = t.selection
+    if duplicate {
+        editor_replace(mut t, flowscope.Span { start: end, end }, "\n$src")
+        let d = if down { src.len() + 1 } else { 0 }
+        editor_select(mut t, before.anchor + d, before.caret + d)
+    } else if down && last + 1 < t.starts.len() {
+        let stop = line_end(t, last + 1)
+        let tail = t.doc.text()[end + 1..stop].clone()
+        editor_replace(mut t, flowscope.Span { start, end: stop }, "$tail\n$src")
+        editor_select(mut t, before.anchor + tail.len() + 1, before.caret + tail.len() + 1)
+    } else if !down && first > 0 {
+        let begin = t.starts[first - 1]
+        let head = t.doc.text()[begin..start - 1].clone()
+        editor_replace(mut t, flowscope.Span { start: begin, end }, "$src\n$head")
+        editor_select(mut t, before.anchor - head.len() - 1, before.caret - head.len() - 1)
+    }
+}
+
+priv fn editor_whole_line(t: Tab) -> flowscope.Span {
+    let line = line_at(t, t.selection.caret)
+    let end = if line + 1 < t.starts.len() { t.starts[line + 1] } else { t.doc.len() }
+    flowscope.Span { start: t.starts[line], end }
+}
+
+priv fn editor_copy_line(t: Tab) -> bool {
+    t.selection.caret == t.selection.anchor && t.extra.is_empty()
+}
+
+priv fn editor_copy_spans(t: Tab) -> Vec<flowscope.Span> {
+    if editor_copy_line(t) { [editor_whole_line(t)] } else { editor_carets(t) }
+}
+
+priv fn editor_copy_text(t: Tab) -> str {
+    let text = ""
+    let spans = editor_copy_spans(t)
+    for i in 0..spans.len() {
+        let span = spans[i]
+        if i != 0 { text.push("\n") }
+        text.push(t.doc.text()[span.start..span.end])
+    }
+    if editor_copy_line(t) && !text.ends_with("\n") { text.push("\n") }
+    move text
+}
+
+priv const EDITOR_CLIPBOARD_BLOCKED: str = "Clipboard unavailable. Check permissions and retry."
+
+priv fn editor_copy(mut t: Tab, cut: bool, host: u64) needs { ui.WindowHost } {
+    if !ui.engine.host_clipboard_write(host, editor_copy_text(t)) { t.message = EDITOR_CLIPBOARD_BLOCKED; return }
+    if cut {
+        if editor_copy_line(t) {
+            let span = editor_whole_line(t)
+            editor_replace(mut t, span, "")
+        } else { insert(mut t, "") }
+    }
+}
+
+priv fn editor_newline(mut t: Tab) {
+    let pos = t.selection.caret
+    let line = line_at(t, pos)
+    let chars = t.doc.text()[t.starts[line]..pos]
+    let padding = chars[0..indentation(chars)].clone()
+    let inner = chars.ends_with("(")
+    let close = inner && pos < t.doc.len() && t.doc.text().byte(pos) == ')'
+    let content = if inner { "\n$padding    " } else { "\n$padding" }
+    let value = if close { "$content\n$padding" } else { content.clone() }
+    insert(mut t, value)
+    if close { place(mut t, pos + content.len(), false) }
+}
+
+priv fn editor_pair(text: str) -> str {
+    match text {
+        "(" => ")", "[" => "]", "{" => "}", "'" => "'", "\"" => "\"", _ => ""
+    }
+}
+
+priv fn editor_type(mut t: Tab, text: str, time_ns: u64) {
+    let identifier = text.len() == 1 && ((text.byte(0) >= 'a' && text.byte(0) <= 'z') ||
+        (text.byte(0) >= 'A' && text.byte(0) <= 'Z') || (text.byte(0) >= '0' && text.byte(0) <= '9') || text.byte(0) == '_')
+    if identifier && t.composition.is_empty() { editor_link_names(mut t) }
+    else if t.linked { t.extra.clear(); t.linked = false }
+    let fresh_call = t.auto_open
+    t.auto_open = false
+    let at = t.selection.caret
+    let has_selection = t.selection.anchor != at
+    let sql = t.doc.text()
+    let composing = !t.composition.is_empty()
+    t.composition = ""
+    if !composing && t.extra.is_empty() && text.len() == 1 {
+        let pair = editor_pair(text)
+        let skip = !has_selection && at < sql.len() && text.byte(0) == sql.byte(at) &&
+            (text is ")" | "]" | "}" | "'" | "\"")
+        if skip { place(mut t, at + 1, false); return }
+        if !pair.is_empty() {
+            if has_selection {
+                let start = selected_span(t.selection).start
+                let value = selected(t)
+                insert(mut t, "$text$value$pair")
+                editor_select(mut t, start + 1, start + 1 + value.len())
+                return
+            }
+            let in_pair = at > 0 && at < sql.len() && text.byte(0) == sql.byte(at - 1) && pair.byte(0) == sql.byte(at)
+            if fresh_call && in_pair && text == "(" { return }
+            let index = token_at(t, at)
+            let literal = index < t.tokens.len() && t.tokens[index].start < at && t.tokens[index].kind is "comment" | "string"
+            if !literal && (at == sql.len() || sql.byte(at) is ' ' | '\t' | '\n' | ')' | ']' | '}' | ',' | ';') {
+                insert(mut t, "$text$pair")
+                place(mut t, at + 1, false)
+                return
+            }
+        }
+        if t.overwrite && !has_selection && at < sql.len() && sql.byte(at) != '\n' {
+            let end = neighbor(t, true)
+            editor_replace(mut t, flowscope.Span {start: at, end}, text)
+            t.quick = true
+            return
+        }
+    }
+    let grouped = !has_selection && t.last_key != 0 && time_ns >= t.last_key &&
+        time_ns - t.last_key < 900000000 && text.len() == 1 && text != " "
+    let rev = t.doc.rev()
+    insert(mut t, text)
+    if grouped && t.doc.rev() != rev && t.undo.len() > 1 {
+        let _ = t.undo.pop() catch { NotFound {} => return }
+        let last = t.undo.len() - 1
+        t.undo[last].count += 1
+    }
+    t.quick = text.len() == 1 && text != " " && text != "\n" && !composing
+    if t.quick { t.last_key = time_ns }
+}
+
+priv fn word_stop(t: Tab, at: u64, right: bool) -> u64 {
+    if right {
+        let index = token_at(t, at)
+        if index < t.tokens.len() { return t.tokens[index].end }
+        t.doc.len()
+    } else {
+        if at == 0 { return 0 }
+        let i = token_at(t, at - 1)
+        if i < t.tokens.len() && t.tokens[i].start < at { return t.tokens[i].start }
+        if i == 0 { 0 } else { t.tokens[i - 1].start }
+    }
+}
+
+priv fn editor_delete_range(t: Tab, sel: ui.doc.Selection, right: bool, word: bool) -> ui.doc.Selection {
+    if sel.anchor != sel.caret { return sel }
+    let p = sel.caret
+    let at = if word { word_stop(t, p, right) } else { neighbor_at(t, p, right) }
+    ui.doc.Selection { anchor: at, caret: p }
+}
+
+priv fn editor_delete(mut t: Tab, right: bool, word: bool) {
+    let at = t.selection.caret
+    let original = t.selection
+    let sql = t.doc.text()
+    if !right && !word && t.selection.anchor == at && at > 0 && at < sql.len() && t.extra.is_empty() &&
+        sql.byte(at - 1) < 128 && sql.byte(at) < 128 && editor_pair(sql[at - 1..at].clone()) == sql[at..at + 1] {
+        editor_replace(mut t, flowscope.Span {start: at - 1, end: at + 1}, "")
+        return
+    }
+    let target = editor_delete_range(t, original, right, word)
+    let span = selected_span(target)
+    let same_word = false
+    if editor_word(t, at) is .Some(name) {
+        same_word = span.start >= name.start && span.end <= name.end
+    }
+    if same_word { editor_link_names(mut t) }
+    else if t.linked { t.extra.clear(); t.linked = false }
+    if t.extra.is_empty() {
+        if span.start != span.end { editor_replace(mut t, span, "") }
+        return
+    }
+    let other = std.mem.replace(mut t.extra, [])
+    for sel in other { t.extra.push(editor_delete_range(t, sel, right, word)) }
+    t.selection = target
+    let rev = t.doc.rev()
+    insert(mut t, "")
+    // The keyboard gesture starts at the carets, before expanding deletions.
+    if rev != t.doc.rev() && !t.undo.is_empty() {
+        let i = t.undo.len() - 1
+        t.undo[i].selection = original
+        t.undo[i].extra = move other
+    }
+}
+
+priv fn editor_move_target(t: Tab, selection: ui.doc.Selection, key: ui.KeyIn, mods: ui.Mods) -> u64 {
+    let p = selection.caret
+    let line = line_at(t, p)
+    let start = t.starts[line]
+    let right = key is .Right
+    let command = mods.cmd || mods.ctrl
+    match key {
+        .Left | .Right => {
+            if command { word_stop(t, p, right) }
+            else if !mods.shift && selection.caret != selection.anchor {
+                if right { selected_span(selection).end } else { selected_span(selection).start }
+            } else { neighbor_at(t, p, right) }
+        }
+        .Home => {
+            let indent = start + indentation(t.doc.text()[start..line_end(t, line)])
+            if command { 0 } else if p == indent { start } else { indent }
+        }
+        .End => if command { t.doc.len() } else { line_end(t, line) }
+        .Up | .Down | .PageUp | .PageDown => {
+            let step = if key is .PageUp | .PageDown { editor_page_rows(t.rows) } else { 1 }
+            let down = key is .Down | .PageDown
+            let target = if down { std.num.min(line + step, t.starts.len() - 1) } else { line - std.num.min(line, step) }
+            for fold in t.folds {
+                if t.hidden.contains(fold.line) && target > fold.line && target <= fold.last {
+                    target = if down { std.num.min(fold.last + 1, t.starts.len() - 1) } else { fold.line }
+                }
+            }
+            offset_at(t, target, column_at(t, line, p))
+        }
+        _ => p
+    }
+}
+
+priv fn editor_move(mut t: Tab, key: ui.KeyIn, mods: ui.Mods) {
+    let at = editor_move_target(t, t.selection, key, mods)
+    if (mods.cmd || mods.ctrl) && mods.opt && key is .Up | .Down { editor_add_caret(mut t, at); return }
+    if t.linked { t.extra.clear() }
+    let other: Vec<ui.doc.Selection> = []
+    for sel in t.extra {
+        let next = editor_move_target(t, sel, key, mods)
+        if next == at || (other.any { cursor => cursor.caret == next }) { continue }
+        other.push(ui.doc.Selection { anchor: if mods.shift { sel.anchor } else { next }, caret: next })
+    }
+    place(mut t, at, mods.shift)
+    t.extra = move other
+}
+
+priv fn editor_dismiss(mut t: Tab) {
+    editor_end_fixes(mut t)
+    t.quick = false
+    t.suggestions.clear()
+    t.panel = .None
+    t.picker = EditorPicker {}
+    t.message = ""
+    t.manual_empty = false
+    t.signature = false
+    t.overload = .None
+    editor_hide_tip(mut t)
+    t.search.matches.clear()
+    t.search.in_selection = .None
+}
+
+// First reach the visible page boundary. From the boundary the next
+// press scrolls a full page. Single-row movement wraps at either end.
+priv fn editor_move_suggestion(mut t: Tab, back: bool, page: bool, capacity: u64) {
+    let n = t.suggestions.len()
+    let count = editor_suggestion_count(t, capacity)
+    if count == 0 { return }
+    let first = editor_suggestion_first(t, count)
+    let last = first + count - 1
+    if !page {
+        t.choice = (t.choice + if back { n - 1 } else { 1 }) % n
+    } else if back {
+        t.choice = if t.choice > first { first } else { first - std.num.min(first, count) }
+    } else {
+        t.choice = if t.choice < last { last } else { std.num.min(n - 1, last + count) }
+    }
+    t.tip.top = 0
+    t.tip.left = 0
+    t.suggest_first = first
+    t.suggest_first = editor_suggestion_first(t, count)
+}
+
+priv fn edit_key(mut t: Tab, key: ui.KeyIn, mods: ui.Mods, host: u64) needs { ui.WindowHost } {
+    let command = mods.cmd || mods.ctrl
+    if command && key is .Char { ch } {
+        match ch {
+            'a' => { let end = t.doc.len(); editor_select(mut t, 0, end) }
+            'v' => if ui.engine.host_clipboard_read(host) is .Some(text) { insert(mut t, text) }
+                else { t.message = EDITOR_CLIPBOARD_BLOCKED }
+            'c' | 'x' => editor_copy(mut t, ch == 'x', host)
+            'z' => edit(mut t, if mods.shift { .Redo } else { .Undo })
+            'y' => edit(mut t, .Redo)
+            'd' => editor_multi(mut t, false)
+            'l' => if mods.shift { editor_multi(mut t, true) } else {
+                let span = editor_whole_line(t)
+                editor_select(mut t, span.start, span.end)
+            }
+            '/' => change_indent(mut t, false, true)
+            '[' | ']' => if mods.shift {
+                let line = line_at(t, t.selection.caret)
+                if t.hidden.contains(line) == (ch == ']') { editor_toggle_fold(mut t, line) }
+            } else { change_indent(mut t, ch == '[', false) }
+            '\\' => if editor_match_bracket(t, t.selection.caret) is .Some(pair) {
+                place(mut t, pair.1, false)
+            }
+            _ => ()
+        }
+        return
+    }
+    if !t.suggestions.is_empty() {
+        match key {
+            .Escape => { t.suggestions.clear(); editor_hide_tip(mut t); return }
+            .Tab | .Enter => { let choice = t.choice; accept(mut t, choice); return }
+            _ => ()
+        }
+    }
+    if mods.opt && (!command || mods.shift) && key is .Up | .Down {
+        edit_lines(mut t, key is .Down, mods.shift)
+        return
+    }
+    match key {
+        .Enter => editor_newline(mut t)
+        .Space => insert(mut t, " ")
+        .Tab => if mods.shift || t.selection.caret != t.selection.anchor {
+            change_indent(mut t, mods.shift, false)
+        } else { insert(mut t, "    ") }
+        .Escape => {
+            if editor_searching(t) { editor_dismiss(mut t); return }
+            let collapse = t.panel == .None && t.extra.is_empty() && !t.hint_open && t.composition.is_empty()
+            editor_dismiss(mut t)
+            t.extra.clear()
+            t.match_word = false
+            if t.reveal_last { editor_reveal(mut t) }
+            t.rectangle = .None
+            t.linked = false
+            if collapse && t.selection.caret != t.selection.anchor { place(mut t, t.selection.caret, false) }
+        }
+        .Insert => t.overwrite = !t.overwrite
+        .Home | .End | .Left | .Right | .Up | .Down | .PageUp | .PageDown => editor_move(mut t, key, mods)
+        .Backspace | .Delete => editor_delete(mut t, key is .Delete, command)
+        .F { n: 3 } => { find_editor_matches(mut t); find_match(mut t, mods.shift, false) }
+        .F { n: 12 } => editor_navigate(mut t, !mods.shift)
+        _ => ()
+    }
+}
+
+test "editor keyboard inserts paired characters, groups typing and keeps complete graphemes" {
+    let t = tab("", "")
+    editor_type(mut t, "a", 1)
+    editor_type(mut t, "b", 2)
+    editor_type(mut t, "s", 3)
+    editor_type(mut t, "(", 4)
+    assert t.doc.text() == "abs()" && t.selection.caret == 4
+    editor_type(mut t, "🦆", 5)
+    editor_delete(mut t, false, false)
+    assert t.doc.text() == "abs()"
+    editor_delete(mut t, false, false)
+    assert t.doc.text() == "abs"
+    edit(mut t, .Undo)
+    edit(mut t, .Undo)
+    edit(mut t, .Undo)
+    edit(mut t, .Undo)
+    assert t.doc.text() == "abs"
+    edit(mut t, .Undo)
+    assert t.doc.text() == ""
+    edit(mut t, .Redo)
+    assert t.doc.text() == "abs"
+}
+
+test "comment and indent line operations keep line endings and can be undone" {
+    let t = tab("", "select\n  value\nfrom data")
+    editor_select(mut t, 0, 15)
+    change_indent(mut t, false, true)
+    assert t.doc.text() == "-- select\n  -- value\nfrom data"
+    change_indent(mut t, false, true)
+    assert t.doc.text() == "select\n  value\nfrom data"
+    change_indent(mut t, false, false)
+    assert t.doc.text() == "    select\n      value\nfrom data"
+    change_indent(mut t, true, false)
+    assert t.doc.text() == "select\n  value\nfrom data"
+}

@@ -1,0 +1,189 @@
+namespace pond
+
+priv fn cmp_html(value: str) -> str {
+    value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn cmp_percent(n: u64, total: u64) -> str {
+    if total == 0 { return "0%" }
+    "${std.text.fmt_f64_fixed(n.to_f64() * 100.0 / total.to_f64(), 1)}%"
+}
+
+priv fn cmp_report_term(mut html: str, label: str, value: str) {
+    html.push("<div><dt>${cmp_html(label)}</dt><dd>${cmp_html(value)}</dd></div>")
+}
+
+priv fn cmp_pair_name(pair: ComparisonPair) -> str {
+    if pair.a == pair.b { pair.a.clone() } else { "${pair.a} → ${pair.b}" }
+}
+
+priv fn cmp_filter_label(f: ComparisonFields, index: u64) -> str {
+    if index < f.keys.len() { return "Key · ${f.keys[index].a}" }
+    let offset = index - f.keys.len()
+    if offset / 2 >= f.values.len() { return "" }
+    let pair = f.values[offset / 2]
+    if offset % 2 == 0 { "A · ${pair.a}" } else { "B · ${pair.b}" }
+}
+
+priv fn cmp_report_setup(mut html: str, c: ComparisonConfig, f: ComparisonFields, d: ComparisonDisplay, g: Grid) {
+    html.push("<h2>Inputs and filters</h2><dl>")
+    for right in [false, true] {
+        let side = if right { "B" } else { "A" }
+        let query = if right { c.query_b } else { c.query_a }
+        let source = if right { c.right } else { c.left }
+        let label = comparison_label(c, right)
+        let rows = if right { c.count_b } else { c.count_a }
+        let count = if rows is .Some(n) { " · $n rows" } else { "" }
+        cmp_report_term(mut html, "Source $side$count", if query { "$label\n$source" } else { label })
+        let bound = if right { c.data_b } else { c.data_a }
+        if query && !bound.is_empty() { cmp_report_term(mut html, "Query $side binding for data", bound) }
+        let filter = cmp_filter(c, right)
+        if !filter.is_empty() { cmp_report_term(mut html, "Filter $side", filter) }
+    }
+    let keys: Vec<str> = []
+    for key in f.keys { keys.push(cmp_pair_name(key)) }
+    cmp_report_term(mut html, "Join keys", std.text.join(keys, ", "))
+    cmp_report_term(mut html, "Type comparison", if c.coerce { "Coerce" } else { "Strict" })
+    if !c.excluded.is_empty() { cmp_report_term(mut html, "Excluded columns", std.text.join(c.excluded, ", ")) }
+    if !g.applied.is_empty() { cmp_report_term(mut html, "Grid search", g.applied) }
+    if !d.raw {
+        let statuses: Vec<str> = []
+        for i in 0..4 {
+            if cmp_selected(d, i) && (i != 3 || !c.differences) { statuses.push(cmp_status_name(i)) }
+        }
+        cmp_report_term(mut html, "Visible statuses", if statuses.is_empty() { "None" } else { std.text.join(statuses, ", ") })
+        for i in 0..d.filters.len() {
+            if !d.filters[i].trim().is_empty() {
+                cmp_report_term(mut html, "Filter · ${cmp_filter_label(f, i)}", d.filters[i])
+            }
+        }
+    }
+    html.push("</dl>")
+}
+
+priv fn cmp_report_summary(mut html: str, c: ComparisonConfig, f: ComparisonFields) {
+    let summary = c.summary
+    let total = comparison_total(summary)
+    html.push("<h2>Comparison Summary</h2>")
+    if summary.algorithm == "sampling" {
+        html.push("<p class='flag'>Sampled preview · ${summary.sample} keys from A. Additions unique to B are outside this sample.</p>")
+    }
+    if summary.partial {
+        html.push("<p class='flag'>Partial results · ${summary.completed} of ${summary.buckets} hash buckets completed.</p>")
+    }
+    if c.differences { html.push("<p>Only differences were materialized. Unchanged rows are excluded.</p>") }
+    html.push("<table><thead><tr><th>Status</th><th>Rows</th><th>Share</th></tr></thead><tbody>")
+    for i in 0..4 {
+        if i == 3 && c.differences { continue }
+        let n = cmp_status_count(summary, i)
+        let name = cmp_status_name(i)
+        html.push("<tr><th class='$name'>$name</th><td>$n</td><td>${cmp_percent(n, total)}</td></tr>")
+    }
+    html.push("</tbody></table><h2>Column Differences</h2><p>All compared columns across the full result, before display filters.</p>")
+    if f.values.is_empty() { html.push("<p>Only join keys were compared.</p>"); return }
+    html.push("<div class='scroll'><table><thead><tr><th>Column</th><th>Added</th><th>Removed</th><th>Modified</th><th>Unchanged</th><th>Changed</th></tr></thead><tbody>")
+    for i in 0..f.values.len() {
+        let n = summary.changes.get(i) ?? 0
+        let changed = summary.added.saturating_add(summary.removed).saturating_add(n)
+        let unchanged = total.saturating_sub(changed)
+        let label = cmp_html(cmp_pair_name(f.values[i]))
+        html.push("<tr><th>$label</th><td>${summary.added}</td><td>${summary.removed}</td><td>$n</td><td>$unchanged</td><td>${cmp_percent(changed, total)}</td></tr>")
+    }
+    html.push("</tbody></table></div>")
+}
+
+priv fn cmp_report_page(mut html: str, c: ComparisonConfig, f: ComparisonFields, g: Grid) {
+    let d = c.summary.display
+    if d.raw || g.headers.is_empty() || g.headers[0] != "Status" || grid_size(g) == 0 { return }
+    let col: u64 = 1
+    let open = false
+    for i in 0..f.keys.len() {
+        if !d.hidden.contains(i) { col += 1 }
+    }
+    for i in 0..f.values.len() {
+        if d.hidden.contains(f.keys.len() + i) { continue }
+        let delta = col + 2
+        if delta >= g.headers.len() || !g.headers[delta].starts_with("Δ · ") { break }
+        col += 3
+        if !open {
+            html.push("<h2>Differences on This Page</h2><div class='scroll'><table><thead><tr><th>Column</th><th>Added</th><th>Removed</th><th>Modified</th><th>Unchanged</th><th>Changed</th></tr></thead><tbody>")
+            open = true
+        }
+        let stats = cmp_page_stats(g, delta)
+        let label = cmp_html(cmp_pair_name(f.values[i]))
+        html.push("<tr><th>$label</th><td>${stats.added}</td><td>${stats.removed}</td><td>${stats.modified}</td><td>${stats.unchanged}</td><td>${cmp_rate(stats)}</td></tr>")
+    }
+    if open { html.push("</tbody></table></div>") }
+}
+
+priv fn cmp_report_rows(mut html: str, g: Grid, raw: bool) needs { Duck } {
+    let n = grid_size(g)
+    html.push("<h2>Row-Level Results</h2>")
+    if n == 0 { html.push("<p>No rows satisfy the current filters.</p>"); return }
+    let first = g.offset.saturating_add(1)
+    let last = g.offset.saturating_add(n)
+    html.push("<p>Rows ${first}–$last of ${g.total} in the current view. This snapshot includes up to 100 rows from the loaded page.</p>")
+    html.push("<div class='scroll'><table class='details'><thead><tr><th>#</th>")
+    for name in g.headers { html.push("<th>${cmp_html(name)}</th>") }
+    html.push("</tr></thead><tbody>")
+    for row in 0..n {
+        let status = if raw { "" } else { cmp_mark_name(cmp_mark(g.rows[row], 0)) }
+        html.push("<tr class='row-$status'><td>${first.saturating_add(row)}</td>")
+        for col in 0..g.headers.len() {
+            let mark = if raw { ComparisonMark.None } else { cmp_value_mark(g, g.offset + row, col) }
+            let color = if mark is .Added | .Removed | .Modified { "changed" } else { "" }
+            if col >= g.rows[row].len() || g.rows[row][col].is_none() {
+                html.push("<td class='null $color'>NULL</td>")
+                continue
+            }
+            let value = if g.id == 0 || g.stale { g.rows[row][col].clone().unwrap_or("") } else { cell_text(g, row, col) }
+            let flag = col == 0 || (if raw { g.headers[col].ends_with("_status") } else { g.headers[col].starts_with("Δ · ") })
+            let style = if flag { "status" } else { color.clone() }
+            html.push("<td class='$style'>${cmp_html(value)}</td>")
+        }
+        html.push("</tr>")
+    }
+    html.push("</tbody></table></div>")
+}
+
+priv fn comparison_report_html(s: State) -> str needs { Duck, std.sys.Clock } {
+    if s.active >= s.tabs.len() { return "" }
+    let t = s.tabs[s.active]
+    let c = t.meta.info.comparison
+    if !c.summary.available || s.grid.busy || !(t.meta.compare.phase is .Idle) || sensitive_comparison(c) { return "" }
+    let f = comparison_fields(c)
+    let title = cmp_html(t.meta.info.name)
+    let html = """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>$title · PondPilot</title>
+        <style>
+        :root{color-scheme:light dark;--paper:#fff;--ink:#212328;--line:#dbdde1;--muted:#626c7e;--soft:#f2f4f8;--added:#21753b;--removed:#c12146;--modified:#9d500e}
+        @media(prefers-color-scheme:dark){:root{--paper:#191d24;--ink:#fdfdfd;--line:#384252;--muted:#a8b3c4;--soft:#242b35;--added:#75c277;--removed:#f37391;--modified:#f7b987}}
+        body{max-width:1100px;margin:auto;padding:clamp(16px,4vw,52px);background:var(--paper);color:var(--ink);font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+        header{border-bottom:2px solid var(--ink)}small,dt,p,.null{color:var(--muted)}small,dt{font-weight:650;letter-spacing:.06em;text-transform:uppercase;font-size:12px}
+        h1{margin:.35em 0;line-height:1.2;overflow-wrap:anywhere}h2{font-size:20px;margin:1.6em 0 .5em}
+        dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:1.2em}dd{margin:.25em 0;white-space:pre-wrap;overflow-wrap:anywhere}
+        .scroll{overflow:auto}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid var(--line);padding:.55em .9em;text-align:right;vertical-align:top}th:first-child,.details td,.details th{text-align:left}
+        thead{background:var(--soft)}.details td,.details th{white-space:pre}.details td{font:13px/1.55 ui-monospace,monospace}
+        .Added{color:var(--added)}.Removed{color:var(--removed)}.Modified,.flag{color:var(--modified)}.flag{border-left:3px solid;padding:.4em 1em}
+        .row-Added{--tone:var(--added)}.row-Removed{--tone:var(--removed)}.row-Modified{--tone:var(--modified)}.row-Unchanged{--tone:var(--muted)}
+        .details tbody tr{background:color-mix(in srgb,var(--tone) 11%,var(--paper))}.details .status{font-weight:650}
+        .details .changed{background:color-mix(in srgb,var(--tone) 27%,var(--paper));font-weight:650}.details .null{font-style:italic;color:inherit}
+        @media print{.scroll{overflow:visible}.details td{white-space:pre-wrap;overflow-wrap:anywhere}tr{break-inside:avoid}}
+        </style></head><body><header><small>PondPilot · Comparison report</small><h1>$title</h1>
+        """
+    html.push("<p>${comparison_method(c.summary.algorithm)} · ${c.summary.elapsed_ms} ms · Last run ${cmp_html(c.summary.at)}</p></header>")
+    if s.grid.stale || t.meta.compare.live == 0 { html.push("<p class='flag'>Saved snapshot. Refresh the comparison for live data.</p>") }
+    cmp_report_summary(mut html, c, f)
+    cmp_report_setup(mut html, c, f, c.summary.display, s.grid)
+    if !s.grid.headers.is_empty() && (t.meta.compare.live != 0 || s.grid.stale) {
+        cmp_report_page(mut html, c, f, s.grid)
+        cmp_report_rows(mut html, s.grid, c.summary.display.raw)
+    }
+    else { html.push("<p>Row details are unavailable. Refresh the comparison to load them.</p>") }
+    html.push("<p>Generated ${std.time.format_rfc3339(std.sys.Clock.wall())}</p></body></html>")
+    move html
+}

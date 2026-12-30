@@ -1,0 +1,346 @@
+namespace pond
+
+// One active job borrows a single idle result. The owner polls it and
+// calls export_finish before the tab or its connection may be closed.
+priv extern service Exporter {
+    fn prepare(grid: u64, format: std.ffi.CStr, path: std.ffi.CStr, option: std.ffi.CStr,
+        second: std.ffi.CStr, header: bool, first_flag: bool, second_flag: bool,
+        overwrite: bool, rows: [u64], columns: [u64]) -> u64 = "pond_export_prepare"
+    fn staging(job: u64, mut path: [u8]) -> u64 = "pond_export_staging"
+    fn launch(job: u64, managed: bool) = "pond_export_launch"
+    fn rows(job: u64) -> u64 = "pond_export_rows"
+    fn status(job: u64) -> u32 = "pond_export_status"
+    fn text(job: u64, clipboard: bool, mut bytes: [u8]) -> u64 = "pond_export_text"
+    fn cancel(job: u64) = "pond_export_cancel"
+    fn wait(job: u64) = "pond_export_wait"
+    fn finish(job: u64) = "pond_export_finish"
+}
+
+priv struct ExportState {
+    open: bool = false
+    job: u64 = 0
+    written: u64 = 0
+    total: u64 = 0
+    columns: u64 = 0
+    cancelling: bool = false
+    error: str = ""
+    confirm: bool = false
+    path: str = ""
+    approved: Option<std.sys.Stat> = .None
+    recovery: str = ""
+    format: str = "csv"
+    header: bool = true
+    delimiter: str = ","
+    sheet: str = "Sheet1"
+    table: str = "exported_table"
+    create: bool = true
+    types: bool = true
+    root: str = "data"
+    element: str = "row"
+    align: bool = true
+    standard: bool = false
+    codec: str = "snappy"
+    typed: bool = false
+}
+
+@derive(Copy)
+priv enum ExportField { Path, Delimiter, Sheet, Table, Root, Element }
+
+priv enum ExportAction {
+    Open, QuickCsv, CopyTable, Poll, Close, Browse, Save, Replace, Back
+    Header, Create, Types, Align, Standard, Github
+    Change { field: ExportField, text: str }
+    Codec { codec: str }
+    Format { format: str }
+    Convert { format: str }
+    Copy { rows: Vec<u64>, columns: Vec<u64>, header: bool }
+}
+
+priv fn export_finish(mut e: ExportState) needs { Exporter, std.sys.Fs } {
+    if e.job != 0 {
+        Exporter.finish(e.job)
+        e.job = 0
+    }
+    if !e.recovery.is_empty() {
+        if !cleanup_export(e.recovery) { e.error = EXPORT_RECOVERY_FAILURE }
+        e.recovery = ""
+    }
+    e.open = false
+}
+
+priv fn export_path(path: str, extension: str) -> str {
+    let file = filename(path)
+    let head = path[0..path.len() - file.len()]
+    let name = stem(file)
+    "$head$name.$extension"
+}
+
+priv fn export_dialog(s: State, format: str) -> ExportState {
+    let name = s.tabs[s.active].meta.info.name
+    let base = if name.is_empty() { "query-${s.active + 1}" } else { stem(name) }
+    let cleaned = base.replace(":", "_").replace("\\", "_").replace("/", "_")
+        .replace("<", "_").replace(">", "_").replace("|", "_").replace("*", "_")
+        .replace("?", "_").replace("\"", "_").replace("\n", "_").replace("\r", "_").trim()
+    let path = if cleaned.is_empty() || cleaned.starts_with(".") { "export.$format" } else { "$cleaned.$format" }
+    ExportState { open: true, format: format.clone(), path: move path, total: s.grid.total, columns: s.grid.headers.len() }
+}
+
+priv fn export_prepare(e: ExportState, grid: u64, overwrite: bool, rows: Vec<u64>, columns: Vec<u64>) -> u64
+    needs { Exporter } fails { std.Malformed } {
+    let option = match e.format {
+        "xlsx" => e.sheet.clone()
+        "sql" => e.table.clone()
+        "xml" => e.root.clone()
+        "csv" => e.delimiter.clone()
+        "parquet" => e.codec.clone()
+        _ => ""
+    }
+    provide { std.mem.Arena } {
+        Exporter.prepare(grid, std.ffi.CStr.from_str(e.format)?, std.ffi.CStr.from_str(e.path)?,
+            std.ffi.CStr.from_str(option)?, std.ffi.CStr.from_str(e.element)?, e.header,
+            if e.format == "md" { e.align } else { e.create },
+            if e.format == "md" { e.standard } else { e.types },
+            overwrite, rows.view_of(), columns.view_of())
+    }
+}
+
+priv fn export_begin(mut s: State, overwrite: bool, rows: Vec<u64>, columns: Vec<u64>) needs { Exporter, std.sys.Fs } {
+    s.exporting.confirm = false
+    s.exporting.error = ""
+    s.exporting.written = 0
+    s.exporting.cancelling = false
+    let job = export_prepare(s.exporting, s.grid.id, overwrite, rows, columns) ?? 0
+    let approved = s.exporting.approved
+    s.exporting.approved = .None
+    s.exporting.job = job
+    if job == 0 {
+        s.exporting.error = "Could not start the export. Check the file name and options."
+        if s.exporting.format == "clipboard" {
+            s.status = "Could not start copying the selection."
+            s.exporting.open = false
+        }
+        return
+    }
+    if s.exporting.format != "clipboard" && Exporter.status(job) == 0 {
+        // The reservation captured a second native stat. Recheck the
+        // original approval before handing the result to a background job.
+        if (try std.sys.Fs.lstat(s.exporting.path)).ok() != approved {
+            Exporter.finish(job)
+            s.exporting.job = 0
+            s.exporting.error = "The destination changed. Review it and try again."
+            return
+        }
+        if !s.folder.is_empty() {
+            if !journal_export(job, s.folder) {
+                Exporter.finish(job)
+                s.exporting.job = 0
+                s.exporting.error = "Could not record the export. Check workspace.export and available space."
+                return
+            }
+            s.exporting.recovery = s.folder.clone()
+        }
+    }
+    Exporter.launch(job, !s.exporting.recovery.is_empty())
+}
+
+priv fn export_validate(e: ExportState) -> str {
+    if filename(e.path).trim().is_empty() || e.path.ends_with(".") {
+        return "Enter a file name."
+    }
+    if e.format == "csv" && (std.text.char_count(e.delimiter) != 1 || e.delimiter == "\"" ||
+        e.delimiter == "\n" || e.delimiter == "\r") { return "Enter one delimiter other than a quote or line break." }
+    if e.format == "xlsx" && (e.sheet.trim().is_empty() || std.text.char_count(e.sheet) > 31) {
+        return "A sheet name must have 1 to 31 characters."
+    }
+    if e.format == "sql" && e.table.trim().is_empty() { return "Enter a table name." }
+    if e.format == "xml" && (e.root.trim().is_empty() || e.element.trim().is_empty()) {
+        return "Enter both XML element names."
+    }
+    ""
+}
+
+priv fn export_save(mut s: State, quick: bool) needs { Duck, std.sys.Fs, Exporter } {
+    s.exporting.error = export_validate(s.exporting)
+    if !s.exporting.error.is_empty() { return }
+    s.exporting.path = picker_path(s.exporting.path)
+    let path = s.exporting.path
+    if !std.path.is_abs_in(std.path.host_flavor(), path) {
+        s.picker = Picker { kind: "save", name: path.clone(), action: .Export { quick } }
+        return
+    }
+    s.exporting.error = picker_destination(s, path)
+    if !s.exporting.error.is_empty() { return }
+    let existing = (try std.sys.Fs.lstat(path)).ok()
+    if existing.is_some() && existing != s.exporting.approved {
+        if s.exporting.approved.is_some() {
+            s.exporting.error = "The destination changed. Confirm replacement of the new file."
+        }
+        s.exporting.confirm = true
+        s.exporting.approved = existing
+        return
+    }
+    if existing.is_none() && s.exporting.approved.is_some() {
+        s.exporting.approved = .None
+        s.exporting.error = "The destination was removed. Review the path and try again."
+        return
+    }
+    export_begin(mut s, existing.is_some(), [], [])
+}
+
+priv fn export_text(job: u64, clipboard: bool) -> Option<str> needs { Exporter } {
+    let buf: Vec<u8> = []
+    let n = Exporter.text(job, clipboard, mut buf.items.slice_mut(0, 0))
+    buf = Vec.filled<u8>(n, 0)
+    if Exporter.text(job, clipboard, mut buf.items.slice_mut(0, n)) != n { return .None }
+    let text = std.text.from_utf8(buf) catch { std.Malformed {} => return .None }
+    .Some(move text)
+}
+
+priv fn export_poll(mut s: State) needs { Exporter, ui.WindowHost, std.sys.Fs } {
+    let job = s.exporting.job
+    if job == 0 { return }
+    let state = Exporter.status(job)
+    s.exporting.written = Exporter.rows(job)
+    if state == 0 { return }
+    let clipboard = s.exporting.format == "clipboard"
+    let count = s.exporting.written
+    let label = if count == 1 { "1 row" } else { "$count rows" }
+    if state == 2 {
+        s.exporting.error = export_text(job, false) ?? "Export failed"
+        if clipboard { s.status = s.exporting.error.clone() }
+    } else if state == 3 {
+        s.status = if clipboard { "Copy cancelled" } else { "Export cancelled" }
+    } else if clipboard {
+        let data = export_text(job, true)
+        if data is .Some(value) && ui.engine.host_clipboard_write(s.host, value) {
+            s.status = "Copied $label"
+        } else { s.status = "Could not copy this selection to the clipboard." }
+    } else { s.status = "Exported $label to ${filename(s.exporting.path)}" }
+    export_finish(mut s.exporting)
+    if !s.exporting.error.is_empty() && !clipboard { s.exporting.open = true }
+}
+
+priv fn export_update(mut s: State, move action: ExportAction)
+    needs { Duck, Exporter, std.sys.Fs, ui.WindowHost } {
+    if s.exporting.job != 0 {
+        match action {
+            .Close => { Exporter.cancel(s.exporting.job); s.exporting.cancelling = true }
+            .Poll => export_poll(mut s)
+            _ => ()
+        }
+        return
+    }
+    if s.exporting.confirm && !(action is .Replace | .Back | .Close) { return }
+    if s.grid.busy || s.grid.stale || s.grid.id == 0 || s.grid.headers.is_empty() || !s.grid.error.is_empty() {
+        s.status = "Run a query or open a source before exporting."
+        s.exporting.open = false
+        return
+    }
+    s.exporting.error = ""
+    match move action {
+        .Open => s.exporting = export_dialog(s, "csv")
+        .Convert { format } => s.exporting = export_dialog(s, format)
+        .QuickCsv => {
+            s.exporting = export_dialog(s, "csv")
+            export_save(mut s, true)
+        }
+        .CopyTable => {
+            s.exporting = export_dialog(s, "clipboard")
+            export_begin(mut s, false, [], [])
+        }
+        .Copy { rows, columns, header } => {
+            s.exporting = export_dialog(s, "clipboard")
+            s.exporting.header = header
+            if !rows.is_empty() { s.exporting.total = rows.len() }
+            if !columns.is_empty() { s.exporting.columns = columns.len() }
+            export_begin(mut s, false, rows, columns)
+        }
+        .Format { format } => {
+            s.exporting.approved = .None
+            s.exporting.path = export_path(s.exporting.path, format)
+            s.exporting.format = move format
+        }
+        .Change { field, text } => {
+            s.exporting.typed = true
+            match field {
+                .Path => { s.exporting.approved = .None; s.exporting.path = move text }
+                .Delimiter => s.exporting.delimiter = move text
+                .Sheet => s.exporting.sheet = move text
+                .Table => s.exporting.table = move text
+                .Root => s.exporting.root = move text
+                .Element => s.exporting.element = move text
+            }
+        }
+        .Codec { codec } => s.exporting.codec = move codec
+        .Header => s.exporting.header = !s.exporting.header
+        .Create => s.exporting.create = !s.exporting.create
+        .Types => s.exporting.types = !s.exporting.types
+        .Align => s.exporting.align = !s.exporting.align
+        .Standard => s.exporting.standard = true
+        .Github => s.exporting.standard = false
+        .Browse => s.picker = Picker { kind: "save", name: s.exporting.path.clone(), action: .Browse }
+        .Save => export_save(mut s, false)
+        .Replace => if s.exporting.confirm { s.exporting.confirm = false; export_save(mut s, false) }
+        .Back => { s.exporting.confirm = false; s.exporting.approved = .None }
+        .Close => if s.exporting.confirm { s.exporting.confirm = false; s.exporting.approved = .None } else { s.exporting.open = false }
+        .Poll => ()
+    }
+}
+
+test "export filenames keep parent folders and edited stems" {
+    assert export_path("/data/v1.0/orders.2026.csv", "xlsx") == "/data/v1.0/orders.2026.xlsx"
+    assert export_path("/data/v1.0/orders", "parquet") == "/data/v1.0/orders.parquet"
+    let e = ExportState { path: "data.csv", delimiter: "||" }
+    assert !export_validate(e).is_empty()
+    e.delimiter = "|"
+    assert export_validate(e).is_empty()
+}
+
+test "manual export confirms replacement and keeps options after going back" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-export")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("data.csv")?
+        std.sys.write_text(path, "original")?
+        let sql = "SELECT 7 AS n, '🦆' AS name"
+        let s = State {}
+        s.tabs.push(tab("", sql))
+        defer Duck.close(s.grid.id)
+        defer export_finish(mut s.exporting)
+        run_query(mut s.grid, "", sql)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        assert s.grid.total == 1
+        export_update(mut s, .Open)
+        export_update(mut s, .Change { field: .Path, text: path.clone() })
+        export_update(mut s, .Change { field: .Delimiter, text: "|" })
+        export_update(mut s, .Save)
+        assert s.exporting.confirm && s.exporting.job == 0
+        export_update(mut s, .Back)
+        assert !s.exporting.confirm && s.exporting.open && s.exporting.delimiter == "|"
+        assert std.sys.Fs.read_text(path)? == "original"
+        export_update(mut s, .Save)
+        std.sys.Fs.rename(path, dir.join("prior")?)?
+        std.sys.write_text(path, "modified")?
+        export_update(mut s, .Replace)
+        assert s.exporting.confirm && s.exporting.job == 0 && s.exporting.error.contains("changed")
+        assert std.sys.Fs.read_text(path)? == "modified"
+        std.sys.Fs.remove(path)?
+        export_update(mut s, .Replace)
+        assert !s.exporting.confirm && s.exporting.job == 0 && s.exporting.error.contains("removed")
+        assert !std.sys.Fs.exists(path)?
+        std.sys.Fs.rename(dir.join("prior")?, path)?
+        export_update(mut s, .Save)
+        export_update(mut s, .Replace)
+        assert s.exporting.job != 0
+        Exporter.wait(s.exporting.job)
+        export_update(mut s, .Poll)
+        assert !s.exporting.open && s.exporting.job == 0 && s.exporting.error.is_empty()
+        assert std.sys.Fs.read_text(path)? == "n|name\n7|🦆"
+        s.folder = dir.path()
+        export_update(mut s, .Convert { format: "parquet" })
+        export_update(mut s, .Change { field: .Path, text: dir.join("data.parquet")? })
+        export_update(mut s, .Save)
+        assert !s.exporting.error.is_empty() && s.exporting.job == 0
+    }
+}

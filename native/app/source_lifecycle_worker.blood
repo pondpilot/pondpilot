@@ -1,0 +1,54 @@
+namespace pond
+
+// Fs.list returns a complete directory. Keep the unbounded read and sort off
+// the event loop. Only the UI owner consumes entries and issues file grants.
+priv fn read_folder(mut page: FolderPage) needs { std.sys.Fs } {
+    page.loaded = true
+    if !folder_directory(page.dir) { page.failed = true; return }
+    page.entries = std.sys.Fs.list(page.dir) catch { std.sys.IoError { .. } => { page.failed = true; return } }
+    // Traverse folders before sibling files, as in the web explorer. The
+    // order decides which of several same-named inputs gets each suffix.
+    page.entries.sort_by { a, b =>
+        if a.kind is .Dir && !(b.kind is .Dir) { .Less }
+        else if b.kind is .Dir && !(a.kind is .Dir) { .Greater }
+        else { a.name.cmp(b.name) }
+    }
+}
+
+priv fn folder_worker(move worker: Worker<FolderPage, FolderPage>) needs { std.sys.Fs } {
+    defer release_worker(move worker)
+    loop {
+        let page = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        read_folder(mut page)
+        if worker.replies.send(move page) is .Err(_) { return }
+    }
+}
+
+@inline
+priv fn with_folder_worker(body: |std.sync.Channel<FolderPage>, std.sync.Channel<FolderPage>| -> u8) -> u8
+    needs { std.sys.Threads, std.sys.Stdio, std.sys.Fs } {
+    let .Some(worker) = start_worker<FolderPage, FolderPage>("folder", folder_worker) else { return 2 }
+    defer finish_worker(move worker)
+    body(worker.jobs, worker.replies)
+}
+
+priv fn folder_poll(mut s: State, jobs: std.sync.Channel<FolderPage>, results: std.sync.Channel<FolderPage>)
+    needs { std.sys.Fs } {
+    if !s.catalog.background || s.block || !s.picker.kind.is_empty() || s.remote.busy ||
+        s.exporting.open || s.exporting.job != 0 || s.chart.busy { return }
+    if results.try_recv() is .Ok(reply) && !s.catalog.scan.stack.is_empty() {
+        let top = s.catalog.scan.stack.len() - 1
+        // A folder may have been forgotten and re-added since the request.
+        if s.catalog.scan.stack[top].ticket == reply.ticket {
+            s.catalog.scan.stack[top] = move reply
+            if !catalog_busy(s) && !has_jobs(s) { discover_folders(mut s, WATCH_BUDGET) }
+        }
+    }
+    if s.catalog.scan.stack.is_empty() { return }
+    let top = s.catalog.scan.stack.len() - 1
+    let page = s.catalog.scan.stack[top]
+    if page.loaded || page.ticket != 0 { return }
+    s.catalog.ticket += 1
+    let request = FolderPage { dir: page.dir.clone(), ticket: s.catalog.ticket }
+    if jobs.try_send(move request) is .Ok(_) { s.catalog.scan.stack[top].ticket = s.catalog.ticket }
+}

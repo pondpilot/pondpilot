@@ -1,0 +1,261 @@
+namespace pond
+
+priv fn chart_bars(mut plot: ChartPlot, c: ChartConfig, d: ChartData, box: ui.Rect,
+    axis: ChartScale, first: u64, end: u64) {
+    let horizontal = plot.kind == .Horizontal
+    let stacked = plot.kind == .Stacked
+    let n = d.keys.len()
+    let step = (if horizontal { box.h } else { box.w }) / n.to_f32()
+    let positive = Vec.filled<f64>(n, 0.0)
+    let negative = Vec.filled<f64>(n, 0.0)
+    // With hundreds of sparse groups, reserve slots only for bars present
+    // at this X. With a few groups keep stable slots across categories.
+    let sparse = !stacked && end - first > 10
+    let slots = Vec.filled<u64>(n, 0)
+    let drawn = Vec.filled<u64>(n, 0)
+    if sparse {
+        for i in first..end {
+            for point in d.series[i].points { slots[point.index] += 1 }
+        }
+    }
+    for i in first..end {
+        let color = chart_color(c.scheme, i)
+        for point in d.series[i].points {
+            let j = point.index
+            let base: f64 = 0.0
+            if stacked {
+                if point.value < 0.0 {
+                    base = negative[j]
+                    negative[j] += point.value
+                } else {
+                    base = positive[j]
+                    positive[j] += point.value
+                }
+            }
+            let groups = if stacked { 1 } else if sparse { slots[j] } else { end - first }
+            let slot = if stacked { 0 } else if sparse { drawn[j] } else { i - first }
+            drawn[j] += 1
+            let span = step * 0.8
+            let cell = span / groups.to_f32()
+            let gap = if groups == 1 { 0.0 } else { std.num.min(4.0, cell * 0.18) }
+            let start = (j.to_f32() + 0.5) * step - span * 0.5 + slot.to_f32() * cell + gap * 0.5
+            let width = std.num.max(0.5, cell - gap)
+            let from = chart_fraction(axis, base)
+            let to = chart_fraction(axis, base + point.value)
+            let bar = if horizontal {
+                ui.Rect.new(box.x + box.w * std.num.min(from, to), box.y + start, box.w * (to - from).abs(), width)
+            } else {
+                ui.Rect.new(box.x + start, box.bottom() - box.h * std.num.max(from, to), width, box.h * (to - from).abs())
+            }
+            let radius = if stacked { 0.0 } else if chart_comparing(c) { 2.0 } else { 4.0 }
+            chart_mark(mut plot, bar, color, radius)
+            // Round only the value end. Keep the baseline flush at zero.
+            let cap = std.num.min(radius, std.num.min(bar.w, bar.h) * 0.5)
+            if cap > 0.0 {
+                if horizontal {
+                    chart_line(mut plot, if to >= from { bar.x } else { bar.right() - cap }, bar.y, cap, bar.h, color)
+                } else {
+                    chart_line(mut plot, bar.x, if to >= from { bar.bottom() - cap } else { bar.y }, bar.w, cap, color)
+                }
+            }
+            let anchor = if horizontal { ui.canvas.Pt.new(box.x + box.w * to, bar.y + bar.h * 0.5) }
+                else { ui.canvas.Pt.new(bar.x + bar.w * 0.5, box.bottom() - box.h * to) }
+            plot.hits.push(ChartHit { index: j, series: i, box: bar, anchor })
+        }
+    }
+}
+
+priv fn chart_lines(mut plot: ChartPlot, c: ChartConfig, d: ChartData, box: ui.Rect,
+    axis: ChartScale, first: u64, end: u64, p: Palette) {
+    let zero = box.bottom() - chart_fraction(axis, 0.0) * box.h
+    let step = box.w / d.keys.len().to_f32()
+    let scatter = plot.kind == .Scatter
+    let xs: Vec<f64> = []
+    let x_axis = ChartScale { lo: 0.0, hi: 1.0, steps: 1 }
+    if scatter {
+        let (values, scale) = chart_scatter_x(d.keys)
+        xs = move values
+        x_axis = scale
+        chart_numeric_axis(mut plot, x_axis, box, p, true, 11.0)
+    }
+    for i in first..end {
+        let color = chart_color(c.scheme, i)
+        let path: Vec<ui.canvas.Pt> = []
+        let previous: u64 = 0
+        let points = d.series[i].points
+        for k in 0..points.len() {
+            let point = points[k]
+            let x = if !xs.is_empty() { box.x + chart_fraction(x_axis, xs[point.index]) * box.w }
+                else { box.x + box.w * chart_category_fraction(plot.kind, point.index, d.keys.len()) }
+            let y = box.bottom() - chart_fraction(axis, point.value) * box.h
+            let anchor = ui.canvas.Pt.new(x, y)
+            let gap = point.index != previous + 1
+            if !scatter {
+                if gap && !path.is_empty() {
+                    chart_path(mut plot, path, color, zero)
+                    path.clear()
+                }
+                path.push(anchor)
+            }
+            let single = (k == 0 || gap) && (k + 1 == points.len() || points[k + 1].index != point.index + 1)
+            if scatter || single || (plot.kind == .Line && step >= 8.0) {
+                let r = if scatter { 4.4 } else if chart_comparing(c) { 2.0 } else { 3.5 }
+                chart_mark(mut plot, ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0), color, r)
+            }
+            plot.hits.push(ChartHit { index: point.index, series: i, box: ui.Rect.new(x - 5.0, y - 5.0, 10.0, 10.0), anchor })
+            previous = point.index
+        }
+        chart_path(mut plot, path, color, zero)
+    }
+}
+
+priv fn chart_panel(mut plot: ChartPlot, c: ChartConfig, d: ChartData, p: Palette, panel: u64,
+    top: f32, height: f32, last: bool) {
+    let horizontal = plot.kind == .Horizontal
+    let comparing = chart_comparing(c)
+    let first = if comparing { panel } else { 0 }
+    let end = if comparing { panel + 1 } else { d.series.len() }
+    let header = if comparing && (panel > 0 || c.y_label.trim().is_empty()) { d.series[panel].name.clone() }
+        else if horizontal { c.x_label.trim() } else { c.y_label.trim() }
+    let caption = if horizontal { c.y_label.trim() } else { c.x_label.trim() }
+    let head: f32 = if header.is_empty() { 0.0 } else { 25.0 }
+    let h = height - head - (if comparing { 8.0 } else { 0.0 })
+    let tick_size: f32 = if comparing { 10.0 } else if horizontal { 11.0 } else { 12.0 }
+    let slots = if horizontal { plot.size.w / 96.0 } else { h / 26.0 }
+    let axis = chart_series_scale(d, first, end, plot.kind, std.num.clamp(slots.to_u64(), 2, 4))
+    let left: f32 = if comparing || plot.size.w < 690.0 { 55.0 } else { 88.0 }
+    let right: f32 = if plot.size.w < 690.0 { 22.0 } else { 38.0 }
+    if horizontal {
+        left = std.num.clamp(plot.size.w * 0.2, 72.0, 158.0)
+        right = std.num.max(right, chart_width(chart_tick(axis, axis.steps), tick_size) * 0.5 + 6.0)
+    } else if !comparing {
+        for i in 0..=axis.steps { left = std.num.max(left, chart_width(chart_tick(axis, i), tick_size) + 15.0) }
+    }
+    let box = ui.Rect.new(left, top + head, plot.size.w - left - right, h)
+    plot.panels.push(box)
+    if !header.is_empty() {
+        if comparing { chart_mark(mut plot, ui.Rect.new(left, top + 4.0, 9.0, 9.0), chart_color(c.scheme, panel), 2.0) }
+        let x = if comparing { left + 15.0 } else { left }
+        chart_text(mut plot, ui.Rect.new(x, top, box.right() - x, 17.0), header, p.ink, 12.0, .Left, true)
+    }
+    if last && !caption.is_empty() {
+        chart_text(mut plot, ui.Rect.new(box.x, box.bottom() + 26.0, box.w, 18.0), caption, p.ink, 12.0, .Center)
+    }
+    if comparing && d.series[first].points.is_empty() {
+        chart_text(mut plot, ui.Rect.new(box.x, box.y + box.h * 0.5 - 10.0, box.w, 20.0),
+            "No data for $header", p.muted, 12.0, .Center)
+        return
+    }
+    let ink = chart_axis_color(p)
+    chart_line(mut plot, box.x - 0.5, box.y, 1.0, box.h, ink)
+    chart_line(mut plot, box.x, box.bottom() - 0.5, box.w, 1.0, ink)
+    chart_numeric_axis(mut plot, axis, box, p, horizontal, tick_size)
+    if plot.kind != .Scatter { chart_category_axis(mut plot, d, box, p, horizontal, last, comparing) }
+    if axis.lo < 0.0 && axis.hi > 0.0 {
+        let zero = chart_fraction(axis, 0.0)
+        if horizontal { chart_line(mut plot, box.x + box.w * zero - 0.5, box.y, 1.0, box.h, ink) }
+        else { chart_line(mut plot, box.x, box.bottom() - box.h * zero - 0.5, box.w, 1.0, ink) }
+    }
+    match plot.kind {
+        .Bar | .Horizontal | .Stacked => chart_bars(mut plot, c, d, box, axis, first, end)
+        .Line | .Area | .Scatter => chart_lines(mut plot, c, d, box, axis, first, end, p)
+        .Pie => ()
+    }
+}
+
+priv fn chart_polar(center: ui.canvas.Pt, r: f32, angle: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(center.x + r * std.f32.cos(angle), center.y + r * std.f32.sin(angle))
+}
+
+priv fn chart_pie_plot(mut plot: ChartPlot, c: ChartConfig, d: ChartData, p: Palette, top: f32) {
+    let points = d.series[0].points
+    let height = plot.size.h - top - 4.0
+    let line = std.num.min(25.0, (height - 4.0) / points.len().to_f32())
+    let font: f32 = if line < 18.0 || plot.size.w < 585.0 { 12.0 } else { 14.0 }
+    let total: f64 = 0.0
+    let legend: f32 = 0.0
+    let order: Vec<u64> = []
+    for i in 0..points.len() {
+        total += points[i].value
+        order.push(i)
+        legend = std.num.max(legend, chart_width(chart_fit(d.keys[i], 25), font) + 40.0)
+    }
+    if total <= 0.0 || !std.f64.is_finite(total) { return }
+    // Legend order must not change the slice colors or tooltip indices.
+    order.sort_by { a, b =>
+        if d.keys[a] < d.keys[b] { .Less } else if d.keys[a] > d.keys[b] { .Greater } else { .Equal }
+    }
+    legend = std.num.min(plot.size.w * 0.42, legend)
+    let available = plot.size.w - legend
+    let center = ui.canvas.Pt.new(available * 0.5, top + height * 0.5)
+    let radius = std.num.min(available, height) * 0.434
+    let y = center.y - line * points.len().to_f32() * 0.5
+    let end: f32 = 0.0
+    for i in 0..points.len() {
+        let share = (points[i].value / total).to_f32()
+        let start = end - std.f32.TAU * share
+        let color = chart_color(c.scheme, i)
+        plot.slices.push(ChartSlice { center, radius, start, end, color })
+        let mid = (start + end) * 0.5
+        let anchor = chart_polar(center, radius * 0.62, mid)
+        let rank: u64 = 0
+        while rank < order.len() && order[rank] != i { rank += 1 }
+        let row = ui.Rect.new(available, y + line * rank.to_f32(), legend - 15.0, line)
+        plot.hits.push(ChartHit { index: i, series: 0, box: row, anchor })
+        chart_mark(mut plot, ui.Rect.new(row.x, row.y + line * 0.5 - 5.0, 14.0, 10.0), color)
+        chart_text(mut plot, ui.Rect.new(row.x + 18.0, row.y, row.w - 18.0, line), chart_fit(d.keys[i], 25),
+            chart_legend_color(color, p), font, .Left)
+        if share >= 0.05 {
+            let percent = "${std.text.fmt_f32_fixed(share * 100.0, 0)}%"
+            let dense = points.len() > 5 || share < 0.15 || radius < 92.0
+            let sz: f32 = if dense && radius < 118.0 { 11.0 } else { 12.0 }
+            let w = chart_width(percent, sz, true)
+            let at = chart_polar(center, radius * (if dense { 0.68 } else { 0.5 }), mid)
+            let left = if dense { at.x - w * 0.5 } else if at.x > center.x { at.x } else { at.x - w }
+            // On a compact pie, keep each percentage in its own slice.
+            // The width to fit across the arc depends on its direction.
+            let across = std.f32.sin(mid).abs() * w + std.f32.cos(mid).abs() * 16.0
+            let chord = radius * 1.36 * std.f32.sin(share * std.f32.PI)
+            if share >= 0.3 || chord >= across {
+                let light = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+                let fg = if light > 0.22 { rgb(0x161923) } else { rgb(0xffffff) }
+                chart_text(mut plot, ui.Rect.new(left, at.y - 8.0, w, 16.0), percent, fg, sz, .Center, true)
+            }
+        }
+        end = start
+    }
+}
+
+priv fn chart_plot(c: ChartConfig, d: ChartData, p: Palette, width: f32, height: f32) -> ChartPlot {
+    let kind = chart_effective_type(c)
+    let comparing = chart_comparing(c)
+    let count = if comparing { d.series.len() } else { 1 }
+    let legend = kind != .Pie && !comparing && (kind == .Stacked || d.series.len() > 1)
+    let title = chart_label(c.title).trim()
+    let title_h: f32 = if title.is_empty() { 0.0 } else { 23.0 }
+    let top = title_h + if comparing || kind == .Pie { 9.0 } else { std.num.clamp(height * 0.068, 13.0, 28.0) }
+    let caption = if kind == .Horizontal { c.y_label.trim() } else { c.x_label.trim() }
+    let category = !comparing && kind != .Horizontal && kind != .Scatter
+    let ticks = if category { std.num.clamp((height - 130.0) * 0.32, 35.0, 100.0) }
+        else { std.num.clamp(height * 0.13, 32.0, 54.0) }
+    let bottom = std.num.max(ticks, if caption.is_empty() { 32.0 } else { 51.0 })
+    let foot: f32 = if legend { 26.0 } else { 0.0 }
+    let minimum = if kind == .Pie { top + 158.0 } else if comparing { top + 120.0 * count.to_f32() + bottom }
+        else { top + bottom + foot + 76.0 }
+    let size = ui.Size { w: std.num.max(240.0, width), h: std.num.max(height, std.f32.ceil(minimum)) }
+    let plot = ChartPlot { size, kind, background: p.surface, viewport: height }
+    if !title.is_empty() {
+        chart_text(mut plot, ui.Rect.new(14.0, 5.0, size.w - 28.0, 21.0), title, p.ink, 14.0, .Center, true)
+    }
+    if d.keys.is_empty() || d.series.is_empty() || d.count == 0 { return move plot }
+    if kind == .Pie {
+        chart_pie_plot(mut plot, c, d, p, top)
+        return move plot
+    }
+    if legend { chart_legend(mut plot, c, d, p, size.h - foot - (bottom - 32.0) * 0.35) }
+    let panel_height = (size.h - top - bottom - foot) / count.to_f32()
+    for panel in 0..count {
+        chart_panel(mut plot, c, d, p, panel, top + panel.to_f32() * panel_height, panel_height, panel + 1 == count)
+    }
+    move plot
+}

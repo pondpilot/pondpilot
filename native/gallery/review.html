@@ -1,0 +1,1135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src 'self' data: file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>PondPilot · UI states</title>
+    <style>
+      :root {
+        font:
+          14px/1.48 system-ui,
+          sans-serif;
+        --bg: #f5f6fa;
+        --panel: white;
+        --text: #1e2531;
+        --muted: #59657a;
+        --line: #dae0ea;
+        --brand: #424ea8;
+        --active: #ebedff;
+        --ok: #167241;
+        --red: #af2644;
+        --soft: #e8ecf3;
+        --mark: #02818c;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #171b23;
+          --panel: #202732;
+          --text: #edf1fa;
+          --muted: #adb9ce;
+          --line: #364151;
+          --brand: #b4bcff;
+          --active: #313d65;
+          --ok: #78dc9e;
+          --red: #ff91a7;
+          --soft: #2c3544;
+          --mark: #63d2d2;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--text);
+        background: var(--bg);
+        font-variant-numeric: tabular-nums;
+      }
+      header,
+      .row,
+      .group,
+      .bar,
+      .metrics,
+      figure > div,
+      summary {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header {
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+        min-height: 60px;
+        padding: 12px 22px;
+        flex-wrap: wrap;
+      }
+      header strong {
+        font-size: 18px;
+        letter-spacing: -0.5px;
+      }
+      header b {
+        font-size: 14px;
+      }
+      .sep {
+        color: var(--muted);
+      }
+      .metrics {
+        margin-left: auto;
+        gap: 22px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .metrics b {
+        font-weight: 650;
+        color: var(--text);
+      }
+      .ok {
+        color: var(--ok);
+      }
+      .bad,
+      .metrics .bad {
+        color: var(--red);
+      }
+      main {
+        display: grid;
+        grid-template-columns: 246px minmax(0, 1fr);
+      }
+      aside {
+        background: var(--panel);
+        border-right: 1px solid var(--line);
+        position: sticky;
+        top: 0;
+        height: calc(100dvh - 2px);
+        display: flex;
+        flex-direction: column;
+        padding: 16px 12px 12px;
+        gap: 10px;
+      }
+      nav {
+        overflow: auto;
+        padding-right: 3px;
+        scrollbar-width: thin;
+      }
+      nav button {
+        display: flex;
+        align-items: center;
+        width: 100%;
+        padding: 9px 10px;
+        background: transparent;
+        text-align: left;
+        gap: 8px;
+        line-height: 1.25;
+      }
+      nav small {
+        margin-left: auto;
+        font:
+          11px ui-monospace,
+          monospace;
+        color: var(--muted);
+      }
+      .dot {
+        display: inline-block;
+        flex-shrink: 0;
+        height: 7px;
+        width: 7px;
+        background: currentColor;
+        border-radius: 50%;
+      }
+      input,
+      button,
+      select {
+        font: inherit;
+        font-weight: 500;
+        color: inherit;
+        background: var(--panel);
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 6px 10px;
+        min-height: 30px;
+      }
+      input,
+      select {
+        border-color: var(--line);
+      }
+      input {
+        width: 100%;
+        font-weight: 400;
+      }
+      input[type='checkbox'] {
+        width: auto;
+        vertical-align: middle;
+        min-height: auto;
+        accent-color: var(--brand);
+      }
+      button,
+      select,
+      summary,
+      label {
+        cursor: pointer;
+      }
+      button:hover,
+      tbody tr:hover {
+        background: var(--soft);
+      }
+      button[aria-pressed='true'],
+      nav button[aria-current='true'],
+      tr[aria-selected='true'] {
+        color: var(--brand);
+        background: var(--active);
+      }
+      :focus-visible {
+        outline: 2px solid var(--brand);
+        outline-offset: 1px;
+      }
+      section {
+        min-width: 0;
+        padding: 22px clamp(14px, 2.4vw, 40px) 40px;
+      }
+      #viewer > .bar > .row {
+        flex-wrap: wrap;
+        max-width: 100%;
+      }
+      .bar {
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      .group {
+        display: inline-flex;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 3px;
+        gap: 2px;
+        font-size: 13px;
+      }
+      .group button {
+        padding: 5px 11px;
+      }
+      h1,
+      h2,
+      p,
+      figure {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(21px, 2vw, 29px);
+        letter-spacing: -0.7px;
+        font-weight: 650;
+      }
+      h2,
+      summary {
+        font-size: 15px;
+        font-weight: 600;
+      }
+      small,
+      figcaption,
+      p,
+      code {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      code {
+        font-family: ui-monospace, monospace;
+      }
+      #stage {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 425px), 1fr));
+        gap: 16px;
+        margin: 14px 0 18px;
+      }
+      figure {
+        min-width: 0;
+      }
+      figure > div {
+        justify-content: space-between;
+        margin-bottom: 7px;
+      }
+      figure strong {
+        font-size: 13px;
+      }
+      a {
+        color: var(--brand);
+      }
+      .photo {
+        display: block;
+        position: relative;
+        line-height: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: var(--panel);
+      }
+      img {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .mark {
+        position: absolute;
+        border-radius: 3px;
+        outline: 2px solid #f99137;
+        box-shadow: 0 0 0 3px #04152399;
+        pointer-events: none;
+      }
+      .point {
+        position: absolute;
+        width: 9px;
+        height: 9px;
+        transform: translate(-50%, -50%);
+        border-radius: 50%;
+        background: #60dfc8;
+        outline: 1px solid #233334;
+        box-shadow: 0 0 0 2px #ffffff99;
+        cursor: pointer;
+      }
+      #summary,
+      .box {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        padding: 15px 18px;
+        border-radius: 11px;
+        margin: 12px 0;
+      }
+      #summary {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px 22px;
+        font-size: 13px;
+        padding: 12px 16px;
+      }
+      #summary span {
+        color: var(--muted);
+      }
+      #summary strong {
+        font-weight: 600;
+        color: var(--text);
+      }
+      .box {
+        overflow: auto;
+      }
+      #issues {
+        padding: 12px 18px;
+        color: var(--red);
+        border-left: 3px solid var(--red);
+        background: var(--panel);
+        overflow-wrap: anywhere;
+        font-weight: 500;
+      }
+      table {
+        border-collapse: collapse;
+        text-align: left;
+        width: 100%;
+        font-size: 13px;
+        margin-top: 10px;
+      }
+      td,
+      th {
+        border-top: 1px solid var(--line);
+        padding: 9px;
+        white-space: nowrap;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 500;
+        font-size: 12px;
+        background: var(--bg);
+      }
+      tbody tr {
+        cursor: pointer;
+      }
+      td:first-child {
+        font-weight: 600;
+      }
+      td button {
+        background: transparent;
+        padding: 0 3px;
+        min-height: 24px;
+      }
+      td:last-child,
+      th:last-child {
+        text-align: right;
+      }
+      #trace {
+        margin-top: 8px;
+        line-height: 2;
+      }
+      footer {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+        justify-content: space-between;
+        color: var(--muted);
+        margin-top: 20px;
+      }
+      #timeline {
+        display: grid;
+        grid-template-columns: auto minmax(80px, 1fr) auto auto;
+        gap: 12px;
+        align-items: center;
+        margin: 0 0 18px;
+        border-block: 1px solid var(--line);
+        padding: 10px 0;
+      }
+      #play {
+        min-width: 104px;
+        color: var(--brand);
+        border-color: var(--line);
+      }
+      #scrub {
+        accent-color: var(--brand);
+        padding: 0;
+        cursor: pointer;
+        margin: 0;
+      }
+      #progress {
+        text-align: right;
+        font-size: 12px;
+        font-weight: 550;
+      }
+      #progress small {
+        display: block;
+        font-weight: 400;
+      }
+      #mosaic {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
+        gap: 16px;
+        margin-bottom: 24px;
+      }
+      #mosaic button {
+        padding: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+      }
+      #mosaic button:hover,
+      #mosaic button[aria-current='true'] {
+        border-color: var(--brand);
+        color: var(--brand);
+      }
+      #mosaic img {
+        aspect-ratio: var(--ratio);
+        background: var(--soft);
+      }
+      #mosaic .row {
+        padding: 10px 12px;
+        text-align: left;
+        font-size: 13px;
+      }
+      #mosaic small {
+        margin-left: auto;
+        white-space: nowrap;
+      }
+      #inputs select {
+        min-width: 0;
+        max-width: 340px;
+        width: 100%;
+        font-size: 13px;
+      }
+      #inputs .row {
+        flex: 1 1 290px;
+        min-width: 0;
+        justify-content: flex-end;
+      }
+      #inputs button {
+        background: var(--soft);
+      }
+      #inputs .bar {
+        margin-bottom: 10px;
+      }
+      #inputs p {
+        margin-top: 10px;
+      }
+      #tiles {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        max-width: 900px;
+      }
+      #inputs figcaption {
+        font-weight: 550;
+        margin-bottom: 5px;
+      }
+      #rowImage,
+      #tiles .crop {
+        background-repeat: no-repeat;
+        border-radius: 6px;
+        outline: 1px solid var(--line);
+      }
+      #rowScroll {
+        display: block;
+        padding: 1px;
+        margin: 0 -1px 12px;
+        overflow-x: auto;
+        scrollbar-width: thin;
+      }
+      #tiles .crop {
+        background-size: 400% auto;
+        aspect-ratio: 4;
+      }
+      .point {
+        border: 0;
+        padding: 0;
+        min-height: 0;
+        cursor: pointer;
+      }
+      .point[aria-pressed='true'],
+      .point:hover {
+        background: #ff9253;
+        box-shadow: 0 0 0 4px #ffb36b70;
+        z-index: 1;
+      }
+      @media (max-width: 650px) {
+        #tiles {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        #timeline {
+          grid-template-columns: auto minmax(60px, 1fr) auto;
+          gap: 8px;
+        }
+        #progress {
+          grid-area: 2/1/3/4;
+          display: flex;
+          justify-content: space-between;
+          gap: 5px;
+          flex-wrap: wrap;
+        }
+        #play {
+          min-width: 85px;
+          font-size: 12px;
+        }
+        #speed {
+          padding: 4px;
+          font-size: 12px;
+        }
+        #inputs .row {
+          justify-content: flex-start;
+        }
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 875px) {
+        main {
+          display: block;
+        }
+        aside {
+          height: auto;
+          position: static;
+          border: 0;
+          border-bottom: 1px solid var(--line);
+          display: grid;
+          grid-template-columns: 1fr auto;
+        }
+        nav {
+          grid-column: 1/-1;
+          display: flex;
+          gap: 2px;
+        }
+        nav button {
+          width: auto;
+          white-space: nowrap;
+        }
+        nav small,
+        aside > small {
+          display: none;
+        }
+        header {
+          gap: 6px;
+        }
+        #viewer > .bar > .row {
+          gap: 5px;
+        }
+        .group button {
+          padding-inline: 8px;
+        }
+        .group {
+          flex-wrap: wrap;
+        }
+        aside {
+          grid-template-columns: minmax(0, 1fr) auto;
+        }
+        .metrics {
+          margin-left: 0;
+          flex-wrap: wrap;
+          gap: 6px 12px;
+        }
+        section {
+          padding-top: 12px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <svg width="34" height="29" viewBox="0 0 51 42" aria-hidden="true">
+        <rect y="15" width="39" height="27" rx="13.5" fill="#7b8693" />
+        <rect x="10" y="20" width="21" height="17" rx="9" fill="#b5bfc9" />
+        <circle cx="31.5" cy="13.5" r="13.5" fill="#4cae4f" />
+        <circle cx="31" cy="13" r="1.6" fill="#1b255a" />
+        <circle cx="43" cy="13" r="1.6" fill="#1b255a" />
+        <rect x="33" y="15" width="18" height="9" rx="4.5" fill="#f4a462" />
+      </svg>
+      <strong>PondPilot</strong><span class="sep">/</span><b>UI states</b>
+      <div id="metrics" class="metrics"></div>
+    </header>
+    <main>
+      <aside>
+        <input
+          type="search"
+          id="search"
+          placeholder="Find a state…"
+          aria-label="Search UI states"
+        />
+        <select id="scope" aria-label="Filter states">
+          <option value="all">All states</option>
+          <option value="failed">Failures</option>
+          <option value="paired">React pairs</option>
+          <option value="desktop">Desktop only</option>
+        </select>
+        <small id="count"></small>
+        <nav id="nav" aria-label="UI states"></nav>
+        <small>Use ↑ and ↓ to move between states</small>
+      </aside>
+      <section id="empty" role="status" hidden>
+        <h2></h2>
+        <p></p>
+      </section>
+      <section id="viewer">
+        <div class="bar">
+          <div>
+            <h1 id="name"></h1>
+            <p id="info"></p>
+          </div>
+          <div class="row">
+            <div class="group"><button id="overview" aria-pressed="false">Overview</button></div>
+            <div class="group" id="size"></div>
+            <div class="group" id="theme"></div>
+          </div>
+        </div>
+        <div id="timeline" aria-label="Play captured views">
+          <button id="play" type="button">Play views</button>
+          <input id="scrub" type="range" min="1" value="1" aria-label="Current view" />
+          <output id="progress" for="scrub"></output>
+          <select id="speed" aria-label="Playback speed">
+            <option value="1000">1 view/s</option>
+            <option value="250" selected>4 views/s</option>
+            <option value="100">10 views/s</option>
+          </select>
+        </div>
+        <div id="mosaic" hidden></div>
+        <div id="detail">
+          <div id="issues" role="status" hidden></div>
+          <div class="bar">
+            <div class="group" id="mode"></div>
+            <label><input type="checkbox" id="points" /> Show input targets</label>
+          </div>
+          <div id="stage"></div>
+          <div id="summary"></div>
+          <div id="inputs" class="box" hidden>
+            <div class="bar">
+              <h2>Input states</h2>
+              <div class="row">
+                <button id="prev" aria-label="Previous input target">←</button>
+                <select id="target" aria-label="Input target"></select>
+                <button id="next" aria-label="Next input target">→</button>
+              </div>
+            </div>
+            <figure id="rowPreview" hidden>
+              <figcaption>Row at rest</figcaption>
+              <div id="rowScroll"><div id="rowImage" role="img"></div></div>
+            </figure>
+            <div id="tiles"></div>
+            <p id="route"></p>
+          </div>
+          <div class="box" id="controls">
+            <div class="bar">
+              <h2>Control bounds</h2>
+              <p>Choose a row to locate the control in each capture.</p>
+            </div>
+            <table>
+              <thead id="columns"></thead>
+              <tbody id="list"></tbody>
+            </table>
+            <p id="caption"></p>
+          </div>
+          <details class="box" id="steps">
+            <summary>React steps</summary>
+            <p id="trace"></p>
+          </details>
+          <footer>
+            <p id="status"></p>
+            <a id="raw" href="results.json">Open results JSON</a>
+          </footer>
+        </div>
+      </section>
+    </main>
+    <script>
+      'use strict';
+      const data = /* CAPTURES */ null;
+      const $ = (id) => document.getElementById(id);
+      const el = (tag, text, cls) => {
+        const node = document.createElement(tag);
+        if (text !== undefined) node.textContent = text;
+        if (cls) node.className = cls;
+        return node;
+      };
+      const total = (key) => data.reduce((sum, row) => sum + row[key], 0).toLocaleString('en-US');
+      const all = [...new Set(data.map((r) => r.name))];
+      const byName = (name) => data.filter((r) => r.name === name);
+      const failed = data.filter((r) => r.errors.length);
+      const title = (name) =>
+        (name[0].toUpperCase() + name.slice(1))
+          .replaceAll('-', ' ')
+          .replace(/\b(sql|csv|tsv|xlsx|xml)\b/gi, (s) => s.toUpperCase());
+      const initials =
+        data.find((r) => r.stem === location.hash.slice(1)) ||
+        failed[0] ||
+        data.find((r) => r.stem === 'results-1180-dark') ||
+        data[0];
+      let active = initials,
+        shown = [],
+        view = 'Compare',
+        preferred = 'Compare',
+        key;
+      for (const [value, label] of [
+        [total('states'), 'states'],
+        [data.length, 'frames'],
+        [data.filter((r) => r.web).length, 'React pairs'],
+        [failed.length, 'failures'],
+      ]) {
+        const node = el('span');
+        node.append(
+          el('b', value, label === 'failures' ? (failed.length ? 'bad' : 'ok') : ''),
+          ' ' + label,
+        );
+        $('metrics').append(node);
+      }
+      let overview = false,
+        timer,
+        selected = 0;
+      const fmt = (n) => n.toLocaleString('en-US');
+      const visibleFrames = () =>
+        shown.map((name) => {
+          const variants = byName(name);
+          const match = variants.find((r) => r.width === active.width && r.theme === active.theme);
+          return $('scope').value === 'failed' && !match?.errors.length
+            ? variants.find((r) => r.errors.length)
+            : match || variants[0];
+        });
+      function stop() {
+        clearTimeout(timer);
+        timer = undefined;
+        $('play').textContent = 'Play views';
+      }
+      function replay() {
+        const views = visibleFrames();
+        const i = views.indexOf(active);
+        if (i < 0 || i + 1 >= views.length || document.hidden) return stop();
+        $('play').textContent = 'Pause';
+        timer = setTimeout(
+          () => {
+            navigate(views[i + 1], true);
+            replay();
+          },
+          Number($('speed').value),
+        );
+      }
+      $('play').onclick = () => {
+        if (timer !== undefined) return stop();
+        overview = false;
+        const views = visibleFrames();
+        navigate(views.at(-1) === active ? views[0] : active);
+        replay();
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) stop();
+      });
+      $('scrub').oninput = () => {
+        overview = false;
+        navigate(visibleFrames()[Number($('scrub').value) - 1]);
+      };
+      $('overview').onclick = () => {
+        stop();
+        overview = !overview;
+        display();
+      };
+      function timeline() {
+        const views = visibleFrames();
+        const i = views.indexOf(active);
+        const states = (rows) => fmt(rows.reduce((sum, r) => sum + r.states, 0));
+        $('scrub').max = Math.max(1, views.length);
+        $('scrub').value = i + 1;
+        $('scrub').setAttribute('aria-valuetext', title(active.name));
+        $('play').disabled = views.length < 2;
+        $('progress').replaceChildren(
+          'View ' + (i + 1) + ' / ' + views.length,
+          el('small', states(views.slice(0, i + 1)) + ' / ' + states(views) + ' states'),
+        );
+        $('overview').setAttribute('aria-pressed', overview);
+        $('mosaic').hidden = !overview;
+        $('detail').hidden = overview;
+        $('mosaic').replaceChildren();
+        if (!overview) return;
+        for (const r of views) {
+          const button = el('button');
+          button.setAttribute('aria-current', r === active);
+          button.onclick = () => {
+            overview = false;
+            navigate(r);
+            $('overview').focus();
+          };
+          const image = el('img');
+          image.loading = 'lazy';
+          image.alt = '';
+          image.style.setProperty('--ratio', r.width + '/' + r.height);
+          if (r.native) image.src = r.native;
+          const caption = el('div', undefined, 'row');
+          caption.append(
+            el('span', '', 'dot ' + (r.errors.length ? 'bad' : 'ok')),
+            title(r.name),
+            el('small', r.errors.length ? 'Failed' : r.states + ' states'),
+          );
+          button.append(image, caption);
+          $('mosaic').append(button);
+        }
+      }
+      function chooseTarget(index) {
+        const r = active;
+        if (!r.strip || !r.points?.length) return;
+        selected = (index + r.points.length) % r.points.length;
+        $('target').selectedIndex = selected;
+        for (const [i, marker] of document.querySelectorAll('.point').entries())
+          marker.setAttribute('aria-pressed', i === selected);
+        const [x, y, name, press, focus] = r.points[selected];
+        const box = r.rows?.[selected];
+        $('rowPreview').hidden = !box;
+        if (box) {
+          const [left, top, right, bottom] = box;
+          const row = $('rowImage');
+          row.setAttribute('aria-label', name + ' · Row at rest');
+          row.style.width = right - left + 'px';
+          row.style.height = bottom - top + 'px';
+          row.style.backgroundImage = 'url("' + r.native + '")';
+          row.style.backgroundPosition = -left + 'px ' + -top + 'px';
+          $('rowScroll').scrollLeft = 0;
+        }
+        $('tiles').replaceChildren();
+        for (const [i, label] of [
+          'Rest',
+          'Hover',
+          press ? 'Pressed' : 'Pointer down',
+          'Keyboard focus',
+        ].entries()) {
+          const tile = el('figure');
+          const crop = el('div', undefined, 'crop');
+          crop.style.backgroundImage = 'url("' + r.strip + '")';
+          crop.style.backgroundPosition =
+            (100 * i) / 3 + '% ' + (100 * selected) / Math.max(1, r.points.length - 1) + '%';
+          crop.setAttribute('role', 'img');
+          crop.setAttribute('aria-label', name + ' · ' + label);
+          tile.append(el('figcaption', label), crop);
+          $('tiles').append(tile);
+        }
+        $('route').textContent = [
+          'Target ' + (selected + 1) + ' / ' + r.points.length,
+          '192 × 48 px samples',
+          'x ' + x + ', y ' + y,
+          press ? 'Press registered' : 'Handled by pointer input',
+          focus ? 'Focused' : 'No focus',
+        ].join('   ·   ');
+      }
+      function interactions() {
+        const r = active;
+        $('inputs').hidden = !r.strip || view === 'React';
+        if ($('inputs').hidden) return;
+        $('target').replaceChildren(
+          ...r.points.map((p, i) => {
+            const opt = el('option', i + 1 + ' · ' + p[2]);
+            opt.value = i;
+            return opt;
+          }),
+        );
+        chooseTarget(selected);
+      }
+      $('target').onchange = () => chooseTarget(Number($('target').value));
+      $('next').onclick = () => chooseTarget(selected + 1);
+      $('prev').onclick = () => chooseTarget(selected - 1);
+      function pick(group, values, current, choose) {
+        const root = $(group);
+        root.replaceChildren();
+        for (const value of values) {
+          const b = el('button', value);
+          b.setAttribute('aria-pressed', current === value);
+          b.onclick = () => choose(value);
+          root.append(b);
+        }
+        root.hidden = values.length < 2;
+      }
+      function navigate(row, playing = false) {
+        if (!row) return;
+        if (!playing) stop();
+        selected = row.targets?.run ?? 0;
+        active = row;
+        key = undefined;
+        if (location.hash.slice(1) !== row.stem) history.replaceState(null, '', '#' + row.stem);
+        sidebar();
+        display();
+      }
+      function sidebar() {
+        const query = $('search').value.trim().toLowerCase().replaceAll(' ', '-');
+        const scope = $('scope').value;
+        const nav = $('nav');
+        nav.replaceChildren();
+        shown = [];
+        for (const name of all) {
+          const cases = byName(name);
+          const failures = cases.filter((r) => r.errors.length);
+          const paired = cases.some((r) => r.web);
+          if (
+            !name.includes(query) ||
+            (scope === 'failed' && !failures.length) ||
+            (scope === 'paired' && !paired) ||
+            (scope === 'desktop' && paired)
+          )
+            continue;
+          shown.push(name);
+          const b = el('button');
+          b.setAttribute('aria-current', name === active.name);
+          b.append(
+            el('span', '', 'dot ' + (failures.length ? 'bad' : 'ok')),
+            title(name),
+            el('small', failures.length ? failures.length + ' fail' : paired ? '2×' : '1×'),
+          );
+          b.onclick = () => openByName(name);
+          nav.append(b);
+        }
+        $('viewer').hidden = shown.length === 0;
+        $('empty').hidden = shown.length !== 0;
+        if (!shown.length) {
+          const clear = scope === 'failed' && !failed.length;
+          $('empty').querySelector('h2').textContent = clear
+            ? 'All checks passed'
+            : 'No matching states';
+          $('empty').querySelector('p').textContent = clear
+            ? 'Choose All states to inspect the captures.'
+            : 'Try another name or filter.';
+        }
+        $('count').textContent = shown.length + ' of ' + all.length + ' scenes';
+        const button = nav.querySelector('[aria-current=true]');
+        if (
+          button &&
+          nav.scrollHeight > nav.clientHeight &&
+          (button.offsetTop < nav.scrollTop ||
+            button.offsetTop + button.offsetHeight > nav.scrollTop + nav.clientHeight)
+        )
+          nav.scrollTop = button.offsetTop - nav.clientHeight / 2;
+      }
+      function openByName(name) {
+        overview = false;
+        const rows = byName(name);
+        const firstFailure = $('scope').value === 'failed' && rows.find((r) => r.errors.length);
+        navigate(
+          firstFailure ||
+            rows.find((r) => r.width === active.width && r.theme === active.theme) ||
+            rows[0],
+        );
+      }
+      function figure(side, label) {
+        const r = active;
+        if (!r[side]) return;
+        const node = el('figure'),
+          bar = el('div');
+        const link = el('a', 'Full size ↗');
+        link.href = r[side];
+        link.target = '_blank';
+        link.rel = 'noopener';
+        bar.append(el('strong', label), link);
+        const frame = el('span', undefined, 'photo');
+        const photo = el('img');
+        photo.src = r[side];
+        photo.alt = label + ' · ' + r.stem;
+        photo.width = r.width;
+        photo.height = r.height;
+        frame.append(photo);
+        const pos = (target, x, y) => {
+          target.style.left = (x * 100) / r.width + '%';
+          target.style.top = (y * 100) / r.height + '%';
+        };
+        const box = r.controls.find((n) => n.key === key)?.[side];
+        if (box) {
+          const mark = el('span', undefined, 'mark');
+          pos(mark, box[0], box[1]);
+          mark.style.width = (box[2] * 100) / r.width + '%';
+          mark.style.height = (box[3] * 100) / r.height + '%';
+          frame.append(mark);
+        }
+        if (side === 'native' && $('points').checked)
+          for (const [i, [x, y, name, press, focus]] of (r.points || []).entries()) {
+            const mark = el(r.strip ? 'button' : 'span', undefined, 'point');
+            if (r.strip) {
+              mark.setAttribute('aria-label', 'Inspect ' + name);
+              mark.setAttribute('aria-pressed', selected === i);
+              mark.onclick = () => chooseTarget(i);
+            }
+            pos(mark, x, y);
+            mark.title = name + ' · hover' + (press ? ' · press' : '') + (focus ? ' · focus' : '');
+            frame.append(mark);
+          }
+        node.append(bar, frame);
+        $('stage').append(node);
+      }
+      function pictures() {
+        $('stage').replaceChildren();
+        if (view === 'Compare' || view === 'Blood UI') figure('native', 'Blood UI');
+        if (view === 'Compare' || view === 'React') figure('web', 'React');
+        if (view === 'Baseline') {
+          figure('native', 'Blood UI');
+          figure('baseline', 'Previous native capture');
+        }
+      }
+      function display() {
+        const r = active,
+          variants = byName(r.name);
+        const dimensions = [...new Set(variants.map((s) => s.width))];
+        const themes = [
+          ...new Set(variants.filter((s) => s.width === r.width).map((s) => title(s.theme))),
+        ];
+        pick('size', dimensions, r.width, (width) =>
+          navigate(
+            variants.find((s) => s.width === width && s.theme === r.theme) ||
+              variants.find((s) => s.width === width),
+          ),
+        );
+        pick('theme', themes, title(r.theme), (theme) =>
+          navigate(variants.find((s) => s.width === r.width && title(s.theme) === theme)),
+        );
+        const modes = r.web ? ['Compare', 'Blood UI', 'React'] : ['Blood UI'];
+        if (r.baseline) modes.push('Baseline');
+        view = modes.includes(preferred) ? preferred : modes[0];
+        pick('mode', modes, view, (mode) => {
+          preferred = mode;
+          display();
+        });
+        timeline();
+        $('name').textContent = overview ? 'All views' : title(r.name);
+        $('info').textContent = [
+          r.width + ' × ' + r.height,
+          r.states + ' states',
+          r.probes + ' targets',
+        ].join('   ·   ');
+        if (overview) {
+          $('info').textContent =
+            shown.length + ' views · ' + r.width + ' × ' + r.height + ' · ' + title(r.theme);
+          return;
+        }
+        $('issues').hidden = !r.errors.length;
+        $('issues').replaceChildren(...r.errors.map((e) => el('div', e)));
+        pictures();
+        interactions();
+        const summary = $('summary');
+        summary.replaceChildren(
+          el('b', r.errors.length ? 'Failed' : 'Passed', r.errors.length ? 'bad' : 'ok'),
+        );
+        for (const [name, value] of Object.entries(r.evidence)) {
+          const node = el('span', name + '  ');
+          node.append(el('strong', String(value)));
+          summary.append(node);
+        }
+        if (r.changed !== undefined)
+          summary.append(el('span', r.changed + '% changed from baseline'));
+        if (!Object.keys(r.evidence).length)
+          summary.append(el('span', r.controls.length + ' control checks'));
+        const head = el('tr');
+        for (const s of [
+          'Control',
+          'Blood UI · x, y, w, h',
+          ...(r.web ? ['React · x, y, w, h', 'RGB Δ'] : ['Role']),
+        ])
+          head.append(el('th', s));
+        $('columns').replaceChildren(head);
+        $('list').replaceChildren();
+        for (const n of r.controls) {
+          const tr = el('tr');
+          tr.setAttribute('aria-selected', n.key === key);
+          const name = el('td'),
+            button = el('button', title(n.key));
+          button.title = n.label;
+          name.append(button);
+          const box = (side) => {
+            const cell = el('td');
+            cell.append(el('code', n[side]?.map((x) => Math.round(x)).join(', ') || 'Missing'));
+            cell.title = side === 'web' ? n.webLabel || '' : n.label;
+            return cell;
+          };
+          tr.append(name, box('native'));
+          if (r.web) tr.append(box('web'));
+          tr.append(el('td', r.web ? (n.delta ?? '—') : n.role));
+          tr.onclick = () => {
+            key = key === n.key ? undefined : n.key;
+            for (const row of $('list').children)
+              row.setAttribute('aria-selected', row === tr && !!key);
+            pictures();
+            if (key && Object.hasOwn(r.targets || {}, key)) chooseTarget(r.targets[key]);
+          };
+          $('list').append(tr);
+        }
+        $('caption').textContent = r.web
+          ? 'RGB Δ measures the average channel difference between normalized control crops on a 0–255 scale. Desktop and web layouts can differ. Failures use the state contracts and native regression checks.'
+          : 'Bounds are in logical pixels. This state has native checks only.';
+        $('steps').hidden = !r.trace.length;
+        $('trace').textContent = r.trace.map(title).join('   →   ');
+        $('status').textContent = r.stem + '  ·  ' + r.advice + ' padding advisories';
+      }
+      function filter() {
+        stop();
+        sidebar();
+        if (shown.length && !shown.includes(active.name)) navigate(visibleFrames()[0]);
+        else if (shown.length) display();
+      }
+      $('search').oninput = filter;
+      $('scope').onchange = () => {
+        filter();
+        if ($('scope').value === 'failed' && shown.length) openByName(shown[0]);
+      };
+      $('points').onchange = pictures;
+      window.addEventListener('hashchange', () => {
+        const next = data.find((r) => r.stem === location.hash.slice(1));
+        if (!next) return;
+        $('search').value = '';
+        $('scope').value = 'all';
+        navigate(next);
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.target.matches('input,select') || event.ctrlKey || event.metaKey || event.altKey)
+          return;
+        if (event.key === '/') {
+          event.preventDefault();
+          $('search').focus();
+          return;
+        }
+        if (shown.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+          event.preventDefault();
+          openByName(
+            shown[
+              (shown.indexOf(active.name) + (event.key === 'ArrowUp' ? -1 : 1) + shown.length) %
+                shown.length
+            ],
+          );
+        }
+      });
+      selected = active.targets?.run ?? 0;
+      sidebar();
+      display();
+    </script>
+  </body>
+</html>

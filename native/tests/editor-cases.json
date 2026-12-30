@@ -1,0 +1,394 @@
+[
+  {
+    "id": "split",
+    "sql": "-- intro;\nSELECT 'a;🦆' AS value; /* ; */ SELECT 2;",
+    "statements": [
+      {
+        "start": 10,
+        "end": 34
+      },
+      {
+        "start": 44,
+        "end": 52
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_RF_004",
+        "severity": "info",
+        "span": {
+          "start": 29,
+          "end": 34
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 52,
+          "end": 53
+        }
+      }
+    ]
+  },
+  {
+    "id": "cte",
+    "sql": "WITH item AS (SELECT 1 AS n) SELECT item.n FROM item;",
+    "statements": [
+      {
+        "start": 0,
+        "end": 52
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_LT_008",
+        "severity": "info",
+        "span": {
+          "start": 29,
+          "end": 52
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 52,
+          "end": 53
+        }
+      }
+    ]
+  },
+  {
+    "id": "unicode",
+    "sql": "WITH café AS (SELECT '🦆' AS 名称) SELECT café.名称 FROM café;",
+    "statements": [
+      {
+        "start": 0,
+        "end": 70
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_LT_008",
+        "severity": "info",
+        "span": {
+          "start": 40,
+          "end": 70
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 70,
+          "end": 71
+        }
+      }
+    ]
+  },
+  {
+    "id": "quoted",
+    "sql": "SELECT \"a;b\", \"a\"\"b\" FROM \"source; file\";",
+    "statements": [
+      {
+        "start": 0,
+        "end": 40
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_LT_009",
+        "severity": "info",
+        "span": {
+          "start": 0,
+          "end": 20
+        }
+      },
+      {
+        "code": "LINT_RF_005",
+        "severity": "warning",
+        "span": {
+          "start": 7,
+          "end": 12
+        }
+      },
+      {
+        "code": "LINT_RF_005",
+        "severity": "warning",
+        "span": {
+          "start": 14,
+          "end": 20
+        }
+      },
+      {
+        "code": "LINT_RF_005",
+        "severity": "warning",
+        "span": {
+          "start": 26,
+          "end": 40
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 40,
+          "end": 41
+        }
+      }
+    ]
+  },
+  {
+    "id": "malformed",
+    "sql": "SELECT foo FROM (",
+    "statements": [
+      {
+        "start": 0,
+        "end": 17
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "PARSE_ERROR",
+        "severity": "error",
+        "span": {
+          "start": 0,
+          "end": 17
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 17,
+          "end": 17
+        }
+      }
+    ]
+  },
+  {
+    "id": "lint",
+    "sql": "SELECT a,b FROM t",
+    "statements": [
+      {
+        "start": 0,
+        "end": 17
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_LT_009",
+        "severity": "info",
+        "span": {
+          "start": 0,
+          "end": 10
+        }
+      },
+      {
+        "code": "LINT_LT_001",
+        "severity": "info",
+        "span": {
+          "start": 9,
+          "end": 10
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 17,
+          "end": 17
+        }
+      }
+    ]
+  },
+  {
+    "id": "keyword",
+    "sql": "SELECT * FR",
+    "statements": [
+      {
+        "start": 0,
+        "end": 11
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 11,
+          "end": 11
+        }
+      }
+    ],
+    "cursor": 11,
+    "edit": "SELECT * FROM"
+  },
+  {
+    "id": "alias",
+    "sql": "SELECT d.reg FROM data d",
+    "statements": [
+      {
+        "start": 0,
+        "end": 24
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_AL_001",
+        "severity": "warning",
+        "span": {
+          "start": 23,
+          "end": 24
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 24,
+          "end": 24
+        }
+      }
+    ],
+    "cursor": 12,
+    "edit": "SELECT d.region FROM data d"
+  },
+  {
+    "id": "suffix",
+    "sql": "SELECT d.order_x FROM data d",
+    "statements": [
+      {
+        "start": 0,
+        "end": 28
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_AL_001",
+        "severity": "warning",
+        "span": {
+          "start": 27,
+          "end": 28
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 28,
+          "end": 28
+        }
+      }
+    ],
+    "cursor": 13,
+    "edit": "SELECT d.order_month FROM data d"
+  },
+  {
+    "id": "utf8-offset",
+    "sql": "SELECT '🦆', d.reg FROM data d",
+    "statements": [
+      {
+        "start": 0,
+        "end": 32
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_LT_009",
+        "severity": "info",
+        "span": {
+          "start": 0,
+          "end": 20
+        }
+      },
+      {
+        "code": "LINT_AL_003",
+        "severity": "info",
+        "span": {
+          "start": 7,
+          "end": 13
+        }
+      },
+      {
+        "code": "LINT_AL_001",
+        "severity": "warning",
+        "span": {
+          "start": 31,
+          "end": 32
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 32,
+          "end": 32
+        }
+      }
+    ],
+    "cursor": 20,
+    "edit": "SELECT '🦆', d.region FROM data d"
+  },
+  {
+    "id": "quoted-id",
+    "sql": "SELECT \"orde\" FROM data",
+    "statements": [
+      {
+        "start": 0,
+        "end": 23
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_RF_006",
+        "severity": "info",
+        "span": {
+          "start": 7,
+          "end": 13
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 23,
+          "end": 23
+        }
+      }
+    ],
+    "cursor": 12,
+    "edit": "SELECT \"orde\" FROM data"
+  },
+  {
+    "id": "function",
+    "sql": "SELECT * from abs",
+    "statements": [
+      {
+        "start": 0,
+        "end": 17
+      }
+    ],
+    "diagnostics": [
+      {
+        "code": "LINT_CP_001",
+        "severity": "info",
+        "span": {
+          "start": 9,
+          "end": 13
+        }
+      },
+      {
+        "code": "LINT_LT_012",
+        "severity": "info",
+        "span": {
+          "start": 17,
+          "end": 17
+        }
+      }
+    ],
+    "cursor": 17,
+    "edit": "SELECT * from abs"
+  }
+]

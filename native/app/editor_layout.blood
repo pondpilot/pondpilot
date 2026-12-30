@@ -1,0 +1,483 @@
+namespace pond
+
+priv const EDITOR_BAR: f32 = 44.0
+priv const EDITOR_STATUS: f32 = 25.0
+priv const EDITOR_GRIP: f32 = 7.0
+priv const EDITOR_FIND: f32 = 38.0
+
+priv fn editor_line_height(prefs: EditorPrefs) -> f32 {
+    std.num.clamp(prefs.font_size, 8, 40).to_f32() + 8.0
+}
+
+priv fn editor_panel_height(t: Tab) -> f32 {
+    if t.panel == .None { return 0.0 }
+    if t.panel is .Commands | .References | .Outline { return 3.0 * EDITOR_FIND }
+    if t.panel is .Replace | .Issues | .QuickFix { return 2.0 * EDITOR_FIND }
+    EDITOR_FIND
+}
+
+// On short windows the chart takes the result workspace. Leave enough room
+// to open a find panel without hiding a previously focused editor.
+priv fn chart_with_editor(s: State, height: f32) -> bool {
+    s.chart.open && !s.chart.fullscreen && grid_kind(s) == "script" &&
+        height >= GRID_FRAME + GRID_SCRIPT_BAR + EDITOR_BAR + EDITOR_STATUS + EDITOR_GRIP +
+            editor_line_height(s.prefs) + 3.0 * EDITOR_FIND + 302.0
+}
+
+priv fn editor_rows(s: State, height: f32) -> u64 {
+    let reserved = editor_panel_height(s.tabs[s.active]) + EDITOR_BAR + EDITOR_STATUS + EDITOR_GRIP
+    let width = grid_workspace_width(s, s.live_width)
+    let line = editor_line_height(s.prefs)
+    let available = std.num.max(0.0, height - GRID_FRAME - GRID_SCRIPT_BAR - reserved)
+    if chart_with_editor(s, height) {
+        return std.num.clamp(((available - 302.0) / line).to_u64(), 1, s.prefs.lines)
+    }
+    let maximum = std.num.min(s.prefs.lines, (available / line).to_u64())
+    // A compact grid still fits a header and a data row beside five lines of
+    // SQL. Beyond five lines, keep room for normal controls and a few more rows.
+    for n in 0..maximum {
+        let rows = maximum - n
+        let room = available - rows.to_f32() * line
+        let layout = grid_layout_for_room(width, room)
+        if room < layout.tools + GRID_HEADER + GRID_BAR + GRID_ROW { continue }
+        if rows > 5 && (layout.tools < GRID_TOOLS || grid_visible(layout.body) < 4) { continue }
+        return rows
+    }
+    1
+}
+
+priv fn editor_height(s: State, height: f32) -> f32 {
+    editor_line_height(s.prefs) * editor_rows(s, height).to_f32() +
+        editor_panel_height(s.tabs[s.active]) + EDITOR_BAR + EDITOR_STATUS + EDITOR_GRIP
+}
+
+@derive(Copy)
+priv struct EditorMetrics {
+    size: f32
+    face: u8
+    fonts: EditorFonts
+    line: f32
+    gutter: f32
+    space: f32
+    width: f32
+    map: f32
+    rows: u64
+    capacity: u64
+    wrap: bool
+}
+
+priv struct EditorLine {
+    pos: EditorPosition
+    offsets: Vec<u64> = []
+    x: Vec<f32> = []
+    last: u64
+    folded: bool
+    continued: bool
+}
+
+priv struct EditorFrame {
+    m: EditorMetrics
+    lines: Vec<EditorLine> = []
+    left: u64 = 0
+    before: EditorPosition = EditorPosition {}
+    after: EditorPosition = EditorPosition {}
+    caret: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    up: Option<u64> = .None
+    down: Option<u64> = .None
+    current: Option<EditorPosition> = .None
+    desired: f32 = 0.0
+}
+
+priv fn editor_metrics(s: State, mut v: ui.View<Msg>) -> EditorMetrics {
+    let size = std.num.clamp(s.prefs.font_size, 8, 40).to_f32()
+    let face = match s.prefs.font_weight { 300 => s.fonts.light, 600 => s.fonts.semi, 700 => s.fonts.bold, _ => s.fonts.regular }
+    let space = std.num.max(1.0, v.measure_text("M", ui.Font.sized(size, face)))
+    let digits = "${s.tabs[s.active].starts.len()}"
+    let gutter = std.num.max(51.0, 30.0 + v.measure_text(digits, ui.Font.sized(12.0, ui.FACE_MONO)))
+    let map = if s.prefs.minimap { 72.0 } else { 0.0 }
+    let width = std.num.max(24.0, v.width() - s.sidebar - 12.0 - gutter - map)
+    EditorMetrics { size, face, fonts: s.fonts, space, width, gutter, map, wrap: s.prefs.wrap,
+        rows: editor_rows(s, v.height()), line: editor_line_height(s.prefs),
+        capacity: std.num.max(1, (width / space).to_u64()) }
+}
+
+
+// Build only the visible rows and at most one adjacent row per side. Offsets
+// stay in document UTF-8 coordinates, including when one grapheme spans many
+// code points. Painting, pointer hits and vertical navigation share these stops.
+priv fn editor_advance(text: view str, a: u64, b: u64, x: f32, m: EditorMetrics, mut v: ui.View<Msg>) -> f32 {
+    editor_width(text, a, b, x, m) { part, face => v.measure_text(part, ui.Font.sized(m.size, face)) }
+}
+
+priv fn editor_width(text: view str, a: u64, b: u64, x: f32, m: EditorMetrics, measure: (view str, u8) -> f32 from {}) -> f32 {
+    if text.byte(a) == '\t' {
+        let size = 4.0 * m.space
+        return ((x / size).to_u64() + 1).to_f32() * size - x
+    }
+    if m.face == m.fonts.regular && b == a + 1 { return m.space }
+    std.num.max(0.0, measure(text[a..b], editor_face_at(m.fonts, text, a, m.face)))
+}
+
+
+priv fn editor_visual_line(t: Tab, pos: EditorPosition, left: u64, m: EditorMetrics, mut v: ui.View<Msg>) -> EditorLine {
+    editor_row(t, pos, left, m) { part, face => v.measure_text(part, ui.Font.sized(m.size, face)) }
+}
+
+priv fn editor_row(t: Tab, pos: EditorPosition, left: u64, m: EditorMetrics, measure: (view str, u8) -> f32 from {}) -> EditorLine {
+    let sql = t.doc.text()
+    let end = line_end(t, pos.line)
+    let folded = t.hidden.contains(pos.line)
+    let at = if !m.wrap { offset_at(t, pos.line, left) }
+        else { std.num.min(t.starts[pos.line] + pos.part, end) }
+    let row = EditorLine { pos, offsets: [at], x: [0.0], last: at, folded, continued: false }
+    let x: f32 = 0.0
+    while at < end {
+        let next = std.text.next_grapheme(sql, at)
+        let width = editor_width(sql, at, next, x, m, measure)
+        if x > 0.0 && x + width > m.width { break }
+        x += width
+        at = next
+        row.x.push(x)
+        row.offsets.push(at)
+    }
+    row.last = at
+    row.continued = m.wrap && !folded && at < end
+    editor_shape_row(sql, m, mut row, measure)
+    move row
+}
+
+priv fn editor_next_position(t: Tab, row: EditorLine) -> Option<EditorPosition> {
+    let line = row.pos.line
+    if row.continued {
+        return .Some(EditorPosition { line, part: row.last - t.starts[line] })
+    }
+    let next = if row.folded { editor_fold_end(t, line) + 1 } else { line + 1 }
+    if next >= t.starts.len() { return .None }
+    .Some(EditorPosition { line: next })
+}
+
+priv fn editor_back_from(t: Tab, line: u64, end: u64, m: EditorMetrics, mut v: ui.View<Msg>) -> u64 {
+    let start = t.starts[line]
+    let sql = t.doc.text()
+    let at = end
+    let x: f32 = 0.0
+    while at > start {
+        let prev = std.text.prev_grapheme(sql, at)
+        let width = editor_advance(sql, prev, at, x, m, mut v)
+        if x > 0.0 && x + width > m.width { break }
+        x += width
+        at = prev
+    }
+    at - start
+}
+
+priv fn editor_previous_position(t: Tab, pos: EditorPosition, m: EditorMetrics, mut v: ui.View<Msg>) -> Option<EditorPosition> {
+    editor_before(t, pos, m) { part, face => v.measure_text(part, ui.Font.sized(m.size, face)) }
+}
+
+priv fn editor_visual_start(t: Tab, line: u64, at: u64, m: EditorMetrics, measure: (view str, u8) -> f32 from {}) -> EditorPosition {
+    editor_wrapped_top(t, line, at, m, 0, measure)
+}
+
+// The row containing at, or up to preceding rows before it. Walking back
+// full widths from a short tail shifts every break. For variable advances,
+// keep only the needed row starts in a ring as we scan forward.
+priv fn editor_wrapped_top(t: Tab, line: u64, at: u64, m: EditorMetrics, preceding: u64, measure: (view str, u8) -> f32 from {}) -> EditorPosition {
+    let pos = EditorPosition { line }
+    let start = t.starts[line]
+    if !m.wrap || at <= start || t.hidden.contains(line) { return pos }
+    let sql = t.doc.text()
+    let end = line_end(t, line)
+    if end == start { return pos }
+    let stop = std.num.min(at, end - 1)
+    // Common long, unbroken SQL strings need no shaping or row allocation.
+    if m.face == m.fonts.regular && editor_ascii_line(t, line) && !sql[start..end].contains("\t") {
+        let row = (stop - start) / m.capacity
+        if row > preceding { pos.part = (row - preceding) * m.capacity }
+        return pos
+    }
+    let starts: Vec<u64> = []
+    let slot: u64 = 0
+    let x: f32 = 0.0
+    let cursor = start
+    while cursor <= stop {
+        let next = std.text.next_grapheme(sql, cursor)
+        let width = editor_width(sql, cursor, next, x, m, measure)
+        if x > 0.0 && x + width > m.width {
+            x = 0.0
+            if preceding > 0 {
+                if starts.len() < preceding { starts.push(pos.part) }
+                else { starts[slot] = pos.part; slot = (slot + 1) % preceding }
+            }
+            pos.part = cursor - start
+            width = editor_width(sql, cursor, next, x, m, measure)
+        }
+        x += width
+        cursor = next
+    }
+    if preceding > 0 { pos.part = if starts.len() < preceding { 0 } else { starts[slot] } }
+    pos
+}
+
+priv fn editor_before(t: Tab, pos: EditorPosition, m: EditorMetrics, measure: (view str, u8) -> f32 from {}) -> Option<EditorPosition> {
+    if m.wrap && pos.part > 0 {
+        return .Some(editor_visual_start(t, pos.line, t.starts[pos.line] + pos.part - 1, m, measure))
+    }
+    if pos.line == 0 { return .None }
+    let line = editor_visible_line(t, pos.line - 1)
+    .Some(editor_visual_start(t, line, line_end(t, line), m, measure))
+}
+
+priv fn editor_visible_line(t: Tab, line: u64) -> u64 {
+    if !t.hidden.is_empty() {
+        for fold in t.folds {
+            if fold.line >= line { break }
+            if line <= fold.last && t.hidden.contains(fold.line) { return fold.line }
+        }
+    }
+    line
+}
+
+priv fn editor_stop(row: EditorLine, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = row.offsets.len()
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if row.offsets[mid] <= at { low = mid } else { high = mid }
+    }
+    low
+}
+
+priv fn editor_nearest(row: EditorLine, x: f32) -> u64 {
+    let best: u64 = 0
+    for i in 1..row.x.len() {
+        if std.f32.abs(row.x[i] - x) <= std.f32.abs(row.x[best] - x) { best = i }
+    }
+    row.offsets[best]
+}
+
+priv fn editor_line_has(row: EditorLine, at: u64) -> bool {
+    row.offsets[0] <= at && (at < row.last || (!row.continued && at == row.last))
+}
+
+// A wrap boundary is the end of one row and the beginning of another.
+// End and vertical movement can explicitly choose the former.
+priv fn editor_caret_here(t: Tab, row: EditorLine, at: u64) -> bool {
+    if t.end_affinity && t.picker.preview.is_none() {
+        if row.continued && row.last == at { return true }
+        if row.pos.part != 0 && row.offsets[0] == at { return false }
+    }
+    editor_line_has(row, at)
+}
+
+priv fn editor_reflow(t: Tab, m: EditorMetrics) -> bool {
+    t.metrics is .Some(previous) && (previous.wrap != m.wrap || previous.width != m.width ||
+        previous.space != m.space || previous.face != m.face || previous.size != m.size)
+}
+
+priv fn editor_frame(t: Tab, m: EditorMetrics, mut v: ui.View<Msg>) -> EditorFrame {
+    let first = editor_visible_line(t, std.num.min(t.first, t.starts.len() - 1))
+    let pos = EditorPosition { line: first, part: if m.wrap && first == t.first { t.part } else { 0 } }
+    let preview = t.picker.preview
+    if pos.part > 0 && preview.is_none() && editor_reflow(t, m) {
+        // The saved top byte can be in the middle of a row at the new width.
+        pos = editor_visual_start(t, first, t.starts[first] + pos.part, m) { part, face =>
+            v.measure_text(part, ui.Font.sized(m.size, face))
+        }
+    }
+    let caret = if preview is .Some(target) { target.start } else { editor_reveal_caret(t) }
+    let active = line_at(t, caret)
+    let reveal = t.reveal || preview.is_some()
+    if preview.is_some() {
+        pos = EditorPosition { line: active }
+        for _ in 0..m.rows / 2 {
+            let .Some(previous) = editor_previous_position(t, pos, m, mut v) else { break }
+            pos = previous
+        }
+        first = pos.line
+    }
+    let frame = EditorFrame { m, left: if m.wrap { 0 } else { t.left } }
+    if reveal {
+        if first > active || (first == active && (t.starts[first] + pos.part > caret ||
+                (t.end_affinity && pos.part > 0 && t.starts[first] + pos.part == caret))) {
+            pos = EditorPosition { line: active }
+        }
+        if !m.wrap {
+            let col = column_at(t, active, caret)
+            if frame.left > col { frame.left = col }
+            let tail = t.starts[active] + editor_back_from(t, active, caret, m, mut v)
+            frame.left = std.num.max(frame.left, column_at(t, active, tail))
+        }
+    }
+    // A giant wrapped line immediately above the active row is off screen
+    // except for its tail. A far jump must not shape its entire contents.
+    if reveal && m.wrap && pos.line < active &&
+        t.starts[active] > t.starts[pos.line] + pos.part + (m.rows + 1) * m.capacity * 4 {
+        let tail = EditorPosition { line: active }
+        for _ in 1..m.rows {
+            let .Some(prev) = editor_previous_position(t, tail, m, mut v) else { break }
+            if prev.line < pos.line || (prev.line == pos.line && prev.part < pos.part) { break }
+            tail = prev
+        }
+        pos = tail
+    }
+    let shown = false
+    while frame.lines.len() < m.rows || (reveal && !shown) {
+        // Jump through offscreen portions of very long statements in bounded
+        // space. Reconstruct only the rows immediately preceding the cursor.
+        if reveal && m.wrap && !shown && pos.line == active && caret > t.starts[active] + pos.part + (m.rows + 1) * m.capacity * 4 {
+            let at = if t.end_affinity && preview.is_none() { caret - 1 } else { caret }
+            let top = editor_wrapped_top(t, active, at, m, m.rows - 1) { part, face =>
+                v.measure_text(part, ui.Font.sized(m.size, face))
+            }
+            if top.part > pos.part {
+                pos = top
+                frame.lines.clear()
+            }
+        }
+        let row = editor_visual_line(t, pos, frame.left, m, mut v)
+        let next = editor_next_position(t, row)
+        if editor_caret_here(t, row, caret) || row.pos.line > active || (!m.wrap && row.pos.line == active) { shown = true }
+        if frame.lines.len() == m.rows { frame.lines.drop_front(1) }
+        frame.lines.push(move row)
+        let .Some(n) = next else { break }
+        pos = n
+    }
+    // Turning off wrap, resizing or folding near EOF can shorten the saved
+    // page. Fill the space above the tail with complete visual rows. Picker
+    // previews intentionally center their target even on the final line.
+    if preview.is_none() && frame.lines.len() < m.rows {
+        let leading: Vec<EditorLine> = []
+        let before = frame.lines[0].pos
+        for _ in frame.lines.len()..m.rows {
+            let .Some(previous) = editor_previous_position(t, before, m, mut v) else { break }
+            leading.push(editor_visual_line(t, previous, frame.left, m, mut v))
+            before = previous
+        }
+        if !leading.is_empty() {
+            for i in 0..leading.len() / 2 {
+                let j = leading.len() - i - 1
+                leading.swap(i, j)
+            }
+            let tail = std.mem.replace(mut frame.lines, [])
+            leading.append_move(move tail)
+            frame.lines = move leading
+        }
+    }
+    let start = frame.lines[0].pos
+    let previous = editor_previous_position(t, start, m, mut v)
+    frame.before = previous ?? start
+    let end = frame.lines.len() - 1
+    let following = editor_next_position(t, frame.lines[end])
+    frame.after = following ?? frame.lines[end].pos
+    // The newest secondary selection is scrolled into view. IME and movement
+    // still belong to the primary selection.
+    if preview.is_none() { caret = t.selection.caret }
+    for i in 0..frame.lines.len() {
+        let row = frame.lines[i]
+        if !editor_caret_here(t, row, caret) { continue }
+        frame.current = .Some(row.pos)
+        let ix = editor_stop(row, caret)
+        let x = row.x[ix]
+        let preedit = if t.composition.is_empty() { 0.0 } else {
+            v.measure_text(t.composition[0..t.compose_at], ui.Font.sized(m.size, text_face(m.fonts, t.composition, m.face)))
+        }
+        frame.caret = ui.Rect.new(m.gutter + x + preedit, m.line * i.to_f32(), 1.5, m.line)
+        frame.desired = t.desired ?? x
+        if i > 0 { frame.up = .Some(editor_nearest(frame.lines[i - 1], frame.desired)) }
+        else if previous is .Some(prev) {
+            frame.up = .Some(editor_nearest(editor_visual_line(t, prev, frame.left, m, mut v), frame.desired))
+        }
+        if i < end { frame.down = .Some(editor_nearest(frame.lines[i + 1], frame.desired)) }
+        else if following is .Some(next) {
+            frame.down = .Some(editor_nearest(editor_visual_line(t, next, frame.left, m, mut v), frame.desired))
+        }
+        break
+    }
+    move frame
+}
+
+// The visible page can be smaller than the user's preferred height.
+priv fn editor_suggestion_capacity(frame: EditorFrame) -> u64 {
+    let m = frame.m
+    if editor_compact_suggestions(m.rows, m.line) { return 1 }
+    let below = m.rows.to_f32() * m.line - frame.caret.y - frame.caret.h
+    let room = std.num.max(frame.caret.y, below) - 8.0
+    std.num.max(1, (std.num.max(room, 0.0) / 25.0).to_u64())
+}
+
+priv fn editor_suggestion_count(t: Tab, capacity: u64) -> u64 {
+    std.num.min(t.suggestions.len(), std.num.min(capacity, t.suggest_rows))
+}
+
+priv fn editor_suggestion_first(t: Tab, count: u64) -> u64 {
+    let first = std.num.min(t.suggest_first, t.suggestions.len() - count)
+    if t.choice < first { return t.choice }
+    if t.choice >= first + count { return t.choice + 1 - count }
+    first
+}
+
+priv fn editor_hit(frame: EditorFrame, owner: ui.Id, count: u64, e: ui.InputEvent) -> EditorHit {
+    let m = frame.m
+    let index = std.num.min((std.num.max(0.0, e.y) / m.line).to_u64(), frame.lines.len() - 1)
+    let line = frame.lines[index]
+    let offset = editor_nearest(line, e.x - m.gutter)
+    let top = frame.lines[0].pos
+    let scroll = top
+    let minimap = m.map > 0.0 && e.x >= e.rect.w - m.map
+    if e.kind is .Wheel { dy, precise, .. } {
+        if dy < 0.0 { scroll = frame.before }
+        if dy > 0.0 && frame.lines.len() == m.rows {
+            let step = if precise { std.num.max(1, (dy / m.line).to_u64()) } else { 2 }
+            scroll = if step >= frame.lines.len() { frame.after } else { frame.lines[step].pos }
+        }
+    } else if minimap {
+        let ratio = std.num.clamp(e.y / std.num.max(std.num.min(e.rect.h, count.to_f32() * 3.0), 1.0), 0.0, 1.0)
+        let target = std.num.min((ratio * count.to_f32()).to_u64(), count - 1)
+        scroll = EditorPosition { line: target - std.num.min(target, m.rows / 2) }
+    }
+    let caret = ui.Rect.new(e.rect.x + frame.caret.x, e.rect.y + frame.caret.y, frame.caret.w, m.line)
+    EditorHit { owner, caret, pos: top, m, current: frame.current, row: line.pos, line: line.pos.line, scroll,
+        offset, suggest_capacity: editor_suggestion_capacity(frame), gutter: e.x < m.gutter, minimap, rows: m.rows, capacity: m.capacity,
+        left: frame.left, up: frame.up, down: frame.down, desired: frame.desired }
+}
+
+priv layer EditorWidths(bytes: Vec<u64>, widths: Vec<f32>): ui.SpanWidth {
+    fn width(_text: Vec<u8>, lo: u64, hi: u64) -> f32 {
+        let a: f32 = 0.0
+        for i in 0..bytes.len() {
+            if bytes[i] == lo { a = widths[i] }
+            if bytes[i] == hi { return widths[i] - a }
+        }
+        0.0
+    }
+}
+
+priv fn editor_shape(text: view str, m: EditorMetrics, mut line: EditorLine, mut v: ui.View<Msg>) {
+    editor_shape_row(text, m, mut line) { part, face => v.measure_text(part, ui.Font.sized(m.size, face)) }
+}
+
+priv fn editor_shape_row(text: view str, m: EditorMetrics, mut line: EditorLine, measure: (view str, u8) -> f32 from {}) {
+    if line.offsets.len() < 2 { return }
+    let first = line.offsets[0]
+    let piece = text[first..line.last]
+    if piece.contains("\t") || (m.face == m.fonts.regular && piece.len() + 1 == line.offsets.len()) { return }
+    let bytes: Vec<u64> = [0]
+    let widths: Vec<f32> = [0.0]
+    let base: u64 = 0
+    let previous = m.face
+    for i in 1..line.offsets.len() {
+        let end = line.offsets[i] - first
+        let face = editor_face_at(m.fonts, piece, bytes[i - 1], m.face)
+        if face != previous { base = i - 1; previous = face }
+        if end - bytes[base] > 128 && i > base + 1 { base = i - 1 }
+        let w = widths[base] + measure(piece[bytes[base]..end], face)
+        widths.push(w)
+        bytes.push(end)
+    }
+    let xs: Vec<f32> = []
+    provide { EditorWidths(bytes, widths) } {
+        let n = ui.bidi_offsets(std.bytes.of_str(piece), bytes, mut xs)
+        if n == bytes.len() { line.x = move xs }
+    }
+}

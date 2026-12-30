@@ -1,0 +1,571 @@
+namespace pond
+
+priv fn schema_fixture_table(catalog: str, name: str) -> CatalogTable {
+    CatalogTable {
+        qualified: "${schema_quote(catalog)}.\"main\".${schema_quote(name)}"
+        catalog: catalog.clone(), schema: "main", name: name.clone(), path: "/data/$catalog.duckdb", kind: "BASE TABLE"
+        columns: [
+            flowscope.ColumnSchema { name: "id", data_type: .Some("INTEGER"), is_primary_key: .Some(true) },
+            flowscope.ColumnSchema { name: "parent-id", data_type: .Some("INTEGER") }
+        ]
+        not_null: ["id"]
+    }
+}
+
+priv fn schema_fixture_link(source: CatalogTable, target: CatalogTable) -> Relation {
+    Relation { source: source.qualified.clone(), column: "parent-id", target: target.qualified.clone(), referenced: "id" }
+}
+
+test "schema scopes are component exact even for quoted catalog names" {
+    let a = schema_fixture_table("sales.2026\"Q4", "users")
+    let b = schema_fixture_table("sales", "users")
+    let ts: Vec<CatalogTable> = [a.clone(), b.clone()]
+    let g = schema_graph(ts, [schema_fixture_link(a, b)], SchemaConfig { scope: schema_prefix(a) })
+    assert g.nodes.len() == 1 && g.nodes[0].table == 0
+    assert g.foreign[0] == [1] && g.edges.is_empty() && g.missing == 0
+    assert schema_matches(a, "/data") && !schema_matches(a, "/dat")
+    assert schema_matches(a, schema_quote(a.catalog)) && schema_matches(a, a.qualified)
+    assert !schema_matches(a, schema_quote(b.catalog))
+    let saved = std.json.encode(SchemaConfig { zoom: 1.25, objects: [b.qualified.clone()] })
+    let restored = std.json.decode<SchemaConfig>(saved)?
+    assert restored.zoom == 1.25 && schema_graph(ts, [], restored).nodes[0].table == 1
+}
+
+test "schema graph lays out directed chains in both directions and keeps cycles and disconnected objects" {
+    let a = schema_fixture_table("db", "order_items")
+    let b = schema_fixture_table("db", "orders")
+    let c = schema_fixture_table("db", "customers")
+    let ts: Vec<CatalogTable> = [a.clone(), b.clone(), c.clone(), schema_fixture_table("db2", "orders")]
+    let rs: Vec<Relation> = [schema_fixture_link(a, b), schema_fixture_link(b, c)]
+    let g = schema_graph(ts, rs, SchemaConfig {})
+    assert g.nodes.len() == 4 && g.edges.len() == 2
+    assert g.nodes[0].box.bottom() < g.nodes[1].box.y && g.nodes[1].box.bottom() < g.nodes[2].box.y
+    let h = schema_graph(ts, rs, SchemaConfig { horizontal: true, selected: schema_relation(rs[1]) })
+    assert h.nodes[0].box.right() < h.nodes[1].box.x && h.nodes[1].box.right() < h.nodes[2].box.x
+    assert h.highlighted == [false, true, true, false] && h.edge == .Some(1)
+    rs.push(schema_fixture_link(c, a))
+    rs.push(schema_fixture_link(b, b))
+    let cyclic = schema_graph(ts, rs, SchemaConfig {})
+    assert cyclic.nodes.len() == 4 && cyclic.edges.len() == 4 && cyclic.missing == 0
+    for i in 0..cyclic.nodes.len() {
+        for j in i + 1..cyclic.nodes.len() {
+            let x = cyclic.nodes[i].box
+            let y = cyclic.nodes[j].box
+            assert x.right() <= y.x || y.right() <= x.x || x.bottom() <= y.y || y.bottom() <= x.y
+        }
+    }
+}
+
+priv fn schema_fixture_event(move kind: ui.InputKind, x: f32, y: f32) -> SchemaAction {
+    .Input { event: ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 850.0, 450.0), mods: ui.Mods {}, time_ns: 0 } }
+}
+
+test "schema zoom anchors the pointer and pan remains independent of table coordinates" {
+    let ts: Vec<CatalogTable> = [schema_fixture_table("db", "users")]
+    let c = SchemaConfig {}
+    let d = DiagramState {}
+    let g = schema_graph(ts, [], c)
+    let camera = schema_camera(g, c, 850.0, 450.0)
+    let wheel = schema_fixture_event(.Wheel { dy: -10.0, dx: 0.0, precise: false }, 124.0, 78.0)
+    let _ = schema_apply(mut c, mut d, ts, [], move wheel)
+    let zoomed = schema_camera(g, c, 850.0, 450.0)
+    assert zoomed.zoom > camera.zoom
+    assert std.f32.abs(schema_world_x(camera, 124.0) - schema_world_x(zoomed, 124.0)) < 0.01
+    assert std.f32.abs(schema_world_y(camera, 78.0) - schema_world_y(zoomed, 78.0)) < 0.01
+    let _ = schema_apply(mut c, mut d, ts, [], schema_fixture_event(.Down { button: .Left, clicks: 1 }, 10.0, 20.0))
+    let _ = schema_apply(mut c, mut d, ts, [], schema_fixture_event(.Move, 55.0, 50.0))
+    let _ = schema_apply(mut c, mut d, ts, [], schema_fixture_event(.Up { button: .Left }, 55.0, 50.0))
+    assert c.positions.is_empty() && c.x < zoomed.x && c.y < zoomed.y
+    let _ = schema_apply(mut c, mut d, ts, [], .Fit)
+    let r = schema_project(camera, g.nodes[0].box)
+    let _ = schema_apply(mut c, mut d, ts, [], schema_fixture_event(.Down { button: .Left, clicks: 1 }, r.x + 10.0, r.y + 10.0))
+    let _ = schema_apply(mut c, mut d, ts, [], schema_fixture_event(.Up { button: .Left }, r.x + 35.0, r.y + 60.0))
+    assert c.positions.len() == 1 && c.positions[0].x == 20.0 && c.positions[0].y == 40.0
+    let after = schema_graph(ts, [], c)
+    assert after.nodes[0].box.x == 20.0 && after.active == .Some(0)
+}
+
+priv struct SchemaFixture {
+    tables: Vec<CatalogTable> = []
+    relations: Vec<Relation> = []
+    config: SchemaConfig = SchemaConfig {}
+    diagram: DiagramState = DiagramState {}
+    busy: bool = false
+    failure: str = ""
+    opened: str = ""
+    announcement: str = ""
+    refreshed: u64 = 0
+}
+
+priv fn schema_fixture_draw(s: SchemaFixture, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    schema_browser(s.tables, s.relations, s.config, s.diagram, w, h, palette(false), mut v, [], s.busy, s.failure)
+}
+
+test "schema rendering includes table semantics and minimap" {
+    let s = SchemaFixture { tables: [schema_fixture_table("db", "users")] }
+    let w = ui.Scene.open<Msg>(128, 900.0, 600.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let id = ui.key("schema").child("diagram").child(s.tables[0].qualified).child("object")
+    assert w.a11y.speak(id).contains("users")
+    assert w.a11y.speak(ui.key("schema").child("diagram").child("minimap")).contains("Minimap")
+}
+
+priv fn schema_fixture_on(mut s: SchemaFixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Schema { action } => s.announcement = schema_apply(mut s.config, mut s.diagram, s.tables, s.relations, move action)
+        .RefreshCatalog => s.refreshed += 1
+        .OpenTable { qualified } => s.opened = move qualified
+        _ => ()
+    }
+    move cmds
+}
+
+priv fn schema_step(mut w: ui.Scene<Msg>, mut s: SchemaFixture, input: ui.Input) {
+    let shell = ui.FakeShell {}
+    w.input_with(mut s, input, schema_fixture_draw, schema_fixture_on)
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+}
+
+priv fn schema_pair_fixture() -> SchemaFixture {
+    let a = schema_fixture_table("sales", "orders")
+    let b = schema_fixture_table("sales", "customers")
+    let relation = schema_fixture_link(a, b)
+    SchemaFixture { tables: [move a, move b], relations: [move relation] }
+}
+
+test "schema native input selects a link, navigates columns, opens the qualified table and refreshes" {
+    let s = schema_pair_fixture()
+    let w = ui.Scene.open<Msg>(256, 840.0, 560.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let root = ui.key("schema")
+    let canvas = root.child("diagram")
+    let toolbar = root.child("toolbar")
+    let graph = schema_graph(s.tables, s.relations, s.config)
+    let camera = schema_camera(graph, s.config, 840.0, 480.0)
+    let link = schema_project(camera, graph.routes[0].label)
+    let x = link.x + 8.0
+    let y = link.y + 48.0
+    schema_step(mut w, mut s, .Down { x, y })
+    schema_step(mut w, mut s, .Up { x, y })
+    assert s.config.selected == schema_relation(s.relations[0])
+    assert w.a11y.speak(canvas).contains("orders.parent-id")
+    assert w.a11y.speak(canvas.child(s.tables[0].qualified).child("object")).contains("Foreign key")
+    assert w.a11y.speak(canvas.child(s.tables[1].qualified).child("object")).contains("referenced column id")
+    schema_step(mut w, mut s, .Key { key: .Right })
+    assert s.announcement == "Schema diagram, orders   ·   2 columns"
+    schema_step(mut w, mut s, .Key { key: .Down })
+    assert s.config.selected.column == "id" && s.config.selected.table == s.tables[0].qualified
+    assert s.announcement == "Schema diagram, id  INTEGER  Primary key  NOT NULL"
+    assert w.a11y.speak(canvas).contains("Primary key")
+    schema_step(mut w, mut s, .Key { key: .Down })
+    assert s.config.selected.column == "parent-id" && w.a11y.speak(canvas).contains("Foreign key")
+    assert s.announcement == "Schema diagram, parent-id  INTEGER  Foreign key  Nullable"
+    schema_step(mut w, mut s, .Key { key: .Enter })
+    assert s.opened == s.tables[0].qualified
+    schema_step(mut w, mut s, .Key { key: .PageDown })
+    assert s.config.selected.target == s.tables[1].qualified
+    assert s.announcement == "Schema diagram, orders.parent-id → customers.id"
+    schema_step(mut w, mut s, .Key { key: .Escape })
+    assert s.config.selected.table.is_empty()
+    assert s.announcement == "Schema diagram, selection cleared"
+    schema_step(mut w, mut s, .Activate { id: toolbar.child("horizontal").child("button") })
+    assert s.config.horizontal && w.a11y.speak(toolbar.child("horizontal").child("button")).contains("selected")
+    schema_step(mut w, mut s, .Activate { id: toolbar.child("vertical").child("button") })
+    assert !s.config.horizontal && w.a11y.speak(toolbar.child("vertical").child("button")).contains("selected")
+    schema_step(mut w, mut s, .Activate { id: toolbar.child("refresh") })
+    schema_step(mut w, mut s, .Key { key: .F { n: 5 } })
+    assert s.refreshed == 2
+}
+
+test "schema accessible source picker searches and shows a selected set of fully qualified objects" {
+    let s = schema_pair_fixture()
+    s.tables.push(schema_fixture_table("archive", "orders"))
+    let w = ui.Scene.open<Msg>(256, 820.0, 580.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let root = ui.key("schema")
+    let choices = root.child("list").child("choices")
+    let filter = root.child("filter")
+    schema_step(mut w, mut s, .Activate { id: root.child("toolbar").child("tables") })
+    assert s.diagram.panel is .Tables && w.a11y.speak(choices.index(2).child("table")).contains("archive")
+    schema_step(mut w, mut s, .Focus { id: filter.child("query") })
+    schema_step(mut w, mut s, .Commit { text: "ORDERS" })
+    assert s.diagram.search == "ORDERS"
+    assert w.a11y.speak(choices.index(1).child("table")).contains("archive")
+    schema_step(mut w, mut s, .Activate { id: choices.index(1).child("mark") })
+    schema_step(mut w, mut s, .Activate { id: choices.index(0).child("mark") })
+    assert s.diagram.marked.len() == 2 && w.a11y.speak(choices.index(0).child("mark")).contains("checked")
+    schema_step(mut w, mut s, .Activate { id: filter.child("apply") })
+    assert s.diagram.panel is .Diagram && s.config.objects == [s.tables[2].qualified.clone(), s.tables[0].qualified.clone()]
+    assert w.a11y.speak(root.child("diagram")).contains("2 tables")
+    schema_step(mut w, mut s, .Activate { id: root.child("toolbar").child("links") })
+    assert w.a11y.speak(choices.child("hint")).contains("No foreign key relationships")
+    assert w.a11y.node(choices.index(0).child("link")).is_none()
+    schema_step(mut w, mut s, .Activate { id: root.child("browse").child("back") })
+    schema_step(mut w, mut s, .Activate { id: root.child("toolbar").child("scope") })
+    schema_step(mut w, mut s, .Activate { id: choices.index(1).child("source") })
+    assert s.config.objects.is_empty() && s.config.scope == "\"sales\""
+    assert w.a11y.speak(root.child("diagram")).contains("1 link")
+    schema_step(mut w, mut s, .Activate { id: root.child("toolbar").child("links") })
+    assert w.a11y.speak(choices.index(0).child("link")).contains("orders")
+}
+
+test "schema native loading, empty and error states announce retry without changing scope" {
+    let s = SchemaFixture { busy: true, config: SchemaConfig { scope: "\"sales\"" } }
+    let w = ui.Scene.open<Msg>(128, 630.0, 440.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let empty = ui.key("schema").child("empty")
+    assert w.a11y.speak(empty.child("title")).contains("Loading schema")
+    assert w.a11y.node(empty.child("retry")).is_none()
+    s.busy = false
+    s.failure = "File changed"
+    schema_step(mut w, mut s, .Resize { width: 590.0, height: 440.0 })
+    assert w.a11y.speak(empty.child("message")).contains("File changed")
+    schema_step(mut w, mut s, .Activate { id: empty.child("retry") })
+    assert s.refreshed == 1 && s.config.scope == "\"sales\""
+    s.failure = ""
+    schema_step(mut w, mut s, .Resize { width: 410.0, height: 440.0 })
+    assert w.a11y.speak(empty.child("title")).contains("No tables available")
+    assert w.a11y.speak(empty.child("message")).contains("Add a source")
+    schema_step(mut w, mut s, .Activate { id: empty.child("all") })
+    assert s.config.scope.is_empty()
+}
+
+test "schema warns and retries when a source in the selected scope becomes inaccessible" {
+    let db = LocalSource { alias: "sales", path: "/data/sales.duckdb" }
+    let csv = LocalSource { alias: "items", path: "/files/items.csv" }
+    let state = State { sources: [move db, csv.clone()] }
+    state.catalog.errors.insert("sales", "File unavailable")
+    let s = SchemaFixture { tables: [schema_fixture_table("readable", "users")] }
+    s.failure = schema_failure(state, s.config)
+    assert s.failure == "sales · File unavailable"
+    assert schema_failure(state, SchemaConfig { scope: "/files" }).is_empty()
+    assert schema_failure(state, SchemaConfig { scope: "\"sales_2\".\"main\"" }).is_empty()
+    assert schema_failure(state, SchemaConfig { scope: "/data" }) == s.failure
+    assert schema_failure(state, SchemaConfig { objects: ["\"sales\".\"main\".\"orders\""] }) == s.failure
+    assert schema_includes_source(csv, SchemaConfig { scope: "\"pondpilot\".\"main\".\"items\"" })
+    assert !schema_includes_source(csv, SchemaConfig { scope: "\"pondpilot\".\"main\".\"items_2\"" })
+    let w = ui.Scene.open<Msg>(128, 800.0, 560.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let warning = ui.key("schema").child("warning")
+    assert scene_test_label(w, warning.child("notice")).contains("Incomplete metadata · sales")
+    assert w.a11y.speak(ui.key("schema").child("diagram")).contains("1 table")
+    schema_step(mut w, mut s, .Activate { id: warning.child("retry") })
+    assert s.refreshed == 1 && s.config.scope.is_empty() && s.config.objects.is_empty()
+    s.failure = ""
+    s.tables.push(schema_fixture_table("sales", "orders"))
+    schema_step(mut w, mut s, .Resize { width: 720.0, height: 460.0 })
+    assert w.a11y.node(warning.child("retry")).is_none()
+    assert w.a11y.speak(ui.key("schema").child("diagram")).contains("2 tables")
+}
+
+test "schema pagination and warnings keep large catalogs and every relationship reachable" {
+    let s = SchemaFixture {}
+    for i in 0..50 { s.tables.push(schema_fixture_table("big", "table_$i")) }
+    assert schema_notice(schema_graph(s.tables, [], s.config)).is_empty()
+    for i in 50..60 { s.tables.push(schema_fixture_table("big", "table_$i")) }
+    let w = ui.Scene.open<Msg>(256, 980.0, 660.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let root = ui.key("schema")
+    let warning = root.child("warning")
+    assert scene_test_label(w, warning.child("notice")).contains("Large schema detected · 60 tables")
+    schema_step(mut w, mut s, .Focus { id: root.child("diagram") })
+    schema_step(mut w, mut s, .Key { key: .End })
+    assert s.config.selected.table == s.tables[59].qualified && s.config.zoom >= 1.0
+    schema_step(mut w, mut s, .Commit { text: "f" })
+    assert s.config.zoom == 0.0
+    for i in 60..405 { s.tables.push(schema_fixture_table("big", "table_$i")) }
+    for i in 0..501 { s.relations.push(schema_fixture_link(s.tables[i % 300], s.tables[300 + i / 300])) }
+    let first = schema_graph(s.tables, s.relations, s.config)
+    assert first.nodes.len() == 400 && first.edges.len() == 500
+    assert first.tables == 405 && first.links == 501 && first.missing == 0
+    schema_step(mut w, mut s, .Resize { width: 1120.0, height: 750.0 })
+    assert scene_test_label(w, warning.child("notice")).contains("Showing 1–400")
+    schema_step(mut w, mut s, .Activate { id: warning.child("nextLinks") })
+    assert s.config.link_page == 1 && schema_graph(s.tables, s.relations, s.config).edges[0].relation == 500
+    schema_step(mut w, mut s, .Activate { id: warning.child("nextTables") })
+    let last = schema_graph(s.tables, s.relations, s.config)
+    assert last.page == 1 && last.nodes.len() == 5 && last.nodes[4].table == 404
+    assert last.edges.is_empty() && last.link_page == 0
+    schema_step(mut w, mut s, .Activate { id: warning.child("nextTables") })
+    assert s.config.page == 0 && s.config.link_page == 0
+    let _ = schema_apply(mut s.config, mut s.diagram, s.tables, s.relations,
+        .Jump { selection: schema_relation(s.relations[500]), w: 1100.0, h: 640.0 })
+    assert s.config.link_page == 1 && s.config.objects.is_empty()
+    let link = schema_graph(s.tables, s.relations, s.config)
+    assert link.edge == .Some(0) && link.edges[0].relation == 500
+    let _ = schema_apply(mut s.config, mut s.diagram, s.tables, s.relations, .Panel { panel: .Links })
+    assert s.diagram.offset == 500
+    let target = SchemaSelection { table: s.tables[404].qualified.clone() }
+    let _ = schema_apply(mut s.config, mut s.diagram, s.tables, s.relations,
+        .Jump { selection: move target, w: 1100.0, h: 640.0 })
+    assert s.config.page == 1 && s.config.objects.is_empty()
+    assert schema_graph(s.tables, s.relations, s.config).active == .Some(4)
+    let across = schema_fixture_link(s.tables[0], s.tables[404])
+    s.relations.push(across.clone())
+    assert schema_link_choices(s.tables, s.relations, s.config).len() == 502
+    let _ = schema_apply(mut s.config, mut s.diagram, s.tables, s.relations,
+        .Jump { selection: schema_relation(across), w: 1100.0, h: 640.0 })
+    assert s.config.objects.len() == 2 && schema_graph(s.tables, s.relations, s.config).edge == .Some(0)
+}
+
+test "schema saved orientation, camera, dragged positions, scope and selection survive fresh metadata and reordering" {
+    let s = schema_pair_fixture()
+    let c = SchemaConfig { scope: "\"sales\".", selected: schema_relation(s.relations[0]), horizontal: true,
+        minimap: false, locked: true, zoom: 0.85, x: 18.0, y: -56.5 }
+    schema_place(mut c, s.tables[0].qualified, -44.0, 102.0)
+    let saved = std.json.encode(c)
+    let restored = std.json.decode<SchemaConfig>(saved)?
+    assert restored.horizontal && !restored.minimap && restored.locked && restored.x == 18.0 && restored.y == -56.5
+    assert restored.scope == c.scope && restored.selected == c.selected
+    assert std.json.decode<SchemaConfig>("{}")?.minimap
+    let before = schema_graph(s.tables, s.relations, restored)
+    s.tables[0].columns.push(flowscope.ColumnSchema { name: "new_column", data_type: .Some("VARCHAR") })
+    let updated: Vec<CatalogTable> = [schema_fixture_table("other", "orders"), s.tables[1].clone(),
+        schema_fixture_table("sales", "added"), s.tables[0].clone()]
+    let after = schema_graph(updated, s.relations, restored)
+    assert after.nodes.len() == 3 && after.nodes[2].table == 3 && after.nodes[2].box.x == -44.0 && after.nodes[2].box.y == 102.0
+    assert after.nodes[2].box.h == before.nodes[0].box.h + SCHEMA_ROW
+    assert after.edge == .Some(0) && after.edges[0].source == 2 && after.edges[0].target == 0
+    let gone = schema_graph([updated[3].clone()], s.relations, restored)
+    assert gone.edge.is_none() && gone.edges.is_empty() && gone.missing == 1
+    let camera = schema_camera(gone, restored, 830.0, 520.0)
+    assert camera.zoom == 1.25 && camera.x == gone.bounds.x + gone.bounds.w / 2.0
+    assert restored.selected == c.selected
+    let d = DiagramState {}
+    let _ = schema_apply(mut restored, mut d, [updated[3].clone()], s.relations, .Zoom { camera, amount: 1.25 })
+    assert restored.selected.table.is_empty() && restored.zoom == camera.zoom * 1.25
+}
+
+test "schema metadata gaps and file, view, folder and multi-catalog scopes preserve exact table identity" {
+    let file = schema_fixture_table("memory", "sample_data")
+    file.kind = "VIEW"
+    file.path = "/import/csv/sample_data.csv"
+    file.columns = [flowscope.ColumnSchema { name: "id", data_type: .Some("BIGINT") },
+        flowscope.ColumnSchema { name: "name", data_type: .Some("VARCHAR") },
+        flowscope.ColumnSchema { name: "age", data_type: .Some("BIGINT") },
+        flowscope.ColumnSchema { name: "city", data_type: .Some("VARCHAR") }]
+    let view = schema_fixture_table("db", "expensive_products")
+    view.kind = "VIEW"
+    view.path = "/import/archive/one.duckdb"
+    let same = schema_fixture_table("db.two", "expensive_products")
+    same.path = "/imports/two.duckdb"
+    let ts: Vec<CatalogTable> = [file.clone(), view.clone(), same.clone()]
+    assert schema_table_kind(file) == "File" && schema_table_kind(view) == "View"
+    assert schema_graph(ts, [], SchemaConfig { scope: file.path.clone() }).nodes.len() == 1
+    assert schema_graph(ts, [], SchemaConfig { scope: "/import" }).nodes.len() == 2
+    assert schema_graph(ts, [], SchemaConfig { scope: "/import/csv/" }).nodes.len() == 1
+    assert schema_graph(ts, [], SchemaConfig { scope: "\"db.two\".\"main\"" }).nodes[0].table == 2
+    assert schema_graph(ts, [], SchemaConfig { scope: view.qualified.clone() }).nodes[0].table == 1
+    assert schema_graph(ts, [], SchemaConfig { scope: "\"gone\"" }).nodes.is_empty()
+    let r = schema_fixture_link(view, same)
+    ts[2].columns.clear()
+    ts[0].columns[0].data_type = .None
+    let g = schema_graph(ts, [r.clone()], SchemaConfig {})
+    assert g.nodes.len() == 3 && g.missing == 3 && g.edges.is_empty()
+    assert g.foreign[1] == [1] && schema_notice(g).contains("Incomplete metadata")
+    assert schema_column_info(ts[0], 0, []).contains("Unknown")
+    let links: Vec<Relation> = [r.clone(), schema_fixture_link(same, view), schema_fixture_link(view, view)]
+    assert schema_link_choices(ts, links, SchemaConfig {}) == [2]
+    let gone = schema_graph(ts, [move r], SchemaConfig { objects: ["missing"] })
+    assert gone.tables == 0 && gone.missing == 1
+}
+
+test "schema minimap click, wheel and keyboard move honor lock and zoom limits" {
+    let s = schema_pair_fixture()
+    let w = ui.Scene.open<Msg>(128, 800.0, 510.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let root = ui.key("schema")
+    let g = schema_graph(s.tables, s.relations, s.config)
+    let camera = schema_camera(g, s.config, 800.0, 430.0)
+    let map = schema_minimap(camera, g.bounds)
+    let x = map.frame.x + 25.0
+    let y = map.frame.y + 25.0
+    schema_step(mut w, mut s, .Down { x, y: y + 40.0 })
+    schema_step(mut w, mut s, .Move { x: x + 10.0, y: y + 45.0 })
+    schema_step(mut w, mut s, .Up { x: x + 10.0, y: y + 45.0 })
+    assert std.f32.abs(s.config.x - schema_world_x(map, x + 10.0)) < 0.01
+    assert std.f32.abs(s.config.y - schema_world_y(map, y + 5.0)) < 0.01
+    schema_step(mut w, mut s, .Wheel { x, y: y + 40.0, dy: -12.0 })
+    assert s.config.zoom > camera.zoom
+    schema_step(mut w, mut s, .Key { key: .Home })
+    schema_step(mut w, mut s, .Key { key: .Right, mods: ui.Mods { shift: true } })
+    assert s.config.positions.len() == 1 && s.config.positions[0].x > 0.0
+    assert s.announcement.is_empty()
+    let x0 = s.config.positions[0].x
+    schema_step(mut w, mut s, .Activate { id: root.child("controls").child("lock") })
+    schema_step(mut w, mut s, .Focus { id: root.child("diagram") })
+    schema_step(mut w, mut s, .Key { key: .Right, mods: ui.Mods { shift: true } })
+    assert s.config.locked && s.config.positions[0].x == x0
+    schema_step(mut w, mut s, .Activate { id: root.child("controls").child("map") })
+    assert !s.config.minimap && w.a11y.node(root.child("diagram").child("minimap")).is_none()
+    schema_zoom(mut s.config, camera, 12.0, 14.0, 100.0)
+    assert s.config.zoom == 2.0
+    schema_zoom(mut s.config, camera, 12.0, 14.0, 0.001)
+    assert s.config.zoom == 0.05
+    let _ = schema_apply(mut s.config, mut s.diagram, s.tables, s.relations, .Reset)
+    assert s.config.positions.is_empty() && s.config.zoom == 0.0
+}
+
+priv fn schema_fixture_reference(mut s: SchemaFixture, source: u64, target: u64, column: str) {
+    s.tables[source].columns.push(flowscope.ColumnSchema { name: column.clone(), data_type: .Some("INTEGER") })
+    s.relations.push(Relation { source: s.tables[source].qualified.clone(), column: column.clone(),
+        target: s.tables[target].qualified.clone(), referenced: "id" })
+}
+
+test "schema routes clear intervening cards and expose separate hits for parallel and self references" {
+    let s = SchemaFixture {}
+    for name in ["accounts", "audits", "employees", "jobs", "teams", "transfers"] {
+        let t = schema_fixture_table("mixed", name)
+        t.columns = [t.columns[0].clone()]
+        s.tables.push(move t)
+    }
+    schema_fixture_reference(mut s, 1, 4, "team_id")
+    schema_fixture_reference(mut s, 1, 5, "transfer_id")
+    schema_fixture_reference(mut s, 1, 2, "reviewer")
+    schema_fixture_reference(mut s, 2, 2, "manager_id")
+    schema_fixture_reference(mut s, 3, 4, "team_id")
+    schema_fixture_reference(mut s, 3, 5, "transfer_id")
+    schema_fixture_reference(mut s, 3, 2, "worker")
+    schema_fixture_reference(mut s, 4, 2, "lead_id")
+    schema_fixture_reference(mut s, 4, 0, "account_id")
+    schema_fixture_reference(mut s, 5, 0, "sender_id")
+    schema_fixture_reference(mut s, 5, 0, "receiver_id")
+    for i in [0u64, 2, 5] { s.tables[i].columns.push(flowscope.ColumnSchema { name: "value", data_type: .Some("VARCHAR") }) }
+    for horizontal in [false, true] {
+        let config = SchemaConfig { horizontal }
+        let g = schema_graph(s.tables, s.relations, config)
+        let camera = schema_camera(g, config, 1056.0, 640.0)
+        assert g.routes.len() == 11 && camera.zoom >= 0.52
+        assert !schema_overlaps(schema_map_frame(camera.frame), schema_project(camera, g.bounds))
+        for i in 0..g.routes.len() {
+            let route = g.routes[i]
+            assert !schema_intersects_nodes(g.nodes, route)
+            assert route.label.w > 0.0
+            for j in 0..i { assert !schema_overlaps(route.label, g.routes[j].label) }
+            let label = schema_project(camera, route.label)
+            let hit = schema_hit(g, s.tables, s.relations, camera, label.x + label.w / 2.0, label.y + label.h / 2.0)
+            assert hit == schema_relation(s.relations[i])
+        }
+    }
+}
+
+test "schema renders user and CSV columns, including required non-key columns and unknown types" {
+    let users = schema_fixture_table("single_table", "users")
+    users.columns = [users.columns[0].clone(),
+        flowscope.ColumnSchema { name: "name", data_type: .Some("VARCHAR") },
+        flowscope.ColumnSchema { name: "email", data_type: .Some("VARCHAR") },
+        flowscope.ColumnSchema { name: "created_at", data_type: .Some("TIMESTAMP") }]
+    users.not_null.push("name")
+    users.unique.push("email")
+    assert schema_key(users, 2, []) == "UQ"
+    assert schema_column_info(users, 2, [2]) == "email  VARCHAR  Foreign key  Unique  Nullable"
+    assert schema_key(users, 0, [0]) == "PK FK"
+    let csv = schema_fixture_table("memory", "sample_data")
+    csv.kind = "VIEW"
+    csv.path = "/import/sample_data.csv"
+    csv.not_null = []
+    csv.columns = [
+        flowscope.ColumnSchema { name: "id", data_type: .Some("BIGINT") },
+        flowscope.ColumnSchema { name: "name", data_type: .Some("VARCHAR") },
+        flowscope.ColumnSchema { name: "age", data_type: .Some("BIGINT") },
+        flowscope.ColumnSchema { name: "city", data_type: .Some("VARCHAR") }]
+    let s = SchemaFixture { tables: [move users, move csv], config: SchemaConfig { scope: "\"single_table\"" } }
+    let w = ui.Scene.open<Msg>(256, 820.0, 580.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let root = ui.key("schema")
+    let diagram = root.child("diagram")
+    let choices = root.child("list").child("choices")
+    let g = schema_graph(s.tables, [], SchemaConfig {})
+    let lr = schema_graph(s.tables, [], SchemaConfig { horizontal: true })
+    assert g.nodes[0].box.right() < g.nodes[1].box.x && g.nodes[0].box.y == g.nodes[1].box.y
+    assert lr.nodes[0].box.bottom() < lr.nodes[1].box.y && lr.nodes[0].box.x == lr.nodes[1].box.x
+    assert w.a11y.speak(diagram).contains("1 table")
+    schema_step(mut w, mut s, .Focus { id: diagram })
+    schema_step(mut w, mut s, .Key { key: .Home })
+    schema_step(mut w, mut s, .Activate { id: root.child("controls").child("summary") })
+    assert w.a11y.speak(choices.index(0).child("column")).contains("Primary key")
+    assert w.a11y.speak(choices.index(1).child("column")).contains("name  VARCHAR  NOT NULL")
+    assert w.a11y.speak(choices.index(2).child("column")).contains("email  VARCHAR  Unique  Nullable")
+    assert w.a11y.speak(choices.index(3).child("column")).contains("created_at  TIMESTAMP")
+    let _ = schema_apply(mut s.config, mut s.diagram, s.tables, [], .Scope { scope: "/import/sample_data.csv" })
+    schema_step(mut w, mut s, .Resize { width: 365.0, height: 500.0 })
+    assert w.a11y.speak(diagram.child(s.tables[1].qualified).child("object")).contains("File")
+    schema_step(mut w, mut s, .Focus { id: diagram })
+    schema_step(mut w, mut s, .Key { key: .Home })
+    schema_step(mut w, mut s, .Activate { id: root.child("selection").child("summary") })
+    assert w.a11y.speak(choices.index(0).child("column")).contains("id  BIGINT  Nullable")
+    assert w.a11y.speak(choices.index(1).child("column")).contains("name  VARCHAR")
+    assert w.a11y.speak(choices.index(2).child("column")).contains("age  BIGINT")
+    assert w.a11y.speak(choices.index(3).child("column")).contains("city  VARCHAR")
+    s.tables[1].columns[3].data_type = .Some("")
+    schema_step(mut w, mut s, .Resize { width: 520.0, height: 490.0 })
+    assert w.a11y.speak(choices.index(3).child("column")).contains("city  Unknown")
+}
+
+test "schema compact navigation keeps the selected link and tall table rows clear of the minimap" {
+    let s = schema_pair_fixture()
+    let w = ui.Scene.open<Msg>(256, 286.0, 450.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, schema_fixture_draw)
+    let root = ui.key("schema")
+    let canvas = root.child("diagram")
+    let selection = root.child("selection")
+    assert w.a11y.node(selection.child("lock")).is_some()
+    schema_step(mut w, mut s, .Focus { id: canvas })
+    schema_step(mut w, mut s, .Key { key: .PageDown })
+    let g = schema_graph(s.tables, s.relations, s.config)
+    let focused = schema_camera(g, s.config, 286.0, 330.0)
+    assert g.edge == .Some(0)
+    assert !schema_overlaps(schema_map_frame(focused.frame), schema_project(focused, g.bounds))
+    for i in 0..1024 {
+        s.tables[0].columns.push(flowscope.ColumnSchema { name: "measurement_$i", data_type: .Some("DECIMAL(15,4)") })
+    }
+    schema_step(mut w, mut s, .Key { key: .Home })
+    schema_step(mut w, mut s, .Key { key: .Up })
+    assert w.a11y.speak(canvas).contains("measurement_1023")
+    let tall = schema_graph(s.tables, s.relations, s.config)
+    let camera = schema_camera(tall, s.config, 286.0, 330.0)
+    let last = schema_project(camera, ui.Rect.new(tall.nodes[0].box.x, tall.nodes[0].box.bottom() - SCHEMA_ROW - 5.0, SCHEMA_WIDTH, SCHEMA_ROW))
+    assert last.y > 0.0 && last.bottom() <= camera.frame.h && !schema_overlaps(last, schema_map_frame(camera.frame))
+    schema_step(mut w, mut s, .Activate { id: selection.child("summary") })
+    assert s.diagram.offset == 1000
+    schema_step(mut w, mut s, .Activate { id: root.child("pages").child("prev") })
+    assert s.diagram.offset == 950
+    schema_step(mut w, mut s, .Activate { id: root.child("pages").child("next") })
+    assert s.diagram.offset == 1000
+    schema_step(mut w, mut s, .Focus { id: root.child("filter").child("query") })
+    schema_step(mut w, mut s, .Commit { text: "measurement_1023" })
+    assert s.diagram.offset == 0
+    let result = root.child("list").child("choices").index(0).child("column")
+    assert w.a11y.speak(result).contains("measurement_1023  DECIMAL(15,4)  Nullable")
+    schema_step(mut w, mut s, .Activate { id: result })
+    assert s.diagram.panel is .Diagram && s.config.selected.column == "measurement_1023"
+}
+
+test "a background checkpoint is not shown as a schema refresh or a source update" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        assert !catalog_loading(s)
+        s.catalog.queue.push(SourceJob { kind: "auto-checkpoint" })
+        assert catalog_busy(s) && !catalog_loading(s) && !workspace_notice(s).contains("Updating")
+        s.catalog.queue.clear()
+        s.catalog.current = SourceJob { kind: "auto-checkpoint" }
+        assert catalog_busy(s) && !catalog_loading(s) && !workspace_notice(s).contains("Updating")
+        s.catalog.queue.push(SourceJob { kind: "describe" })
+        assert catalog_loading(s)
+        s.catalog.queue.clear()
+        s.catalog.current = SourceJob { kind: "describe" }
+        assert catalog_loading(s) && workspace_notice(s).contains("Updating")
+        s.catalog.current = SourceJob {}
+    }
+}

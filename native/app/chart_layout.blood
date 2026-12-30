@@ -1,0 +1,378 @@
+namespace pond
+
+// The native canvas and the high-resolution PNG consume this same geometry.
+// A plot is local to a view pass, never stored in the tab or the UI state.
+priv struct ChartText { text: str, mark: ui.PaintText }
+
+@derive(Copy)
+priv struct ChartGridLine {
+    a: ui.canvas.Pt
+    b: ui.canvas.Pt
+    color: ui.Color
+}
+
+priv struct ChartPath {
+    pts: Vec<ui.canvas.Pt> = []
+    color: ui.Color
+    zero: f32
+}
+
+@derive(Copy)
+priv struct ChartSlice {
+    center: ui.canvas.Pt
+    radius: f32
+    start: f32
+    end: f32
+    color: ui.Color
+}
+
+@derive(Copy)
+priv struct ChartHit {
+    index: u64
+    series: u64
+    box: ui.Rect
+    anchor: ui.canvas.Pt
+}
+
+priv struct ChartPlot {
+    size: ui.Size
+    kind: ChartType
+    background: ui.Color
+    grid: Vec<ChartGridLine> = []
+    rects: Vec<ui.PaintRect> = []
+    paths: Vec<ChartPath> = []
+    slices: Vec<ChartSlice> = []
+    labels: Vec<ChartText> = []
+    hits: Vec<ChartHit> = []
+    panels: Vec<ui.Rect> = []
+    viewport: f32 = 0.0
+    tooltip_start: u64 = 0
+    legend_area: ui.Rect = ui.Rect.zero()
+    legend_more: u64 = 0
+}
+
+priv fn chart_rect(mut plot: ChartPlot, box: ui.Rect, fill: ui.Color, radius: f32 = 0.0) {
+    if box.w > 0.0 && box.h > 0.0 {
+        plot.rects.push(ui.PaintRect { at: box, fill, radius: std.num.min(radius, std.num.min(box.w, box.h) * 0.5) })
+    }
+}
+
+// Keep the palette index stable in both themes. Where a swatch would
+// disappear into the surface, give it a contrasting edge instead of
+// changing the data color or the order of the series.
+priv fn chart_edge(bg: ui.Color, color: ui.Color) -> Option<ui.Color> {
+    let light = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722
+    if bg.g < 0.5 && light < 0.065 { return .Some(rgb(0x9096a3)) }
+    if bg.g >= 0.5 && light > 0.65 { return .Some(rgb(0x9096a3)) }
+    .None
+}
+
+priv fn chart_mark(mut plot: ChartPlot, box: ui.Rect, fill: ui.Color, radius: f32 = 0.0) {
+    if box.w >= 2.0 && box.h >= 2.0 {
+        if chart_edge(plot.background, fill) is .Some(edge) {
+            let outline = ui.Rect.new(box.x - 0.8, box.y - 0.8, box.w + 1.6, box.h + 1.6)
+            chart_rect(mut plot, outline, edge, radius + 0.8)
+        }
+    }
+    chart_rect(mut plot, box, fill, radius)
+}
+
+priv fn chart_text(mut plot: ChartPlot, box: ui.Rect, text: str, color: ui.Color,
+    size: f32, align: ui.TextAlign, bold: bool = false) {
+    if box.w <= 0.0 || text.is_empty() { return }
+    let face = if bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    let font = ui.Font.aligned(size, face, align)
+    plot.labels.push(ChartText {
+        text: chart_fit_width(text, size, box.w, bold),
+        mark: ui.PaintText { at: box, color, font }
+    })
+}
+
+priv fn chart_line(mut plot: ChartPlot, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    let left = if w == 1.0 { std.f32.floor(x + 0.5) } else { x }
+    let top = if h == 1.0 { std.f32.floor(y + 0.5) } else { y }
+    chart_rect(mut plot, ui.Rect.new(left, top, w, h), color)
+}
+
+@derive(Copy)
+priv struct ChartScale {
+    lo: f64
+    hi: f64
+    steps: u64
+}
+
+priv fn chart_scale(lo: f64, hi: f64, slots: u64) -> ChartScale {
+    if hi == lo {
+        if lo == 0.0 { return ChartScale { lo: 0.0, hi: 1.0, steps: 2 } }
+        return ChartScale { lo: std.num.min(lo, 0.0), hi: std.num.max(hi, 0.0), steps: 2 }
+    }
+    let raw = (hi - lo) / std.num.max(slots, 1).to_f64()
+    let fallback = ChartScale { lo, hi, steps: 2 }
+    if raw <= 0.0 || !std.f64.is_finite(raw) { return fallback }
+    let magnitude = std.f64.pow(10.0, std.f64.floor(std.f64.log10(raw)))
+    if magnitude == 0.0 { return fallback }
+    let scaled = raw / magnitude
+    let step = magnitude * if scaled <= 1.0 { 1.0 } else if scaled <= 2.0 { 2.0 }
+        else if scaled <= 2.5 { 2.5 } else if scaled <= 5.0 { 5.0 } else { 10.0 }
+    let low = std.f64.floor(lo / step)
+    let high = std.f64.ceil(hi / step)
+    if !std.f64.is_finite(low * step) || !std.f64.is_finite(high * step)
+        || high - low < 1.0 || high - low > 32.0 { return fallback }
+    ChartScale { lo: low * step, hi: high * step, steps: (high - low).to_u64() }
+}
+
+priv fn chart_fraction(axis: ChartScale, value: f64) -> f32 {
+    let span = axis.hi - axis.lo
+    if span <= 0.0 { return 0.5 }
+    if std.f64.is_finite(span) { return ui.clamp01(((value - axis.lo) / span).to_f32()) }
+    // Opposite finite extremes can have a difference larger than f64.MAX.
+    let half = axis.hi * 0.5 - axis.lo * 0.5
+    ui.clamp01(((value * 0.5 - axis.lo * 0.5) / half).to_f32())
+}
+
+priv fn chart_axis_value(axis: ChartScale, step: u64) -> f64 {
+    let t = step.to_f64() / axis.steps.to_f64()
+    let value = std.f64.lerp(axis.lo, axis.hi, t)
+    if value.abs() < std.num.max(axis.lo.abs(), axis.hi.abs()) * 1e-12 { return 0.0 }
+    value
+}
+
+priv fn chart_tick(axis: ChartScale, step: u64) -> str {
+    let value = chart_axis_value(axis, step)
+    let compact = chart_compact(value)
+    // A narrow numeric scatter domain can round every tick to "1M".
+    // Restore precision where the usual abbreviated labels coincide.
+    if (step == 0 || chart_compact(chart_axis_value(axis, step - 1)) != compact) &&
+        (step == axis.steps || chart_compact(chart_axis_value(axis, step + 1)) != compact) {
+        return move compact
+    }
+    let delta = (axis.hi - axis.lo) / axis.steps.to_f64()
+    if delta > 0.0 && delta < 1000.0 && value.abs() < 1e14 {
+        let digits = std.num.clamp(1.0 - std.f64.floor(std.f64.log10(delta)), 0.0, 14.0)
+        return chart_decimal(value, digits.to_u64())
+    }
+    "$value"
+}
+
+priv fn chart_axis_color(p: Palette) -> ui.Color {
+    if p.surface.g < 0.5 { rgb(0xa8b3c4) } else { rgb(0x6f7785) }
+}
+
+priv fn chart_grid(mut plot: ChartPlot, box: ui.Rect, pos: f32, vertical: bool) {
+    let a = if vertical { ui.canvas.Pt.new(pos, box.y) } else { ui.canvas.Pt.new(box.x, pos) }
+    let b = if vertical { ui.canvas.Pt.new(pos, box.bottom()) } else { ui.canvas.Pt.new(box.right(), pos) }
+    plot.grid.push(ChartGridLine { a, b, color: if plot.background.g < 0.5 { rgb(0x384252) } else { rgb(0xe5e9f2) } })
+}
+
+priv fn chart_numeric_axis(mut plot: ChartPlot, axis: ChartScale, box: ui.Rect, p: Palette, horizontal: bool, size: f32) {
+    let ink = chart_axis_color(p)
+    let previous: f32 = 0.0
+    let end_width = if horizontal { chart_width(chart_tick(axis, axis.steps), size) } else { 0.0 }
+    let last_left = std.num.min(box.right() - end_width * 0.5, plot.size.w - end_width - 3.0)
+    for i in 0..=axis.steps {
+        let t = i.to_f32() / axis.steps.to_f32()
+        let tick = chart_tick(axis, i)
+        if horizontal {
+            let x = box.x + box.w * t
+            if i > 0 { chart_grid(mut plot, box, x, true) }
+            chart_line(mut plot, x - 0.5, box.bottom(), 1.0, 6.0, ink)
+            let width = std.num.min(box.w * 0.48, chart_width(tick, size))
+            let left = std.num.clamp(x - width * 0.5, 3.0, plot.size.w - width - 3.0)
+            if i > 0 && i < axis.steps && (left < previous + 6.0 || left + width > last_left - 6.0) { continue }
+            chart_text(mut plot, ui.Rect.new(left, box.bottom() + 7.0, width, 17.0), tick, ink, size, .Center)
+            previous = left + width
+        } else {
+            let y = box.bottom() - box.h * t
+            if i > 0 { chart_grid(mut plot, box, y, false) }
+            if i > 0 && i < axis.steps && (previous - y < 17.0 || y < box.y + 17.0) { continue }
+            previous = y
+            chart_line(mut plot, box.x - 6.0, y - 0.5, 6.0, 1.0, ink)
+            chart_text(mut plot, ui.Rect.new(3.0, y - 8.0, box.x - 12.0, 16.0), tick, ink, size, .Right)
+        }
+    }
+}
+
+// Bars are centered within a band. Lines and areas interpolate directly
+// between the endpoints. Use the very same coordinates for ticks and hits.
+priv fn chart_category_fraction(kind: ChartType, i: u64, n: u64) -> f32 {
+    if n == 1 { return 0.5 }
+    if kind == .Line || kind == .Area { return i.to_f32() / (n - 1).to_f32() }
+    (i.to_f32() + 0.5) / n.to_f32()
+}
+
+priv fn chart_category_axis(mut plot: ChartPlot, d: ChartData, box: ui.Rect, p: Palette,
+    horizontal: bool, last: bool, comparing: bool) {
+    let n = d.keys.len()
+    let ink = chart_axis_color(p)
+    let size: f32 = if comparing { 10.0 } else { 11.0 }
+    let room = if horizontal { box.h } else { box.w }
+    let limit: u64 = if comparing { 12 } else { 15 }
+    let max_width = std.num.min(144.0, (room - 12.0) * 0.5)
+    let gap: f32 = 18.0
+    if !horizontal {
+        // Measure only labels that could be shown. Long tails of the result
+        // cannot crowd the first and last labels out of the viewport.
+        let step = std.num.max(1, n / std.num.max(1, (room / 12.0).to_u64()))
+        for i in 0..n {
+            if i % step == 0 || i + 1 == n {
+                let text = chart_fit(d.keys[i], limit)
+                gap = std.num.max(gap, std.num.min(chart_width(text, size), max_width) + 9.0)
+            }
+        }
+    }
+    let capacity = std.num.clamp((room / gap).to_u64(), if n > 1 { 2 } else { 1 }, n)
+    let stride = (n + capacity - 1) / capacity
+    let slots = (n - 1) / stride + 1
+    if horizontal { chart_grid(mut plot, box, box.y, false) }
+    else { chart_grid(mut plot, box, box.right(), true) }
+    for i in 0..slots {
+        let at = if slots == 1 { 0 } else { ((n - 1) * i + (slots - 1) / 2) / (slots - 1) }
+        let pos = room * chart_category_fraction(plot.kind, at, n)
+        let label = chart_fit(d.keys[at], limit)
+        if horizontal {
+            let y = box.y + pos
+            chart_grid(mut plot, box, y, false)
+            chart_line(mut plot, box.x - 6.0, y - 0.5, 6.0, 1.0, ink)
+            chart_text(mut plot, ui.Rect.new(5.0, y - 9.0, box.x - 14.0, 18.0), label, ink, size, .Right)
+        } else {
+            let x = box.x + pos
+            if pos > 0.0 && pos < room { chart_grid(mut plot, box, x, true) }
+            if !last { continue }
+            chart_line(mut plot, x - 0.5, box.bottom(), 1.0, 6.0, ink)
+            let available = std.num.min(max_width, room / slots.to_f32() - 5.0)
+            let width = std.num.min(available, chart_width(label, size))
+            let left = std.num.clamp(x - width * 0.5, 4.0, plot.size.w - width - 4.0)
+            chart_text(mut plot, ui.Rect.new(left, box.bottom() + 7.0, width, 17.0), label, ink, size, .Center)
+        }
+    }
+}
+
+priv fn chart_series_scale(d: ChartData, first: u64, end: u64, kind: ChartType, slots: u64) -> ChartScale {
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
+    let positive = Vec.filled<f64>(if kind == .Stacked { d.keys.len() } else { 0 }, 0.0)
+    let negative = positive.clone()
+    for i in first..end {
+        for point in d.series[i].points {
+            let value = point.value
+            if kind == .Stacked {
+                if value >= 0.0 {
+                    positive[point.index] += value
+                    value = positive[point.index]
+                } else {
+                    negative[point.index] += value
+                    value = negative[point.index]
+                }
+            }
+            lo = std.num.min(lo, value)
+            hi = std.num.max(hi, value)
+        }
+    }
+    chart_scale(lo, hi, slots)
+}
+
+priv fn chart_scatter_x(keys: Vec<str>) -> (Vec<f64>, ChartScale) {
+    let xs: Vec<f64> = []
+    let lo = std.f64.MAX
+    let hi = -std.f64.MAX
+    for key in keys {
+        let x = std.num.parse_f64(key) ?? std.f64.NAN
+        if !std.f64.is_finite(x) {
+            // Keep one coherent coordinate system for mixed type domains.
+            // The tooltip still uses the original category, including dates.
+            xs.clear()
+            for i in 0..keys.len() { xs.push(i.to_f64()) }
+            return (move xs, chart_scale(0.0, (keys.len() - 1).to_f64(), 4))
+        }
+        lo = std.num.min(lo, x)
+        hi = std.num.max(hi, x)
+        xs.push(x)
+    }
+    (move xs, chart_scale(lo, hi, 4))
+}
+
+priv fn chart_legend_color(color: ui.Color, p: Palette) -> ui.Color {
+    // Very pale swatches in light mode and the brand blue in dark mode
+    // need more contrast at text sizes. Leave the data color unchanged.
+    let light = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722
+    if p.surface.g < 0.5 && light < 0.25 { return ui.Color.mix_srgb(color, p.ink, 0.5) }
+    if p.surface.g >= 0.5 && light > 0.22 { return ui.Color.mix_srgb(color, p.ink, 0.46) }
+    color
+}
+
+priv fn chart_legend_order(d: ChartData) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..d.series.len() { order.push(i) }
+    order.sort_by { a, b =>
+        if d.series[a].name < d.series[b].name { .Less }
+        else if d.series[a].name > d.series[b].name { .Greater } else { .Equal }
+    }
+    move order
+}
+
+priv fn chart_legend(mut plot: ChartPlot, c: ChartConfig, d: ChartData, p: Palette, top: f32) {
+    let widths: Vec<f32> = []
+    let total: f32 = 0.0
+    let order = chart_legend_order(d)
+    let count = order.len()
+    for i in 0..count {
+        let name = chart_fit(d.series[order[i]].name, 20)
+        let w = 31.0 + chart_width(name, 13.0)
+        if total + w + (if i + 1 < count { 78.0 } else { 0.0 }) > plot.size.w - 18.0 {
+            plot.legend_more = count - i
+            total += 78.0
+            break
+        }
+        widths.push(w)
+        total += w
+    }
+    let x = (plot.size.w - total) * 0.5 + 5.0
+    if chart_grouped(c) && count > 1 { plot.legend_area = ui.Rect.new(x - 5.0, top, total, 20.0) }
+    for i in 0..widths.len() {
+        let color = chart_color(c.scheme, order[i])
+        if plot.kind == .Line || plot.kind == .Scatter {
+            if plot.kind == .Line { chart_line(mut plot, x, top + 9.0, 14.0, 2.0, color) }
+            chart_mark(mut plot, ui.Rect.new(x + 3.0, top + 6.0, 8.0, 8.0), color, 4.0)
+        } else {
+            chart_mark(mut plot, ui.Rect.new(x, top + 5.0, 14.0, 10.0), color)
+        }
+        chart_text(mut plot, ui.Rect.new(x + 18.0, top, widths[i] - 29.0, 20.0),
+            chart_fit(d.series[order[i]].name, 20), chart_legend_color(color, p), 13.0, .Left)
+        x += widths[i]
+    }
+    if plot.legend_more > 0 {
+        chart_text(mut plot, ui.Rect.new(x, top, 78.0, 20.0), "+${plot.legend_more} more", p.muted, 12.0, .Left)
+    }
+}
+
+// Monotone cubic interpolation on evenly spaced categories. Sampling once
+// keeps area boundaries, the UI strokes and the exported curve identical.
+priv fn chart_tangent(a: f32, b: f32) -> f32 {
+    if a * b <= 0.0 { return 0.0 }
+    let limit = std.num.min(a.abs(), b.abs()) * 2.0
+    std.num.clamp((a + b) * 0.5, -limit, limit)
+}
+
+priv fn chart_path(mut plot: ChartPlot, pts: Vec<ui.canvas.Pt>, color: ui.Color, zero: f32) {
+    if pts.len() < 2 { return }
+    let path = ChartPath { color, zero }
+    path.pts.push(pts[0])
+    for i in 1..pts.len() {
+        let a = pts[i - 1]
+        let b = pts[i]
+        let diff = b.y - a.y
+        let d0 = if i == 1 { diff } else { chart_tangent(a.y - pts[i - 2].y, diff) }
+        let d1 = if i + 1 == pts.len() { diff } else { chart_tangent(diff, pts[i + 1].y - b.y) }
+        if i == 1 { d0 = (3.0 * diff - d1) * 0.5 }
+        if i + 1 == pts.len() { d1 = (3.0 * diff - d0) * 0.5 }
+        let n = std.num.clamp(((b.x - a.x) / 5.0).to_u64(), 1, 48)
+        for j in 1..n {
+            let t = j.to_f32() / n.to_f32()
+            let u = 1.0 - t
+            let y = a.y + t * t * (3.0 - 2.0 * t) * diff + u * t * (u * d0 - t * d1)
+            path.pts.push(ui.canvas.Pt.new(a.x + (b.x - a.x) * t, y))
+        }
+        path.pts.push(b)
+    }
+    plot.paths.push(move path)
+}

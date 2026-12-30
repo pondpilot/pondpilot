@@ -1,0 +1,430 @@
+namespace pond
+
+priv fn cmp_ident(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }
+
+priv fn cmp_literal(value: str) -> str { "'${value.replace("'", "''")}'" }
+
+priv fn cmp_filter(c: ComparisonConfig, right: bool) -> str {
+    if !c.separate { c.common_filter.trim() }
+    else if right { c.filter_b.trim() } else { c.filter_a.trim() }
+}
+
+priv fn cmp_sql_problem(sql: str, query: bool) -> str {
+    if sql.trim().is_empty() { return if query { "Enter a SELECT query." } else { "" } }
+    if sql.contains("\0") { return "SQL cannot contain a NUL character." }
+    let tokens = flowscope.lex_with_comments(sql, "duckdb")
+    if flowscope.lex_failed(tokens, "duckdb") { return "Close all quotes and check the SQL syntax." }
+    let depth: u64 = 0
+    let function_name = false
+    let started = false
+    let ended = false
+    for t in tokens {
+        if t.kind == "comment" {
+            if !query { return "Use a WHERE expression without comments." }
+            continue
+        }
+        if function_name && t.text == "(" { return "Dynamic queries and functions with side effects are unavailable here." }
+        function_name = false
+        if ended { return "Use one SELECT statement per source." }
+        if !started && query && !(t.upper is "SELECT" | "WITH" | "FROM" | "VALUES" | "TABLE" | "PIVOT" | "UNPIVOT" | "(") {
+            return "A comparison query must return a single SELECT result."
+        }
+        started = true
+        if t.text == ";" {
+            if !query { return "A filter must be a single WHERE expression." }
+            ended = true
+        }
+        if t.kind == "string" { continue }
+        if t.text == "(" { depth += 1 }
+        if t.text == ")" {
+            if depth == 0 { return "Unexpected closing parenthesis." }
+            depth -= 1
+        }
+        // The workspace classifier sees the enclosing SQL, so apply its
+        // restrictions to the contents of a query() argument as well.
+        let identifier = std.text.ascii_upper_str(t.text.trim_matches("\""))
+        if identifier is "DUCKDB_SECRETS" | "WHICH_SECRET" | "DUCKDB_LIVE_QUERY_METRICS" | "DUCKDB_LOGS" |
+            "DUCKDB_LOGS_PARSED" | "ENABLE_LOGGING" | "DISABLE_LOGGING" {
+            return "This workspace metadata is unavailable in comparisons."
+        }
+        function_name = identifier is "NEXTVAL" | "SETSEED" | "WRITE_LOG" | "QUERY" | "QUERY_TABLE"
+        if !query && t.kind != "quoted" && (t.upper is "SELECT" | "WHERE" | "WITH" | "UNION" | "EXCEPT" |
+            "INTERSECT" | "INSERT" | "DELETE" | "UPDATE" | "ALTER" | "CREATE" | "DROP" | "COPY" |
+            "ATTACH" | "DETACH" | "CALL" | "EXEC" | "EXECUTE" | "SET" | "PRAGMA" | "LIMIT" | "OFFSET" |
+            "ORDER" | "GROUP" | "QUALIFY" | "HAVING" | "JOIN" | "TRUNCATE" | "INSTALL" | "LOAD") {
+            return "Enter only the condition after WHERE. Use a query source for subqueries."
+        }
+    }
+    if !started { return "Enter a SELECT query." }
+    if depth != 0 { return "Close all parentheses." }
+    ""
+}
+
+priv fn cmp_source_problem(c: ComparisonConfig, tables: Vec<CatalogTable>, filters: bool) -> str {
+    if c.left.trim().is_empty() || c.right.trim().is_empty() { return "Choose both sources." }
+    if sensitive_comparison(c) { return "Use registered sources without embedding connection credentials." }
+    if c.query_a == c.query_b && ((c.query_a && c.left == c.right && c.alias_a == c.alias_b && c.data_a == c.data_b) ||
+        (!c.query_a && std.text.eq_ignore_ascii_case(c.left, c.right))) {
+        return "Sources A and B refer to the same dataset. Choose a different source."
+    }
+    if !(c.algorithm is "auto" | "join" | "hash-bucket" | "sampling") { return "Select a comparison method." }
+    for right in [false, true] {
+        let label = if right { "B" } else { "A" }
+        let source = if right { c.right } else { c.left }
+        let query = if right { c.query_b } else { c.query_a }
+        if query {
+            if (if right { c.alias_b } else { c.alias_a }).trim().is_empty() { return "Give query $label a name." }
+            let bound = if right { c.data_b } else { c.data_a }
+            if !bound.is_empty() && comparison_catalog(tables, bound).is_none() {
+                return "The file bound to data in query $label is unavailable. Reconnect it or select another script."
+            }
+            let issue = cmp_sql_problem(source, true)
+            if !issue.is_empty() { return "Source $label · $issue" }
+        } else if comparison_catalog(tables, source).is_none() {
+            return "Source $label is unavailable. Reconnect it or choose another table."
+        }
+        if filters {
+            let issue = cmp_sql_problem(cmp_filter(c, right), false)
+            if !issue.is_empty() { return "Filter $label · $issue" }
+        }
+    }
+    ""
+}
+
+// DuckDB parses query() as a single SELECT. Keep every user fragment inside
+// a quoted argument, including filters, even after lexical validation. A saved
+// workspace cannot splice a statement into one of our materialization scripts.
+priv fn cmp_source(c: ComparisonConfig, right: bool, filtered: bool) -> str {
+    let name = if right { c.right } else { c.left }
+    let query = if right { c.query_b } else { c.query_a }
+    let function = if query { "query" } else { "query_table" }
+    let fragment = "$function(${cmp_literal(name)})"
+    let binding = if right { c.data_b } else { c.data_a }
+    // Scope the two independent script bindings to their own subqueries.
+    let source = if query && !binding.is_empty() {
+        "(WITH data AS (SELECT * FROM query_table(${cmp_literal(binding)})) SELECT * FROM $fragment)"
+    } else { fragment.clone() }
+    let condition = cmp_filter(c, right)
+    if !filtered || condition.is_empty() { return source.clone() }
+    let sql = "SELECT * FROM $source WHERE (\n$condition\n)"
+    "query(${cmp_literal(sql)})"
+}
+
+// Bind each side independently. A missing source in a UNION can otherwise
+// be reported at the first SELECT even when B is the unavailable input.
+priv fn cmp_schema_sql(c: ComparisonConfig, filtered: bool, right: bool, offset: u64) -> str {
+    let source = cmp_source(c, right, filtered)
+    let side = if right { "B" } else { "A" }
+    "SELECT '$side' AS side, column_name, column_type, coalesce(\"key\", '') AS pk, row_number() OVER () AS pos, octet_length(encode(column_name)), octet_length(encode(column_type)) FROM (DESCRIBE (SELECT * FROM $source)) ORDER BY pos OFFSET $offset"
+}
+
+priv fn cmp_count_sql(c: ComparisonConfig) -> str {
+    "SELECT (SELECT count(*) FROM ${cmp_source(c, false, false)}) AS a, (SELECT count(*) FROM ${cmp_source(c, true, false)}) AS b"
+}
+
+priv fn cmp_integer(kind: str) -> bool {
+    kind is "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "HUGEINT" | "UTINYINT" |
+        "USMALLINT" | "UINTEGER" | "UBIGINT" | "UHUGEINT"
+}
+
+priv fn cmp_decimal_scale(kind: str) -> Option<u64> {
+    if !kind.starts_with("DECIMAL(") || !kind.ends_with(")") { return .None }
+    let dimensions = kind[8..kind.len() - 1].clone()
+    let parts = dimensions.split(",")
+    if parts.len() != 2 { return .None }
+    let scale = std.num.parse_u64(parts[1].trim()) ?? 39
+    if scale > 38 { .None } else { .Some(scale) }
+}
+
+// Types are metadata, including on a restored tab. Only emit fixed SQL type
+// names or a checked numeric scale. Neither source gets to supply SQL syntax.
+priv fn cmp_common_type(pair: ComparisonPair) -> str {
+    let a = pair.type_a
+    let b = pair.type_b
+    if a == b { return "" }
+    if (a is "FLOAT" | "DOUBLE") || (b is "FLOAT" | "DOUBLE") { return "DOUBLE" }
+    let scale_a = cmp_decimal_scale(a)
+    let scale_b = cmp_decimal_scale(b)
+    if scale_a.is_some() || scale_b.is_some() {
+        return "DECIMAL(38,${std.num.max(scale_a ?? 0, scale_b ?? 0)})"
+    }
+    if a == "UHUGEINT" || b == "UHUGEINT" { return "UHUGEINT" }
+    if cmp_integer(a) || cmp_integer(b) { return "HUGEINT" }
+    if a == "BOOLEAN" || b == "BOOLEAN" { return "BOOLEAN" }
+    if a == "TIMESTAMP WITH TIME ZONE" || b == "TIMESTAMP WITH TIME ZONE" { return "TIMESTAMPTZ" }
+    if a.starts_with("TIMESTAMP") || b.starts_with("TIMESTAMP") { return "TIMESTAMP_NS" }
+    if a == "DATE" || b == "DATE" { return "DATE" }
+    if a == "TIME" || b == "TIME" { return "TIME" }
+    if a == "UUID" || b == "UUID" { return "UUID" }
+    "VARCHAR"
+}
+
+priv fn cmp_normalized(pair: ComparisonPair, expr: str, source: str) -> str {
+    let kind = cmp_common_type(pair)
+    if kind.is_empty() { return expr.clone() }
+    // DuckDB rounds a text-to-integer cast. Reject fractional text instead of
+    // changing the join key (for example "1.9" must never join integer 2).
+    if kind == "HUGEINT" || kind == "UHUGEINT" {
+        if cmp_integer(source) { return "TRY_CAST($expr AS $kind)" }
+        return "CASE WHEN regexp_full_match(trim(($expr)::VARCHAR), '[+-]?[0-9]+([.]0+)?') THEN TRY_CAST($expr AS $kind) END"
+    }
+    "TRY_CAST($expr AS $kind)"
+}
+
+priv fn cmp_project(c: ComparisonConfig, f: ComparisonFields, right: bool) -> str {
+    let cols: Vec<str> = ["true AS present"]
+    for i in 0..f.keys.len() {
+        let pair = f.keys[i]
+        let name = cmp_ident(if right { pair.b } else { pair.a })
+        let key = if c.coerce { cmp_normalized(pair, name, if right { pair.type_b } else { pair.type_a }) } else { name.clone() }
+        cols.push("$key AS k$i")
+        if pair.type_a != pair.type_b { cols.push("($name)::VARCHAR AS original$i") }
+    }
+    for i in 0..f.values.len() {
+        let pair = f.values[i]
+        let name = cmp_ident(if right { pair.b } else { pair.a })
+        cols.push("$name AS v$i")
+    }
+    "SELECT ${std.text.join(cols, ", ")} FROM ${cmp_source(c, right, true)}"
+}
+
+priv fn cmp_changed(pair: ComparisonPair, i: u64, coerce: bool) -> str {
+    let a = "a.v$i"
+    let b = "b.v$i"
+    if pair.type_a == pair.type_b { return "$a IS DISTINCT FROM $b" }
+    if !coerce { return "$a IS NOT NULL OR $b IS NOT NULL" }
+    let left = cmp_normalized(pair, a, pair.type_a)
+    let right = cmp_normalized(pair, b, pair.type_b)
+    // A failed conversion is a difference, including when the other side is
+    // SQL NULL. Two actual NULL values compare equal.
+    "NOT (($a IS NULL AND $b IS NULL) OR coalesce(($left) = ($right), false))"
+}
+
+priv fn cmp_join_condition(c: ComparisonConfig, f: ComparisonFields, left: str, right: str, own_keys: bool) -> str {
+    let terms: Vec<str> = []
+    for i in 0..f.keys.len() {
+        if !own_keys && !c.coerce && f.keys[i].type_a != f.keys[i].type_b { return "false" }
+        let op = if own_keys { "IS NOT DISTINCT FROM" } else { "=" }
+        terms.push("$left.k$i $op $right.k$i")
+    }
+    std.text.join(terms, " AND ")
+}
+
+priv fn cmp_key_list(f: ComparisonFields) -> str {
+    let cols: Vec<str> = []
+    for i in 0..f.keys.len() { cols.push("k$i") }
+    std.text.join(cols, ", ")
+}
+
+priv fn cmp_diff_sql(c: ComparisonConfig, f: ComparisonFields, source_a: str, source_b: str) -> str {
+    let cols: Vec<str> = []
+    let changed: Vec<str> = []
+    for i in 0..f.keys.len() {
+        let key = if f.keys[i].type_a == f.keys[i].type_b { "k$i" } else { "original$i" }
+        cols.push("coalesce(a.$key, b.$key) AS k$i")
+    }
+    for i in 0..f.values.len() {
+        cols.push("a.v$i AS a$i")
+        cols.push("b.v$i AS b$i")
+        cols.push("(${cmp_changed(f.values[i], i, c.coerce)}) AS d$i")
+        changed.push("d$i")
+    }
+    let modified = if changed.is_empty() { "false" } else { std.text.join(changed, " OR ") }
+    let condition = cmp_join_condition(c, f, "a", "b", false)
+    let where_sql = if c.differences { "\nWHERE row_status <> 'Unchanged'" } else { "" }
+    // Presence flags distinguish an unmatched row from a matched NULL field.
+    // As in the web full outer join, NULL keys do not join and duplicate keys
+    // retain all matching pairs rather than arbitrarily choosing a row.
+    "SELECT * FROM (\n  SELECT ${std.text.join(cols, ",\n    ")},\n    CASE WHEN a.present IS NULL THEN 'Added' WHEN b.present IS NULL THEN 'Removed' WHEN $modified THEN 'Modified' ELSE 'Unchanged' END AS row_status\n  FROM ($source_a) a\n  FULL OUTER JOIN ($source_b) b ON $condition\n) AS compared$where_sql"
+}
+
+// One tab owns a connection. Fully qualifying every temporary object prevents
+// a cleanup after an interrupt from resolving to a user's persistent table.
+priv fn cmp_temp(id: u64, suffix: str) -> str {
+    "temp.main.\"__pondpilot_comparison_${id}_$suffix\""
+}
+
+priv fn cmp_drop(id: u64, keep_rows: bool) -> str {
+    if id == 0 { return "" }
+    let sql = ""
+    for suffix in ["a", "b", "keys", "rows"] {
+        if keep_rows && suffix == "rows" { continue }
+        sql.push("DROP TABLE IF EXISTS ${cmp_temp(id, suffix)};\n")
+    }
+    move sql
+}
+
+priv fn cmp_sample_keys(c: ComparisonConfig, f: ComparisonFields) -> str {
+    let keys = cmp_key_list(f)
+    let a = cmp_project(c, f, false)
+    "SELECT DISTINCT $keys FROM (SELECT $keys FROM ($a) sampled ORDER BY random() LIMIT ${comparison_sample_size(c)})"
+}
+
+priv fn cmp_sample_diff(c: ComparisonConfig, f: ComparisonFields, keys: str) -> str {
+    let a = cmp_project(c, f, false)
+    let b = cmp_project(c, f, true)
+    let match_a = cmp_join_condition(c, f, "t", "s", true)
+    let match_b = cmp_join_condition(c, f, "t", "s", false)
+    cmp_diff_sql(c, f,
+        "SELECT t.* FROM ($a) t SEMI JOIN $keys s ON $match_a",
+        "SELECT t.* FROM ($b) t SEMI JOIN $keys s ON $match_b")
+}
+
+priv const CMP_HASH_BINS: u64 = 512
+
+priv fn cmp_histogram_sql(id: u64, offset: u64) -> str {
+    let a = cmp_temp(id, "a")
+    let b = cmp_temp(id, "b")
+    "SELECT bin, count(*) FILTER (side = 0), count(*) FILTER (side = 1) FROM (SELECT bin, 0 AS side FROM $a UNION ALL SELECT bin, 1 AS side FROM $b) GROUP BY bin ORDER BY bin OFFSET $offset"
+}
+
+priv fn cmp_hash_stage(c: ComparisonConfig, f: ComparisonFields, id: u64) -> str {
+    let sql = ""
+    for right in [false, true] {
+        let stage = cmp_temp(id, if right { "b" } else { "a" })
+        let source = cmp_project(c, f, right)
+        // Hash the normalized projection on both sides. Equal keys must never
+        // split across buckets, even with renamed or differently typed columns.
+        sql.push("CREATE TEMP TABLE $stage AS SELECT *, hash(${cmp_key_list(f)}) % $CMP_HASH_BINS AS bin FROM ($source) projected;\n")
+    }
+    sql.push(cmp_histogram_sql(id, 0))
+    move sql
+}
+
+// Split by low hash bits, without another source scan. Stop at the histogram
+// resolution even for a single hot key, which cannot be subdivided safely.
+priv fn cmp_buckets(histogram: Vec<ComparisonBucket>) -> Vec<ComparisonBucket> {
+    let result: Vec<ComparisonBucket> = []
+    let queue: Vec<ComparisonBucket> = [ComparisonBucket {}]
+    let threshold: u64 = 0
+    while !queue.is_empty() {
+        let segment = queue.pop() ?? ComparisonBucket {}
+        for item in histogram {
+            if item.bucket % segment.modulus == segment.bucket {
+                segment.a += item.a
+                segment.b += item.b
+            }
+        }
+        let size = std.num.max(segment.a, segment.b)
+        if segment.modulus == 1 { threshold = std.num.clamp((size + 3) / 4, 100000, 4000000) }
+        if size > threshold && segment.modulus < CMP_HASH_BINS {
+            let modulus = segment.modulus * 2
+            queue.push(ComparisonBucket { modulus, bucket: segment.bucket })
+            queue.push(ComparisonBucket { modulus, bucket: segment.bucket + segment.modulus })
+        } else if size > 0 || segment.modulus == 1 { result.push(move segment) }
+    }
+    result.sort_by { a, b =>
+        let x = std.num.max(a.a, a.b)
+        let y = std.num.max(b.a, b.b)
+        if x > y { .Less } else if x < y { .Greater } else { .Equal }
+    }
+    move result
+}
+
+priv fn cmp_bucket_sql(c: ComparisonConfig, f: ComparisonFields, id: u64, bucket: ComparisonBucket, first: bool) -> str {
+    let condition = "bin % ${bucket.modulus} = ${bucket.bucket}"
+    let rows = cmp_temp(id, "rows")
+    let command = if first { "CREATE TEMP TABLE $rows AS" } else { "INSERT INTO $rows" }
+    let diff = cmp_diff_sql(c, f,
+        "SELECT * FROM ${cmp_temp(id, "a")} WHERE $condition",
+        "SELECT * FROM ${cmp_temp(id, "b")} WHERE $condition")
+    "$command\n$diff;\nSELECT count(*) AS processed FROM $rows"
+}
+
+priv fn cmp_summary_sql(f: ComparisonFields, id: u64) -> str {
+    let counts: Vec<str> = []
+    for status in ["Added", "Removed", "Modified", "Unchanged"] {
+        counts.push("count(*) FILTER (row_status = '$status')")
+    }
+    for i in 0..f.values.len() { counts.push("count(*) FILTER (row_status = 'Modified' AND d$i)") }
+    "SELECT ${std.text.join(counts, ", ")} FROM ${cmp_temp(id, "rows")}"
+}
+
+priv fn cmp_status_name(i: u64) -> str {
+    match i {
+        0 => "Added"
+        1 => "Removed"
+        2 => "Modified"
+        _ => "Unchanged"
+    }
+}
+
+priv fn cmp_status_count(summary: ComparisonSummary, i: u64) -> u64 {
+    match i {
+        0 => summary.added
+        1 => summary.removed
+        2 => summary.modified
+        _ => summary.unchanged
+    }
+}
+
+priv fn cmp_display_filter(mut terms: Vec<str>, d: ComparisonDisplay, index: u64, column: str) {
+    if index >= d.filters.len() || d.filters[index].trim().is_empty() { return }
+    let needle = cmp_literal(d.filters[index].trim())
+    terms.push("contains(lower(coalesce(($column)::VARCHAR, 'NULL')), lower($needle))")
+}
+
+priv fn cmp_display_sql(f: ComparisonFields, d: ComparisonDisplay, source: str) -> str {
+    let cols: Vec<str> = []
+    let terms: Vec<str> = []
+    if d.raw {
+        cols.push("CASE WHEN row_status = 'Unchanged' THEN 'same' ELSE lower(row_status) END AS _row_status")
+    } else {
+        // DuckDB sorts the projected type by ordinal. Keep the viewer's
+        // Added, Removed, Modified, Unchanged order without changing raw SQL.
+        cols.push("row_status::ENUM('Added','Removed','Modified','Unchanged') AS \"Status\"")
+        let statuses: Vec<str> = []
+        for i in 0..4 {
+            if cmp_selected(d, i) { statuses.push(cmp_literal(cmp_status_name(i))) }
+        }
+        if statuses.is_empty() { terms.push("false") }
+        else if statuses.len() < 4 { terms.push("row_status IN (${std.text.join(statuses, ", ")})") }
+    }
+    let keys = f.keys.len()
+    for i in 0..keys {
+        let name = f.keys[i].a
+        if d.raw { cols.push("k$i AS ${cmp_ident("_key_$name")}") }
+        else {
+            cmp_display_filter(mut terms, d, i, "k$i")
+            if !d.hidden.contains(i) { cols.push("k$i AS ${cmp_ident("Key · $name")}") }
+        }
+    }
+    for i in 0..f.values.len() {
+        let a = f.values[i].a
+        let b = f.values[i].b
+        let status = "CASE WHEN row_status IN ('Added', 'Removed') THEN row_status WHEN d$i THEN 'Modified' ELSE 'Unchanged' END"
+        if d.raw {
+            cols.push("a$i AS ${cmp_ident("${a}_a")}")
+            cols.push("b$i AS ${cmp_ident("${a}_b")}")
+            cols.push("CASE WHEN ($status) = 'Unchanged' THEN 'same' ELSE lower($status) END AS ${cmp_ident("${a}_status")}")
+        } else {
+            cmp_display_filter(mut terms, d, keys + 2 * i, "a$i")
+            cmp_display_filter(mut terms, d, keys + 2 * i + 1, "b$i")
+            if d.hidden.contains(keys + i) { continue }
+            cols.push("a$i AS ${cmp_ident("A · $a")}")
+            cols.push("b$i AS ${cmp_ident("B · $b")}")
+            cols.push("$status AS ${cmp_ident("Δ · $a")}")
+        }
+    }
+    let where_sql = if terms.is_empty() { "" } else { "\nWHERE ${std.text.join(terms, " AND ")}" }
+    "SELECT ${std.text.join(cols, ",\n  ")}\nFROM $source$where_sql\nORDER BY ${cmp_key_list(f)}"
+}
+
+priv fn cmp_preview_sql(c: ComparisonConfig, f: ComparisonFields) -> str {
+    let prefix = if c.algorithm == "sampling" {
+        "WITH sampled_keys AS MATERIALIZED (\n  ${cmp_sample_keys(c, f)}\n),\n"
+    } else { "WITH " }
+    let diff = if c.algorithm == "sampling" { cmp_sample_diff(c, f, "sampled_keys") }
+        else { cmp_diff_sql(c, f, cmp_project(c, f, false), cmp_project(c, f, true)) }
+    let select = cmp_display_sql(f, ComparisonDisplay { raw: true }, "comparison")
+    "${prefix}comparison AS (\n$diff\n)\n$select;"
+}
+
+priv fn comparison_editor_sql(s: State) -> str {
+    if s.active >= s.tabs.len() { return "" }
+    let c = cmp_settings(s.tabs[s.active].meta.info.comparison, s.tabs[s.active].meta.compare)
+    comparison_defaults(mut c, s.tables)
+    let f = comparison_fields(c)
+    if !cmp_source_problem(c, s.tables, true).is_empty() || !f.problem.is_empty() { return "" }
+    cmp_preview_sql(c, f)
+}

@@ -1,0 +1,288 @@
+namespace pond
+
+priv const SCHEMA_NODES: u64 = 400
+priv const SCHEMA_LINKS: u64 = 500
+priv const SCHEMA_WIDTH: f32 = 292.0
+priv const SCHEMA_HEADER: f32 = 48.0
+priv const SCHEMA_ROW: f32 = 25.0
+
+@derive(Copy)
+priv struct SchemaNode { table: u64, box: ui.Rect }
+
+@derive(Copy)
+priv struct SchemaEdge { relation: u64, source: u64, target: u64, column: u64, referenced: u64 }
+
+priv struct SchemaGraph {
+    nodes: Vec<SchemaNode> = []
+    edges: Vec<SchemaEdge> = []
+    routes: Vec<SchemaRoute> = []
+    foreign: Vec<Vec<u64>> = []
+    tables: u64 = 0
+    links: u64 = 0
+    page: u64 = 0
+    link_page: u64 = 0
+    missing: u64 = 0
+    bounds: ui.Rect = ui.Rect.zero()
+    active: Option<u64> = .None
+    edge: Option<u64> = .None
+    highlighted: Vec<bool> = []
+}
+
+priv fn schema_quote(value: str) -> str {
+    let escaped = value.replace("\"", "\"\"")
+    "\"$escaped\""
+}
+
+priv fn schema_prefix(t: CatalogTable) -> str { "${schema_quote(t.catalog)}.${schema_quote(t.schema)}" }
+
+priv fn schema_matches(t: CatalogTable, scope: str) -> bool {
+    if scope.is_empty() || scope == t.qualified || scope == t.path { return true }
+    // Quoted identifiers can contain dots and quotes. Compare complete components.
+    if scope.starts_with("\"") {
+        let prefix = if scope.ends_with(".") { scope.clone() } else { "$scope." }
+        return t.qualified.starts_with(prefix)
+    }
+    if scope == t.catalog { return true }
+    if t.path.is_empty() || !t.path.starts_with(scope) { return false }
+    scope.ends_with("/") || scope.ends_with("\\") || t.path.byte(scope.len()) == 47 || t.path.byte(scope.len()) == 92
+}
+
+priv fn schema_column(t: CatalogTable, name: str) -> Option<u64> {
+    for i in 0..t.columns.len() { if t.columns[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn schema_relation(r: Relation) -> SchemaSelection {
+    SchemaSelection { table: r.source.clone(), column: r.column.clone(), target: r.target.clone(), referenced: r.referenced.clone() }
+}
+
+priv fn schema_link_matches(r: Relation, sel: SchemaSelection) -> bool {
+    r.source == sel.table && r.target == sel.target && r.column == sel.column && r.referenced == sel.referenced
+}
+
+priv fn schema_last_page(total: u64, size: u64) -> u64 {
+    if total > 0 { (total - 1) / size } else { 0 }
+}
+
+priv fn schema_graph(tables: Vec<CatalogTable>, relations: Vec<Relation>, c: SchemaConfig) -> SchemaGraph {
+    let g = SchemaGraph {}
+    let ids = Set.new<str>()
+    let wanted = Set.new<str>()
+    for id in c.objects { let _ = wanted.insert(id.clone()) }
+    let scoped: Vec<u64> = []
+    let selected_page: Option<u64> = .None
+    for i in 0..tables.len() {
+        let _ = ids.insert(tables[i].qualified.clone())
+        if schema_matches(tables[i], c.scope) && (wanted.len() == 0 || wanted.contains(tables[i].qualified)) {
+            if tables[i].qualified == c.selected.table { selected_page = .Some(scoped.len() / SCHEMA_NODES) }
+            scoped.push(i)
+        }
+    }
+    g.tables = scoped.len()
+    // The selected object can move to a different page when the catalog is
+    // reordered. An explicit page change clears selection before reaching here.
+    g.page = selected_page ?? std.num.min(c.page, schema_last_page(g.tables, SCHEMA_NODES))
+    let start = g.page * SCHEMA_NODES
+    let index = Map.new<str, u64>()
+    for i in start..std.num.min(start + SCHEMA_NODES, g.tables) {
+        let table = scoped[i]
+        let n = tables[table].columns.len()
+        if n == 0 { g.missing += 1 }
+        for col in tables[table].columns {
+            if col.data_type.is_none() || col.data_type == .Some("") { g.missing += 1; break }
+        }
+        let height = SCHEMA_HEADER + std.num.max(n, 1).to_f32() * SCHEMA_ROW + 5.0
+        index.insert(tables[table].qualified.clone(), g.nodes.len())
+        g.nodes.push(SchemaNode { table, box: ui.Rect.new(0.0, 0.0, SCHEMA_WIDTH, height) })
+        g.foreign.push([])
+        g.highlighted.push(false)
+    }
+    if c.selected.target.is_empty() && index.lookup(c.selected.table) is .Some(i) {
+        g.active = .Some(i)
+        g.highlighted[i] = true
+    }
+    if wanted.len() > g.tables { g.missing += wanted.len() - g.tables }
+    let links: Vec<SchemaEdge> = []
+    let selected_link_page: Option<u64> = .None
+    for i in 0..relations.len() {
+        let .Some(source) = index.lookup(relations[i].source) else {
+            if index.contains(relations[i].target) && !ids.contains(relations[i].source) { g.missing += 1 }
+            continue
+        }
+        let .Some(column) = schema_column(tables[g.nodes[source].table], relations[i].column) else {
+            g.missing += 1
+            continue
+        }
+        g.foreign[source].push(column)
+        let .Some(target) = index.lookup(relations[i].target) else {
+            if !ids.contains(relations[i].target) { g.missing += 1 }
+            continue
+        }
+        let .Some(referenced) = schema_column(tables[g.nodes[target].table], relations[i].referenced) else {
+            g.missing += 1
+            continue
+        }
+        if schema_link_matches(relations[i], c.selected) { selected_link_page = .Some(links.len() / SCHEMA_LINKS) }
+        links.push(SchemaEdge { relation: i, source, target, column, referenced })
+    }
+    g.links = links.len()
+    g.link_page = selected_link_page ?? std.num.min(c.link_page, schema_last_page(g.links, SCHEMA_LINKS))
+    let first = g.link_page * SCHEMA_LINKS
+    for i in first..std.num.min(first + SCHEMA_LINKS, links.len()) {
+        let e = links[i]
+        if schema_link_matches(relations[e.relation], c.selected) { g.edge = .Some(g.edges.len()) }
+        if g.edge == .Some(g.edges.len()) || g.active == .Some(e.source) || g.active == .Some(e.target) {
+            g.highlighted[e.source] = true
+            g.highlighted[e.target] = true
+        }
+        g.edges.push(e)
+    }
+    schema_layout(mut g, c, tables)
+    schema_routes(mut g, relations)
+    move g
+}
+
+priv struct SchemaComponent {
+    nodes: Vec<u64>
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+// Rank each weak component separately. When every remaining vertex has an
+// incoming edge, break the cycle at the lowest in-degree vertex. All edges
+// remain in the diagram, including self-references and parallel constraints.
+priv fn schema_rank(mut nodes: Vec<SchemaNode>, mut group: SchemaComponent, horizontal: bool,
+    outgoing: Vec<Vec<u64>>, mut degree: Vec<u64>, mut rank: Vec<u64>, mut placed: Vec<bool>) {
+    let layers = Vec.with_capacity<Vec<u64>>(group.nodes.len())
+    for _step in group.nodes {
+        let best = std.u64.MAX
+        let current: u64 = 0
+        for i in group.nodes {
+            if !placed[i] && degree[i] < best {
+                current = i
+                best = degree[i]
+                if best == 0 { break }
+            }
+        }
+        placed[current] = true
+        let next = rank[current] + 1
+        // A rank only advances from a predecessor already in a layer.
+        if layers.len() == rank[current] { layers.push([]) }
+        layers[rank[current]].push(current)
+        for j in outgoing[current] {
+            if !placed[j] {
+                rank[j] = std.num.max(rank[j], next)
+                degree[j] -= 1
+            }
+        }
+    }
+    let along: f32 = 0.0
+    let across: f32 = 0.0
+    let spans: Vec<f32> = []
+    for layer in layers {
+        let depth: f32 = 0.0
+        let pos: f32 = 0.0
+        for i in layer {
+            if horizontal {
+                nodes[i].box.x = along
+                nodes[i].box.y = pos
+                depth = SCHEMA_WIDTH
+                pos += nodes[i].box.h + 52.0
+            } else {
+                nodes[i].box.x = pos
+                nodes[i].box.y = along
+                depth = std.num.max(depth, nodes[i].box.h)
+                pos += SCHEMA_WIDTH + 124.0
+            }
+        }
+        let span = pos - if horizontal { 52.0 } else { 124.0 }
+        spans.push(span)
+        across = std.num.max(across, span)
+        along += depth + if horizontal { 168.0 } else { 66.0 }
+    }
+    for n in 0..layers.len() {
+        let center = (across - spans[n]) / 2.0
+        for i in layers[n] {
+            if horizontal { nodes[i].box.y += center }
+            else { nodes[i].box.x += center }
+        }
+    }
+    group.w = if horizontal { along - 168.0 } else { across }
+    group.h = if horizontal { across } else { along - 66.0 }
+}
+
+priv fn schema_union(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    if a.w <= 0.0 { return b }
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    ui.Rect.new(x, y, std.num.max(a.right(), b.right()) - x, std.num.max(a.bottom(), b.bottom()) - y)
+}
+
+priv fn schema_layout(mut g: SchemaGraph, c: SchemaConfig, tables: Vec<CatalogTable>) {
+    let count = g.nodes.len()
+    if count == 0 { return }
+    let adjacent = Vec.filled<Vec<u64>>(count, [])
+    let outgoing = Vec.filled<Vec<u64>>(count, [])
+    let degree = Vec.filled<u64>(count, 0)
+    for e in g.edges {
+        if e.source == e.target { continue }
+        outgoing[e.source].push(e.target)
+        adjacent[e.source].push(e.target)
+        adjacent[e.target].push(e.source)
+        degree[e.target] += 1
+    }
+    let seen = Vec.filled<bool>(count, false)
+    let placed = Vec.filled<bool>(count, false)
+    let rank = Vec.filled<u64>(count, 0)
+    let groups: Vec<SchemaComponent> = []
+    let area: f32 = 0.0
+    for i in 0..count {
+        if seen[i] { continue }
+        seen[i] = true
+        let group = SchemaComponent { nodes: [i] }
+        let cursor: u64 = 0
+        while cursor < group.nodes.len() {
+            let node = group.nodes[cursor]
+            cursor += 1
+            for j in adjacent[node] {
+                if !seen[j] {
+                    seen[j] = true
+                    group.nodes.push(j)
+                }
+            }
+        }
+        schema_rank(mut g.nodes, mut group, c.horizontal, outgoing, mut degree, mut rank, mut placed)
+        area += (group.w + 120.0) * (group.h + 48.0)
+        groups.push(move group)
+    }
+    // Tile independent groups instead of stretching a large catalog into one row.
+    let extent = if groups.len() == 2 && g.edges.is_empty() { std.f32.MAX }
+        else { std.f32.sqrt(area * if c.horizontal { 0.62 } else { 1.6 }) }
+    let offset: f32 = 0.0
+    let line: f32 = 0.0
+    let depth: f32 = 0.0
+    for group in groups {
+        let size = if c.horizontal { group.h } else { group.w }
+        if offset > 0.0 && offset + size > extent {
+            offset = 0.0
+            line += depth + if c.horizontal { 120.0 } else { 48.0 }
+            depth = 0.0
+        }
+        for i in group.nodes {
+            let x = if c.horizontal { line } else { offset }
+            let y = if c.horizontal { offset } else { line }
+            g.nodes[i].box = g.nodes[i].box.offset(x, y)
+        }
+        offset += size + if c.horizontal { 48.0 } else { 120.0 }
+        depth = std.num.max(depth, if c.horizontal { group.w } else { group.h })
+    }
+    let saved = Map.new<str, u64>()
+    for i in 0..c.positions.len() { saved.insert(c.positions[i].table.clone(), i) }
+    for node in mut g.nodes {
+        if saved.lookup(tables[node.table].qualified) is .Some(i) {
+            node.box.x = c.positions[i].x
+            node.box.y = c.positions[i].y
+        }
+        g.bounds = schema_union(g.bounds, node.box)
+    }
+}

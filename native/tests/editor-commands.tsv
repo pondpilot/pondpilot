@@ -1,0 +1,253 @@
+command	label	shortcut	when
+acceptAlternativeSelectedSuggestion		Shift+Enter	suggestWidgetHasFocusedSuggestion && suggestWidgetVisible && textInputFocus
+acceptAlternativeSelectedSuggestion		Shift+Tab	suggestWidgetHasFocusedSuggestion && suggestWidgetVisible && textInputFocus
+acceptSelectedCodeAction		Ctrl+.	codeActionMenuVisible
+acceptSelectedCodeAction		Enter	codeActionMenuVisible
+acceptSelectedSuggestion		Enter	acceptSuggestionOnEnter && suggestWidgetHasFocusedSuggestion && suggestWidgetVisible && suggestionMakesTextEdit && textInputFocus
+acceptSelectedSuggestion		Tab	suggestWidgetHasFocusedSuggestion && suggestWidgetVisible && textInputFocus
+actions.find	Find	Ctrl+F	editorFocus || editorIsOpen
+actions.findWithSelection	Find With Selection		
+cancelSelection		Escape	editorHasSelection && textInputFocus
+cancelSelection		Shift+Escape	editorHasSelection && textInputFocus
+closeFindWidget		Escape	editorFocus && findWidgetVisible && !isComposing
+closeFindWidget		Shift+Escape	editorFocus && findWidgetVisible && !isComposing
+closeMarkersNavigation		Escape	editorFocus && markersNavigationVisible
+closeMarkersNavigation		Shift+Escape	editorFocus && markersNavigationVisible
+closeParameterHints		Escape	editorFocus && parameterHintsVisible
+closeParameterHints		Shift+Escape	editorFocus && parameterHintsVisible
+closeReferenceSearch		Escape	editorTextFocus && referenceSearchVisible && !config.editor.stablePeek || referenceSearchVisible && !config.editor.stablePeek && !inputFocus
+closeReferenceSearch		Escape	inReferenceSearchEditor && !config.editor.stablePeek
+closeReferenceSearch		Shift+Escape	editorTextFocus && referenceSearchVisible && !config.editor.stablePeek || referenceSearchVisible && !config.editor.stablePeek && !inputFocus
+closeReferenceSearch		Shift+Escape	inReferenceSearchEditor && !config.editor.stablePeek
+cursorBottom		Ctrl+End	textInputFocus
+cursorBottomSelect		Ctrl+Shift+End	textInputFocus
+cursorColumnSelectDown		Shift+DownArrow	editorColumnSelection && textInputFocus
+cursorColumnSelectLeft		Shift+LeftArrow	editorColumnSelection && textInputFocus
+cursorColumnSelectPageDown		Shift+PageDown	editorColumnSelection && textInputFocus
+cursorColumnSelectPageUp		Shift+PageUp	editorColumnSelection && textInputFocus
+cursorColumnSelectRight		Shift+RightArrow	editorColumnSelection && textInputFocus
+cursorColumnSelectUp		Shift+UpArrow	editorColumnSelection && textInputFocus
+cursorDown		DownArrow	textInputFocus
+cursorDownSelect		Shift+DownArrow	textInputFocus
+cursorEnd		End	textInputFocus
+cursorEndSelect		Shift+End	textInputFocus
+cursorHome		Home	textInputFocus
+cursorHomeSelect		Shift+Home	textInputFocus
+cursorLeft		LeftArrow	textInputFocus
+cursorLeftSelect		Shift+LeftArrow	textInputFocus
+cursorPageDown		PageDown	textInputFocus
+cursorPageDownSelect		Shift+PageDown	textInputFocus
+cursorPageUp		PageUp	textInputFocus
+cursorPageUpSelect		Shift+PageUp	textInputFocus
+cursorRight		RightArrow	textInputFocus
+cursorRightSelect		Shift+RightArrow	textInputFocus
+cursorTop		Ctrl+Home	textInputFocus
+cursorTopSelect		Ctrl+Shift+Home	textInputFocus
+cursorUp		UpArrow	textInputFocus
+cursorUpSelect		Shift+UpArrow	textInputFocus
+deleteLeft		Backspace	textInputFocus
+deleteLeft		Shift+Backspace	textInputFocus
+deleteRight		Delete	textInputFocus
+diffEditor.exitCompareMove		Escape	comparingMovedCode
+editor.action.accessibleDiffViewer.next		F7	isInDiffEditor
+editor.action.accessibleDiffViewer.prev		Shift+F7	isInDiffEditor
+editor.action.addCommentLine	Add Line Comment	Ctrl+K Ctrl+C	editorTextFocus && !editorReadonly
+editor.action.addCursorsToBottom	Add Cursors To Bottom		
+editor.action.addCursorsToTop	Add Cursors To Top		
+editor.action.addSelectionToNextFindMatch	Add Selection To Next Find Match	Ctrl+D	editorFocus
+editor.action.addSelectionToPreviousFindMatch	Add Selection To Previous Find Match		
+editor.action.autoFix	Auto Fix...	Alt+Shift+.	textInputFocus && !editorReadonly && supportedCodeAction =~ /(\s|^)quickfix\b/
+editor.action.blockComment	Toggle Block Comment	Ctrl+Shift+A	editorTextFocus && !editorReadonly
+editor.action.changeAll	Change All Occurrences	Ctrl+F2	editorTextFocus && !editorReadonly
+editor.action.clipboardCopyWithSyntaxHighlightingAction	Copy With Syntax Highlighting		
+editor.action.commentLine	Toggle Line Comment	Ctrl+/	editorTextFocus && !editorReadonly
+editor.action.decreaseHoverVerbosityLevel	Decrease Hover Verbosity Level		editorHoverVisible
+editor.action.fixAll	Fix All		!editorReadonly && supportedCodeAction =~ /(\s|^)source\.fixAll\b/
+editor.action.focusNextCursor	Focus Next Cursor		
+editor.action.focusPreviousCursor	Focus Previous Cursor		
+editor.action.goToBottomHover	Go To Bottom Hover	Ctrl+DownArrow	editorHoverFocused
+editor.action.goToBottomHover	Go To Bottom Hover	End	editorHoverFocused
+editor.action.goToImplementation		Ctrl+F12	editorHasImplementationProvider && editorTextFocus
+editor.action.goToMatchFindAction	Go to Match...		findWidgetVisible
+editor.action.goToReferences		Shift+F12	editorHasReferenceProvider && editorTextFocus && !inReferenceSearchEditor && !isInEmbeddedEditor
+editor.action.goToTopHover	Go To Top Hover	Ctrl+UpArrow	editorHoverFocused
+editor.action.goToTopHover	Go To Top Hover	Home	editorHoverFocused
+editor.action.increaseHoverVerbosityLevel	Increase Hover Verbosity Level		editorHoverVisible
+editor.action.insertCursorAbove	Add Cursor Above	Alt+Shift+UpArrow	editorTextFocus
+editor.action.insertCursorAbove	Add Cursor Above	Ctrl+Shift+UpArrow	editorTextFocus
+editor.action.insertCursorAtEndOfEachLineSelected	Add Cursors to Line Ends	Alt+Shift+I	editorTextFocus
+editor.action.insertCursorBelow	Add Cursor Below	Alt+Shift+DownArrow	editorTextFocus
+editor.action.insertCursorBelow	Add Cursor Below	Ctrl+Shift+DownArrow	editorTextFocus
+editor.action.jumpToBracket	Go to Bracket	Ctrl+Shift+\	editorTextFocus
+editor.action.marker.next	Go to Next Problem (Error, Warning, Info)	Alt+F8	editorFocus
+editor.action.marker.nextInFiles	Go to Next Problem in Files (Error, Warning, Info)	F8	editorFocus
+editor.action.marker.prev	Go to Previous Problem (Error, Warning, Info)	Alt+Shift+F8	editorFocus
+editor.action.marker.prevInFiles	Go to Previous Problem in Files (Error, Warning, Info)	Shift+F8	editorFocus
+editor.action.moveSelectionToNextFindMatch	Move Last Selection To Next Find Match	Ctrl+K Ctrl+D	editorFocus
+editor.action.moveSelectionToPreviousFindMatch	Move Last Selection To Previous Find Match		
+editor.action.nextMatchFindAction	Find Next	Enter	editorFocus && findInputFocussed
+editor.action.nextMatchFindAction	Find Next	F3	editorFocus
+editor.action.nextSelectionMatchFindAction	Find Next Selection	Ctrl+F3	editorFocus
+editor.action.organizeImports	Organize Imports	Alt+Shift+O	textInputFocus && !editorReadonly && supportedCodeAction =~ /(\s|^)source\.organizeImports\b/
+editor.action.pageDownHover	Page Down Hover	Alt+DownArrow	editorHoverFocused
+editor.action.pageDownHover	Page Down Hover	PageDown	editorHoverFocused
+editor.action.pageUpHover	Page Up Hover	Alt+UpArrow	editorHoverFocused
+editor.action.pageUpHover	Page Up Hover	PageUp	editorHoverFocused
+editor.action.peekDefinition		Ctrl+Shift+F10	editorHasDefinitionProvider && editorTextFocus && !inReferenceSearchEditor && !isInEmbeddedEditor
+editor.action.peekImplementation		Ctrl+Shift+F12	editorHasImplementationProvider && editorTextFocus && !inReferenceSearchEditor && !isInEmbeddedEditor
+editor.action.previousMatchFindAction	Find Previous	Shift+Enter	editorFocus && findInputFocussed
+editor.action.previousMatchFindAction	Find Previous	Shift+F3	editorFocus
+editor.action.previousSelectionMatchFindAction	Find Previous Selection	Ctrl+Shift+F3	editorFocus
+editor.action.quickFix	Quick Fix...	Ctrl+.	editorHasCodeActionsProvider && textInputFocus && !editorReadonly
+editor.action.refactor	Refactor...	Ctrl+Shift+R	editorHasCodeActionsProvider && textInputFocus && !editorReadonly
+editor.action.removeBrackets	Remove Brackets	Ctrl+Alt+Backspace	editorTextFocus
+editor.action.removeCommentLine	Remove Line Comment	Ctrl+K Ctrl+U	editorTextFocus && !editorReadonly
+editor.action.replaceAll		Ctrl+Alt+Enter	editorFocus && findWidgetVisible
+editor.action.replaceOne		Ctrl+Shift+1	editorFocus && findWidgetVisible
+editor.action.replaceOne		Enter	editorFocus && findWidgetVisible && replaceInputFocussed
+editor.action.resetSuggestSize	Reset Suggest Widget Size		
+editor.action.revealDefinition		Ctrl+F12	editorHasDefinitionProvider && editorTextFocus && isWeb
+editor.action.revealDefinition		F12	editorHasDefinitionProvider && editorTextFocus
+editor.action.revealDefinitionAside		Ctrl+K Ctrl+F12	editorHasDefinitionProvider && editorTextFocus && isWeb && !isInEmbeddedEditor
+editor.action.revealDefinitionAside		Ctrl+K F12	editorHasDefinitionProvider && editorTextFocus && !isInEmbeddedEditor
+editor.action.scrollDownHover	Scroll Down Hover	DownArrow	editorHoverFocused
+editor.action.scrollLeftHover	Scroll Left Hover	LeftArrow	editorHoverFocused
+editor.action.scrollRightHover	Scroll Right Hover	RightArrow	editorHoverFocused
+editor.action.scrollUpHover	Scroll Up Hover	UpArrow	editorHoverFocused
+editor.action.selectAll		Ctrl+A	
+editor.action.selectAllMatches		Alt+Enter	editorFocus && findWidgetVisible
+editor.action.selectHighlights	Select All Occurrences of Find Match	Ctrl+Shift+L	editorFocus
+editor.action.selectToBracket	Select to Bracket		
+editor.action.showContextMenu	Show Editor Context Menu	Shift+F10	textInputFocus
+editor.action.showDefinitionPreviewHover	Show Definition Preview Hover		
+editor.action.showHover	Show or Focus Hover	Ctrl+K Ctrl+I	editorTextFocus
+editor.action.sourceAction	Source Action...		editorHasCodeActionsProvider && !editorReadonly
+editor.action.startFindReplaceAction	Replace	Ctrl+H	editorFocus || editorIsOpen
+editor.action.triggerParameterHints	Trigger Parameter Hints	Ctrl+Shift+Space	editorHasSignatureHelpProvider && editorTextFocus
+editor.action.triggerSuggest	Trigger Suggest	Ctrl+I	editorHasCompletionItemProvider && textInputFocus && !editorReadonly && !suggestWidgetVisible
+editor.action.triggerSuggest	Trigger Suggest	Ctrl+Space	editorHasCompletionItemProvider && textInputFocus && !editorReadonly && !suggestWidgetVisible
+editor.action.wordHighlight.next	Go to Next Symbol Highlight	F7	editorTextFocus && hasWordHighlights
+editor.action.wordHighlight.prev	Go to Previous Symbol Highlight	Shift+F7	editorTextFocus && hasWordHighlights
+editor.action.wordHighlight.trigger	Trigger Symbol Highlight		
+editor.actions.findWithArgs	Find With Arguments		
+editor.cancelOperation		Escape	cancellableOperation
+editor.createFoldingRangeFromSelection	Create Folding Range from Selection	Ctrl+K Ctrl+,	editorTextFocus && foldingEnabled
+editor.fold	Fold	Ctrl+Shift+[	editorTextFocus && foldingEnabled
+editor.foldAll	Fold All	Ctrl+K Ctrl+0	editorTextFocus && foldingEnabled
+editor.foldAllBlockComments	Fold All Block Comments	Ctrl+K Ctrl+/	editorTextFocus && foldingEnabled
+editor.foldAllExcept	Fold All Except Selected	Ctrl+K Ctrl+-	editorTextFocus && foldingEnabled
+editor.foldAllMarkerRegions	Fold All Regions	Ctrl+K Ctrl+8	editorTextFocus && foldingEnabled
+editor.foldLevel1	Fold Level 1	Ctrl+K Ctrl+1	editorTextFocus && foldingEnabled
+editor.foldLevel2	Fold Level 2	Ctrl+K Ctrl+2	editorTextFocus && foldingEnabled
+editor.foldLevel3	Fold Level 3	Ctrl+K Ctrl+3	editorTextFocus && foldingEnabled
+editor.foldLevel4	Fold Level 4	Ctrl+K Ctrl+4	editorTextFocus && foldingEnabled
+editor.foldLevel5	Fold Level 5	Ctrl+K Ctrl+5	editorTextFocus && foldingEnabled
+editor.foldLevel6	Fold Level 6	Ctrl+K Ctrl+6	editorTextFocus && foldingEnabled
+editor.foldLevel7	Fold Level 7	Ctrl+K Ctrl+7	editorTextFocus && foldingEnabled
+editor.foldRecursively	Fold Recursively	Ctrl+K Ctrl+[	editorTextFocus && foldingEnabled
+editor.gotoNextFold	Go to Next Folding Range		foldingEnabled
+editor.gotoNextSymbolFromResult		F12	hasSymbols
+editor.gotoNextSymbolFromResult.cancel		Escape	hasSymbols
+editor.gotoParentFold	Go to Parent Fold		foldingEnabled
+editor.gotoPreviousFold	Go to Previous Folding Range		foldingEnabled
+editor.removeManualFoldingRanges	Remove Manual Folding Ranges	Ctrl+K Ctrl+.	editorTextFocus && foldingEnabled
+editor.toggleFold	Toggle Fold	Ctrl+K Ctrl+L	editorTextFocus && foldingEnabled
+editor.toggleFoldRecursively	Toggle Fold Recursively	Ctrl+K Ctrl+Shift+L	editorTextFocus && foldingEnabled
+editor.unfold	Unfold	Ctrl+Shift+]	editorTextFocus && foldingEnabled
+editor.unfoldAll	Unfold All	Ctrl+K Ctrl+J	editorTextFocus && foldingEnabled
+editor.unfoldAllExcept	Unfold All Except Selected	Ctrl+K Ctrl+=	editorTextFocus && foldingEnabled
+editor.unfoldAllMarkerRegions	Unfold All Regions	Ctrl+K Ctrl+9	editorTextFocus && foldingEnabled
+editor.unfoldRecursively	Unfold Recursively	Ctrl+K Ctrl+]	editorTextFocus && foldingEnabled
+focusSuggestion		Ctrl+I	suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+focusSuggestion		Ctrl+Space	suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+goToNextReference		F12	inReferenceSearchEditor || referenceSearchVisible
+goToNextReference		F4	inReferenceSearchEditor || referenceSearchVisible
+goToPreviousReference		Shift+F12	inReferenceSearchEditor || referenceSearchVisible
+goToPreviousReference		Shift+F4	inReferenceSearchEditor || referenceSearchVisible
+hideCodeActionWidget		Escape	codeActionMenuVisible
+hideCodeActionWidget		Shift+Escape	codeActionMenuVisible
+hideSuggestWidget		Escape	suggestWidgetVisible && textInputFocus
+hideSuggestWidget		Shift+Escape	suggestWidgetVisible && textInputFocus
+history.showNext		Alt+DownArrow	historyNavigationForwardsEnabled && historyNavigationWidgetFocus && !isComposing && !suggestWidgetVisible
+history.showNext		DownArrow	historyNavigationForwardsEnabled && historyNavigationWidgetFocus && !isComposing && !suggestWidgetVisible
+history.showPrevious		Alt+UpArrow	historyNavigationBackwardsEnabled && historyNavigationWidgetFocus && !isComposing && !suggestWidgetVisible
+history.showPrevious		UpArrow	historyNavigationBackwardsEnabled && historyNavigationWidgetFocus && !isComposing && !suggestWidgetVisible
+insertBestCompletion		Tab	atEndOfWord && textInputFocus && !hasOtherSuggestions && !inSnippetMode && !suggestWidgetVisible && config.editor.tabCompletion == 'on'
+insertNextSuggestion		Tab	hasOtherSuggestions && textInputFocus && !inSnippetMode && !suggestWidgetVisible && config.editor.tabCompletion == 'on'
+insertPrevSuggestion		Shift+Tab	hasOtherSuggestions && textInputFocus && !inSnippetMode && !suggestWidgetVisible && config.editor.tabCompletion == 'on'
+jumpToNextSnippetPlaceholder		Tab	hasNextTabstop && inSnippetMode && textInputFocus
+jumpToPrevSnippetPlaceholder		Shift+Tab	hasPrevTabstop && inSnippetMode && textInputFocus
+leaveEditorMessage		Escape	messageVisible
+leaveSnippet		Escape	inSnippetMode && textInputFocus
+leaveSnippet		Shift+Escape	inSnippetMode && textInputFocus
+openReferenceToSide		Ctrl+Enter	listFocus && referenceSearchVisible && !inputFocus && !treeElementCanCollapse && !treeElementCanExpand && !treestickyScrollFocused
+outdent		Shift+Tab	editorTextFocus && !editorReadonly && !editorTabMovesFocus
+pondpilot.acceptSuggestionOrIndent		Tab	sqlEditorFocus
+pondpilot.complete		Ctrl+Space	sqlEditorFocus
+pondpilot.format		Ctrl+Shift+F	sqlEditorFocus
+pondpilot.runAll		Ctrl+Enter	sqlEditorFocus
+pondpilot.runCurrent		Ctrl+Shift+Enter	sqlEditorFocus
+pondpilot.zoomIn		Ctrl+=	sqlEditorFocus
+pondpilot.zoomOut		Ctrl+-	sqlEditorFocus
+previewSelectedCodeAction		Ctrl+Enter	codeActionMenuVisible
+quickInput.acceptInBackground		Alt+RightArrow	cursorAtEndOfQuickInputBox && inQuickInput && quickInputType == 'quickPick' || inQuickInput && !inputFocus && quickInputType == 'quickPick'
+quickInput.acceptInBackground		Ctrl+Alt+RightArrow	cursorAtEndOfQuickInputBox && inQuickInput && quickInputType == 'quickPick' || inQuickInput && !inputFocus && quickInputType == 'quickPick'
+quickInput.acceptInBackground		Ctrl+RightArrow	cursorAtEndOfQuickInputBox && inQuickInput && quickInputType == 'quickPick' || inQuickInput && !inputFocus && quickInputType == 'quickPick'
+quickInput.acceptInBackground		RightArrow	cursorAtEndOfQuickInputBox && inQuickInput && quickInputType == 'quickPick' || inQuickInput && !inputFocus && quickInputType == 'quickPick'
+quickInput.first		Ctrl+Alt+Home	inQuickInput && quickInputType == 'quickPick'
+quickInput.first		Ctrl+Home	inQuickInput && quickInputType == 'quickPick'
+quickInput.last		Ctrl+Alt+End	inQuickInput && quickInputType == 'quickPick'
+quickInput.last		Ctrl+End	inQuickInput && quickInputType == 'quickPick'
+quickInput.next		Ctrl+DownArrow	inQuickInput && quickInputType == 'quickPick'
+quickInput.next		DownArrow	inQuickInput && quickInputType == 'quickPick'
+quickInput.nextSeparator		Ctrl+Alt+DownArrow	inQuickInput && quickInputType == 'quickPick'
+quickInput.nextSeparatorWithQuickAccessFallback		Alt+DownArrow	inQuickInput && quickInputType == 'quickPick'
+quickInput.pageNext		Alt+PageDown	inQuickInput && quickInputType == 'quickPick'
+quickInput.pageNext		Ctrl+Alt+PageDown	inQuickInput && quickInputType == 'quickPick'
+quickInput.pageNext		Ctrl+PageDown	inQuickInput && quickInputType == 'quickPick'
+quickInput.pageNext		PageDown	inQuickInput && quickInputType == 'quickPick'
+quickInput.pagePrevious		Alt+PageUp	inQuickInput && quickInputType == 'quickPick'
+quickInput.pagePrevious		Ctrl+Alt+PageUp	inQuickInput && quickInputType == 'quickPick'
+quickInput.pagePrevious		Ctrl+PageUp	inQuickInput && quickInputType == 'quickPick'
+quickInput.pagePrevious		PageUp	inQuickInput && quickInputType == 'quickPick'
+quickInput.previous		Ctrl+UpArrow	inQuickInput && quickInputType == 'quickPick'
+quickInput.previous		UpArrow	inQuickInput && quickInputType == 'quickPick'
+quickInput.previousSeparator		Ctrl+Alt+UpArrow	inQuickInput && quickInputType == 'quickPick'
+quickInput.previousSeparatorWithQuickAccessFallback		Alt+UpArrow	inQuickInput && quickInputType == 'quickPick'
+redo		Ctrl+Shift+Z	
+redo		Ctrl+Y	
+removeSecondaryCursors		Escape	editorHasMultipleSelections && textInputFocus
+removeSecondaryCursors		Shift+Escape	editorHasMultipleSelections && textInputFocus
+revealReference		Enter	listFocus && referenceSearchVisible && !inputFocus && !treeElementCanCollapse && !treeElementCanExpand && !treestickyScrollFocused
+scrollLineDown		Ctrl+DownArrow	textInputFocus
+scrollLineUp		Ctrl+UpArrow	textInputFocus
+scrollPageDown		Alt+PageDown	textInputFocus
+scrollPageUp		Alt+PageUp	textInputFocus
+selectNextCodeAction		Ctrl+DownArrow	codeActionMenuVisible
+selectNextCodeAction		DownArrow	codeActionMenuVisible
+selectNextPageSuggestion		Ctrl+PageDown	suggestWidgetMultipleSuggestions && suggestWidgetVisible && textInputFocus || suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+selectNextPageSuggestion		PageDown	suggestWidgetMultipleSuggestions && suggestWidgetVisible && textInputFocus || suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+selectNextSuggestion		Ctrl+DownArrow	suggestWidgetMultipleSuggestions && suggestWidgetVisible && textInputFocus || suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+selectNextSuggestion		DownArrow	suggestWidgetMultipleSuggestions && suggestWidgetVisible && textInputFocus || suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+selectPrevCodeAction		Ctrl+UpArrow	codeActionMenuVisible
+selectPrevCodeAction		UpArrow	codeActionMenuVisible
+selectPrevPageSuggestion		Ctrl+PageUp	suggestWidgetMultipleSuggestions && suggestWidgetVisible && textInputFocus || suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+selectPrevPageSuggestion		PageUp	suggestWidgetMultipleSuggestions && suggestWidgetVisible && textInputFocus || suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+selectPrevSuggestion		Ctrl+UpArrow	suggestWidgetMultipleSuggestions && suggestWidgetVisible && textInputFocus || suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+selectPrevSuggestion		UpArrow	suggestWidgetMultipleSuggestions && suggestWidgetVisible && textInputFocus || suggestWidgetVisible && textInputFocus && !suggestWidgetHasFocusedSuggestion
+showNextParameterHint		Alt+DownArrow	editorFocus && parameterHintsMultipleSignatures && parameterHintsVisible
+showNextParameterHint		DownArrow	editorFocus && parameterHintsMultipleSignatures && parameterHintsVisible
+showPrevParameterHint		Alt+UpArrow	editorFocus && parameterHintsMultipleSignatures && parameterHintsVisible
+showPrevParameterHint		UpArrow	editorFocus && parameterHintsMultipleSignatures && parameterHintsVisible
+tab		Tab	editorTextFocus && !editorReadonly && !editorTabMovesFocus
+toggleExplainMode		Ctrl+/	suggestWidgetVisible
+toggleFindCaseSensitive		Alt+C	editorFocus
+toggleFindInSelection		Alt+L	editorFocus
+toggleFindRegex		Alt+R	editorFocus
+toggleFindWholeWord		Alt+W	editorFocus
+togglePeekWidgetFocus		Ctrl+K F2	inReferenceSearchEditor || referenceSearchVisible
+togglePreserveCase		Alt+P	editorFocus
+toggleSuggestionDetails		Ctrl+I	suggestWidgetHasFocusedSuggestion && suggestWidgetVisible && textInputFocus
+toggleSuggestionDetails		Ctrl+Space	suggestWidgetHasFocusedSuggestion && suggestWidgetVisible && textInputFocus
+toggleSuggestionFocus		Ctrl+Alt+Space	suggestWidgetVisible && textInputFocus
+undo		Ctrl+Z	

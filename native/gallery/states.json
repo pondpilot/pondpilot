@@ -1,0 +1,56 @@
+{
+  "common": {
+    "width": [720, 850, 1000, 1180, 1440],
+    "height": [550, 768],
+    "theme": ["light", "dark"]
+  },
+  "web": { "width": [850, 1180, 1440], "height": [768], "theme": ["light", "dark"] },
+  "surfaces": {
+    "results": {
+      "axes": {
+        "kind": ["script", "file"],
+        "rows": ["page", "pages", "one", "none"],
+        "columns": ["many", "one"],
+        "selection": ["none", "cell", "range", "column", "row", "all"],
+        "filter": ["none", "draft", "applied"],
+        "message": ["none", "short", "long"],
+        "state": ["ready", "stale", "busy", "error"],
+        "sidebar": ["open", "rail"]
+      },
+      "web": { "kind": ["script"], "rows": ["page", "pages", "one", "none"], "columns": ["many", "one"], "selection": ["none", "cell", "column"] }
+    },
+    "history": {
+      "axes": {
+        "versions": ["many", "one", "none"],
+        "selected": ["older", "latest"],
+        "compare": ["off", "choose", "on"],
+        "names": ["short", "long", "none"],
+        "text": ["short", "long"],
+        "sidebar": ["open", "rail"]
+      },
+      "web": { "versions": ["many", "one"], "selected": ["older", "latest"], "compare": ["off", "on"] }
+    },
+    "editor": {
+      "axes": {
+        "panel": ["none", "find", "replace", "issues", "outline", "goto", "commands", "menu"],
+        "text": ["short", "empty", "long", "problem"],
+        "run": ["ready", "selection", "busy"],
+        "versions": ["none", "one"],
+        "tabs": ["one", "many"],
+        "sidebar": ["open", "rail"]
+      },
+      "web": { "text": ["short", "empty", "long"] }
+    },
+    "explorer": {
+      "axes": {
+        "sources": ["none", "few", "many"],
+        "names": ["short", "long"],
+        "search": ["closed", "empty", "match", "miss"],
+        "expanded": ["no", "yes"],
+        "selected": ["none", "one", "several"],
+        "rename": ["no", "yes"],
+        "queries": ["one", "many", "closed"]
+      }
+    }
+  }
+}

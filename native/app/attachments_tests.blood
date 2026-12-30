@@ -1,0 +1,80 @@
+namespace pond
+
+test "database access review is modal, cancellation preserves the result and approval runs the exact selection" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-review")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let db = temp.join("Sales '25 東京.duckdb")?
+        let fixture = open_database(db)
+        assert fixture != 0
+        assert catalog_query(fixture, "CREATE TABLE items AS SELECT 42 AS n; SELECT 1", 1)?
+        Duck.wait(fixture)
+        assert duck_error(fixture).is_empty()
+        Duck.close(fixture)
+        let original = std.sys.Fs.read(db)?
+        let s = restore("", "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        new_script(mut s, "Local review", "SELECT 7 AS preserved")
+        run_editor(mut s, false)
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("7")
+        let history = s.tabs[0].meta.info.versions.len()
+        let recent = s.tabs[0].meta.info.recent
+        let before = "SELECT 1;\n"
+        let request = "ATTACH ${remote_literal(db)} AS \"ext\" (READ_ONLY); SELECT * FROM ext.items"
+        let sql = "$before$request;\nSELECT 99"
+        let old = editor_query_span(s.tabs[0], false)
+        editor_replace(mut s.tabs[0], old, sql)
+        editor_select(mut s.tabs[0], before.len(), before.len() + request.len())
+        let scene = explorer_scene(mut s)
+        let actions = dialog_panel("dialog").child("actions")
+        let run = ui.Input.Key { key: .Enter, mods: ui.Mods { cmd: true, shift: true } }
+        scene_test_input(mut scene, mut s, run)
+        assert s.dialog.kind == "attach" && scene.focused() == actions.child("cancel")
+        assert s.dialog.attachment.files == "\"ext\"\n$db"
+        assert s.dialog.attachment.sql == "\n$request" && Duck.count(s.grid.id, 16) == 1
+        assert s.grid.rows[0][0] == .Some("7") && !s.grid.busy
+        gallery_action(mut s, .New)
+        assert s.dialog.kind == "attach" && s.tabs.len() == 1
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.dialog.kind.is_empty() && Duck.count(s.grid.id, 16) == 0 && !s.grid.busy
+        assert s.grid.rows[0][0] == .Some("7") && s.tabs[0].meta.info.recent == recent
+        assert s.tabs[0].meta.info.versions.len() == history && s.sources.is_empty()
+        scene_test_input(mut scene, mut s, run)
+        scene_test_click(mut scene, mut s, actions.child("confirm"))
+        assert s.dialog.kind.is_empty() && s.grid.busy
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("42")
+        assert s.tabs[0].meta.info.versions.len() == history + 1
+        assert s.tables.any { table => table.catalog == "ext" && table.name == "items" }
+        assert s.sources.is_empty() && snapshot(s).sources.is_empty() && Duck.count(s.grid.id, 16) == 0
+        execute_sql(mut s, "DELETE FROM ext.items; SELECT count(*) FROM ext.items")
+        wait_sources(mut s)
+        assert !s.grid.error.is_empty()
+        execute_sql(mut s, "SELECT n FROM ext.items")
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("42")
+        execute_sql(mut s, "DETACH ext")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && !(s.tables.any { table => table.catalog == "ext" })
+        assert std.sys.Fs.read(db)? == original
+    }
+}
+
+test "database access review lists every file and rejects changed documents before granting access" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        defer release_grids(mut s)
+        s.db = open_database("")
+        new_script(mut s, "Multiple", "ATTACH 'first.db' AS a (READ_ONLY); ATTACH 'second.duckdb' AS b (READ_ONLY); SELECT 0")
+        run_editor(mut s, false)
+        assert s.dialog.kind == "attach" && Duck.count(s.grid.id, 16) == 2
+        assert s.dialog.attachment.files.contains("first.db") && s.dialog.attachment.files.contains("second.duckdb")
+        insert(mut s.tabs[0], "-- ")
+        gallery_action(mut s, .Confirm)
+        assert !s.grid.busy && s.dialog.kind.is_empty() && s.status.contains("changed")
+        assert Duck.count(s.grid.id, 16) == 0 && s.tabs[0].meta.info.versions.is_empty()
+    }
+}

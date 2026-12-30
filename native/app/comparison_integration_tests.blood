@@ -1,0 +1,818 @@
+namespace pond
+
+priv fn cmp_test_step(mut s: State) needs { Duck, std.sys.Clock } {
+    assert s.grid.busy
+    Duck.wait(s.grid.id)
+    poll_tabs(mut s)
+}
+
+priv fn cmp_test_drain(mut s: State) needs { Duck, std.sys.Clock } {
+    let steps: u64 = 0
+    while s.grid.busy && steps < 2000 { steps += 1; cmp_test_step(mut s) }
+    assert !s.grid.busy && s.tabs[s.active].meta.compare.phase is .Idle
+}
+
+priv fn cmp_test_workspace() -> State needs { Duck } {
+    let s = State { db: Duck.open() }
+    assert s.db != 0
+    let t = document_tab(mut s, "", "", "CSV comparison")
+    t.meta.info.kind = "comparison"
+    push_tab(mut s, move t)
+    move s
+}
+
+priv fn cmp_test_register(mut s: State, path: str, alias: str) needs { Duck } fails { std.Malformed } {
+    let source = LocalSource { path: path.clone(), alias: alias.clone() }
+    assert start_source(s.db, SourceJob { kind: "register", source: move source })?
+    Duck.wait(s.db)
+    assert duck_error(s.db).is_empty()
+}
+
+priv fn cmp_test_click(mut s: State, id: ui.Id) needs { Duck, std.sys.Clock } {
+    let scene = ui.Scene.open<Msg>(1024, 1260.0, 820.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
+    let .Some(control) = scene.control(id) else { assert false; return }
+    let message: Option<Msg> = .None
+    scene.dispatch_pick_with(mut message, control, { _, mut v => cmp_test_draw(s, mut v) },
+        { mut out, move msg, move cmds => out = .Some(move msg); move cmds })
+    match move message {
+        .Some(.Compare { action }) => comparison_update(mut s, move action)
+        _ => { assert false }
+    }
+}
+
+test "comparison registers both reference CSV inputs, runs all methods, restores a snapshot and clears results" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("comparison")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let a = temp.join("Source A's rows.csv")?
+        let b = temp.join("Source B.csv")?
+        let csv_a = "id,name,score,legacy\n1,Alice,10,alpha\n2,Bob,20,beta\n3,Carol,30,gamma\n4,Dan,40,delta"
+        let csv_b = "id,name,score,current\n1,Alice,10,one\n2,Bobby,20,two\n3,Carol,35,three\n5,Eve,50,five"
+        std.sys.write_text(a, csv_a)?
+        std.sys.write_text(b, csv_b)?
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        s.folder = temp.join("workspace")?
+        cmp_test_register(mut s, a, "source_a")?
+        cmp_test_register(mut s, b, "source_b")?
+        rebuild_catalog(mut s)
+        let left = s.catalog.registered.get("source_a")?
+        let right = s.catalog.registered.get("source_b")?
+        s.tabs[0].meta.info.kind = "guide"
+        s.tree.selected = ["source_a", "source_b"]
+        open_comparison(mut s)
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "comparison"
+        assert s.tabs[0].meta.info.comparison.left == left && s.tabs[0].meta.info.comparison.right == right
+        assert s.tabs[0].meta.info.comparison.keys == ["id"] && !s.grid.busy
+        let root = ui.key("comparison")
+        for name in ["join", "hash-bucket", "sampling", "auto"] {
+            comparison_update(mut s, .Method { name: name.clone() })
+            let f = comparison_fields(s.tabs[0].meta.info.comparison)
+            assert f.keys.len() == 1 && f.keys[0].a == "id"
+            assert f.only_a == ["legacy"] && f.only_b == ["current"]
+            cmp_test_click(mut s, root.child("actions").child("run"))
+            assert !s.grid.busy && s.tabs[0].meta.compare.confirm == "run"
+            cmp_test_click(mut s, root.child("confirm").child("actions").child("confirm"))
+            cmp_test_drain(mut s)
+            assert s.tabs[0].meta.compare.error.is_empty()
+            let summary = s.tabs[0].meta.info.comparison.summary
+            assert summary.available && summary.modified == 2 && summary.removed == 1 && summary.changes == [1, 1]
+            if name == "sampling" {
+                assert summary.added == 0 && summary.sample == 4 && s.grid.total == 3
+                assert comparison_report_html(s).contains("Sampled preview")
+            } else { assert summary.added == 1 && s.grid.total == 4 }
+        }
+        assert s.grid.rows[0][0] == .Some("Modified") && s.grid.rows[0][3] == .Some("Bobby")
+        assert s.grid.rows[2][0] == .Some("Removed") && s.grid.rows[2][2] == .Some("Dan")
+        assert s.grid.rows[3][0] == .Some("Added") && s.grid.rows[3][3] == .Some("Eve")
+        assert save(s)
+        let restored = restore(s.folder, "")
+        assert restored.tabs.len() == 1 && restored.tabs[0].meta.info.kind == "comparison"
+        assert restored.tabs[0].meta.info.comparison == s.tabs[0].meta.info.comparison
+        assert restored.grid.stale && restored.grid.total == 4 && restored.grid.rows == s.grid.rows
+        assert !restored.grid.busy && restored.grid.id == 0 && restored.tabs[0].meta.compare.live == 0
+        comparison_update(mut s, .Columns)
+        comparison_update(mut s, .Filter { index: 2, text: "Bobby" })
+        comparison_update(mut s, .Visible { index: 2 })
+        comparison_update(mut s, .Apply)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 1 && s.grid.headers.len() == 5
+        comparison_update(mut s, .Reset)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 4
+        comparison_update(mut s, .Table)
+        cmp_test_drain(mut s)
+        assert s.grid.headers[0] == "_row_status" && s.grid.rows[0][0] == .Some("modified")
+        comparison_update(mut s, .Configure)
+        comparison_update(mut s, .Input { field: "common", text: "id <= 3" })
+        comparison_update(mut s, .Validate)
+        cmp_test_drain(mut s)
+        assert !s.tabs[0].meta.compare.notice.is_empty()
+        comparison_update(mut s, .Run)
+        assert s.grid.busy
+        cmp_test_drain(mut s)
+        let filtered = s.tabs[0].meta.info.comparison.summary
+        assert filtered.added == 0 && filtered.removed == 0 && filtered.modified == 2 && s.grid.total == 2
+        comparison_update(mut s, .Configure)
+        comparison_update(mut s, .Input { field: "common", text: "" })
+        comparison_update(mut s, .Differences)
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.info.comparison.summary.unchanged == 1 && s.grid.total == 4
+        cmp_test_click(mut s, root.child("statuses").child("status3"))
+        cmp_test_drain(mut s)
+        assert s.grid.total == 5 && s.grid.rows[0][0] == .Some("Unchanged") && s.grid.rows[0][2] == .Some("Alice")
+        cmp_test_click(mut s, root.child("summary").child("refresh"))
+        assert s.tabs[0].meta.compare.confirm == "refresh"
+        cmp_test_click(mut s, root.child("confirm").child("actions").child("dismiss"))
+        cmp_test_click(mut s, root.child("summary").child("clear"))
+        cmp_test_click(mut s, root.child("confirm").child("actions").child("confirm"))
+        cmp_test_drain(mut s)
+        assert !s.tabs[0].meta.info.comparison.summary.available
+        execute_sql(mut s, "SELECT count(*) FROM duckdb_tables() WHERE starts_with(table_name, '__pondpilot_comparison_')")
+        cmp_test_drain(mut s)
+        assert s.grid.rows[0][0] == .Some("0")
+        assert std.sys.Fs.read_text(a)? == csv_a && std.sys.Fs.read_text(b)? == csv_b
+    }
+}
+
+test "comparison hash diff handles a million rows, early finish, cancellation, cleanup and successful refresh" {
+    provide { std.sys.Host, Duck } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true, algorithm: "hash-bucket",
+            left: "SELECT i AS id, i AS n FROM range(1000001) t(i)",
+            right: "SELECT i AS id, i + (i % 1000 = 0)::INT AS n FROM range(1, 1000002) t(i)" }
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        while s.grid.busy && !(s.tabs[0].meta.compare.phase is .Bucket) { cmp_test_step(mut s) }
+        assert s.tabs[0].meta.compare.phase is .Bucket && s.tabs[0].meta.compare.pending.buckets >= 4
+        comparison_update(mut s, .FinishEarly)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        let partial = s.tabs[0].meta.info.comparison.summary
+        assert partial.available && partial.partial && partial.completed == 1 && partial.algorithm == "hash-bucket"
+        assert comparison_report_html(s).contains("Partial results")
+        let previous = s.tabs[0].meta.compare.live
+        comparison_update(mut s, .Refresh)
+        comparison_update(mut s, .Confirm)
+        while s.grid.busy && !(s.tabs[0].meta.compare.phase is .Bucket) { cmp_test_step(mut s) }
+        assert s.grid.busy
+        comparison_update(mut s, .Stop)
+        comparison_update(mut s, .Confirm)
+        assert s.tabs[0].meta.compare.cancelled
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.contains("cancel") && s.tabs[0].meta.compare.live == previous
+        assert s.tabs[0].meta.info.comparison.summary.partial
+        comparison_update(mut s, .Refresh)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        let full = s.tabs[0].meta.info.comparison.summary
+        assert !full.partial && full.completed == full.buckets && full.modified == 1000
+        assert full.added == 1 && full.removed == 1 && s.grid.total == 1002
+        execute_sql(mut s, "SELECT count(*) FROM duckdb_tables() WHERE starts_with(table_name, '__pondpilot_comparison_')")
+        cmp_test_drain(mut s)
+        assert s.grid.rows[0][0] == .Some("1")
+    }
+}
+
+test "comparison retains a filtered result during validation, persistence and failed refresh" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("comparison-restore")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        s.folder = temp.join("workspace")?
+        s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true,
+            left: "SELECT i AS id, i AS n FROM range(6) t(i)",
+            right: "SELECT i AS id, i + 1 AS n FROM range(1,7) t(i)", common_filter: "id <= 5" }
+        comparison_update(mut s, .Run)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 6 && s.tabs[0].meta.compare.live != 0
+        comparison_update(mut s, .Columns)
+        comparison_update(mut s, .Filter { index: 0, text: "3" })
+        comparison_update(mut s, .Apply)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 1 && s.grid.rows[0][1] == .Some("3")
+        let rows = s.grid.rows.clone()
+        let original = s.tabs[0].meta.info.comparison.clone()
+        comparison_update(mut s, .Configure)
+        comparison_update(mut s, .Input { field: "common", text: "missing = 1" })
+        comparison_update(mut s, .Validate)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.starts_with("Filter A · ")
+        assert s.tabs[0].meta.info.comparison == original && s.grid.rows == rows
+        comparison_update(mut s, .Separate)
+        comparison_update(mut s, .Input { field: "filter_a", text: "id <= 2" })
+        comparison_update(mut s, .Input { field: "filter_b", text: "unknown_column = 4" })
+        comparison_update(mut s, .Validate)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.starts_with("Filter B · ")
+        assert s.tabs[0].meta.info.comparison == original && s.grid.rows == rows
+        comparison_update(mut s, .Input { field: "filter_b", text: "id <= 3" })
+        comparison_update(mut s, .Separate)
+        assert s.tabs[0].meta.compare.edits.common == "missing = 1"
+        comparison_update(mut s, .Separate)
+        assert s.tabs[0].meta.compare.edits.a == "id <= 2" && s.tabs[0].meta.compare.edits.b == "id <= 3"
+        comparison_update(mut s, .Validate)
+        comparison_update(mut s, .Stop)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.confirm.is_empty()
+        comparison_update(mut s, .Return)
+        assert s.grid.rows == rows && s.grid.headers[0] == "Status"
+        assert comparison_report_html(s).contains("Filter · Key · id")
+        assert save(s)
+        let restored = restore(s.folder, "")
+        defer release_grids(mut restored)
+        assert restored.tabs[0].meta.info.comparison.summary.display.filters == ["3"]
+        assert restored.grid.stale && restored.grid.rows == rows
+        restored.db = Duck.open()
+        comparison_update(mut restored, .Configure)
+        comparison_update(mut restored, .Validate)
+        cmp_test_drain(mut restored)
+        comparison_update(mut restored, .Return)
+        assert restored.grid.rows == rows && restored.grid.stale && restored.tabs[0].meta.compare.live == 0
+        comparison_update(mut restored, .Refresh)
+        assert !restored.grid.busy && restored.tabs[0].meta.compare.confirm == "refresh"
+        comparison_update(mut restored, .Confirm)
+        cmp_test_drain(mut restored)
+        assert !restored.grid.stale && restored.grid.rows == rows && restored.tabs[0].meta.compare.live != 0
+        assert restored.tabs[0].meta.info.comparison.summary.display.filters == ["3"]
+        // Model an external schema change. The old materialized rows remain
+        // available even when binding the source fails on a refresh.
+        s.tabs[0].meta.info.comparison.right = "SELECT * FROM table_no_longer_available"
+        comparison_update(mut s, .Refresh)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.starts_with("Source B · Query B · ") && s.grid.rows == rows
+        let id = s.tabs[0].meta.compare.live
+        execute_sql(mut s, "DROP TABLE ${cmp_temp(id, "rows")}")
+        cmp_test_drain(mut s)
+        comparison_update(mut s, .Reset)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.live == 0 && s.tabs[0].meta.info.comparison.summary.available
+        assert !s.tabs[0].meta.compare.error.is_empty() && s.grid.headers.is_empty()
+        assert comparison_report_html(s).contains("Row details are unavailable")
+        comparison_update(mut s, .Dismiss)
+        assert !s.grid.busy && s.tabs[0].meta.compare.live == 0
+    }
+}
+
+test "comparison inspects paginated metadata, maps quoted compound keys and previews the generated SQL" {
+    provide { std.sys.Host, Duck } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        let cols: Vec<str> = []
+        for i in 0..140 { cols.push("$i AS c$i") }
+        let long = ""
+        for i in 0..40 { long.push("renamed $i value ") }
+        let tail = std.text.join(cols, ", ")
+        let left = "SELECT 1 AS \"customer's id\", 2 AS \"time\"\"stamp\", 3 AS \"${long}A\", $tail"
+        let right = "SELECT 1 AS \"owner'id\", 2 AS \"when\", 4 AS \"${long}B\", $tail"
+        let t = document_tab(mut s, "", left, "Left script")
+        s.tabs.push(move t)
+        comparison_update(mut s, .Script { right: false, index: 1 })
+        comparison_update(mut s, .Query { right: true })
+        comparison_update(mut s, .Input { field: "query_b", text: right.clone() })
+        comparison_update(mut s, .Inspect)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.is_empty() && s.grid.headers.is_empty()
+        assert s.tabs[0].meta.info.comparison.columns_a.len() == 143
+        assert s.tabs[0].meta.info.comparison.columns_b[2].name == "${long}B"
+        assert s.tabs[0].meta.info.comparison.count_a == .Some(1)
+        comparison_update(mut s, .Key { name: "customer's id" })
+        comparison_update(mut s, .Target { name: "owner'id" })
+        comparison_update(mut s, .Key { name: "time\"stamp" })
+        comparison_update(mut s, .Target { name: "when" })
+        comparison_update(mut s, .MapColumn { name: "${long}A" })
+        comparison_update(mut s, .Target { name: "${long}B" })
+        comparison_update(mut s, .Method { name: "join" })
+        let sql = comparison_editor_sql(s)
+        assert !sql.is_empty() && sql.contains("FULL OUTER JOIN")
+        assert cmp_query(sql).starts_with("modified|1|2|3|4|modified|")
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.is_empty()
+        assert s.tabs[0].meta.info.comparison.summary.changes.len() == 141
+        assert s.tabs[0].meta.info.comparison.summary.changes[0] == 1
+        assert s.grid.total == 1 && s.grid.headers.len() == 426
+        assert s.grid.rows[0][0] == .Some("Modified") && s.grid.rows[0][3] == .Some("3")
+        assert s.grid.rows[0][4] == .Some("4") && s.grid.rows[0][5] == .Some("Modified")
+    }
+}
+
+test "comparison handles empty key-only sources and validates malformed and restored input without execution" {
+    provide { std.sys.Host, Duck } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        for algorithm in ["join", "hash-bucket", "sampling"] {
+            s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true, algorithm: algorithm.clone(),
+                left: "SELECT * FROM range(0) t(id)", right: "SELECT 1::BIGINT AS id WHERE false" }
+            comparison_update(mut s, .Run)
+            comparison_update(mut s, .Confirm)
+            cmp_test_drain(mut s)
+            let summary = s.tabs[0].meta.info.comparison.summary
+            assert summary.available && comparison_total(summary) == 0 && summary.changes.is_empty()
+            assert s.grid.total == 0 && s.grid.headers == ["Status", "Key · id"]
+        }
+        comparison_update(mut s, .Configure)
+        comparison_update(mut s, .Input { field: "common", text: "not_a_column = 2" })
+        comparison_update(mut s, .Validate)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.starts_with("Filter A · ")
+        assert s.grid.headers == ["Status", "Key · id"] && s.grid.total == 0
+        assert s.tabs[0].meta.info.comparison.summary.available
+        comparison_update(mut s, .Input { field: "common", text: "1 = 1); SELECT 42; --" })
+        comparison_update(mut s, .Run)
+        assert !s.grid.busy && !s.tabs[0].meta.compare.error.is_empty() && comparison_editor_sql(s).is_empty()
+        comparison_update(mut s, .Input { field: "common", text: "" })
+        comparison_update(mut s, .Input { field: "query_b", text: "DELETE FROM t" })
+        comparison_update(mut s, .Inspect)
+        assert !s.grid.busy && !s.tabs[0].meta.compare.error.is_empty()
+        assert cmp_sql_problem("SELECT query FROM t", true).is_empty()
+        assert !cmp_sql_problem("SELECT * FROM query /* dynamic */ ('SELECT 1')", true).is_empty()
+        assert !cmp_sql_problem("SELECT * FROM \"duckdb_logs\"()", true).is_empty()
+        assert !cmp_sql_problem("SELECT 1\0", true).is_empty()
+    }
+}
+
+test "comparison keeps table sessions isolated and detects compound primary keys across schemas" {
+    provide { std.sys.Host, Duck } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        let ddl = """
+            CREATE SCHEMA memory.earlier;
+            CREATE SCHEMA memory.later;
+            CREATE TABLE memory.earlier.sales(account INT, region VARCHAR, id INT, PRIMARY KEY(account, region));
+            CREATE TABLE memory.later.sales(account INT, region VARCHAR, id INT, PRIMARY KEY(account, region));
+            INSERT INTO memory.earlier.sales VALUES (1,'north',5), (1,'south',7);
+            INSERT INTO memory.later.sales VALUES (1,'north',6), (1,'south',7);
+            SELECT 1
+            """
+        execute_sql(mut s, ddl)
+        cmp_test_drain(mut s)
+        assert s.grid.error.is_empty() && Duck.describe(s.db)
+        Duck.wait(s.db)
+        rebuild_catalog(mut s)
+        let a = "\"memory\".\"earlier\".\"sales\""
+        let b = "\"memory\".\"later\".\"sales\""
+        comparison_update(mut s, .Source { right: false, qualified: a.clone() })
+        comparison_update(mut s, .Source { right: true, qualified: move b })
+        assert s.tabs[0].meta.info.comparison.keys == ["account", "region"]
+        comparison_update(mut s, .Input { field: "common", text: "account = 1" })
+        comparison_update(mut s, .Run)
+        assert s.grid.busy
+        let id = s.grid.id
+        let other = document_tab(mut s, "", "SELECT 90", "Other script")
+        push_tab(mut s, move other)
+        execute_sql(mut s, "SELECT 90")
+        cmp_test_drain(mut s)
+        assert s.grid.id != id && s.grid.rows[0][0] == .Some("90")
+        let active = s.active
+        s.status = "Keep the active script"
+        let steps: u64 = 0
+        while s.tabs[0].meta.parked.busy && steps < 20 {
+            steps += 1
+            Duck.wait(id)
+            poll_tabs(mut s)
+            assert s.active == active && s.status == "Keep the active script"
+            assert s.grid.rows[0][0] == .Some("90")
+        }
+        assert s.tabs[0].meta.compare.phase is .Idle && s.tabs[0].meta.parked.total == 1
+        switch_to(mut s, 0)
+        assert s.grid.id == id && !s.grid.busy
+        assert s.tabs[0].meta.info.comparison.keys == ["account", "region"]
+        assert s.grid.total == 1 && s.grid.rows[0][2] == .Some("north") && s.grid.rows[0][4] == .Some("6")
+        comparison_update(mut s, .OpenSource { right: false })
+        assert s.active != 0 && s.tabs[s.active].meta.info.object == a
+        cmp_test_drain(mut s)
+        assert s.grid.total == 2 && s.grid.headers == ["account", "region", "id"]
+        switch_to(mut s, 0)
+        assert s.grid.id == id && s.grid.total == 1 && s.tabs[0].meta.compare.live != 0
+        close_tab(mut s, 0, false)
+        let saved = s.closed.len() - 1
+        unshelve(mut s, saved)
+        assert s.tabs[s.active].meta.info.comparison.summary.modified == 1
+        assert s.tabs[s.active].meta.compare.live == 0 && s.grid.stale && !s.grid.busy
+    }
+}
+
+test "comparison cancellation wins between worker completion and the next poll" {
+    provide { std.sys.Host, Duck } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true, algorithm: "hash-bucket",
+            left: "SELECT 1 AS id, 1 AS n", right: "SELECT 1 AS id, 2 AS n" }
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        while s.grid.busy && !(s.tabs[0].meta.compare.phase is .Bucket) { cmp_test_step(mut s) }
+        assert s.grid.busy && s.tabs[0].meta.compare.phase is .Bucket
+        Duck.wait(s.grid.id)
+        comparison_update(mut s, .Stop)
+        assert s.tabs[0].meta.compare.confirm == "stop"
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.contains("cancel")
+        assert !s.tabs[0].meta.info.comparison.summary.available && s.grid.headers.is_empty()
+        execute_sql(mut s, "SELECT count(*) FROM duckdb_tables() WHERE starts_with(table_name, '__pondpilot_comparison_')")
+        cmp_test_drain(mut s)
+        assert s.grid.rows[0][0] == .Some("0")
+    }
+}
+
+test "comparison preserves independent data bindings and multiline SQL from open scripts" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("comparison-scripts")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        let query = "-- keep this comment\nSELECT id, n AS amount\nFROM data;"
+        for side in ["left_file", "right_file"] {
+            let path = temp.join("$side.csv")?
+            std.sys.write_text(path, if side == "left_file" { "id,n\n1,10\n2,30\n" } else { "id,n\n1,20\n2,30\n" })?
+            cmp_test_register(mut s, path, side)?
+            let script = document_tab(mut s, path, query, side)
+            script.meta.info.binding = side.clone()
+            s.tabs.push(move script)
+        }
+        rebuild_catalog(mut s)
+        comparison_update(mut s, .Script { right: false, index: 1 })
+        comparison_update(mut s, .Script { right: true, index: 2 })
+        comparison_update(mut s, .Input { field: "common", text: "amount >= 10" })
+        comparison_update(mut s, .Run)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.is_empty()
+        assert s.tabs[0].meta.info.comparison.summary.modified == 1
+        assert s.grid.total == 1 && s.grid.rows[0][2] == .Some("10") && s.grid.rows[0][3] == .Some("20")
+        assert comparison_report_html(s).contains("Query B binding for data")
+        comparison_update(mut s, .OpenSource { right: true })
+        assert s.active != 0 && s.tabs[s.active].meta.info.binding == "right_file"
+        assert s.tabs[s.active].doc.to_str() == query && !s.grid.busy
+        execute_sql(mut s, query)
+        cmp_test_drain(mut s)
+        assert s.grid.rows[0][1] == .Some("20")
+    }
+}
+
+priv fn cmp_test_revenue(mut s: State) needs { Duck, std.sys.Clock } {
+    s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true, differences: false,
+        left: "SELECT * FROM (VALUES (1, 'North', 10), (2, 'West', 12), (3, 'South', 20)) t(id, region, revenue)",
+        right: "SELECT * FROM (VALUES (1, 'North', 12), (2, 'West', 12), (4, 'East', 24)) t(id, region, revenue)" }
+    comparison_update(mut s, .Run)
+    comparison_update(mut s, .Confirm)
+    cmp_test_drain(mut s)
+    assert s.tabs[0].meta.compare.error.is_empty() && s.grid.total == 3
+}
+
+test "comparison shows changed sides, recomputes filtered rates and keeps its raw view independent" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        s.live_width = 1180.0
+        s.sidebar = 280.0
+        cmp_test_revenue(mut s)
+        let room = grid_workspace_width(s, s.live_width)
+        assert cmp_formatted(s) && grid_max_left(s.grid, room) == 0
+        let regions = cmp_page_stats(s.grid, 4)
+        let revenue = cmp_page_stats(s.grid, 7)
+        assert cmp_rate(regions) == "67%" && cmp_rate(revenue) == "100%"
+        assert regions.modified == 0 && regions.unchanged == 1 && revenue.modified == 1
+        assert cmp_value_mark(s.grid, 0, 1) is .None
+        assert cmp_value_mark(s.grid, 0, 2) is .Unchanged && cmp_value_mark(s.grid, 0, 3) is .Unchanged
+        assert cmp_value_mark(s.grid, 0, 5) is .Modified && cmp_value_mark(s.grid, 0, 6) is .Modified
+        assert cmp_value_mark(s.grid, 1, 2) is .Removed && cmp_value_mark(s.grid, 1, 3) is .Absent
+        assert cmp_value_mark(s.grid, 2, 2) is .Absent && cmp_value_mark(s.grid, 2, 3) is .Added
+        let report = comparison_report_html(s)
+        assert report.contains("Differences on This Page") && report.contains("<td>67%</td>")
+        assert report.contains("<tr class='row-Modified'>") && report.contains("<td class='changed'>10</td>")
+        assert report.contains("<td class='changed'>East</td>") && !report.contains("<td class='changed'>North</td>")
+        comparison_update(mut s, .Status { index: 3 })
+        cmp_test_drain(mut s)
+        assert s.grid.total == 4 && cmp_rate(cmp_page_stats(s.grid, 4)) == "50%"
+        assert cmp_rate(cmp_page_stats(s.grid, 7)) == "75%"
+        comparison_update(mut s, .QuickFilter { index: 0, text: "1" })
+        assert !s.grid.busy && s.tabs[0].meta.compare.filtering
+        comparison_update(mut s, .Apply)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 1 && cmp_rate(cmp_page_stats(s.grid, 4)) == "0%"
+        assert cmp_rate(cmp_page_stats(s.grid, 7)) == "100%"
+        let html = comparison_report_html(s)
+        assert html.contains("<td>0%</td>") && html.contains("<td>100%</td>") && html.contains("Filter · Key · id")
+        grid_resize(mut s.grid, 6, 274.0)
+        grid_update(mut s, .Sort { col: 6, append: false })
+        cmp_test_drain(mut s)
+        s.grid.left = 2
+        comparison_update(mut s, .Table)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 4 && s.grid.headers[0] == "_row_status" && s.grid.headers[7] == "revenue_status"
+        assert !cmp_formatted(s) && cmp_grid_band_height(s) == 0.0 && s.grid.order.is_empty()
+        assert s.grid.rows[1][0] == .Some("same") && s.grid.rows[0][7] == .Some("modified")
+        assert !comparison_report_html(s).contains("Differences on This Page")
+        grid_update(mut s, .Filter { text: "South" })
+        grid_update(mut s, .Apply)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 1 && s.grid.rows[0][0] == .Some("removed")
+        comparison_update(mut s, .Table)
+        cmp_test_drain(mut s)
+        assert cmp_formatted(s) && s.grid.total == 1 && s.grid.rows[0][0] == .Some("Modified")
+        assert s.grid.applied.is_empty() && s.grid.left == 2 && s.grid.widths[6] == 274 && s.grid.order == [7]
+        comparison_update(mut s, .RemoveFilter { index: 0 })
+        cmp_test_drain(mut s)
+        assert s.grid.total == 4 && s.grid.order == [7]
+        comparison_update(mut s, .Columns)
+        comparison_update(mut s, .Filter { index: 1, text: "South" })
+        comparison_update(mut s, .Visible { index: 1 })
+        comparison_update(mut s, .Apply)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 4 && s.grid.headers.len() == 5 && s.grid.headers[3] == "B · revenue"
+        assert s.tabs[0].meta.info.comparison.summary.display.filters.is_empty()
+        assert s.grid.order == [4] && s.grid.widths[3] == 274
+        comparison_update(mut s, .QuickFilter { index: 4, text: "24" })
+        comparison_update(mut s, .Apply)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 1 && s.grid.rows[0][0] == .Some("Added")
+        assert cmp_value_mark(s.grid, 0, 2) is .Absent && cmp_value_mark(s.grid, 0, 3) is .Added
+        comparison_update(mut s, .Table)
+        cmp_test_drain(mut s)
+        assert s.grid.applied == "South" && s.grid.total == 1 && s.grid.rows[0][0] == .Some("removed")
+        comparison_update(mut s, .Status { index: 3 })
+        comparison_update(mut s, .QuickFilter { index: 0, text: "3" })
+        assert !s.grid.busy && !s.tabs[0].meta.compare.filtering
+        comparison_update(mut s, .Refresh)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.grid.headers[0] == "_row_status" && s.grid.applied == "South" && s.grid.total == 1
+        comparison_update(mut s, .Table)
+        cmp_test_drain(mut s)
+        assert cmp_formatted(s) && s.grid.total == 1 && s.grid.rows[0][0] == .Some("Added")
+        assert s.grid.headers.len() == 5 && s.grid.order == [4] && s.grid.widths[3] == 274
+        // If a source gains a column, old positional filters could now
+        // apply to a different pair. Start with a clean display instead.
+        s.tabs[0].meta.info.comparison.left = "SELECT 1 AS id, 10 AS new_column, 'North' AS region, 10 AS revenue"
+        comparison_update(mut s, .Refresh)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.info.comparison.summary.display == ComparisonDisplay {}
+        assert s.grid.total == 3 && s.grid.headers.len() == 8 && s.grid.order.is_empty()
+    }
+}
+
+test "comparison uses the SQL verdict for equal previews, NULLs and differently named or typed columns" {
+    provide { std.sys.Host, Duck } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true,
+            left: "SELECT 1 AS id, repeat('A', 300) || 'B' AS long_a, 1::INT AS n, NULL::VARCHAR AS label",
+            right: "SELECT 1 AS id, repeat('A', 300) || 'C' AS long_b, '1' AS n, '' AS label",
+            mappings: [ComparisonMapping { a: "long_a", b: "long_b" }] }
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 1 && s.grid.rows[0][2] == s.grid.rows[0][3]
+        assert cmp_value_mark(s.grid, 0, 2) is .Modified && cmp_value_mark(s.grid, 0, 3) is .Modified
+        assert cmp_value_mark(s.grid, 0, 5) is .Modified && cmp_value_mark(s.grid, 0, 6) is .Modified
+        assert s.grid.rows[0][8].is_none() && s.grid.rows[0][9] == .Some("")
+        assert cmp_value_mark(s.grid, 0, 8) is .Modified && cmp_value_mark(s.grid, 0, 9) is .Modified
+        let html = comparison_report_html(s)
+        assert html.contains("long_a → long_b") && html.contains("<td class='null changed'>NULL</td>")
+        comparison_update(mut s, .Configure)
+        comparison_update(mut s, .Coerce)
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 1 && s.grid.rows[0][0] == .Some("Modified")
+        assert cmp_value_mark(s.grid, 0, 5) is .Unchanged && cmp_value_mark(s.grid, 0, 6) is .Unchanged
+        assert cmp_rate(cmp_page_stats(s.grid, 7)) == "0%"
+        comparison_update(mut s, .QuickFilter { index: 5, text: "null" })
+        comparison_update(mut s, .Apply)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 1
+        comparison_update(mut s, .QuickFilter { index: 6, text: "null" })
+        comparison_update(mut s, .Apply)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 0 && cmp_rate(cmp_page_stats(s.grid, 4)) == "0%"
+    }
+}
+
+priv fn cmp_ui_sync(mut scene: ui.Scene<Msg>, mut s: State) needs { ui.WindowHost, Duck, std.sys.Clock } {
+    cmp_test_drain(mut s)
+    let sh = ui.Window.headless(if s.light { .Light } else { .Dark })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+}
+
+priv fn cmp_ui_accessible(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    let .Some(node) = scene.a11y.node(id) else { return "" }
+    let start = node.value_at.to_u64()
+    let text = scene.a11y.curr.name_bytes()
+    std.text.from_utf8_slice(text[start..start + node.value_len.to_u64()]) ?? ""
+}
+
+test "comparison header filters, status names, grid keyboard focus and inspection use the desktop scene" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        s.sidebar = 265.0
+        s.live_width = 850.0
+        s.live_height = 550.0
+        cmp_test_revenue(mut s)
+        let visible = grid_columns(s.grid, grid_workspace_width(s, s.live_width))
+        assert visible.len() >= 5 && visible[4].width == 100.0
+        let root = ui.key("root").child("body").child("workspace").child("comparison")
+        let results_id = root.child("grid")
+        let band = results_id.child("comparisonColumns")
+        let key = band.child("group1").child("filters").child("filter0").child("text")
+        let table = results_id.child("grid")
+        let scene = ui.Scene.open<Msg>(2048, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        for light in [false, true] {
+            s.light = light
+            cmp_ui_sync(mut scene, mut s)
+            let layout = grid_layout(s, s.live_width, s.live_height)
+            let .Some(rect) = scene.rect_of(table) else { assert false; return }
+            let .Some(above) = scene.rect_of(band) else { assert false; return }
+            assert rect.h == layout.body && rect.y == above.y + above.h
+            assert layout.body >= GRID_HEADER + GRID_BAR + 2.0 * GRID_ROW
+            assert cmp_ui_accessible(scene, band.child("group2")).contains("region. Differences 67%")
+            let added = root.child("statuses").child("status0")
+            // The control uses all four rows, including the initially hidden
+            // unchanged row. Paired rates below use the three visible rows.
+            assert cmp_ui_accessible(scene, added) == "Added, 1 row, 25.0%"
+            let .Some(status) = scene.a11y.node(added) else { assert false; return }
+            assert status.role is .Switch && (status.flags & ui.CHECKED) != 0
+            assert scene.control(key).is_some()
+            let heading = band.child("group2").child("heading")
+            assert cmp_ui_accessible(scene, heading).contains("Sort by A · region")
+            scene_test_click(mut scene, mut s, heading)
+            cmp_ui_sync(mut scene, mut s)
+            assert s.grid.order == [3]
+            scene_test_click(mut scene, mut s, key)
+            assert scene.focused() == key
+            scene_test_input(mut scene, mut s, .Commit { text: "2" })
+            assert s.tabs[0].meta.compare.filtering && !s.grid.busy && s.grid.total == 3
+            scene_test_input(mut scene, mut s, .Key { key: .Escape })
+            assert !s.tabs[0].meta.compare.filtering && !s.grid.busy && s.grid.total == 3
+            scene_test_click(mut scene, mut s, key)
+            scene_test_input(mut scene, mut s, .Commit { text: "1" })
+            scene_test_input(mut scene, mut s, .Key { key: .Enter })
+            cmp_ui_sync(mut scene, mut s)
+            assert s.grid.total == 1 && s.grid.rows[0][1] == .Some("1")
+            assert cmp_ui_accessible(scene, band.child("group2")).contains("region. Differences 0%")
+            let first = grid_columns(s.grid, layout.width)
+            let x = rect.x + first[2].x + 30.0
+            let y = rect.y + GRID_HEADER + GRID_ROW * 0.5
+            scene_test_input(mut scene, mut s, .Down { x, y })
+            scene_test_input(mut scene, mut s, .Up { x, y })
+            assert scene.focused() == table && s.grid.selection.col == 2 && grid_one_cell(s.grid.selection)
+            assert cmp_ui_accessible(scene, table).contains("A · region, VARCHAR. North. Modified row. Unchanged value.")
+            scene_test_input(mut scene, mut s, .Key { key: .End })
+            scene_test_input(mut scene, mut s, .Key { key: .Left })
+            assert s.grid.selection.col == 6 && s.grid.left > 0
+            assert cmp_ui_accessible(scene, table).contains("B · revenue, INTEGER. 12. Modified row. Modified value.")
+            assert cmp_ui_accessible(scene, band.child("group5")).contains("revenue. Differences 100%")
+            scene_test_input(mut scene, mut s, .Key { key: .Enter })
+            assert s.grid.view.detail && s.grid.view.text == "12" && scene.rect_of(band).is_none()
+            scene_test_input(mut scene, mut s, .Key { key: .Escape })
+            assert !s.grid.view.detail && scene.focused() == table
+            // The key is off screen. Its filter must still be removable.
+            let chip = root.child("resultActions").child("remove0")
+            assert cmp_ui_accessible(scene, chip).contains("Key · id contains 1")
+            scene_test_click(mut scene, mut s, chip)
+            cmp_ui_sync(mut scene, mut s)
+            assert s.grid.total == 3 && s.grid.left > 0
+            s.grid.left = 0
+            grid_update(mut s, .Sort { col: 2, append: false })
+            cmp_ui_sync(mut scene, mut s)
+            grid_update(mut s, .Sort { col: 2, append: false })
+            cmp_ui_sync(mut scene, mut s)
+            assert s.grid.order.is_empty()
+            scene_test_click(mut scene, mut s, root.child("summaryDetail").child("schema"))
+            assert s.tabs[0].meta.compare.pane == "schema"
+            scene_test_click(mut scene, mut s, root.child("schemaDetails").child("header").child("back"))
+            assert s.tabs[0].meta.compare.pane.is_empty() && scene.rect_of(table).is_some()
+        }
+    }
+}
+
+test "comparison sorts statuses by meaning and calculates rates on the selected logical page" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        cmp_test_revenue(mut s)
+        comparison_update(mut s, .Status { index: 3 })
+        cmp_test_drain(mut s)
+        grid_update(mut s, .Sort { col: 0, append: false })
+        cmp_test_drain(mut s)
+        assert s.grid.total == 4 && s.grid.rows[0][0] == .Some("Added") && s.grid.rows[1][0] == .Some("Removed")
+        assert s.grid.rows[2][0] == .Some("Modified") && s.grid.rows[3][0] == .Some("Unchanged")
+        grid_update(mut s, .Sort { col: 0, append: false })
+        cmp_test_drain(mut s)
+        assert s.grid.rows[0][0] == .Some("Unchanged") && s.grid.rows[3][0] == .Some("Added")
+        grid_update(mut s, .Sort { col: 0, append: false })
+        cmp_test_drain(mut s)
+        assert s.grid.order.is_empty() && s.grid.rows[0][0] == .Some("Modified")
+        comparison_update(mut s, .Configure)
+        comparison_update(mut s, .Input { field: "query_a", text: "SELECT i AS id, i AS n, i AS m FROM range(200) t(i)" })
+        comparison_update(mut s, .Input { field: "query_b", text: "SELECT i AS id, i + (i < 100)::INT AS n, i + (i >= 100)::INT AS m FROM range(200) t(i)" })
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.grid.total == 200 && s.grid.rows.len() == PAGE
+        assert cmp_rate(cmp_page_stats(s.grid, 4)) == "100%" && cmp_rate(cmp_page_stats(s.grid, 7)) == "0%"
+        grid_update(mut s, .Page { index: 1 })
+        cmp_test_drain(mut s)
+        assert s.grid.offset == 100 && cmp_value_mark(s.grid, 100, 2) is .Unchanged
+        assert cmp_value_mark(s.grid, 99, 2) is .None && cmp_value_mark(s.grid, 200, 5) is .None
+        assert cmp_value_mark(s.grid, 100, 5) is .Modified && cmp_value_mark(s.grid, 199, 6) is .Modified
+        assert cmp_rate(cmp_page_stats(s.grid, 4)) == "0%" && cmp_rate(cmp_page_stats(s.grid, 7)) == "100%"
+        let html = comparison_report_html(s)
+        assert html.contains("Rows 101–200 of 200") && html.contains("<td class='changed'>100</td>")
+        let cache = cached_grid(grid_snapshot(s.grid))
+        assert cache.stale && cache.offset == 100 && cache.rows.len() == 40
+        assert cmp_rate(cmp_page_stats(cache, 7)) == "100%" && cmp_value_mark(cache, 100, 5) is .Modified
+    }
+}
+
+test "comparison identifies a missing registered input and retains its result until explicit recovery" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("comparison-unavailable")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let a = temp.join("left.csv")?
+        let b = temp.join("right.csv")?
+        std.sys.write_text(a, "id,n\n1,10\n2,20")?
+        std.sys.write_text(b, "id,n\n1,11\n2,20")?
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        cmp_test_register(mut s, a, "old_values")?
+        cmp_test_register(mut s, b, "new_values")?
+        rebuild_catalog(mut s)
+        s.tabs[0].meta.info.comparison = ComparisonConfig {
+            left: s.catalog.registered.get("old_values")?, right: s.catalog.registered.get("new_values")? }
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        let old = s.tabs[0].meta.info.comparison.clone()
+        let id = s.tabs[0].meta.compare.live
+        let rows = s.grid.rows.clone()
+        assert old.summary.modified == 1 && id != 0 && rows.len() == 1
+        std.sys.Fs.remove(b)?
+        comparison_update(mut s, .Refresh)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.starts_with("Source B · ") && s.tabs[0].meta.compare.error.contains("new_values")
+        assert s.tabs[0].meta.info.comparison == old && s.tabs[0].meta.compare.live == id && s.grid.rows == rows
+        std.sys.write_text(b, "id,n\n1,11\n2,21")?
+        // A recreated path has a new file identity. Refresh the registered
+        // source explicitly so the existing comparison can read it again.
+        refresh_source(mut s, "new_values", SourceChange {})
+        wait_sources(mut s)
+        assert s.catalog.failure.is_empty() && s.catalog.registered.contains("new_values")
+        assert s.tabs[0].meta.info.comparison == old && s.grid.rows == rows
+        comparison_update(mut s, .Refresh)
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.compare.error.is_empty() && s.tabs[0].meta.compare.live != id
+        assert s.tabs[0].meta.info.comparison.summary.modified == 2 && s.grid.total == 2
+    }
+}
+
+test "comparison holds a completed bucket while confirming finish, continue or cancel" {
+    provide { std.sys.Host, Duck } {
+        let s = cmp_test_workspace()
+        defer release_grids(mut s)
+        s.tabs[0].meta.info.comparison = ComparisonConfig { query_a: true, query_b: true, algorithm: "hash-bucket",
+            left: "SELECT i AS id, i AS n FROM range(400000) t(i)",
+            right: "SELECT i AS id, i + 1 AS n FROM range(400000) t(i)" }
+        comparison_update(mut s, .Run)
+        comparison_update(mut s, .Confirm)
+        while s.grid.busy && !(s.tabs[0].meta.compare.phase is .Bucket) { cmp_test_step(mut s) }
+        comparison_update(mut s, .FinishEarly)
+        cmp_test_step(mut s)
+        assert !s.grid.busy && s.tabs[0].meta.compare.phase is .Paused && s.tabs[0].meta.compare.confirm == "finish"
+        assert s.tabs[0].meta.compare.pending.completed == 1 && !s.tabs[0].meta.info.comparison.summary.available
+        assert s.grid.headers.is_empty() && s.grid.rows.is_empty() && s.grid.id != 0
+        comparison_update(mut s, .Dismiss)
+        assert s.grid.busy && s.tabs[0].meta.compare.phase is .Bucket && s.tabs[0].meta.compare.confirm.is_empty()
+        comparison_update(mut s, .FinishEarly)
+        cmp_test_step(mut s)
+        assert !s.grid.busy && s.tabs[0].meta.compare.phase is .Paused
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        let summary = s.tabs[0].meta.info.comparison.summary.clone()
+        assert summary.partial && summary.completed == 2 && summary.modified > 0
+        comparison_update(mut s, .Refresh)
+        comparison_update(mut s, .Confirm)
+        while s.grid.busy && !(s.tabs[0].meta.compare.phase is .Bucket) { cmp_test_step(mut s) }
+        comparison_update(mut s, .Stop)
+        cmp_test_step(mut s)
+        assert !s.grid.busy && s.tabs[0].meta.compare.phase is .Paused && s.tabs[0].meta.compare.confirm == "stop"
+        comparison_update(mut s, .Confirm)
+        cmp_test_drain(mut s)
+        assert s.tabs[0].meta.info.comparison.summary == summary && s.grid.total == summary.modified
+        assert s.tabs[0].meta.compare.error == "Comparison cancelled."
+    }
+}

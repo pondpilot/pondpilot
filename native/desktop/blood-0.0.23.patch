@@ -1,0 +1,1615 @@
+--- a/shell_linux.h
++++ b/shell_linux.h
+@@ -5,6 +5,8 @@
+ #endif
+ #include "ui_linux.h"
+ #include "../ui_ime.h"
++#include "desktop.h"
++#include "access.h"
+ #include "../ui_inbox.h"
+ 
+ #if UI_LINUX_HAS_SHELL
+@@ -130,6 +132,16 @@
+     uint32_t      live_frames_presented;
+     bool          live_quit_sent;
+ 
++    PondDrop drop;
++    HostEvent secondary_press;
++    bool clipboard_unreadable;
++    struct PondXdnd *xdnd;
++    struct PondXim *xim;
++    UiImeCursor ime_cursor;
++    bool ti_entered;
++    bool ti_enabled;
++    int32_t ti_rect[4];
++
+     // Wayland
+     struct wl_display    *wl_dpy;
+     struct wl_registry   *wl_reg;
+@@ -149,7 +161,7 @@
+     uint32_t              cur_kind;
+     uint32_t              ptr_serial;
+     bool                  ptr_inside;
+-    bool                  ptr_down;
++    uint32_t              ptr_down; // mask of pressed buttons
+     struct wl_output     *wl_out[MAX_OUTPUTS];
+     int32_t               out_x[MAX_OUTPUTS];
+     int32_t               out_y[MAX_OUTPUTS];
+@@ -174,7 +186,7 @@
+     uint32_t                          ti_preedit_pend_len;
+     int32_t                           ti_preedit_pend_begin;
+     int32_t                           ti_preedit_pend_end;
+-    char                              ti_commit_pend[UI_IME_BUF_CAP];
++    char                              ti_commit_pend[4096]; // full Wayland string, queued in ABI-sized chunks
+     uint32_t                          ti_commit_pend_len;
+ #endif
+     struct wl_callback   *frame_cb;
+--- a/shell_linux.c
++++ b/shell_linux.c
+@@ -3,6 +3,7 @@
+ // coalescing event inbox, wake pipe, shared XKB key decoding, scale snapping, headless runner,
+ // and public blood_linux_* / blood_ui_* entry points; delegates protocol specifics to
+ // wayland_linux.c (Wayland xdg-shell + text-input-v3) and x11_linux.c (XCB + RandR).
++#define _GNU_SOURCE
+ #define _POSIX_C_SOURCE 200809L
+ #include "ui_linux.h"
+ #include "../ui_ime.h"
+@@ -373,6 +374,7 @@
+     compose_reset(s);
+     if (s->focused == on) return;
+     s->focused = on;
++    pond_access_active(s->a11y, on);
+     push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
+ }
+ 
+@@ -385,7 +387,9 @@
+ }
+ 
+ UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, uint32_t mods, double x_pt, double y_pt) {
+-    push(s, (HostEvent){ .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
++    HostEvent ev = { .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() };
++    if (kind == EV_DOWN && ((mods >> 16) & 3u) == 1u) s->secondary_press = ev;
++    push(s, ev);
+ }
+ 
+ UI_LINUX_INTERNAL float ui_scale_of(const LinuxShell *s) {
+@@ -458,8 +462,17 @@
+     }
+ }
+ 
++static void sync_access_geometry(LinuxShell *s) {
++    if (!s->a11y) return;
++    float origin[2] = {0};
++    if (s->kind == UI_SURFACE_XCB) (void)x11_panel_origin(s, origin);
++    pond_access_geometry(s->a11y, origin[0] / ui_scale_of(s), origin[1] / ui_scale_of(s),
++                         s->w_pt, s->h_pt, effective_scale(s));
++}
++
+ UI_LINUX_INTERNAL void resize_gpu_for_shell(LinuxShell *s) {
+     if (!s || !s->gpu) return;
++    sync_access_geometry(s);
+     float es = effective_scale(s);
+     uint32_t gw = s->w_pt;
+     uint32_t gh = s->h_pt;
+@@ -497,8 +510,9 @@
+ #if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL void ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes, uint32_t len, bool composed, uint64_t ts) {
+     UiImeCommitQueue *q = &s->ime_commits;
+-    uint32_t queued = ui_ime_commit_queue_push(q, bytes, len);
+-    if (queued > 0u) {
++    while (len > 0u) {
++        uint32_t queued = ui_ime_commit_queue_push(q, bytes, len);
++        if (!queued) break;
+         int32_t first = (int32_t)ui_utf8_first_scalar(bytes, queued);
+         if (!push_locked(s, (HostEvent){
+             .kind = UI_EV_COMMIT,
+@@ -508,7 +522,10 @@
+             .t_ns = ts,
+         })) {
+             ui_ime_commit_queue_unpush(q);
++            break;
+         }
++        bytes += queued;
++        len -= queued;
+     }
+ }
+ #endif
+@@ -670,13 +687,13 @@
+         (void)toggle_fullscreen(s);
+     } else if (named != 0) {
+         push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = named, .t_ns = ts });
+-    } else if ((mods & (MOD_PRIMARY | MOD_SUPER)) != 0) {
+-        // Ctrl or Super chords name the key as pressed, lowercase, so Ctrl+K is 'k' with or without Shift.
++    } else if ((mods & (MOD_PRIMARY | MOD_ALT | MOD_SUPER)) != 0) {
++        // Printable Alt shortcuts also belong to Blood's key dispatcher.
+         uint32_t ch = xkb_keysym_to_utf32(sym);
+         if (ch >= 'A' && ch <= 'Z') ch += 32u;
+         if (ch >= 32u && ch < 0xF700u) push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = (int32_t)ch, .t_ns = ts });
+     } else {
+-        // The character with Shift and Alt applied; a key that types nothing is not text.
++        // Ordinary typing, including AltGr, keeps the character resolved by XKB.
+         push_text(s, text_ch, ev_mods, ts);
+     }
+ }
+@@ -685,6 +702,16 @@
+ UI_LINUX_INTERNAL void key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat) {
+     if (!s->xkb_st) return;
+     xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
++    // Shortcuts carry Shift in the modifier set. Resolve their base glyph
++    // in the active layout, e.g. Ctrl+Shift+[ instead of Ctrl+Shift+{.
++    uint32_t mods = xkb_mods(s->xkb_st);
++    if ((mods & MOD_SHIFT) && (mods & (MOD_PRIMARY | MOD_ALT | MOD_SUPER)) && !named_key_code(sym)) {
++        xkb_layout_index_t layout = xkb_state_key_get_layout(s->xkb_st, key);
++        const xkb_keysym_t *base = NULL;
++        if (layout != XKB_LAYOUT_INVALID && xkb_state_key_get_level(s->xkb_st, key, layout) == 1 &&
++            xkb_keymap_key_get_syms_by_level(xkb_state_get_keymap(s->xkb_st), key, layout, 0, &base) == 1 &&
++            xkb_keysym_to_utf32(base[0]) >= 32u) sym = base[0];
++    }
+     key_down_sym_repeat(s, sym, xkb_state_key_get_utf32(s->xkb_st, key), is_repeat);
+ }
+ 
+@@ -693,8 +720,73 @@
+ }
+ 
+ #ifdef UI_LINUX_SHELL_UNITY
+-#include "wayland_linux.c"
+-#include "x11_linux.c"
++static void ensure_access(LinuxShell *s, uint64_t host) {
++    if (s->a11y || s->kind == UI_SURFACE_HEADLESS) return;
++    s->a11y = pond_access_create(host, s->title);
++    sync_access_geometry(s);
++    pond_access_active(s->a11y, s->focused);
++    pond_access_cursor(s->a11y, s->ime_cursor);
++}
++
++#include "wayland_linux.inc"
++#include "x11_linux.inc"
++
++bool pond_desktop_file_drag(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return false;
++    if (s->xdnd) return s->xdnd->source && s->xdnd->accepts && !s->drop.deadline;
++    WlClipState *cs = s->wl_dpy ? wl_clip_find(s) : NULL;
++    return cs && cs->dnd_offer && cs->dnd_uri && cs->dnd_copy;
++}
++
++// A menu closes with the press outside of it. Send that press again, so it can
++// open the menu of what it hit.
++void pond_desktop_press_again(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->secondary_press.kind != EV_DOWN) return;
++    HostEvent ev = s->secondary_press;
++    s->secondary_press = (HostEvent){0};
++    push(s, ev);
++    ev.kind = EV_UP;
++    push(s, ev);
++}
++
++// A failed offer can mean denied access, unavailable text or an empty transfer.
++// Neither protocol supplies the source application's reason for refusing.
++bool pond_desktop_clipboard_unreadable(uint64_t host) {
++    BORROW_SHELL(s, host);
++    return s && !s->dead && s->clipboard_unreadable;
++}
++
++bool pond_desktop_parent(uint64_t host, char *dst, size_t cap) {
++    if (!dst || !cap) return false;
++    dst[0] = 0;
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return false;
++    int n = 0;
++    if (s->kind == UI_SURFACE_XCB && s->xwin) {
++        n = snprintf(dst, cap, "x11:%x", s->xwin);
++    } else if (s->kind == UI_SURFACE_WAYLAND) {
++        WaylandRegistry *reg = wayland_registry(s);
++        if (reg) n = snprintf(dst, cap, "%s", reg->portal_parent);
++    }
++    if (n > 0 && (size_t)n < cap) return true;
++    dst[0] = 0;
++    return false;
++}
++
++static void reset_drops(LinuxShell *s) {
++    if (s->xdnd) {
++        if (s->drop.deadline) xdnd_finish(s, false);
++        s->xdnd->source = XCB_WINDOW_NONE;
++    }
++    if (s->wl_dpy) {
++        wl_drop_end(&s->drop, false);
++        WlClipState *cs = wl_clip_find(s);
++        if (cs) wl_clip_dd_leave(cs, NULL);
++    }
++    pond_drop_forget(&s->drop);
++}
+ #endif
+ 
+ // --- Shared dispatch -------------------------------------------------------------------------
+@@ -1015,7 +1107,7 @@
+ // Wait on the display, wake pipe and this window's armed watches together. A zero
+ // host is a Wayland protocol-only wait: it must not consume a wake-only watch.
+ UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout) {
+-    struct pollfd fds[2 + UI_FD_WATCH_CAP];
++    struct pollfd fds[3 + UI_FD_WATCH_CAP];
+     uint64_t handles[UI_FD_WATCH_CAP];
+     fds[0] = display ? *display : (struct pollfd){ .fd = -1 };
+     fds[1] = (struct pollfd){ .fd = s->wake_fds[0], .events = POLLIN };
+@@ -1034,7 +1126,15 @@
+         pthread_mutex_unlock(&g_fd_mu);
+     }
+ 
+-    int ready = poll(fds, n, timeout);
++    nfds_t total = n;
++    if (host && s->drop.reading)
++        fds[total++] = (struct pollfd){ .fd = s->drop.fd, .events = POLLIN };
++    if (host && s->drop.deadline) {
++        int ms = ms_until(s->drop.deadline, mono_ns());
++        if (ms < timeout) timeout = ms;
++    }
++    int ready = host && s->kind != UI_SURFACE_HEADLESS
++        ? pond_desktop_poll(fds, total, timeout) : poll(fds, total, timeout);
+     if (host) {
+         pthread_mutex_lock(&g_fd_mu);
+         s->fd_waiting = false;
+@@ -1235,6 +1335,8 @@
+             if (xcb_connection_has_error(s->xcb)) shell_die(s);
+         }
+     }
++    if (s->drop.reading) wl_drop_read(&s->drop);
++    else if (s->xdnd && s->drop.deadline && mono_ns() >= s->drop.deadline) xdnd_finish(s, false);
+     now = mono_ns();
+     // A repeat queued behind waiting input could keep the inbox from emptying, hiding the key's release.
+     if (s->rep_active && inbox_empty && now >= s->rep_next_ns) {
+@@ -1845,6 +1947,7 @@
+     s->a11y = NULL;
+     pthread_mutex_unlock(&g_linux_a11y_mu);
+ #endif
++    reset_drops(s);
+     ui_gpu_destroy(s->gpu);
+     teardown_wayland(s);
+     teardown_x11(s);
+@@ -1889,11 +1992,7 @@
+     const char *wl = getenv("WAYLAND_DISPLAY");
+     const char *x = getenv("DISPLAY");
+     if (x && *x && !(wl && *wl)) caps |= UI_CAP_PANEL_ORIGIN;
+-    // UI_CAP_A11Y stays gated off until a real org.a11y.Bus AT-SPI2 adapter with object
+-    // registration and siiva{sv} signals is wired (UI_LINUX_A11Y_ENABLED == 0).
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
+-    caps |= UI_CAP_A11Y;
+-#endif
++    if (pond_access_available()) caps |= UI_CAP_A11Y;
+ #if UI_LINUX_HAS_TEXT_INPUT
+     caps |= UI_CAP_IME;
+ #endif
+@@ -1957,6 +2056,7 @@
+ #if UI_LINUX_HAS_TEXT_INPUT
+     s->ime_preedit_len = 0u;
+     s->ime_preedit[0] = '\0';
++    s->ime_cursor = (UiImeCursor){ 0 };
+     s->ime_commits = (UiImeCommitQueue){ 0 };
+     s->ti_pending_preedit = false;
+     s->ti_pending_commit = false;
+@@ -2006,10 +2106,12 @@
+ #endif
+ #if UI_LINUX_HAS_TEXT_INPUT
+     if (s->kind == UI_SURFACE_WAYLAND) (void)wayland_sync_ime_cursor(s, (UiImeCursor){ 0 });
++    if (s->kind == UI_SURFACE_XCB) xim_sync(s, (UiImeCursor){ 0 });
+ #endif
+     bool cursor_ok = true;
+     if (s->kind == UI_SURFACE_XCB) cursor_ok = x11_set_cursor(s, UI_CURSOR_DEFAULT) != 0uLL;
+     if (!cursor_ok) shell_die(s);
++    reset_drops(s);
+     reset_fd_watches(host);
+     signal_wake(s);
+     return cursor_ok ? host : 0uLL;
+@@ -2028,6 +2130,7 @@
+         if (tl > 0u) memcpy(s->title, title, tl);
+     }
+     s->title[tl] = '\0';
++    pond_access_title(s->a11y, s->title);
+     if (s->kind == UI_SURFACE_WAYLAND) wayland_set_title(s);
+     else if (s->kind == UI_SURFACE_XCB) x11_set_title(s);
+     return s->dead ? 0u : 1u;
+@@ -2313,7 +2416,7 @@
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0u;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+-    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title);
++    ensure_access(s, host);
+     uint64_t ok = 0u;
+     if (s->a11y) {
+         ok = ui_linux_a11y_update(
+@@ -2336,7 +2439,7 @@
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !text || text_len == 0u) return 0u;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+-    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title);
++    ensure_access(s, host);
+     uint64_t ok = 0u;
+     if (s->a11y) ok = ui_linux_a11y_announce(s->a11y, text, text_len, polite != 0uLL) ? 1u : 0u;
+     pthread_mutex_unlock(&g_linux_a11y_mu);
+@@ -2353,15 +2456,19 @@
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !cursor || count == 0u) return 0u;
+ #if UI_LINUX_HAS_TEXT_INPUT
++    // The committed snapshot also belongs to headless scenes and AT-SPI.
+     UiImeCursor next = cursor[0];
++    pthread_mutex_lock(&s->mu);
++    s->ime_cursor = next;
+     if (next.active == 0u) {
+-        pthread_mutex_lock(&s->mu);
+         s->ime_preedit_len = 0u;
+         s->ime_preedit[0] = '\0';
+-        pthread_mutex_unlock(&s->mu);
+     }
+-    if (s->kind == UI_SURFACE_WAYLAND) return wayland_sync_ime_cursor(s, next);
+-    return 0u;
++    pthread_mutex_unlock(&s->mu);
++    pond_access_cursor(s->a11y, next);
++    if (s->kind == UI_SURFACE_WAYLAND && s->ti) return wayland_sync_ime_cursor(s, next);
++    if (s->kind == UI_SURFACE_XCB) xim_sync(s, next);
++    return 1u;
+ #endif
+ #if !UI_LINUX_HAS_TEXT_INPUT
+     return 0u;
+@@ -2414,31 +2521,44 @@
+ 
+ #ifndef UI_LINUX_SHELL_UNITY
+ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
+-UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
++UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len, const uint8_t *html, size_t html_len);
+ UI_LINUX_INTERNAL uint64_t x11_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
+-UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
++UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len, const uint8_t *html, size_t html_len);
+ #endif
+ 
+-// Windowed hosts delegate to Wayland wl_data_device or X11 CLIPBOARD (with a per-window local
+-// buffer while owning the selection or when the protocol is unavailable). Headless shells return 0
+-// to match macOS (!s->window) and Windows (s->headless) data-loss guards.
++// The per-window buffer serves the current desktop selection only.
++// If the selection cannot be published, report failure so Cut keeps the
++// original text. Headless shells likewise have no desktop clipboard.
+ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0uLL;
++    s->clipboard_unreadable = false;
+     if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_read(s, out, cap);
+     if (s->kind == UI_SURFACE_XCB) return x11_clipboard_read(s, out, cap);
+     return 0uLL;
+ }
+ 
+-uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
++static uint64_t pond_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len,
++                                     const uint8_t *html, uint64_t html_len) {
+     BORROW_SHELL(s, host);
+-    if (!s || s->dead || (len > 0uLL && !text) || len > (4uLL * 1024uLL * 1024uLL)) return 0uLL;
+-    if (len > 0uLL && ui_utf8_clamp(text, (size_t)len, (size_t)len) != (size_t)len) return 0uLL;
+-    if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_write(s, text, (size_t)len);
+-    if (s->kind == UI_SURFACE_XCB) return x11_clipboard_write(s, text, (size_t)len);
++    if (!s || s->dead || (len && !text) || len > POND_CLIPBOARD_MAX_BYTES ||
++        (html_len && !html) || html_len > POND_CLIPBOARD_MAX_BYTES) return 0uLL;
++    if ((len && ui_utf8_clamp(text, len, len) != len) ||
++        (html_len && ui_utf8_clamp(html, html_len, html_len) != html_len)) return 0uLL;
++    if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_write(s, text, len, html, html_len);
++    if (s->kind == UI_SURFACE_XCB) return x11_clipboard_write(s, text, len, html, html_len);
+     return 0uLL;
+ }
+ 
++uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
++    return pond_clipboard_write(host, text, len, NULL, 0);
++}
++
++bool pond_desktop_copy_html(uint64_t host, const uint8_t *html, uint64_t html_len,
++                            const uint8_t *plain, uint64_t plain_len) {
++    return html_len && plain_len && pond_clipboard_write(host, plain, plain_len, html, html_len);
++}
++
+ 
+ #else
+ #include <errno.h>
+@@ -2731,6 +2851,12 @@
+     errno = ENOSYS;
+     return 0uLL;
+ }
++bool pond_desktop_copy_html(uint64_t host, const uint8_t *html, uint64_t html_len,
++                            const uint8_t *plain, uint64_t plain_len) {
++    (void)host; (void)html; (void)html_len; (void)plain; (void)plain_len;
++    errno = ENOSYS;
++    return false;
++}
+ #endif
+ 
+ // Linux has no native caret map: pkg/ui/field_offsets.blood lays the line out in Blood
+--- a/wayland_linux.c
++++ b/wayland_linux.c
+@@ -14,6 +14,9 @@
+ // The host and its standalone smoke driver both build this backend via shell_linux.c.
+ #include "protocols/wlr-layer-shell-unstable-v1-protocol.c"
+ #undef WL_PRIVATE
++#include "third_party/xdg-foreign-unstable-v2-client-protocol.h"
++#include "third_party/xdg-foreign-unstable-v2-protocol.inc"
++#undef WL_PRIVATE
+ 
+ // Matches ui.LayerRequest. Window.open_layer scopes this copy to one synchronous
+ // Window.open, clearing it even if the host never tries Wayland.
+@@ -35,6 +38,9 @@
+     LinuxShell *shell;
+     struct zwlr_layer_shell_v1 *manager;
+     struct zwlr_layer_surface_v1 *surface;
++    struct zxdg_exporter_v2 *exporter;
++    struct zxdg_exported_v2 *exported;
++    char portal_parent[512];
+     LayerRequest request;
+     uint32_t requested_w, requested_h;
+     bool closed;
+@@ -54,10 +60,11 @@
+ }
+ #endif
+ 
+-#define WL_CLIP_MAX              (4u * 1024u * 1024u)
+-#define WL_CLIP_TIMEOUT_NS       100000000uLL
+-#define WL_CLIP_HARD_TIMEOUT_NS  500000000uLL
+-#define WL_CLIP_WRITE_TIMEOUT_NS 200000000uLL
++#include "clipboard.h"
++#include "clipboard-wayland.inc"
++#define WL_CLIP_MAX              POND_CLIPBOARD_MAX_BYTES
++#define WL_CLIP_TIMEOUT_NS       POND_CLIP_READ_IDLE_NS
++#define WL_CLIP_HARD_TIMEOUT_NS  POND_CLIP_READ_TIMEOUT_NS
+ #define WL_CLIP_PEND_TTL_NS      1000000000uLL
+ #define WL_CLIP_MIME_CAP         128u
+ #define WL_CLIP_PENDING_CAP      8u
+@@ -66,10 +73,11 @@
+     struct wl_data_offer *offer;
+     char                  mime[WL_CLIP_MIME_CAP];
+     int                   rank;
++    bool                  uri, copy;
+ } WlClipOffer;
+ 
+ typedef struct WlClipState {
+-    const LinuxShell              *owner;
++    LinuxShell                    *owner;
+     struct wl_data_device_manager *mgr;
+     uint32_t                       mgr_ver;
+     struct wl_data_device         *dev;
+@@ -78,13 +86,13 @@
+     char                           sel_mime[WL_CLIP_MIME_CAP];
+     int                            sel_rank;
+     struct wl_data_offer          *dnd_offer;
++    bool                           dnd_uri, dnd_copy;
+     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
+     uint32_t                       last_serial;
+     bool                           has_serial;
+-    uint8_t                       *buf;
+-    size_t                         len;
++    PondClipboard                  owned;
++    PondPipe                       sends[POND_CLIP_SENDS];
+     bool                           owns_sel;
+-    bool                           has_local;
+     uint8_t                       *pend;
+     size_t                         pend_len;
+     uint64_t                       pend_ns;
+@@ -94,7 +102,7 @@
+ static WlClipState     g_wl_clip[UI_MAX_WINDOWS];
+ 
+ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
+-UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
++UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len, const uint8_t *html, size_t html_len);
+ 
+ static WlClipState *wl_clip_find(const LinuxShell *s) {
+     if (!s) return NULL;
+@@ -130,12 +138,13 @@
+         cs->dev = NULL;
+     }
+     if (cs->mgr) { wl_data_device_manager_destroy(cs->mgr); cs->mgr = NULL; }
+-    free(cs->buf);
++    for (unsigned i = 0; i < POND_CLIP_SENDS; i++) wl_send_close(&cs->sends[i]);
++    pond_clipboard_release(&cs->owned, false);
+     free(cs->pend);
+     memset(cs, 0, sizeof(*cs));
+ }
+ 
+-static WlClipState *wl_clip_acquire(const LinuxShell *s) {
++static WlClipState *wl_clip_acquire(LinuxShell *s) {
+     if (!s) return NULL;
+     pthread_mutex_lock(&g_wl_clip_mu);
+     WlClipState *slot = NULL;
+@@ -201,6 +210,7 @@
+     if (!cs || !offer || !mime) return;
+     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+         if (cs->pending_offers[i].offer == offer) {
++            if (strcmp(mime, POND_URI_LIST) == 0) cs->pending_offers[i].uri = true;
+             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
+             return;
+         }
+@@ -210,7 +220,13 @@
+     }
+ }
+ static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
+-static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
++static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) {
++    WlClipState *cs = d;
++    bool copy = a == WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
++    if (cs->dnd_offer == o) cs->dnd_copy = copy;
++    for (unsigned i = 0; i < WL_CLIP_PENDING_CAP; ++i)
++        if (cs->pending_offers[i].offer == o) cs->pending_offers[i].copy = copy;
++}
+ static const struct wl_data_offer_listener wl_clip_offer_l = {
+     .offer = wl_clip_offer_ev,
+     .source_actions = wl_clip_offer_src_actions,
+@@ -222,6 +238,10 @@
+         if (cs->pending_offers[i].offer == id) {
+             if (mime_out) memcpy(mime_out, cs->pending_offers[i].mime, WL_CLIP_MIME_CAP);
+             if (rank_out) *rank_out = cs->pending_offers[i].rank;
++            if (id == cs->dnd_offer) {
++                cs->dnd_uri = cs->pending_offers[i].uri;
++                cs->dnd_copy = cs->pending_offers[i].copy;
++            }
+             memset(&cs->pending_offers[i], 0, sizeof(cs->pending_offers[i]));
+             return true;
+         }
+@@ -249,14 +269,21 @@
+ }
+ 
+ static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
+-    (void)dev; (void)sf; (void)x; (void)y;
++    (void)dev; (void)x; (void)y;
+     WlClipState *cs = (WlClipState *)d;
+     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
+     if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
+     cs->dnd_offer = id;
+     if (id) {
++        cs->dnd_uri = cs->dnd_copy = false;
+         (void)wl_clip_take_pending(cs, id, NULL, NULL);
+-        wl_data_offer_accept(id, ser, NULL);
++        if (sf != cs->owner->wl_surf || cs->owner->ignores_mouse || cs->owner->drop.reading)
++            cs->dnd_uri = false;
++        if (wl_data_offer_get_version(id) >= WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
++            uint32_t action = cs->dnd_uri ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : 0;
++            wl_data_offer_set_actions(id, action, action);
++        } else cs->dnd_copy = true;
++        wl_data_offer_accept(id, ser, cs->dnd_uri ? POND_URI_LIST : NULL);
+     }
+ }
+ 
+@@ -271,7 +298,7 @@
+ static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
+     (void)d; (void)dev; (void)tm; (void)x; (void)y;
+ }
+-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
++#include "wayland-drop.inc"
+ 
+ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
+     (void)dev;
+@@ -286,12 +313,7 @@
+         cs->sel_offer = id;
+         (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank);
+     }
+-    if (!cs->owns_sel) {
+-        cs->has_local = false;
+-        free(cs->buf);
+-        cs->buf = NULL;
+-        cs->len = 0u;
+-    }
++    if (!cs->owns_sel) pond_clipboard_release(&cs->owned, false);
+ }
+ 
+ static const struct wl_data_device_listener wl_clip_dd_l = {
+@@ -303,67 +325,24 @@
+     .selection = wl_clip_dd_selection,
+ };
+ 
+-static void wl_clip_write_fd(int fd, const uint8_t *data, size_t nbytes) {
+-    if (fd < 0 || !data || nbytes == 0u) return;
+-    int fl = fcntl(fd, F_GETFL, 0);
+-    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+-    sigset_t pset, old_set, pend_before;
+-    sigemptyset(&pset);
+-    sigaddset(&pset, SIGPIPE);
+-    sigemptyset(&old_set);
+-    sigemptyset(&pend_before);
+-    bool masked = pthread_sigmask(SIG_BLOCK, &pset, &old_set) == 0;
+-    bool had_pend = masked && sigpending(&pend_before) == 0 && sigismember(&pend_before, SIGPIPE) == 1;
+-    bool got_epipe = false;
+-    uint64_t deadline = mono_ns() + WL_CLIP_WRITE_TIMEOUT_NS;
+-    size_t off = 0u;
+-    while (off < nbytes) {
+-        ssize_t wr = write(fd, data + off, nbytes - off);
+-        if (wr > 0) {
+-            off += (size_t)wr;
+-            continue;
+-        }
+-        if (wr < 0 && errno == EINTR) continue;
+-        if (wr < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+-            uint64_t now = mono_ns();
+-            if (now >= deadline) break;
+-            int rem = (int)((deadline - now + 999999uLL) / 1000000uLL);
+-            if (rem > 50) rem = 50;
+-            struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+-            int pr = poll(&pfd, 1, rem);
+-            if (pr < 0 && errno == EINTR) continue;
+-            if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+-            continue;
+-        }
+-        if (wr < 0 && errno == EPIPE) got_epipe = true;
+-        break;
+-    }
+-    if (masked) {
+-        if (got_epipe && !had_pend) {
+-            struct timespec zero = { 0, 0 };
+-            while (sigtimedwait(&pset, NULL, &zero) < 0 && errno == EINTR) {}
+-        }
+-        (void)pthread_sigmask(SIG_SETMASK, &old_set, NULL);
+-    }
+-}
+-
+ static void wl_clip_ds_target(void *d, struct wl_data_source *src, const char *mime) { (void)d; (void)src; (void)mime; }
+ static void wl_clip_ds_send(void *d, struct wl_data_source *src, const char *mime, int32_t fd) {
+     WlClipState *cs = (WlClipState *)d;
+-    if (cs && cs->src == src && cs->buf && cs->len > 0u && wl_clip_mime_rank(mime) > 0) {
+-        wl_clip_write_fd(fd, cs->buf, cs->len);
++    if (fd < 0) return;
++    PondSelection *sel = NULL;
++    if (cs && cs->src == src && mime) {
++        if (!strcmp(mime, "text/html")) sel = cs->owned.html;
++        else if (wl_clip_mime_rank(mime)) sel = cs->owned.plain;
+     }
+-    if (fd >= 0) close(fd);
++    if (sel) wl_send_start(cs->sends, sel, fd);
++    else close(fd);
+ }
+ static void wl_clip_ds_cancelled(void *d, struct wl_data_source *src) {
+     WlClipState *cs = (WlClipState *)d;
+     if (cs && cs->src == src) {
+         cs->src = NULL;
+         cs->owns_sel = false;
+-        cs->has_local = false;
+-        free(cs->buf);
+-        cs->buf = NULL;
+-        cs->len = 0u;
++        pond_clipboard_release(&cs->owned, false);
+     }
+     if (src) wl_data_source_destroy(src);
+ }
+@@ -463,6 +442,8 @@
+ static void kbd_leave(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_surface *sf) {
+     (void)k; (void)ser; (void)sf;
+     LinuxShell *s = d;
++    WlClipState *cs = wl_clip_find(s);
++    if (cs) cs->has_serial = false;
+     reset_keyboard_state(s);
+     set_focus(s, false);
+ }
+@@ -573,18 +554,23 @@
+     (void)p; (void)t;
+     LinuxShell *s = d;
+     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+-    if (button == 0x110u) {
+-        s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+-        push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
++    // BTN_LEFT, BTN_RIGHT, BTN_MIDDLE match the order in ui.engine.button_from_mods.
++    if (button >= 0x110u && button <= 0x112u) {
++        uint32_t index = button - 0x110u;
++        bool down = state == WL_POINTER_BUTTON_STATE_PRESSED;
++        if (down) s->ptr_down |= 1u << index;
++        else s->ptr_down &= ~(1u << index);
++        push_point(s, down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (index << 16), s->ptr_x, s->ptr_y);
+     }
+ }
+ // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+     (void)p; (void)t;
+     LinuxShell *s = d;
+-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+-    double dy = -wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4);
+-    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st), .b = clamp_fp16(dy), .t_ns = mono_ns() });
++    int32_t delta = clamp_fp16(-wl_fixed_to_double(v) * (s->axis_fine ? 1.0 : 2.4));
++    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st),
++        .a = axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL ? delta : 0,
++        .b = axis == WL_POINTER_AXIS_VERTICAL_SCROLL ? delta : 0, .t_ns = mono_ns() });
+ }
+ static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+ static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
+@@ -765,11 +751,16 @@
+ }
+ 
+ static void ti_enter(void *d, struct zwp_text_input_v3 *ti, struct wl_surface *surf) {
+-    (void)d; (void)ti; (void)surf;
++    (void)ti;
++    LinuxShell *s = d;
++    if (surf != s->wl_surf) return;
++    s->ti_entered = true;
++    if (s->ime_cursor.active) wayland_sync_ime_cursor(s, s->ime_cursor);
+ }
+ static void ti_leave(void *d, struct zwp_text_input_v3 *ti, struct wl_surface *surf) {
+     (void)ti; (void)surf;
+     LinuxShell *s = d;
++    s->ti_entered = s->ti_enabled = false;
+     s->ti_pending_preedit = false;
+     s->ti_preedit_pend_len = 0u;
+     s->ti_pending_commit = false;
+@@ -792,7 +783,10 @@
+ static void ti_commit(void *d, struct zwp_text_input_v3 *ti, const char *text) {
+     (void)ti;
+     LinuxShell *s = d;
+-    ti_copy_str(s->ti_commit_pend, &s->ti_commit_pend_len, text);
++    size_t n = text ? strlen(text) : 0;
++    if (n >= sizeof(s->ti_commit_pend) || ui_utf8_clamp((const uint8_t *)text, n, n) != n) return;
++    if (n) memcpy(s->ti_commit_pend, text, n);
++    s->ti_commit_pend_len = (uint32_t)n;
+     s->ti_pending_commit = true;
+ }
+ static void ti_delete_surrounding(void *d, struct zwp_text_input_v3 *ti, uint32_t before, uint32_t after) {
+@@ -803,18 +797,25 @@
+     LinuxShell *s = d;
+     uint64_t ts = mono_ns();
+     pthread_mutex_lock(&s->mu);
++    if (!s->ti_enabled) {
++        s->ti_pending_commit = s->ti_pending_preedit = false;
++        pthread_mutex_unlock(&s->mu);
++        return;
++    }
+     if (s->ti_pending_commit) {
+         if (s->ti_commit_pend_len > 0u) {
+             ui_linux_ime_queue_commit_locked(s, (const uint8_t *)s->ti_commit_pend, s->ti_commit_pend_len, s->ime_preedit_len > 0u, ts);
+         }
+-        if (!s->ti_pending_preedit && s->ime_preedit_len > 0u) {
+-            s->ime_preedit_len = 0u;
+-            s->ime_preedit[0] = '\0';
+-            (void)ui_linux_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .mods = 0u, .a = 0, .b = 0, .t_ns = ts });
+-        }
+         s->ti_pending_commit = false;
+         s->ti_commit_pend_len = 0u;
+     }
++    // A text-input-v3 done replaces the entire preedit. Fcitx can
++    // cancel by sending done alone, without an empty commit_string.
++    if (!s->ti_pending_preedit && s->ime_preedit_len > 0u) {
++        s->ime_preedit_len = 0u;
++        s->ime_preedit[0] = '\0';
++        (void)ui_linux_push_locked(s, (HostEvent){ .kind = UI_EV_PREEDIT, .t_ns = ts });
++    }
+     if (s->ti_pending_preedit) {
+         uint32_t plen = s->ti_preedit_pend_len;
+         if (plen > 0u) memcpy(s->ime_preedit, s->ti_preedit_pend, plen);
+@@ -896,6 +897,8 @@
+     LinuxShell *s = state->shell;
+     if (s->is_panel && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
++    } else if (strcmp(iface, zxdg_exporter_v2_interface.name) == 0 && !state->exporter) {
++        state->exporter = wl_registry_bind(reg, name, &zxdg_exporter_v2_interface, 1);
+     } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {
+         uint32_t bind_ver = ver < 4u ? ver : 4u;
+         s->wl_comp = wl_registry_bind(reg, name, &wl_compositor_interface, bind_ver);
+@@ -914,7 +917,7 @@
+     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
+         WlClipState *cs = wl_clip_find(s);
+         if (cs && !cs->mgr) {
+-            uint32_t bind_ver = ver < 2u ? ver : 2u;
++            uint32_t bind_ver = ver < 3u ? ver : 3u;
+             cs->mgr = wl_registry_bind(reg, name, &wl_data_device_manager_interface, bind_ver);
+             if (cs->mgr) {
+                 cs->mgr_ver = bind_ver;
+@@ -982,7 +985,21 @@
+     out[o] = 0;
+ }
+ 
++static void portal_handle(void *data, struct zxdg_exported_v2 *exported, const char *handle) {
++    WaylandRegistry *reg = data;
++    if (exported != reg->exported || !handle || !*handle) return;
++    int n = snprintf(reg->portal_parent, sizeof(reg->portal_parent), "wayland:%s", handle);
++    if (n < 0 || (size_t)n >= sizeof(reg->portal_parent)) reg->portal_parent[0] = 0;
++}
++static const struct zxdg_exported_v2_listener portal_listener = { .handle = portal_handle };
++
+ static void destroy_toplevel(LinuxShell *s) {
++    WaylandRegistry *reg = wayland_registry(s);
++    if (reg && reg->exported) {
++        zxdg_exported_v2_destroy(reg->exported);
++        reg->exported = NULL;
++        reg->portal_parent[0] = 0;
++    }
+     if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
+     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
+     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
+@@ -1002,6 +1019,14 @@
+     xdg_toplevel_add_listener(s->xdg_top, &top_l, s);
+     xdg_toplevel_set_title(s->xdg_top, s->title);
+     xdg_toplevel_set_app_id(s->xdg_top, app_id);
++    WaylandRegistry *reg = wayland_registry(s);
++    if (reg && reg->exporter) {
++        reg->exported = zxdg_exporter_v2_export_toplevel(reg->exporter, s->wl_surf);
++        if (reg->exported && zxdg_exported_v2_add_listener(reg->exported, &portal_listener, reg) < 0) {
++            zxdg_exported_v2_destroy(reg->exported);
++            reg->exported = NULL;
++        }
++    }
+     toplevel_min_size(s);
+     if (s->fullscreen) xdg_toplevel_set_fullscreen(s->xdg_top, NULL);
+     if (s->deco_mgr) {
+@@ -1032,6 +1057,7 @@
+             wl_proxy_destroy((struct wl_proxy *)reg->manager);
+     }
+     destroy_toplevel(s);
++    if (reg && reg->exporter) zxdg_exporter_v2_destroy(reg->exporter);
+     wayland_drop_frame(s);
+     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
+     release_wl_keyboard(s);
+@@ -1342,20 +1368,28 @@
+ #if UI_LINUX_HAS_TEXT_INPUT
+ UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next) {
+     if (!s->ti) return 0u;
++    if (!s->ti_entered) return 1u;
+     if (next.active != 0u) {
+         float ui_sc = ui_scale_of(s);
+-        zwp_text_input_v3_enable(s->ti);
+         float cx = isfinite(next.x) ? fminf(fmaxf(next.x * ui_sc, -1000000.0f), 1000000.0f) : 0.0f;
+         float cy = isfinite(next.y) ? fminf(fmaxf(next.y * ui_sc, -1000000.0f), 1000000.0f) : 0.0f;
+         float cw_in = (isfinite(next.w) && next.w > 0.0f) ? next.w : 1.0f;
+         float ch_in = (isfinite(next.h) && next.h > 0.0f) ? next.h : 16.0f;
+         float cw = fminf(fmaxf(cw_in * ui_sc, 1.0f), 1000000.0f);
+         float ch = fminf(fmaxf(ch_in * ui_sc, 1.0f), 1000000.0f);
+-        zwp_text_input_v3_set_cursor_rectangle(
+-            s->ti,
++        // Fcitx may resend the active preedit after each commit. Sending
++        // the same rectangle back for that event creates a feedback loop.
++        int32_t rect[] = {
+             (int32_t)lroundf(cx), (int32_t)lroundf(cy), (int32_t)lroundf(cw), (int32_t)lroundf(ch)
+-        );
++        };
++        if (s->ti_enabled && !memcmp(s->ti_rect, rect, sizeof(rect))) return 1u;
++        if (!s->ti_enabled) zwp_text_input_v3_enable(s->ti);
++        s->ti_enabled = true;
++        memcpy(s->ti_rect, rect, sizeof(rect));
++        zwp_text_input_v3_set_cursor_rectangle(s->ti, rect[0], rect[1], rect[2], rect[3]);
+     } else {
++        if (!s->ti_enabled) return 1u;
++        s->ti_enabled = s->ti_pending_commit = s->ti_pending_preedit = false;
+         zwp_text_input_v3_disable(s->ti);
+     }
+     zwp_text_input_v3_commit(s->ti);
+@@ -1364,61 +1398,36 @@
+ }
+ #endif
+ 
+-UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes) {
++UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t *text, size_t nbytes, const uint8_t *html, size_t html_len) {
+     if (!s || !s->wl_dpy || (nbytes > 0u && !text) || nbytes > WL_CLIP_MAX) return 0uLL;
+     if (wl_display_get_error(s->wl_dpy) != 0) { shell_die(s); return 0uLL; }
+     WlClipState *cs = wl_clip_find(s);
+-    if (!cs) cs = wl_clip_acquire(s);
+-    if (!cs) return 0uLL;
+-    if (nbytes == 0u) {
+-        ui_linux_scrub(cs->buf, cs->len);
+-        free(cs->buf);
+-        cs->buf = NULL;
+-        cs->len = 0u;
+-        cs->owns_sel = false;
+-        cs->has_local = false;
+-        wl_clip_clear_pend(cs);
+-        bool submitted = false;
+-        if (cs->dev && cs->has_serial) {
+-            wl_data_device_set_selection(cs->dev, NULL, cs->last_serial);
+-            submitted = true;
+-        }
+-        if (cs->src) {
+-            wl_data_source_destroy(cs->src);
+-            cs->src = NULL;
+-            submitted = true;
+-        }
+-        if (!submitted) return 0uLL;
+-        if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) {
+-            shell_die(s);
++    // Wayland has no positive ownership acknowledgement. At a minimum
++    // require a real selection request authorized by this seat's serial.
++    if (!cs || !cs->mgr || !cs->dev || !cs->has_serial) return 0uLL;
++    struct wl_data_source *nsrc = NULL;
++    if (nbytes) {
++        nsrc = wl_data_device_manager_create_data_source(cs->mgr);
++        if (!nsrc) return 0uLL;
++        if (wl_data_source_add_listener(nsrc, &wl_clip_ds_l, cs) < 0 ||
++            !pond_clipboard_set(&cs->owned, text, nbytes, html, html_len)) {
++            wl_data_source_destroy(nsrc);
+             return 0uLL;
+         }
+-        cs->has_local = true;
+-        return 1uLL;
+-    }
+-    uint8_t *dup = malloc(nbytes);
+-    if (!dup) return 0uLL;
+-    memcpy(dup, text, nbytes);
+-    free(cs->buf);
+-    cs->buf = dup;
+-    cs->len = nbytes;
+-    cs->has_local = true;
+-    wl_clip_clear_pend(cs);
+-    if (cs->mgr && cs->dev && cs->has_serial) {
+-        struct wl_data_source *nsrc = wl_data_device_manager_create_data_source(cs->mgr);
+-        if (nsrc) {
+-            wl_data_source_add_listener(nsrc, &wl_clip_ds_l, cs);
+-            wl_data_source_offer(nsrc, "text/plain;charset=utf-8");
+-            wl_data_source_offer(nsrc, "UTF8_STRING");
+-            wl_data_source_offer(nsrc, "text/plain");
+-            struct wl_data_source *old = cs->src;
+-            cs->src = nsrc;
+-            cs->owns_sel = true;
+-            wl_data_device_set_selection(cs->dev, nsrc, cs->last_serial);
+-            if (old) wl_data_source_destroy(old);
+-            if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+-        }
++        wl_data_source_offer(nsrc, "text/plain;charset=utf-8");
++        wl_data_source_offer(nsrc, "UTF8_STRING");
++        wl_data_source_offer(nsrc, "text/plain");
++        if (cs->owned.html) wl_data_source_offer(nsrc, "text/html");
++    } else {
++        pond_clipboard_release(&cs->owned, true);
+     }
++    struct wl_data_source *old = cs->src;
++    cs->src = nsrc;
++    cs->owns_sel = nsrc != NULL;
++    wl_clip_dd_selection(cs, cs->dev, NULL);
++    wl_data_device_set_selection(cs->dev, nsrc, cs->last_serial);
++    if (old) wl_data_source_destroy(old);
++    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return 0uLL; }
+     return 1uLL;
+ }
+ 
+@@ -1431,7 +1440,7 @@
+         shell_die(s);
+         return 0uLL;
+     }
+-    if (cs->owns_sel || cs->has_local) return wl_clip_copy_out(cs->buf, cs->len, out, cap);
++    if (cs->owns_sel) return pond_selection_read(cs->owned.plain, out, cap);
+     if (out && cap > 0uLL && cs->pend && cs->pend_len > 0u) {
+         bool fresh = (mono_ns() - cs->pend_ns) <= WL_CLIP_PEND_TTL_NS;
+         uint64_t ret = fresh ? wl_clip_copy_out(cs->pend, cs->pend_len, out, cap) : 0uLL;
+@@ -1442,12 +1451,11 @@
+     }
+     if (!cs->sel_offer || cs->sel_mime[0] == '\0') return 0uLL;
+     int fds[2];
+-    if (pipe(fds) != 0) return 0uLL;
+-    int rfl = fcntl(fds[0], F_GETFL, 0);
+-    if (rfl >= 0) (void)fcntl(fds[0], F_SETFL, rfl | O_NONBLOCK);
+-    for (int i = 0; i < 2; i++) {
+-        int fdfl = fcntl(fds[i], F_GETFD, 0);
+-        if (fdfl >= 0) (void)fcntl(fds[i], F_SETFD, fdfl | FD_CLOEXEC);
++    if (pipe2(fds, O_CLOEXEC) != 0) return 0uLL;
++    if (fcntl(fds[0], F_SETFL, O_NONBLOCK) < 0) {
++        close(fds[0]);
++        close(fds[1]);
++        return 0;
+     }
+     wl_data_offer_receive(cs->sel_offer, cs->sel_mime, fds[1]);
+     close(fds[1]);
+@@ -1470,11 +1478,13 @@
+         struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
+         int pr = poll(&pfd, 1, rem);
+         if (pr < 0 && errno == EINTR) continue;
+-        if (pr <= 0) break;
++        if (!pr) continue;
++        if (pr < 0) break;
+         if (pfd.revents & (POLLERR | POLLNVAL)) { failed = true; break; }
+         if (pfd.revents & (POLLIN | POLLHUP)) {
+             bool grew = false;
+             for (;;) {
++                if (mono_ns() >= hard_end) { failed = true; break; }
+                 if (got_len == WL_CLIP_MAX) {
+                     uint8_t extra = 0u;
+                     ssize_t er = read(fds[0], &extra, 1u);
+@@ -1513,6 +1523,7 @@
+     }
+     close(fds[0]);
+     if (failed || !eof || !tmp || got_len == 0u) {
++        s->clipboard_unreadable = true;
+         free(tmp);
+         return 0uLL;
+     }
+--- a/x11_linux.c
++++ b/x11_linux.c
+@@ -152,9 +152,11 @@
+     return !xcb_connection_has_error(s->xcb);
+ }
+ 
+-#define X11_CLIP_MAX             (4u * 1024u * 1024u)
+-#define X11_CLIP_TIMEOUT_NS      100000000uLL
+-#define X11_CLIP_HARD_TIMEOUT_NS 500000000uLL
++#include "clipboard.h"
++#include "clipboard-x11.inc"
++#define X11_CLIP_MAX             POND_CLIPBOARD_MAX_BYTES
++#define X11_CLIP_TIMEOUT_NS      POND_CLIP_READ_IDLE_NS
++#define X11_CLIP_HARD_TIMEOUT_NS POND_CLIP_READ_TIMEOUT_NS
+ #define X11_CLIP_PEND_TTL_NS     1000000000uLL
+ 
+ typedef struct X11ClipState {
+@@ -164,12 +166,13 @@
+     xcb_atom_t        atom_utf8;
+     xcb_atom_t        atom_text_plain_utf8;
+     xcb_atom_t        atom_text_plain;
++    xcb_atom_t        atom_html;
+     xcb_atom_t        atom_prop;
+     xcb_atom_t        atom_incr;
+-    uint8_t          *buf;
+-    size_t            len;
++    PondClipboard     owned;
++    PondXSend         sends[POND_CLIP_SENDS];
++    xcb_window_t      read_window;
+     bool              owns_sel;
+-    bool              has_local;
+     uint8_t          *pend;
+     size_t            pend_len;
+     uint64_t          pend_ns;
+@@ -187,7 +190,7 @@
+ static X11ClipState    g_x11_clip[UI_MAX_WINDOWS];
+ 
+ UI_LINUX_INTERNAL uint64_t x11_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
+-UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len);
++UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len, const uint8_t *html, size_t html_len);
+ 
+ static X11ClipState *x11_clip_find(const LinuxShell *s) {
+     if (!s) return NULL;
+@@ -209,7 +212,8 @@
+         if (!slot && g_x11_clip[i].owner == NULL) slot = &g_x11_clip[i];
+     }
+     if (slot) {
+-        free(slot->buf);
++        x11_send_cancel(slot->sends, XCB_WINDOW_NONE);
++        pond_clipboard_release(&slot->owned, false);
+         free(slot->pend);
+         free(slot->read_buf);
+         memset(slot, 0, sizeof(*slot));
+@@ -224,7 +228,8 @@
+     pthread_mutex_lock(&g_x11_clip_mu);
+     for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
+         if (g_x11_clip[i].owner == s) {
+-            free(g_x11_clip[i].buf);
++            x11_send_cancel(g_x11_clip[i].sends, XCB_WINDOW_NONE);
++            pond_clipboard_release(&g_x11_clip[i].owned, false);
+             free(g_x11_clip[i].pend);
+             free(g_x11_clip[i].read_buf);
+             memset(&g_x11_clip[i], 0, sizeof(g_x11_clip[i]));
+@@ -273,7 +278,7 @@
+ static void x11_clip_read_prop(LinuxShell *s, X11ClipState *cs, xcb_atom_t prop) {
+     xcb_get_property_reply_t *r = xcb_get_property_reply(
+         s->xcb,
+-        xcb_get_property(s->xcb, 1, s->xwin, prop, XCB_GET_PROPERTY_TYPE_ANY, 0u, (X11_CLIP_MAX + 3u) / 4u),
++        xcb_get_property(s->xcb, 1, cs->read_window, prop, XCB_GET_PROPERTY_TYPE_ANY, 0u, (X11_CLIP_MAX + 3u) / 4u),
+         NULL
+     );
+     if (!r) {
+@@ -283,6 +288,13 @@
+     }
+     if (!cs->read_incr && cs->atom_incr != XCB_ATOM_NONE && r->type == cs->atom_incr) {
+         cs->read_incr = true;
++        // Some clients omit the lower bound. Refuse oversized announcements
++        // before allocating, and enforce the same limit on every chunk.
++        if (r->format != 32 || r->bytes_after || r->value_len > 1 ||
++            (r->value_len && *(const uint32_t *)xcb_get_property_value(r) > X11_CLIP_MAX)) {
++            cs->read_done = true;
++            cs->read_ok = false;
++        }
+         free(r);
+         xcb_flush(s->xcb);
+         return;
+@@ -336,25 +348,28 @@
+     if (cs && cs->owns_sel && cs->atom_clipboard != XCB_ATOM_NONE && sr->selection == cs->atom_clipboard) {
+         xcb_atom_t prop = sr->property != XCB_ATOM_NONE ? sr->property : sr->target;
+         if (sr->target == cs->atom_targets && cs->atom_targets != XCB_ATOM_NONE) {
+-            xcb_atom_t cand[5] = {
++            xcb_atom_t cand[] = {
+                 cs->atom_targets, cs->atom_utf8, cs->atom_text_plain_utf8, cs->atom_text_plain, XCB_ATOM_STRING,
++                cs->owned.html ? cs->atom_html : XCB_ATOM_NONE,
+             };
+-            xcb_atom_t atoms[5];
++            xcb_atom_t atoms[sizeof(cand) / sizeof(*cand)];
+             uint32_t na = 0u;
+-            for (uint32_t i = 0u; i < 5u; i++) {
++            for (uint32_t i = 0u; i < sizeof(cand) / sizeof(*cand); i++) {
+                 if (cand[i] != XCB_ATOM_NONE) atoms[na++] = cand[i];
+             }
+             xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, sr->requestor, prop, XCB_ATOM_ATOM, 32u, na, atoms);
+             notify.property = prop;
+-        } else if (x11_clip_is_text_target(cs, sr->target) && cs->buf && cs->len > 0u) {
+-            uint64_t max_bytes = (uint64_t)xcb_get_maximum_request_length(s->xcb) * 4uLL;
+-            if (max_bytes > 1024uLL && (uint64_t)cs->len <= max_bytes - 1024uLL) {
+-                xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, sr->requestor, prop, sr->target, 8u, (uint32_t)cs->len, cs->buf);
+-                notify.property = prop;
+-            }
++        } else if (sr->target != XCB_ATOM_NONE) {
++            PondSelection *sel = NULL;
++            if (sr->target == cs->atom_html) sel = cs->owned.html;
++            else if (x11_clip_is_text_target(cs, sr->target)) sel = cs->owned.plain;
++            if (sel && x11_offer_text(s, cs->sends, sel, sr, prop, cs->atom_incr)) notify.property = prop;
+         }
+     }
+-    xcb_send_event(s->xcb, 0, sr->requestor, XCB_EVENT_MASK_NO_EVENT, (const char *)&notify);
++    // SendEvent always consumes a full 32-byte event, including padding.
++    char wire[32] = {0};
++    memcpy(wire, &notify, sizeof(notify));
++    xcb_send_event(s->xcb, 0, sr->requestor, XCB_EVENT_MASK_NO_EVENT, wire);
+     xcb_flush(s->xcb);
+ }
+ 
+@@ -1159,6 +1174,9 @@
+     return true;
+ }
+ 
++#include "xdnd.inc"
++#include "xim.inc"
++
+ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     int screen_num = 0;
+     s->xcb = xcb_connect(NULL, &screen_num);
+@@ -1219,6 +1237,7 @@
+         cs->atom_utf8 = utf8_str;
+         cs->atom_text_plain_utf8 = intern(s->xcb, "text/plain;charset=utf-8");
+         cs->atom_text_plain = intern(s->xcb, "text/plain");
++        cs->atom_html = intern(s->xcb, "text/html");
+         cs->atom_prop = intern(s->xcb, "BLOOD_UI_CLIPBOARD");
+         cs->atom_incr = intern(s->xcb, "INCR");
+     }
+@@ -1243,6 +1262,8 @@
+         }
+     }
+     x11_set_identity(s);
++    if (!s->ignores_mouse) xdnd_init(s);
++    if (!s->no_key) xim_init(s, screen_num);
+     if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
+     xcb_flush(s->xcb);
+     UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
+@@ -1271,15 +1292,46 @@
+          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
+ }
+ 
++static void x11_dispatch_key(LinuxShell *s, const xcb_key_press_event_t *event) {
++    uint8_t type = event->response_type & 0x7fu;
++    bool synthetic = (event->response_type & 0x80u) != 0u;
++    if (type == XCB_KEY_PRESS) {
++        const xcb_key_press_event_t *kp = event;
++        bool is_rep = x11_repeat_consume_press(
++            &s->x11_has_rel, s->x11_last_rel_detail, s->x11_last_rel_time,
++            synthetic, (uint8_t)kp->detail, (uint32_t)kp->time, (uint32_t)XCB_CURRENT_TIME);
++        if (!s->no_key && s->xkb_st) {
++            uint32_t eff_group = x11_effective_group(kp->state, s->x11_has_xkb, s->x11_mod_mode_switch);
++            xkb_state_update_mask(s->xkb_st, x11_state_mods(s, kp->state), 0, 0, 0, 0, eff_group);
++            xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
++            bool core_override = false;
++            xkb_keysym_t core_sym = x11_lookup_core_keysym(s, kp->detail, kp->state, xkb_sym, &core_override);
++            if (core_override) {
++                if (core_sym != XKB_KEY_NoSymbol) {
++                    key_down_sym_repeat(s, core_sym, xkb_keysym_to_utf32(core_sym), is_rep);
++                }
++            } else {
++                key_down_repeat(s, kp->detail, is_rep);
++            }
++        }
++    } else if (type == XCB_KEY_RELEASE) {
++        const xcb_key_release_event_t *kr = event;
++        x11_repeat_record_release(
++            &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
++            s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
++    }
++}
++
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+     X11ClipState *cs = x11_clip_find(s);
+     xcb_generic_event_t *ev;
+     bool exposed = false;
+     while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
+         uint8_t type = ev->response_type & 0x7Fu;
+-        bool synthetic = (ev->response_type & 0x80u) != 0u;
++        if (xim_filter(s, ev)) { free(ev); continue; }
+         if (type == XCB_CLIENT_MESSAGE) {
+             const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
++            xdnd_message(s, cm);
+             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
+                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
+                 ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
+@@ -1289,33 +1341,13 @@
+             uint32_t nw = 0u, nh = 0u;
+             // Keep WM_NORMAL_HINTS PMinSize advisory: ConfigureNotify carries the real X11 drawable
+             // size, so clamping up would diverge the wgpu swapchain on tiling WMs or small displays.
+-            if (x11_configure_size_pt(cn->width, cn->height, effective_scale(s), &nw, &nh)) {
+-                set_size(s, nw, nh);
+-            }
+-        } else if (type == XCB_KEY_PRESS) {
+-            const xcb_key_press_event_t *kp = (const xcb_key_press_event_t *)ev;
+-            bool is_rep = x11_repeat_consume_press(
+-                &s->x11_has_rel, s->x11_last_rel_detail, s->x11_last_rel_time,
+-                synthetic, (uint8_t)kp->detail, (uint32_t)kp->time, (uint32_t)XCB_CURRENT_TIME);
+-            if (!s->no_key && s->xkb_st) {
+-                uint32_t eff_group = x11_effective_group(kp->state, s->x11_has_xkb, s->x11_mod_mode_switch);
+-                xkb_state_update_mask(s->xkb_st, x11_state_mods(s, kp->state), 0, 0, 0, 0, eff_group);
+-                xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
+-                bool core_override = false;
+-                xkb_keysym_t core_sym = x11_lookup_core_keysym(s, kp->detail, kp->state, xkb_sym, &core_override);
+-                if (core_override) {
+-                    if (core_sym != XKB_KEY_NoSymbol) {
+-                        key_down_sym_repeat(s, core_sym, xkb_keysym_to_utf32(core_sym), is_rep);
+-                    }
+-                } else {
+-                    key_down_repeat(s, kp->detail, is_rep);
+-                }
++            // INCR also watches requestor windows for destruction.
++            if (cn->window == s->xwin && x11_configure_size_pt(cn->width, cn->height, effective_scale(s), &nw, &nh)) {
++                if (nw == s->w_pt && nh == s->h_pt) sync_access_geometry(s);
++                else set_size(s, nw, nh);
+             }
+-        } else if (type == XCB_KEY_RELEASE) {
+-            const xcb_key_release_event_t *kr = (const xcb_key_release_event_t *)ev;
+-            x11_repeat_record_release(
+-                &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
+-                s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
++        } else if (type == XCB_KEY_PRESS || type == XCB_KEY_RELEASE) {
++            x11_dispatch_key(s, (const xcb_key_press_event_t *)ev);
+         } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
+             s->x11_has_rel = false;
+             compose_reset(s);
+@@ -1326,6 +1358,7 @@
+                 && (fe->mode == XCB_NOTIFY_MODE_NORMAL || fe->mode == XCB_NOTIFY_MODE_WHILE_GRABBED)
+                 && fe->detail != XCB_NOTIFY_DETAIL_POINTER) {
+                 set_focus(s, type == XCB_FOCUS_IN);
++                xim_sync(s, s->ime_cursor);
+             }
+         } else if (type == XCB_MOTION_NOTIFY) {
+             if (!s->ignores_mouse) {
+@@ -1336,23 +1369,25 @@
+         } else if (type == XCB_LEAVE_NOTIFY) {
+             if (!s->ignores_mouse) {
+                 const xcb_leave_notify_event_t *ln = (const xcb_leave_notify_event_t *)ev;
+-                // Keep drags on button 1 intact; X11 sends UNGRAB if release lands outside.
++                // Keep drags intact; X11 sends UNGRAB if release lands outside.
+                 // Skip GRAB (e.g. click-to-focus replay) and child-window (INFERIOR) crossings.
+                 if (ln->event == s->xwin
+                     && ln->detail != XCB_NOTIFY_DETAIL_INFERIOR
+                     && (ln->mode == XCB_NOTIFY_MODE_UNGRAB
+                         || (ln->mode == XCB_NOTIFY_MODE_NORMAL
+-                            && ((uint32_t)ln->state & XCB_BUTTON_MASK_1) == 0u))) {
++                            && !(ln->state & (XCB_BUTTON_MASK_1 | XCB_BUTTON_MASK_2 | XCB_BUTTON_MASK_3))))) {
+                     push_point(s, EV_MOVE, x11_pointer_mods(s, ln->state), -1.0, -1.0);
+                 }
+             }
+         } else if (type == XCB_BUTTON_PRESS || type == XCB_BUTTON_RELEASE) {
+             if (!s->ignores_mouse) {
+                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
+-                if (bp->detail == 1) {
+-                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state),
++                if (bp->detail >= 1 && bp->detail <= 3) {
++                    uint32_t index = bp->detail == 2 ? 2u : bp->detail == 3 ? 1u : 0u;
++                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP,
++                               x11_pointer_mods(s, bp->state) | (index << 16),
+                                bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+-                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
++                } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7) {
+                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
+                     // the wheel hits the event's logical position with no tick in between.
+                     uint32_t mods = x11_pointer_mods(s, bp->state);
+@@ -1361,26 +1396,28 @@
+                     ui_linux_push(s, (HostEvent){ .kind = EV_MOVE, .mods = mods,
+                                                   .a = clamp_fp16(bp->event_x / es),
+                                                   .b = clamp_fp16(bp->event_y / es), .t_ns = ts });
++                    int32_t delta = (bp->detail & 1 ? -24 : 24) * 16;
+                     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods,
+-                                                  .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = ts });
++                        .a = bp->detail >= 6 ? delta : 0, .b = bp->detail < 6 ? delta : 0, .t_ns = ts });
+                 }
+             }
+         } else if (type == XCB_SELECTION_CLEAR) {
+             const xcb_selection_clear_event_t *sc = (const xcb_selection_clear_event_t *)ev;
+             if (cs && cs->atom_clipboard != XCB_ATOM_NONE && sc->selection == cs->atom_clipboard) {
+                 cs->owns_sel = false;
+-                cs->has_local = false;
+-                free(cs->buf);
+-                cs->buf = NULL;
+-                cs->len = 0u;
++                pond_clipboard_release(&cs->owned, false);
+                 x11_clip_clear_pend(cs);
+             }
++        } else if (type == XCB_DESTROY_NOTIFY && cs) {
++            x11_send_cancel(cs->sends, ((const xcb_destroy_notify_event_t *)ev)->window);
+         } else if (type == XCB_SELECTION_REQUEST) {
+             x11_clip_handle_request(s, cs, (const xcb_selection_request_event_t *)ev);
+         } else if (type == XCB_SELECTION_NOTIFY) {
+             const xcb_selection_notify_event_t *sn = (const xcb_selection_notify_event_t *)ev;
+-            if (cs && cs->reading && sn->selection == cs->atom_clipboard && sn->requestor == s->xwin && sn->target == cs->read_target) {
+-                if (sn->property == XCB_ATOM_NONE) {
++            xdnd_selection(s, sn);
++            if (cs && cs->reading && !cs->read_done && sn->selection == cs->atom_clipboard &&
++                sn->requestor == cs->read_window && sn->target == cs->read_target) {
++                if (sn->property != cs->atom_prop) {
+                     cs->read_done = true;
+                     cs->read_ok = false;
+                 } else {
+@@ -1389,7 +1426,10 @@
+             }
+         } else if (type == XCB_PROPERTY_NOTIFY) {
+             const xcb_property_notify_event_t *pn = (const xcb_property_notify_event_t *)ev;
+-            if (cs && cs->reading && cs->read_incr && pn->window == s->xwin && pn->atom == cs->atom_prop && pn->state == XCB_PROPERTY_NEW_VALUE) {
++            xdnd_property(s, pn);
++            if (cs) x11_send_next(s, cs->sends, pn);
++            if (cs && cs->reading && !cs->read_done && cs->read_incr && pn->window == cs->read_window &&
++                pn->atom == cs->atom_prop && pn->state == XCB_PROPERTY_NEW_VALUE) {
+                 x11_clip_read_prop(s, cs, cs->atom_prop);
+             } else if (!s->no_key && s->xkb_ctx && s->xkb_rules_names != XCB_ATOM_NONE
+                        && pn->window == s->xroot && pn->atom == s->xkb_rules_names
+@@ -1451,48 +1491,38 @@
+         }
+         free(ev);
+     }
++    if (cs) x11_send_expire(s, cs->sends);
+     if (exposed) ui_linux_request_repaint(s);
+ }
+ 
+-UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len) {
++UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *text, size_t len, const uint8_t *html, size_t html_len) {
+     if (!s || !s->xcb || !s->xwin || (len > 0u && !text) || len > X11_CLIP_MAX) return 0uLL;
+     if (xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
+     X11ClipState *cs = x11_clip_find(s);
+-    if (!cs) return 0uLL;
+-    if (len == 0u) {
+-        ui_linux_scrub(cs->buf, cs->len);
+-        free(cs->buf);
+-        cs->buf = NULL;
+-        cs->len = 0u;
+-        cs->has_local = false;
+-        cs->owns_sel = false;
+-        x11_clip_clear_pend(cs);
+-        if (cs->atom_clipboard == XCB_ATOM_NONE) return 0uLL;
+-        xcb_set_selection_owner(s->xcb, XCB_WINDOW_NONE, cs->atom_clipboard, XCB_CURRENT_TIME);
+-        if (xcb_flush(s->xcb) <= 0 || xcb_connection_has_error(s->xcb)) {
+-            shell_die(s);
+-            return 0uLL;
+-        }
+-        return 1uLL;
+-    }
+-    uint8_t *dup = malloc(len);
+-    if (!dup) return 0uLL;
+-    memcpy(dup, text, len);
+-    free(cs->buf);
+-    cs->buf = dup;
+-    cs->len = len;
+-    cs->has_local = true;
+-    cs->owns_sel = false;
+-    x11_clip_clear_pend(cs);
+-    if (cs->atom_clipboard != XCB_ATOM_NONE) {
+-        xcb_set_selection_owner(s->xcb, s->xwin, cs->atom_clipboard, XCB_CURRENT_TIME);
+-        xcb_flush(s->xcb);
+-        xcb_get_selection_owner_reply_t *own = xcb_get_selection_owner_reply(
+-            s->xcb, xcb_get_selection_owner(s->xcb, cs->atom_clipboard), NULL
+-        );
+-        cs->owns_sel = (own != NULL && own->owner == s->xwin);
+-        free(own);
++    if (!cs || !cs->atom_clipboard || (html_len && !cs->atom_html)) return 0uLL;
++    PondClipboard next = {0};
++    if (len && !pond_clipboard_set(&next, text, len, html, html_len)) return 0uLL;
++    // Cut deletes the selection only after a successful write. A local
++    // copy cannot substitute for a rejected or superseded server claim.
++    xcb_window_t target = len ? s->xwin : XCB_WINDOW_NONE;
++    xcb_void_cookie_t claim = xcb_set_selection_owner_checked(
++        s->xcb, target, cs->atom_clipboard, XCB_CURRENT_TIME);
++    xcb_get_selection_owner_reply_t *own = xcb_get_selection_owner_reply(
++        s->xcb, xcb_get_selection_owner(s->xcb, cs->atom_clipboard), NULL);
++    xcb_generic_error_t *error = xcb_request_check(s->xcb, claim);
++    bool accepted = !error && own && own->owner == target;
++    cs->owns_sel = own && own->owner == s->xwin;
++    free(error);
++    free(own);
++    if (!accepted) {
++        pond_clipboard_release(&next, true);
++        if (!cs->owns_sel) pond_clipboard_release(&cs->owned, false);
++        if (xcb_connection_has_error(s->xcb)) shell_die(s);
++        return 0uLL;
+     }
++    x11_clip_clear_pend(cs);
++    pond_clipboard_release(&cs->owned, !len);
++    cs->owned = next;
+     return 1uLL;
+ }
+ 
+@@ -1503,7 +1533,7 @@
+     if (!cs || cs->reading) return 0uLL;
+     pump_x11(s);
+     if (s->dead || xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
+-    if (cs->owns_sel) return x11_clip_copy_out(cs->buf, cs->len, out, cap);
++    if (cs->owns_sel) return pond_selection_read(cs->owned.plain, out, cap);
+     if (out && cap > 0uLL && cs->pend && cs->pend_len > 0u) {
+         bool fresh = (mono_ns() - cs->pend_ns) <= X11_CLIP_PEND_TTL_NS;
+         uint64_t ret = fresh ? x11_clip_copy_out(cs->pend, cs->pend_len, out, cap) : 0uLL;
+@@ -1512,31 +1542,26 @@
+     } else if (cs->pend) {
+         x11_clip_clear_pend(cs);
+     }
+-    if (cs->atom_clipboard == XCB_ATOM_NONE || cs->atom_prop == XCB_ATOM_NONE) {
+-        return cs->has_local ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0uLL;
+-    }
++    if (cs->atom_clipboard == XCB_ATOM_NONE || cs->atom_prop == XCB_ATOM_NONE) return 0uLL;
+     xcb_get_selection_owner_reply_t *own = xcb_get_selection_owner_reply(
+         s->xcb, xcb_get_selection_owner(s->xcb, cs->atom_clipboard), NULL
+     );
+     xcb_window_t owner_win = own ? own->owner : XCB_WINDOW_NONE;
+     free(own);
+-    if (owner_win == s->xwin) return x11_clip_copy_out(cs->buf, cs->len, out, cap);
+-    if (owner_win == XCB_WINDOW_NONE) {
+-        return cs->has_local ? x11_clip_copy_out(cs->buf, cs->len, out, cap) : 0uLL;
+-    }
+-    // Another client owns CLIPBOARD; discard any local fallback so stale text is never pasted.
+-    if (cs->has_local) {
+-        cs->has_local = false;
+-        free(cs->buf);
+-        cs->buf = NULL;
+-        cs->len = 0u;
+-    }
++    if (owner_win == s->xwin) return pond_selection_read(cs->owned.plain, out, cap);
++    if (owner_win == XCB_WINDOW_NONE) return 0uLL;
++    // A private requestor window isolates delayed INCR replies. Destroying
++    // it cancels an oversize or stalled transfer without poisoning the next paste.
++    cs->read_window = xcb_generate_id(s->xcb);
++    uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE;
++    xcb_create_window(s->xcb, XCB_COPY_FROM_PARENT, cs->read_window, s->xwin,
++                      0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_ONLY, XCB_COPY_FROM_PARENT, XCB_CW_EVENT_MASK, &events);
+     xcb_atom_t targets[3] = { cs->atom_utf8, cs->atom_text_plain_utf8, XCB_ATOM_STRING };
+     int xfd = xcb_get_file_descriptor(s->xcb);
+     for (uint32_t ti = 0u; ti < 3u; ti++) {
+         xcb_atom_t tgt = targets[ti];
+         if (tgt == XCB_ATOM_NONE) continue;
+-        xcb_delete_property(s->xcb, s->xwin, cs->atom_prop);
++        xcb_delete_property(s->xcb, cs->read_window, cs->atom_prop);
+         free(cs->read_buf);
+         cs->read_buf = NULL;
+         cs->read_len = 0u;
+@@ -1546,7 +1571,7 @@
+         cs->read_ok = false;
+         cs->read_incr = false;
+         cs->read_target = tgt;
+-        xcb_convert_selection(s->xcb, s->xwin, cs->atom_clipboard, tgt, cs->atom_prop, XCB_CURRENT_TIME);
++        xcb_convert_selection(s->xcb, cs->read_window, cs->atom_clipboard, tgt, cs->atom_prop, XCB_CURRENT_TIME);
+         xcb_flush(s->xcb);
+         uint64_t start_ns = mono_ns();
+         uint64_t deadline = start_ns + X11_CLIP_TIMEOUT_NS;
+@@ -1576,15 +1601,19 @@
+             }
+         }
+         cs->reading = false;
+-        if (cs->read_ok) break;
++        if (cs->read_ok || cs->read_incr) break;
+         if (!cs->read_done) break; // Timed out; avoid compounding waits across targets.
+     }
++    xcb_destroy_window(s->xcb, cs->read_window);
++    xcb_flush(s->xcb);
++    cs->read_window = XCB_WINDOW_NONE;
+     uint8_t *got = cs->read_buf;
+     size_t got_len = cs->read_ok ? cs->read_len : 0u;
+     cs->read_buf = NULL;
+     cs->read_len = 0u;
+     cs->read_cap = 0u;
+     if (!got || got_len == 0u) {
++        s->clipboard_unreadable = !cs->read_ok;
+         free(got);
+         return 0uLL;
+     }
+@@ -1600,7 +1629,10 @@
+ }
+ 
+ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
++    xim_close(s);
+     x11_clip_release(s);
++    free(s->xdnd);
++    s->xdnd = NULL;
+     free(s->x11_syms);
+     s->x11_syms = NULL;
+     s->x11_has_xkb = false;
+--- a/text_linux.c
++++ b/text_linux.c
+@@ -22,6 +22,7 @@
+ #include FT_TRUETYPE_TABLES_H
+ #include <hb.h>
+ #include <hb-ft.h>
++#include "fallback.h"
+ 
+ #define FONT_CACHE   96u
+ // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
+@@ -72,12 +73,12 @@
+     bool     used;
+ } GlyphEntry;
+ 
+-// One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
++// Source 0 is the primary face, 1 the regular fallback, 2+ a system fallback.
+ typedef struct {
+     uint32_t gid;
+     uint32_t cluster;
+     float    adv, dx, dy;
+-    bool     fb;
++    uint16_t source;
+ } Shaped;
+ 
+ // One cached shaped run: keyed by (font_key, fb_key, byte_len, bytes[0..byte_len]).
+@@ -107,6 +108,7 @@
+     float        scale;
+     FaceFile     faces[UI_FACE_SLOTS];
+     FaceFile     fallback;
++    PondFallback system_fonts;
+     SizedFont    fonts[FONT_CACHE];
+     uint64_t     clock;
+     GlyphEntry   glyphs[GLYPH_CAP];
+@@ -222,6 +224,7 @@
+     for (uint32_t i = 0; i < FONT_CACHE; i++) {
+         if (t->fonts[i].used) drop_font(&t->fonts[i]);
+     }
++    pond_fallback_close(&t->system_fonts);
+     if (t->buf) hb_buffer_destroy(t->buf);
+     if (t->ft) FT_Done_FreeType(t->ft);
+     free(t->shaped);
+@@ -349,7 +352,7 @@
+ }
+ 
+ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
+-    // slot and size 25 bits | glyph 24 | subpixel bin 2.
++    // slot and size up to 32 bits | glyph 24 | subpixel bin 2.
+     uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
+     uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
+     uint32_t ix = GLYPH_CAP;
+@@ -493,12 +496,12 @@
+             .gid = info[i].codepoint, .cluster = info[i].cluster,
+             .adv = (float)pos[i].x_advance / 64.0f,
+             .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
+-            .fb = false,
+         };
+-        if (g.gid == 0 && fb) {
+-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
+-            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
++        if (g.gid == 0) {
++            PondGlyph fg = pond_fallback_find(&t->system_fonts, t->ft, fb ? fb->ft : NULL,
++                                              (uint16_t)f->key, ui_utf8_scalar_at(s, len, g.cluster));
++            if (fg.gid) {
++                g = (Shaped){ .gid = fg.gid, .cluster = g.cluster, .adv = fg.advance, .source = fg.source };
+             }
+         }
+         t->shaped[i] = g;
+@@ -572,7 +575,15 @@
+     float pen = x_px;
+     for (uint32_t i = i0; i < i1; i++) {
+         const Shaped *g = &shaped[i];
+-        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
++        SizedFont extra = {0};
++        SizedFont *font = g->source ? fb : f;
++        if (g->source >= 2) {
++            uint16_t px_q4 = (uint16_t)f->key;
++            extra.ft = pond_fallback_face(&t->system_fonts, t->ft, g->source, px_q4);
++            extra.key = ((FALLBACK_SLOT + g->source - 1u) << 16) | px_q4;
++            font = extra.ft ? &extra : NULL;
++        }
++        if (font) emit_glyph(t, em, font, g->gid, pen + g->dx, base_px, g->dy);
+         pen += g->adv;
+     }
+ }
+--- a/wgpu_linux.c
++++ b/wgpu_linux.c
+@@ -2194,6 +2194,7 @@
+ #include FT_FREETYPE_H
+ #include <hb.h>
+ #include <hb-ft.h>
++#include "fallback.h"
+ 
+ #define MEASURE_PATH_CAP  1024u
+ #define MEASURE_FONT_CAP  64u
+@@ -2232,6 +2233,7 @@
+     hb_buffer_t      *buf;
+     MeasureFaceFile   sys_faces[UI_FACE_USER];
+     MeasureFaceFile   fallback;
++    PondFallback      system_fonts;
+     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
+     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
+     uint64_t          clock;
+@@ -2559,10 +2561,11 @@
+     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+     double w_px = 0.0;
+     for (unsigned int i = 0; i < count; i++) {
+-        if (info[i].codepoint == 0u && fb && fb->used) {
+-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
+-            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                w_px += (double)fb->ft->glyph->advance.x / 64.0;
++        if (info[i].codepoint == 0u) {
++            PondGlyph fg = pond_fallback_find(&g_measure.system_fonts, g_measure.ft, fb ? fb->ft : NULL,
++                                              (uint16_t)px_q4, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
++            if (fg.gid) {
++                w_px += fg.advance;
+                 continue;
+             }
+         }

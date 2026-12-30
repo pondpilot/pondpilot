@@ -1,0 +1,104 @@
+namespace pond
+
+@derive(Copy)
+priv struct EditorProblemMove {
+    back: bool
+    files: bool
+}
+
+@derive(Copy)
+priv enum EditorProblemTarget {
+    None
+    Check { tab: u64 }
+    Show { tab: u64, issue: u64 }
+}
+
+priv fn editor_problem_span(item: flowscope.Issue) -> flowscope.Span {
+    item.span ?? flowscope.Span { start: 0, end: 0 }
+}
+
+priv fn editor_problem_priority(item: flowscope.Issue) -> u64 {
+    match item.severity { "error" => 0, "warning" => 1, _ => 2 }
+}
+
+// Keep diagnostics in provider order for Quick Fix. Marker navigation has
+// its own severity and source position ordering, including coincident ranges.
+priv fn editor_problem_order(t: Tab, a: u64, b: u64) -> Ordering {
+    let span = editor_problem_span(t.issues[a])
+    let other = editor_problem_span(t.issues[b])
+    editor_problem_priority(t.issues[a]).cmp(editor_problem_priority(t.issues[b]))
+        .then(span.start.cmp(other.start)).then(span.end.cmp(other.end)).then(a.cmp(b))
+}
+
+priv fn editor_problem_index(t: Tab, back: bool, from_caret: bool) -> Option<u64> {
+    let chosen: Option<u64> = .None
+    let at = t.selection.caret
+    let open = t.panel == .Issues && t.issue < t.issues.len() && editor_problem_span(t.issues[t.issue]) == selected_span(t.selection)
+    for i in 0..t.issues.len() {
+        let span = editor_problem_span(t.issues[i])
+        if !valid_sql_span(t.doc.text(), span) { continue }
+        if from_caret {
+            if open {
+                let compare = editor_problem_order(t, i, t.issue)
+                if (back && compare != .Less) || (!back && compare != .Greater) { continue }
+            } else if (back && span.start > at) || (!back && span.end < at) { continue }
+        }
+        if chosen is .Some(current) {
+            let compare = editor_problem_order(t, i, current)
+            if (back && compare == .Less) || (!back && compare == .Greater) { continue }
+        }
+        chosen = .Some(i)
+    }
+    chosen
+}
+
+priv fn editor_problem_target(s: State, direction: EditorProblemMove) -> EditorProblemTarget {
+    let n = s.tabs.len()
+    let count = if direction.files { n } else { 1 }
+    for step in 0..count {
+        let tab = if direction.back { (s.active + n - step) % n } else { (s.active + step) % n }
+        let t = s.tabs[tab]
+        if t.meta.info.kind != "script" || t.doc.len() == 0 { continue }
+        if t.dirty || t.ticket != 0 { return .Check { tab } }
+        if editor_problem_index(t, direction.back, step == 0) is .Some(issue) { return .Show { tab, issue } }
+    }
+    if editor_problem_index(s.tabs[s.active], direction.back, false) is .Some(issue) {
+        return .Show { tab: s.active, issue }
+    }
+    .None
+}
+
+// Re-evaluate live tabs after each report. Tab order, document revisions and
+// which models remain open can all change during background analysis.
+priv fn editor_problem_move(mut s: State, direction: EditorProblemMove, mut cmds: ui.Cmds<Msg>) -> Option<u64> {
+    let i = s.active
+    s.tabs[i].problem_move = .None
+    match editor_problem_target(s, direction) {
+        .Check { tab } => {
+            s.tabs[i].problem_move = .Some(direction)
+            .Some(tab)
+        }
+        .Show { tab, issue } => {
+            if i != tab { editor_dismiss(mut s.tabs[i]) }
+            editor_dismiss(mut s.tabs[tab])
+            editor_show_issue(mut s.tabs[tab], issue)
+            if i != tab { cmds.send(.Switch { index: tab }) }
+            else { editor_focus(s.tabs[i], mut cmds) }
+            .None
+        }
+        .None => {
+            editor_dismiss(mut s.tabs[i])
+            s.tabs[i].message = "No problems"
+            editor_focus(s.tabs[i], mut cmds)
+            .None
+        }
+    }
+}
+
+priv fn editor_problem_command(mut s: State, command: EditorCommand, mut cmds: ui.Cmds<Msg>) {
+    let i = s.active
+    let direction = EditorProblemMove { back: command is .PrevIssue | .PrevIssueFiles, files: command is .NextIssueFiles | .PrevIssueFiles }
+    if s.tabs[i].panel != .Issues { editor_dismiss(mut s.tabs[i]) }
+    if editor_problem_move(mut s, direction, mut cmds) is .Some(_) { editor_focus(s.tabs[i], mut cmds) }
+}
+

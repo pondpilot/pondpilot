@@ -1,0 +1,272 @@
+namespace pond
+
+// The same table, column and relationship actions are available as named
+// controls for keyboard and assistive technology users, even at minimum zoom.
+priv const SCHEMA_CHOICES: u64 = 50
+
+// A link can span two diagram pages. Keep both endpoints in scope even
+// when the canvas shows only one page of a large catalog.
+priv fn schema_link_choices(tables: Vec<CatalogTable>, relations: Vec<Relation>, c: SchemaConfig) -> Vec<u64> {
+    let scoped = Map.new<str, u64>()
+    let wanted = Set.new<str>()
+    for id in c.objects { let _ = wanted.insert(id.clone()) }
+    for i in 0..tables.len() {
+        let t = tables[i]
+        if schema_matches(t, c.scope) && (wanted.is_empty() || wanted.contains(t.qualified)) {
+            scoped.insert(t.qualified.clone(), i)
+        }
+    }
+    let result: Vec<u64> = []
+    for i in 0..relations.len() {
+        let r = relations[i]
+        let .Some(source) = scoped.lookup(r.source) else { continue }
+        let .Some(target) = scoped.lookup(r.target) else { continue }
+        // Missing column metadata is reported on the canvas. A stale link
+        // must not offer a jump that cannot resolve either endpoint.
+        if schema_column(tables[source], r.column).is_some() &&
+            schema_column(tables[target], r.referenced).is_some() { result.push(i) }
+    }
+    move result
+}
+
+priv fn schema_choice_offset(tables: Vec<CatalogTable>, relations: Vec<Relation>, panel: SchemaPanel, c: SchemaConfig) -> u64 {
+    let selected = c.selected
+    if selected.table.is_empty() { return 0 }
+    if panel is .Links && !selected.target.is_empty() {
+        let links = schema_link_choices(tables, relations, c)
+        for i in 0..links.len() {
+            if schema_link_matches(relations[links[i]], selected) { return i / SCHEMA_CHOICES * SCHEMA_CHOICES }
+        }
+    }
+    if panel is .Tables || panel is .Details {
+        for i in 0..tables.len() {
+            if tables[i].qualified != selected.table { continue }
+            let index = if panel is .Details { schema_column(tables[i], selected.column) ?? 0 } else { i }
+            return index / SCHEMA_CHOICES * SCHEMA_CHOICES
+        }
+    }
+    0
+}
+
+priv struct SchemaChoice {
+    title: str
+    detail: str = ""
+    scope: str = ""
+    index: u64 = 0
+}
+
+priv fn schema_source(mut items: Vec<SchemaChoice>, mut seen: Set<str>, kind: str, scope: str) {
+    if !scope.is_empty() && seen.insert(scope.clone()) {
+        items.push(SchemaChoice { title: "$kind    $scope", scope: scope.clone() })
+    }
+}
+
+priv fn schema_sources(tables: Vec<CatalogTable>, folders: Vec<str>) -> Vec<SchemaChoice> {
+    let items: Vec<SchemaChoice> = [SchemaChoice { title: "All sources" }]
+    let seen = Set.new<str>()
+    for folder in folders { schema_source(mut items, mut seen, "Folder", folder) }
+    for t in tables {
+        if !t.catalog.is_empty() {
+            schema_source(mut items, mut seen, "Database", schema_quote(t.catalog))
+            if !t.schema.is_empty() { schema_source(mut items, mut seen, "Schema", schema_prefix(t)) }
+        }
+        if !t.path.is_empty() {
+            let path = t.path.replace("\\", "/")
+            let folder = std.path.parent(path) ?? ""
+            if !folder.is_empty() {
+                let native_folder = if t.path.contains("\\") { folder.replace("/", "\\") } else { folder.clone() }
+                schema_source(mut items, mut seen, "Folder", native_folder)
+            }
+            schema_source(mut items, mut seen, "File", t.path)
+        }
+    }
+    move items
+}
+
+priv fn schema_choices(tables: Vec<CatalogTable>, relations: Vec<Relation>, g: SchemaGraph, c: SchemaConfig, d: DiagramState, folders: Vec<str>) -> Vec<SchemaChoice> {
+    let items: Vec<SchemaChoice> = []
+    match d.panel {
+        .Sources => items = schema_sources(tables, folders)
+        .Tables => for i in 0..tables.len() {
+            items.push(SchemaChoice { title: tables[i].qualified.clone(), index: i,
+                detail: "${schema_table_kind(tables[i])} · ${schema_column_count(tables[i])}" })
+        }
+        .Links => for i in schema_link_choices(tables, relations, c) {
+            let source = "${relations[i].source}.${schema_quote(relations[i].column)}"
+            let target = "${relations[i].target}.${schema_quote(relations[i].referenced)}"
+            items.push(SchemaChoice { title: "$source  →  $target", index: i })
+        }
+        .Details => if g.active is .Some(node) {
+            let t = g.nodes[node].table
+            for i in 0..tables[t].columns.len() {
+                items.push(SchemaChoice { title: schema_column_info(tables[t], i, g.foreign[node]), index: i })
+            }
+        }
+        _ => ()
+    }
+    let query = std.text.lower(d.search.trim())
+    if query.is_empty() { return move items }
+    items.filter { row => std.text.lower(row.title).contains(query) || std.text.lower(row.detail).contains(query) }
+}
+
+priv fn schema_jump(move selection: SchemaSelection, camera: SchemaCamera) -> Msg {
+    schema_msg(.Jump { selection: move selection, w: camera.frame.w, h: camera.frame.h })
+}
+
+priv fn schema_compact_choice(mut v: ui.View<Msg>, key: str, row: SchemaChoice, description: str,
+    active: bool, p: Palette, move msg: Msg) {
+    v.col("identity", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v =>
+        schema_button(mut v, key, row.title, description, 0.0, active, p, move msg)
+        v.text_box("caption", row.detail, .Fill, .Fixed { pt: 18.0 }, v.style(ink(p.muted, 11.0, ui.FACE_REGULAR)))
+    }
+}
+
+priv fn schema_object_name(tables: Vec<CatalogTable>, qualified: str) -> str {
+    for table in tables { if table.qualified == qualified { return table.name.clone() } }
+    qualified.clone()
+}
+
+priv fn schema_choice_row(mut v: ui.View<Msg>, row: SchemaChoice, tables: Vec<CatalogTable>, relations: Vec<Relation>,
+    g: SchemaGraph, c: SchemaConfig, d: DiagramState, p: Palette, camera: SchemaCamera) {
+    let i = row.index
+    match d.panel {
+        .Sources => schema_button(mut v, "source", row.title, "Show schema", 0.0, c.scope == row.scope && c.objects.is_empty(),
+            p, schema_msg(.Scope { scope: row.scope.clone() }))
+        .Tables => {
+            let marked = d.marked.contains(row.title)
+            schema_button(mut v, "mark", if marked { "Yes" } else { "+" }, "Include ${row.title} in selection", 34.0,
+                marked, p, schema_msg(.Mark { table: row.title.clone() }))
+            v.describe_switch(marked)
+            let jump = schema_jump(SchemaSelection { table: row.title.clone() }, camera)
+            if camera.frame.w < 585.0 {
+                let location = "${tables[i].catalog}.${tables[i].schema}"
+                let item = SchemaChoice { title: tables[i].name.clone(), detail: move location }
+                schema_compact_choice(mut v, "table", item, "Find ${row.title} in diagram. ${row.detail}",
+                    c.selected.table == row.title, p, move jump)
+            } else {
+                schema_button(mut v, "table", row.title, "Find in diagram. ${row.detail}", 0.0, c.selected.table == row.title, p, move jump)
+                v.text_box("kind", row.detail, .Fixed { pt: 145.0 }, .Hug, v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+            }
+            schema_button(mut v, "only", "Only", "Scope to ${row.title}", 44.0, false, p, schema_msg(.Scope { scope: row.title.clone() }))
+            schema_button(mut v, "open", "Open", "Open ${row.title}", 48.0, false, p, .OpenTable { qualified: row.title.clone() })
+        }
+        .Links => {
+            let sel = schema_relation(relations[i])
+            let jump = schema_jump(sel.clone(), camera)
+            if camera.frame.w < 585.0 {
+                let names = "${schema_object_name(tables, sel.table)} → ${schema_object_name(tables, sel.target)}"
+                let item = SchemaChoice { title: "${sel.column} → ${sel.referenced}", detail: move names }
+                schema_compact_choice(mut v, "link", item, "Center ${row.title} in diagram", c.selected == sel, p, move jump)
+            } else {
+                schema_button(mut v, "link", row.title, "Center relationship in diagram", 0.0, c.selected == sel, p, move jump)
+            }
+            schema_button(mut v, "from", "From", "Show source ${sel.table}, ${sel.column}", 48.0, false, p,
+                schema_jump(SchemaSelection { table: sel.table.clone(), column: sel.column.clone() }, camera))
+            schema_button(mut v, "to", "To", "Show referenced table ${sel.target}, ${sel.referenced}", 33.0, false, p,
+                schema_jump(SchemaSelection { table: sel.target.clone(), column: sel.referenced.clone() }, camera))
+        }
+        .Details => if g.active is .Some(node) {
+            let t = g.nodes[node].table
+            let column = tables[t].columns[i].name.clone()
+            schema_button(mut v, "column", row.title, "Show column in diagram", 0.0, column == c.selected.column, p,
+                schema_jump(SchemaSelection { table: tables[t].qualified.clone(), column: move column }, camera))
+        }
+        _ => ()
+    }
+}
+
+priv fn schema_keys(mut v: ui.View<Msg>, p: Palette) {
+    let rows: Vec<str> = [
+        "Click a header to highlight related tables. Click a link to highlight both columns.",
+        "Drag a table header to move it. Drag the background to pan. Double-click a table to open it.",
+        "Scroll over the diagram to zoom. Click or drag the minimap to pan, scroll over it to zoom.",
+        "Left / Right     Previous or next table      ·      Home / End     First or last table",
+        "Up / Down     Previous or next column      ·      Page Up / Page Down     Previous or next link",
+        "${shortcut_label("Ctrl + arrows")}     Pan      ·      ${shortcut_label("Shift + arrows")}     Move the selected table",
+        "+ / −     Zoom      ·      F or 0     Fit diagram      ·      Space     Center the selection",
+        "Enter     Open table or inspect link      ·      Esc     Clear selection      ·      F5     Refresh",
+        "Key icon     Primary key      ·      Link icon     Foreign key      ·      UQ     Unique      ·      Filled dot     NOT NULL      ·      Hollow dot     Nullable"
+    ]
+    v.scroll("legend", ui.Box { h: .Fill }) { mut v =>
+        v.col("keys", ui.Box { pad: ui.Insets.all(16.0), gap: 13.0 }) { mut v =>
+            v.text("title", "Diagram controls", v.style(ink(p.ink, 16.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
+            for i in 0..rows.len() {
+                v.text_box("key$i", rows[i], .Fill, .Hug, v.style(ink(p.ink, 13.0, ui.FACE_REGULAR)))
+            }
+        }
+    }
+}
+
+priv fn schema_browser_panel(mut v: ui.View<Msg>, tables: Vec<CatalogTable>, relations: Vec<Relation>,
+    g: SchemaGraph, c: SchemaConfig, d: DiagramState, p: Palette, camera: SchemaCamera, folders: Vec<str>) {
+    let wide = camera.frame.w >= 485.0
+    let compact = camera.frame.w < 330.0
+    v.key(.Escape, ui.Mods {}, schema_msg(.Panel { panel: .Diagram }))
+    schema_bar(mut v, "browse", p) { mut v =>
+        schema_button(mut v, "back", if wide { "←  Diagram" } else { "←" }, "Return to diagram", if wide { 89.0 } else { 32.0 },
+            false, p, schema_msg(.Panel { panel: .Diagram }))
+        schema_button(mut v, "sources", if compact { "Scope" } else { "Sources" }, "Choose sources",
+            if compact { 48.0 } else { 64.0 }, d.panel is .Sources, p, schema_msg(.Panel { panel: .Sources }))
+        schema_button(mut v, "tables", "Tables", "", 54.0, d.panel is .Tables, p, schema_msg(.Panel { panel: .Tables }))
+        schema_button(mut v, "links", "Links", "", 47.0, d.panel is .Links, p, schema_msg(.Panel { panel: .Links }))
+        if g.active.is_some() {
+            schema_button(mut v, "columns", if compact { "Cols" } else { "Columns" }, "Inspect columns",
+                if compact { 40.0 } else { 66.0 }, d.panel is .Details, p, schema_msg(.Panel { panel: .Details }))
+        }
+        schema_button(mut v, "keys", "?", "Controls and legend", 24.0, d.panel is .Keys, p, schema_msg(.Panel { panel: .Keys }))
+    }
+    if d.panel is .Keys { schema_keys(mut v, p); return }
+    if d.panel is .Details && g.active is .Some(node) {
+        schema_bar(mut v, "details", p) { mut v =>
+            let t = g.nodes[node].table
+            v.text_box("title", tables[t].qualified, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
+            schema_button(mut v, "open", "Open", "Open table", 52.0, true, p, .OpenTable { qualified: tables[t].qualified.clone() })
+        }
+    }
+    let items = schema_choices(tables, relations, g, c, d, folders)
+    schema_bar(mut v, "filter", p) { mut v =>
+        v.field("query", "Search", d.search, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 29.0 },
+            style: v.style(ui.Style { bg: .Some(p.panel), border_w: 1.0, border: .Some(p.border),
+                radius: 5.0, pad: ui.Insets.xy(8.0, 4.0), ..ink(p.ink, 13.0, ui.FACE_REGULAR) }) }) { move text =>
+            schema_msg(.Search { text: move text })
+        }
+        if d.panel is .Tables && !d.marked.is_empty() {
+            schema_button(mut v, "clear", "Clear", "Clear marked tables", 50.0, false, p, schema_msg(.ClearMarked))
+            schema_button(mut v, "apply", "Show ${d.marked.len()}", "Show marked objects", 87.0, true, p, schema_msg(.ShowMarked))
+        }
+    }
+    let size = SCHEMA_CHOICES
+    let offset = std.num.min(d.offset, schema_last_page(items.len(), size) * size)
+    let end = std.num.min(offset + size, items.len())
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        v.col("choices", ui.Box { pad: ui.Insets.all(10.0), gap: 4.0 }) { mut v =>
+            let hint = if items.is_empty() {
+                if !d.search.is_empty() { "No matches" }
+                else if d.panel is .Links { "No foreign key relationships found." }
+                else if d.panel is .Tables { "No tables available" }
+                else { "No column metadata available" }
+            }
+                else if d.panel is .Tables { "Mark tables with + to show them together. Select a name to find it in the diagram." }
+                else if d.panel is .Links { "Select a relationship to see both columns. From and To focus each endpoint." }
+                else if d.panel is .Details { "Select a column to see it in the diagram." }
+                else { "Choose which sources to include in this diagram." }
+            v.text_box("hint", hint, .Fill, .Hug, v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+            let two_lines = camera.frame.w < 585.0 && (d.panel is .Tables || d.panel is .Links)
+            for n in offset..end {
+                v.row_ix(n, ui.Box { h: .Fixed { pt: if two_lines { 52.0 } else { 34.0 } }, gap: 4.0, align: .Center,
+                    pad: ui.Insets.xy(4.0, 0.0), style: v.style(background(p.surface)) }) { mut v =>
+                    schema_choice_row(mut v, items[n], tables, relations, g, c, d, p, camera)
+                }
+            }
+        }
+    }
+    if items.len() > size {
+        schema_bar(mut v, "pages", p) { mut v =>
+            if offset > 0 { schema_button(mut v, "prev", "Previous", "", 74.0, false, p, schema_msg(.BrowsePage { offset: offset - size })) }
+            v.text("total", "${offset + 1}–$end of ${items.len()}", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+            if end < items.len() { schema_button(mut v, "next", "Next", "", 58.0, false, p, schema_msg(.BrowsePage { offset: end })) }
+        }
+    }
+}
