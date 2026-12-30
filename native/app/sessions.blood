@@ -121,8 +121,14 @@ priv fn read_defaults(mut t: Tab, id: u64, ran_script: bool) needs { Duck } {
         search_path: read_value(id, 7, 0, 2, mut buf) ?? "" }
 }
 
-priv fn has_jobs(s: State) -> bool {
-    if s.grid.busy || s.chart.busy { return true }
+priv fn has_jobs(s: State) -> bool { s.grid.busy || has_other_jobs(s) }
+
+// Short work in the open tab is over before the label could be read. It must
+// not hide the label of work that goes on in another one.
+priv fn shows_jobs(s: State) -> bool { grid_long(s.grid) || has_other_jobs(s) }
+
+priv fn has_other_jobs(s: State) -> bool {
+    if s.chart.busy { return true }
     for t in s.tabs { if t.meta.parked.busy || t.meta.parked_chart.busy { return true } }
     false
 }

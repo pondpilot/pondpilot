@@ -22,9 +22,13 @@ test "grid drains a parked first page and retains exact counts through overlappi
         let first = document_tab(mut s, "", "", "numbers")
         push_tab(mut s, move first)
         execute_sql(mut s, "SELECT * FROM UNNEST(GENERATE_SERIES(1, 101)) AS numbers;")
-        assert s.grid.busy
+        assert s.grid.busy && !shows_jobs(s)
         let second = document_tab(mut s, "", "", "other")
         push_tab(mut s, move second)
+        // A short query here does not hide the work in the other tab.
+        s.grid.busy = true
+        assert shows_jobs(s)
+        s.grid.busy = false
         let until = std.sys.Clock.now() + 5000000000
         while !s.tabs[0].meta.parked.streaming && s.tabs[0].meta.parked.busy && std.sys.Clock.now() < until {
             poll_tabs(mut s)

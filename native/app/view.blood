@@ -335,7 +335,7 @@ priv fn status_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
         let saved = if s.folder.is_empty() { "Saving disabled" } else if s.save_error { "Save failed" }
             else if unsaved(s) || s.saving { "Saving…" } else { "Saved locally" }
         if grid && width < 720.0 && !warning { saved = "" }
-        let jobs = if grid_long(s.grid) || (has_jobs(s) && !s.grid.busy) { "Query running" } else { "" }
+        let jobs = if shows_jobs(s) { "Query running" } else { "" }
         let pager = if grid { grid_pager(s, width, mut v) } else { GridPager {} }
         // The middle has all of the room that the other labels leave.
         let room = width - 26.0 - sign - 12.0 - if grid { pager.width + 12.0 } else { 0.0 }
