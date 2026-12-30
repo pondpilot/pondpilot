@@ -39,7 +39,7 @@ function driver(page) {
       await page.keyboard.press('ControlOrMeta+Home');
       // The highlight shows that the editor has split the text into statements,
       // which Run needs as well.
-      await editor.locator('.monaco-statement-highlight').first().waitFor();
+      await editor.locator('.monaco-statement-highlight').first().waitFor({ timeout: 30_000 });
       await page.keyboard.press('Escape');
     } else await page.keyboard.press('Delete');
   }

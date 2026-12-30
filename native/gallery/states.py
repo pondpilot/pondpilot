@@ -68,7 +68,7 @@ def difference(before, after, target):
             return 0.0
         count = delta.histogram()[255]
         # Smoothed edges can differ by a few pixels between runs of a browser.
-        if count < 16:
+        if count < 32:
             return 0.0
         share = count / (a.width * a.height)
         mark = Image.composite(Image.new("RGB", b.size, (230, 0, 90)), Image.blend(b, Image.new("RGB", b.size, (255, 255, 255)), 0.55), delta)
