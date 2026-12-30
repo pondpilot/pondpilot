@@ -274,6 +274,12 @@ test "web transfer exposes missing inputs until both the alias and database reso
     // A click on the table takes the focus, not the message.
     s.focused = false
     assert editor_hint(s, EditorSignature {}).starts_with("LINT_LT_005")
+    // The size of a match comes first while Find is open.
+    s.tabs[0].panel = .Find
+    s.tabs[0].selection.anchor = 6
+    assert editor_hint(s, EditorSignature {}) == "6 selected"
+    s.tabs[0].panel = .None
+    s.tabs[0].selection.anchor = 0
     let cte = analyze_sql(EditorJob { ticket: 4, sql: "WITH data AS (SELECT 1) SELECT * FROM data" })
     assert cte.source_hint.is_empty()
 }

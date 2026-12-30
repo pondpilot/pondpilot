@@ -263,14 +263,16 @@ priv fn editor_hint(s: State, signature: EditorSignature) -> str {
         if !hint.is_empty() { return move hint }
     }
     if !signature.text.is_empty() { return signature.text.clone() }
-    if editor_issue_at(t, t.selection.caret) is .Some(i) {
+    // A search selects its match. Its size matters more than a problem there.
+    let chosen = t.selection.anchor != t.selection.caret
+    if !(chosen && t.panel != .None) && editor_issue_at(t, t.selection.caret) is .Some(i) {
         // A style suggestion at the initial caret must not obscure a
         // missing relation. Explicit hover and Problems still show it.
         if t.source_hint.is_empty() || t.issues[i].severity != "info" {
             return "${t.issues[i].code}    ${t.issues[i].message}"
         }
     }
-    if t.selection.anchor != t.selection.caret { return "${std.text.grapheme_count(selected(t))} selected" }
+    if chosen { return "${std.text.grapheme_count(selected(t))} selected" }
     if t.overwrite { return "Overwrite" }
     if t.ticket != 0 { return "Checking SQL…" }
     if !t.source_hint.is_empty() { return t.source_hint.clone() }
