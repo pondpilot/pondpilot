@@ -421,11 +421,11 @@ priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) 
             v.text("shortcut", shortcut_label(shortcut), v.style(ink(p.muted, 11.0, ui.FACE_REGULAR)))
         }
         stretch(mut v)
-        // The text of the bar above ends where its icons do.
-        side_icon(s, p, mut v, "find", .Search, "Find", .Edit { action: .Panel { panel: .Find, owner } }, editor_searching(t))
-        side_icon(s, p, mut v, "format", .Wand, "Format", .Edit { action: .Format }, false, false, false, true)
+        // Names open upwards, because the toolbar of the results covers what is below.
+        side_icon(s, p, mut v, "find", .Search, "Find", .Edit { action: .Panel { panel: .Find, owner } }, editor_searching(t), false, true)
+        side_icon(s, p, mut v, "format", .Wand, "Format", .Edit { action: .Format }, false, false, true, true)
         let id = v.scope_id().child("more").child("button")
-        side_icon(s, p, mut v, "more", .Dots, "More", .Popup { target: .Editor, at: MenuAnchor { id } }, false, false, false, true)
+        side_icon(s, p, mut v, "more", .Dots, "More", .Popup { target: .Editor, at: MenuAnchor { id } }, false, false, true, true)
     }
 }
 

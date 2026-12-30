@@ -254,3 +254,33 @@ bool pond_desktop_copy_png(const uint8_t *png, uint64_t len) {
         return pond_write_png(NSPasteboard.generalPasteboard, png, len);
     }
 }
+
+// The index of the mouse button follows the modifiers of an event, as on Linux.
+enum { POND_SECONDARY = 1 << 16 };
+static bool pond_secondary;
+static bool pond_right_down;
+
+// A click with Control is the secondary click of a mouse with one button.
+static bool pond_control_click(NSEventModifierFlags flags) {
+    return (flags & NSEventModifierFlagControl) && !(flags & NSEventModifierFlagCommand);
+}
+
+// Option types symbols, so text input sees its keys first. These are shortcuts
+// of the app instead. Some layouts have a letter on Option+Z, such as the
+// Polish one. It stays a letter there.
+static bool pond_option_key(NSEventModifierFlags modifiers, unichar key, unichar typed) {
+    NSEventModifierFlags flags = modifiers &
+        (NSEventModifierFlagOption | NSEventModifierFlagShift | NSEventModifierFlagCommand | NSEventModifierFlagControl);
+    if (flags == (NSEventModifierFlagOption | NSEventModifierFlagShift)) return key == 'f' || key == 'i' || key == '.';
+    if (flags != NSEventModifierFlagOption) return false;
+    bool latin = (typed >= 0xC0 && typed <= 0x24F) || (typed >= 0x1E00 && typed <= 0x1EFF);
+    return key == 'q' || (key == 'z' && !latin);
+}
+
+static bool pond_option_chord(NSEvent *e) {
+    if (!(e.modifierFlags & NSEventModifierFlagOption)) return false;
+    NSString *key = [e charactersByApplyingModifiers:0];
+    NSString *typed = e.characters;
+    return key.length == 1 && pond_option_key(e.modifierFlags, [key characterAtIndex:0],
+        typed.length == 1 ? [typed characterAtIndex:0] : 0);
+}

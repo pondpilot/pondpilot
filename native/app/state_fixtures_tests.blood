@@ -222,7 +222,7 @@ priv fn gallery_versions(mut g: Gallery, mut s: State)
     let second = "SELECT region,\n       sum(total_revenue) AS revenue\nFROM regional_sales_metrics_2024\nGROUP BY region"
     let list: Vec<Version> = [
         Version { kind: "auto", time: 1709112000000000000, content: "SELECT 1" },
-        Version { kind: "named", name: "Before the rewrite", description: "Every order, without totals", time: 1709199000000000000, content: first.clone() },
+        Version { kind: "named", name: "Before the rewrite", description: "Every order, without totals", time: 1709199000000000000, content: first },
         Version { kind: "auto", time: 1709199300000000000, content: second.clone() },
         Version { kind: "manual", time: 1709199600000000000, content: second },
         Version { kind: "run", time: 1709199667000000000, content: s.tabs[i].doc.to_str() }

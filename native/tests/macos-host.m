@@ -144,6 +144,22 @@ static void titlebar(void) {
     assert(window.drags == 1 && window.zooms + window.minimized == ([action isEqualToString:@"None"] ? 0 : 1));
 }
 
+static void input(void) {
+    NSEventModifierFlags option = NSEventModifierFlagOption, shift = NSEventModifierFlagShift;
+    assert(pond_option_key(option, 'z', 0x03A9) && pond_option_key(option, 'q', 0x0153)); // Ω and œ, US
+    assert(!pond_option_key(option, 'z', 0x017C)); // ż, Polish
+    assert(!pond_option_key(option, 'l', '@') && !pond_option_key(option, 'f', 0x0192));
+    assert(pond_option_key(option | shift, 'f', 0x00CF) && pond_option_key(option | shift, 'i', 0x02C6));
+    assert(pond_option_key(option | shift, '.', 0x02D8) && !pond_option_key(option | shift, 'z', 0x00B8));
+    assert(!pond_option_key(0, 'z', 'z') && !pond_option_key(option | NSEventModifierFlagCommand, 'z', 'z'));
+    NSEvent *plain = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:0 context:nil characters:@"z" charactersIgnoringModifiers:@"z" isARepeat:NO keyCode:6];
+    assert(!pond_option_chord(plain));
+    assert(pond_control_click(NSEventModifierFlagControl) && pond_control_click(NSEventModifierFlagControl | shift));
+    assert(!pond_control_click(0) && !pond_control_click(NSEventModifierFlagControl | NSEventModifierFlagCommand));
+    assert(!pond_secondary && !pond_right_down && POND_SECONDARY == 1 << 16);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2 && [NSThread isMainThread]);
     @autoreleasepool {
@@ -156,6 +172,7 @@ int main(int argc, char **argv) {
         paths(first, second, board);
         panels(first, second);
         titlebar();
+        input();
         NSData *png = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
         assert(pond_write_png(board, png.bytes, png.length));
         assert(!pond_write_png(board, NULL, 0));

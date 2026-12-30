@@ -30,7 +30,7 @@
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
-@@ -1443,14 +1453,20 @@
+@@ -1443,23 +1453,31 @@
  }
  #endif
  
@@ -48,11 +48,14 @@
              NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
 -            inbox_push(s, (HostEvent){
 +            drag = in_titlebar && !pond_control_at(pt.x * inv_ui, pt.y * inv_ui);
++            pond_secondary = !drag && pond_control_click(e.modifierFlags);
 +            if (!drag) inbox_push(s, (HostEvent){
                  .kind = 4u,
-                 .mods = translate_mods(e.modifierFlags),
+-                .mods = translate_mods(e.modifierFlags),
++                .mods = translate_mods(e.modifierFlags) | (pond_secondary ? POND_SECONDARY : 0u),
                  .a = (int32_t)lround(pt.x * inv_ui * 16.0),
-@@ -1459,7 +1475,8 @@
+                 .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                 .t_ns = shell_now_ns(s),
              });
          }
      }
@@ -62,7 +65,7 @@
  }
  
  - (void)updateTrackingAreas {
-@@ -1942,6 +1959,21 @@
+@@ -1942,6 +1960,21 @@
  @end
  
  @implementation UiAppDelegate
@@ -84,7 +87,7 @@
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
      // shell_mac.m pumps AppKit with nextEventMatchingMask: rather than [NSApp run], so returning
-@@ -2614,6 +2646,7 @@
+@@ -2614,6 +2647,7 @@
          // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
          UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
          mv.shellHandle = handle;
@@ -92,7 +95,7 @@
          mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
          mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
          mv.wantsLayer = YES;
-@@ -2884,14 +2917,13 @@
+@@ -2884,14 +2918,13 @@
      }
      bool waited = false;
      if (!ui_shell_core_is_closing(&s->core) && s->inbox_head == s->inbox_tail && !s->fd_overflow && !s->quit_pending) {
@@ -111,6 +114,42 @@
              ev_buf[0] = (HostEvent){ .kind = 10u, .t_ns = quit_ts };
              return 1u;
          }
+@@ -3204,7 +3237,8 @@
+                             // drag that ended somewhere else.
+                             if (dst->metal_view) {
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = pond_secondary ? POND_SECONDARY : 0u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                pond_secondary = false;
+                                 if (!NSPointInRect(pt, dst->metal_view.bounds)) {
+                                     inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
+                                 } else {
+@@ -3247,6 +3281,16 @@
+                         }
+                     } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
+                         bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
++                        if (dst->metal_view && t != NSEventTypeRightMouseDragged) {
++                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
++                            bool down = t == NSEventTypeRightMouseDown;
++                            // The empty part of the title bar belongs to the window.
++                            bool own = !down || !pond_in_titlebar(dst->window, pt) || pond_control_at(pt.x * inv_ui, pt.y * inv_ui);
++                            if (own && (down || pond_right_down)) inbox_push(dst, (HostEvent){ .kind = down ? 4u : 5u,
++                                .mods = translate_mods(e.modifierFlags) | POND_SECONDARY,
++                                .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                            pond_right_down = down && own;
++                        }
+                         if (!over_overlay) {
+                             end_shell_borrow(dst);
+                             dst = NULL;
+@@ -3288,7 +3332,7 @@
+                             if (!by_menu) dst = borrow_shell(dst_handle);
+                         }
+                         bool by_ime = false;
+-                        if (dst && !by_menu && (mods & (1u | 8u)) == 0 && dst->metal_view) {
++                        if (dst && !by_menu && (mods & (1u | 8u)) == 0 && !pond_option_chord(e) && dst->metal_view) {
+                             pthread_mutex_lock(&dst->mu);
+                             bool ime_on = dst->ime_cursor.active != 0u && (named == 0 || dst->ime_preedit_len > 0u);
+                             // Default to true so candidate-panel navigation keys consumed silently by
 --- a/a11y_mac.m
 +++ b/a11y_mac.m
 @@ -11,7 +11,7 @@

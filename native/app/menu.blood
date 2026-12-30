@@ -332,26 +332,24 @@ priv fn editor_menu(s: State) -> Vec<MenuItem> {
     let t = s.tabs[s.active]
     let items: Vec<MenuItem> = [
         menu_command("undo", "Undo", editor_action_key('z'), "Ctrl Z"),
-        menu_command("redo", "Redo", editor_action_key('y'), "Ctrl Y"),
+        menu_command("redo", "Redo", editor_action_key('y'), if std.os.macos() { "Ctrl Shift Z" } else { "Ctrl Y" }),
         menu_command("cut", "Cut", editor_action_key('x'), "Ctrl X", true),
         menu_command("copy", "Copy", editor_action_key('c'), "Ctrl C"),
         menu_command("paste", "Paste", editor_action_key('v'), "Ctrl V"),
         menu_command("all", "Select all", editor_action_key('a'), "Ctrl A"),
-        menu_command("comment", "Comment", editor_action_key('/'), "Ctrl /", true),
-        menu_command("complete", "Complete", .Complete, "Ctrl Space"),
-        menu_command("goto", "Go to line…", .Edit { action: .Open { panel: .GoTo } }, "", true),
-        menu_command("outline", "Outline", .Edit { action: .Open { panel: .Outline } }),
-        menu_command("refs", "References", .Edit { action: .Key { key: .F { n: 12 }, mods: ui.Mods { shift: true } } }, "Shift F12"),
-        menu_command("rename", "Rename symbol", .Edit { action: .Open { panel: .Rename } }, "F2"),
-        menu_command("commands", "All commands", .Edit { action: .Open { panel: .Commands } }, "F1"),
-        menu_toggle("mode", "Run current by default", s.prefs.run_current, .Edit { action: .DefaultRun }, "", true),
-        menu_toggle("wrap", "Wrap lines", s.prefs.wrap, .Edit { action: .Wrap }, "Alt Z"),
-        menu_toggle("map", "Minimap", s.prefs.minimap, .Edit { action: .Minimap })
+        menu_command("comment", "Comment", editor_action_key('/'), "Ctrl /", true)
     ]
-    // After Comment, and only with the caret on a finding of the linter.
-    if editor_lint_at(t, t.selection.caret).is_some() {
-        items.insert(7, menu_command("disable", "Disable rule", .Edit { action: .Disable })) catch { std.NotFound { .. } => () }
-    }
+    // Only with the caret on a finding of the linter.
+    if editor_lint_at(t, t.selection.caret).is_some() { items.push(menu_command("disable", "Disable rule", .Edit { action: .Disable })) }
+    items.push(menu_command("complete", "Complete", .Complete, "Ctrl Space"))
+    items.push(menu_command("goto", "Go to line…", .Edit { action: .Open { panel: .GoTo } }, "", true))
+    items.push(menu_command("outline", "Outline", .Edit { action: .Open { panel: .Outline } }))
+    items.push(menu_command("refs", "References", .Edit { action: .Key { key: .F { n: 12 }, mods: ui.Mods { shift: true } } }, "Shift F12"))
+    items.push(menu_command("rename", "Rename symbol", .Edit { action: .Open { panel: .Rename } }, "F2"))
+    items.push(menu_command("commands", "All commands", .Edit { action: .Open { panel: .Commands } }, "F1"))
+    items.push(menu_toggle("mode", "Run current by default", s.prefs.run_current, .Edit { action: .DefaultRun }, "", true))
+    items.push(menu_toggle("wrap", "Wrap lines", s.prefs.wrap, .Edit { action: .Wrap }, "Alt Z"))
+    items.push(menu_toggle("map", "Minimap", s.prefs.minimap, .Edit { action: .Minimap }))
     move items
 }
 

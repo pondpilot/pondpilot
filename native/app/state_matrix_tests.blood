@@ -38,7 +38,7 @@ priv struct StateRecord { name: str, width: u64, height: u64, theme: str, findin
 
 priv const STATE_SHARDS: u64 = 4
 
-priv fn state_reset(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock, std.sys.Fs } {
+priv fn state_reset(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver } {
     Duck.close(s.grid.id)
     s.grid = Grid {}
     s.tabs = [tab("", "")]
@@ -77,7 +77,7 @@ priv fn state_sql(kind: str) -> str {
     }
 }
 
-priv fn state_results(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock, std.sys.Fs } {
+priv fn state_results(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
     state_script(mut s, "sales", state_sql("short"))
     let n: u64 = match c.rows { "none" => 0, "one" => 1, "pages" => 123456, _ => 36 }
     let fields = if c.columns == "one" { "i AS value" }
@@ -115,7 +115,7 @@ priv fn state_results(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Win
     }
 }
 
-priv fn state_history(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock, std.sys.Fs } {
+priv fn state_history(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
     let now = state_sql(c.text)
     state_script(mut s, "sales", now)
     let name = match c.names { "short" => "First draft", "long" => "Quarterly revenue before the rewrite of every join, reviewed with finance", _ => "" }
@@ -144,7 +144,7 @@ priv fn state_history(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Win
     }
 }
 
-priv fn state_editor(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock, std.sys.Fs } {
+priv fn state_editor(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
     if c.tabs == "many" { for i in 0..9 { state_script(mut s, "Quarterly revenue by region $i", "SELECT $i") } }
     let sql = state_sql(c.text)
     state_script(mut s, "sales", sql)
@@ -163,7 +163,7 @@ priv fn state_editor(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Wind
     if c.panel == "menu" { gallery_menu(mut s, editor_id().child("actions").child("more").child("button")) }
 }
 
-priv fn state_explorer(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock, std.sys.Fs } {
+priv fn state_explorer(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
     let long = c.names == "long"
     let count: u64 = match c.sources { "none" => 0, "few" => 3, _ => 40 }
     for i in 0..count {
@@ -188,6 +188,7 @@ priv fn state_explorer(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Wi
     }
 }
 
+@derive(Copy)
 priv struct StateBox { id: ui.Id, rect: ui.Rect, row: Option<u64>, text: bool, area: u32 }
 
 // Rules for every state. A line of controls keeps its texts on one line, side
@@ -261,7 +262,7 @@ priv fn state_cases() -> Vec<StateCase> needs { std.sys.Env, std.sys.Fs } {
 }
 
 priv fn state_matrix(shard: u64)
-    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs, ui.WindowHost, Duck, Exporter, RemoteDriver } fails { std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, ui.WindowHost, Duck, Exporter, RemoteDriver } fails { std.sys.IoError } {
     let out = std.sys.Env.var("POND_STATES_OUT") ?? ""
     let cases = state_cases()
     let temp = std.r#test.TempDir.with_prefix("pondpilot-states-$shard")?
