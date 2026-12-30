@@ -3,8 +3,6 @@ linux_amd64	ducklake	17555781
 linux_amd64	quack	19252446
 linux_amd64	sqlite_scanner	17358677
 linux_amd64	motherduck	7140263
-osx_arm64	httpfs	6567425
-osx_arm64	avro	603307
 osx_arm64	iceberg	13284048
 osx_arm64	ducklake	12894246
 osx_arm64	quack	14560565

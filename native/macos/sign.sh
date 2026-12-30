@@ -37,7 +37,7 @@ mv "$stage/package/PondPilot/PondPilot.app" "$app"
 # Signing changes the program files. The seal of the bundle replaces this list.
 rm "$app/Contents/Resources/SHA256SUMS"
 sign=(codesign --force --timestamp --options runtime --sign "$identity")
-"${sign[@]}" "$app/Contents/Frameworks/libduckdb.dylib"
+for library in "$app"/Contents/Frameworks/*; do "${sign[@]}" "$library"; done
 "${sign[@]}" "$app/Contents/MacOS/resvg"
 "${sign[@]}" --entitlements "$here/entitlements.plist" "$app"
 

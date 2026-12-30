@@ -135,18 +135,24 @@ bool pond_plugin_unpack(const char *name, const char *archive, const char *stage
 
 // The locked configuration refuses LOAD, so a query can never bring in code.
 // This follows DuckDB's own loader for one file that the application chose.
-bool pond_plugin_load(duckdb_connection conn, const char *name, const char *path, bool nested,
-                      char *error, size_t size) {
+// A file that is ours comes with the application and has its signature. It has
+// neither the one of DuckDB nor the description that DuckDB puts at the end.
+static bool load(duckdb_connection conn, const char *name, const char *path, bool nested, bool ours,
+                 char *error, size_t size) {
     try {
         auto &db = *reinterpret_cast<Connection *>(conn)->context->db;
-        LocalFileSystem files;
-        auto file = files.OpenFile(path, FileFlags::FILE_FLAGS_READ);
-        auto metadata = ExtensionHelper::ParseExtensionMetaData(*file);
-        const auto mismatch = metadata.GetInvalidMetadataError();
-        if (!mismatch.empty()) throw InvalidInputException(mismatch);
-        if (!metadata.AppearsValid() || metadata.abi_type != ExtensionABIType::CPP ||
-            !ExtensionHelper::CheckExtensionSignature(db, *file, metadata, ExtensionRepositoryType::CORE, string()))
-            throw InvalidInputException("The extension is not signed by DuckDB.");
+        string version;
+        if (!ours) {
+            LocalFileSystem files;
+            auto file = files.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+            auto metadata = ExtensionHelper::ParseExtensionMetaData(*file);
+            const auto mismatch = metadata.GetInvalidMetadataError();
+            if (!mismatch.empty()) throw InvalidInputException(mismatch);
+            if (!metadata.AppearsValid() || metadata.abi_type != ExtensionABIType::CPP ||
+                !ExtensionHelper::CheckExtensionSignature(db, *file, metadata, ExtensionRepositoryType::CORE, string()))
+                throw InvalidInputException("The extension is not signed by DuckDB.");
+            version = metadata.extension_version;
+        }
         ExtensionLoadOptions options;
         options.extension_name = name;
         auto load = ExtensionManager::Get(db).BeginLoad(options);
@@ -156,16 +162,25 @@ bool pond_plugin_load(duckdb_connection conn, const char *name, const char *path
             const auto library = provider.OpenLibrary(path, name);
             using Start = void (*)(ExtensionLoader &);
             const auto start = reinterpret_cast<Start>(provider.TryLoadFunction(library, string(name) + "_duckdb_cpp_init"));
-            if (!start) throw InvalidInputException("The extension has no entry point.");
-            ExtensionLoader loader(*load);
-            {
+            const auto start_c = start || !ours ? nullptr : reinterpret_cast<ext_init_c_api_v2_fun_t>(
+                provider.TryLoadFunction(library, string(name) + "_init_c_api_v2"));
+            if (!start && !start_c) throw InvalidInputException("The extension has no entry point.");
+            if (start) {
+                ExtensionLoader loader(*load);
                 ExternalAccess access(db.config, nested && !Settings::Get<EnableExternalAccessSetting>(db));
                 start(loader);
+            } else {
+                ExtensionInitResult about;
+                about.filename = path;
+                about.filebase = name;
+                about.abi_type = ExtensionABIType::C_STRUCT_UNSTABLE;
+                about.lib_hdl = library;
+                db.InvokeExtensionEntrypointV2(about, name, start_c, nullptr, false);
             }
             ExtensionInstallInfo info;
             info.mode = ExtensionInstallMode::NOT_INSTALLED;
             info.full_path = path;
-            info.version = metadata.extension_version;
+            info.version = version;
             load->FinishLoad(info, path);
         } catch (const std::exception &e) {
             load->LoadFail(ErrorData(e));
@@ -178,4 +193,13 @@ bool pond_plugin_load(duckdb_connection conn, const char *name, const char *path
         std::snprintf(error, size, "Could not load the extension.");
     }
     return false;
+}
+
+bool pond_plugin_load(duckdb_connection conn, const char *name, const char *path, bool nested,
+                      char *error, size_t size) {
+    return load(conn, name, path, nested, false, error, size);
+}
+
+bool pond_plugin_load_ours(duckdb_connection conn, const char *name, const char *path, char *error, size_t size) {
+    return load(conn, name, path, false, true, error, size);
 }

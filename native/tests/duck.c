@@ -2215,6 +2215,42 @@ static void test_sqlite(const char *base) {
     free(setup); free(dir); free(file); free(path);
 }
 
+// The Mac app has these two without the description and signature that DuckDB
+// puts behind the library, because its own signature covers them.
+static void test_own_extensions(const char *base) {
+    const char *names[] = {"httpfs", "avro"}, *proof[] = {
+        "SELECT CASE WHEN count(*) = 0 THEN error('missing') END FROM duckdb_secret_types() WHERE type='s3'",
+        "SELECT CASE WHEN count(*) = 0 THEN error('missing') END FROM duckdb_functions() WHERE function_name='read_avro'"};
+    duckdb_database db = NULL;
+    duckdb_connection conn = NULL;
+    assert(!duckdb_open(NULL, &db) && !duckdb_connect(db, &conn));
+    for (int i = 0; i < 2; i++) {
+        char *from = format("%s/v2.0.1/" POND_PLATFORM "/%s.duckdb_extension", getenv("POND_DUCKDB_EXTENSIONS"), names[i]);
+        char *to = format("%s.%s.duckdb_extension", base, names[i]), error[512] = {0};
+        assert(duckdb_query(conn, proof[i], NULL) != DuckDBSuccess);
+        FILE *in = fopen(from, "rb"), *out = fopen(to, "wb");
+        assert(in && out && !fseek(in, 0, SEEK_END));
+        long left = ftell(in) - 534;
+        assert(left > 100000 && !fseek(in, 0, SEEK_SET));
+        char block[65536];
+        while (left > 0) {
+            size_t n = fread(block, 1, left < (long)sizeof(block) ? (size_t)left : sizeof(block), in);
+            assert(n && fwrite(block, 1, n, out) == n);
+            left -= (long)n;
+        }
+        assert(!fclose(in) && !fclose(out));
+        // From anywhere else, the signature of DuckDB is still required.
+        assert(!pond_plugin_load(conn, names[i], to, false, error, sizeof(error)) && *error);
+        *error = 0;
+        if (!pond_plugin_load_ours(conn, names[i], to, error, sizeof(error))) { fprintf(stderr, "%s: %s\n", names[i], error); abort(); }
+        assert(duckdb_query(conn, proof[i], NULL) == DuckDBSuccess);
+        assert(!remove(to));
+        free(from); free(to);
+    }
+    duckdb_disconnect(&conn);
+    duckdb_close(&db);
+}
+
 static void test_policy(void) {
     uint64_t id = pond_open();
     assert(id);
@@ -2370,6 +2406,7 @@ int main(int argc, char **argv) {
     test_formats(argv[1]);
     test_policy();
     test_sqlite(argv[1]);
+    test_own_extensions(argv[1]);
     test_plugins(argv[1]);
     puts("DuckDB integration checks passed");
 }

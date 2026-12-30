@@ -143,7 +143,7 @@ def verify_payload(platform, root, files, docs):
 
     # Windows builds avro and iceberg into the executable. The other targets
     # load them from the vetted DuckDB directory. MotherDuck is separate. The
-    # Mac app has them compressed, and unpacks them on its first start.
+    # Mac app has only the library part of each file, see macos/build.sh.
     abi = PLATFORM_ABIS[platform]
     directory = "bin/extensions/v2.0.1/"
     pins = (root / "native/duck-extensions.sha256").read_text().splitlines()
@@ -155,11 +155,13 @@ def verify_payload(platform, root, files, docs):
     expected = {}
     for module in modules:
         name = f"{abi}/{module}.duckdb_extension"
-        if mac:
-            name += ".gz"
         require(name in lookup, f"Missing extension pin {name}")
-        expected["Contents/Resources/extensions/" + name.split("/")[1] if mac else directory + name] = lookup[name]
-    observed = {name: digest for name, digest in files.items() if ".duckdb_extension" in name}
+        expected[directory + name] = lookup[name]
+    if mac:
+        rows = [line.split() for line in (root / "native/macos/extensions.tsv").read_text().splitlines()]
+        require({row[0] for row in rows} == modules, "Different macOS extension inventory")
+        expected = {f"Contents/Frameworks/{name}.duckdb_extension": digest for name, _, digest in rows}
+    observed = {name: digest for name, digest in files.items() if name.endswith(".duckdb_extension")}
     require(expected == observed, f"Missing, unexpected or unpinned {platform} DuckDB extension")
 
 
