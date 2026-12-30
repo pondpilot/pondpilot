@@ -357,7 +357,7 @@ test('incomplete or unrelated installed grid evidence cannot be credited', () =>
   assert.match(replay([...recording().slice(0, 2), interrupted]).reason, /Interrupted at point/);
 });
 
-test('the initial lower bound may predate a wider gutter, but layout must match its own live count', () => {
+test('a growing count keeps the gutter, which only makes room for the row numbers of its page', () => {
   const scenario = 'grid.first-paint';
   const commands = gridInputs([scenario])[scenario];
   const base = recording();
@@ -380,7 +380,7 @@ test('the initial lower bound may predate a wider gutter, but layout must match 
     },
   });
   const view = (end, streaming = false) => {
-    const gutter = streaming ? 68 : 76;
+    const gutter = end ? 76 : 52;
     const range = end ? '999,901-1,000,000 out of 1,000,000 rows' : '1-100 out of 1,000,000 rows';
     const cell = 'Row 1000000   ·   Column 2. digest, VARCHAR. ' + digest;
     return {

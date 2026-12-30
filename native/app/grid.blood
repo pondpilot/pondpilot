@@ -114,7 +114,9 @@ priv fn grid_resize(mut g: Grid, col: u64, width: f32) {
     g.widths[col] = if width == 0.0 { 0 } else { std.num.max(100.0, width + 0.5).to_u64() }
 }
 
-priv fn grid_index_width(g: Grid) -> f32 { std.num.max(52.0, 20.0 + "${g.total}".len().to_f32() * 8.0) }
+// Room for the last row number of this page. The total grows while rows
+// arrive, and a width that follows it would move every column.
+priv fn grid_index_width(g: Grid) -> f32 { std.num.max(52.0, 20.0 + "${g.offset + grid_size(g)}".len().to_f32() * 8.0) }
 
 // A sliver of the next column can be visible at the right edge. Give that
 // space to its label so a click on it cannot sort an unidentifiable field.

@@ -277,7 +277,13 @@ test "web transfer exposes missing inputs until both the alias and database reso
     // The size of a match comes first while Find is open.
     s.tabs[0].panel = .Find
     s.tabs[0].selection.anchor = 6
+    editor_set_find(mut s.tabs[0].search, "select")
+    find_editor_matches(mut s.tabs[0])
     assert editor_hint(s, EditorSignature {}) == "6 selected"
+    editor_set_find(mut s.tabs[0].search, "selected")
+    find_editor_matches(mut s.tabs[0])
+    assert s.tabs[0].search.matches.is_empty() && !editor_hint(s, EditorSignature {}).contains("selected")
+    editor_set_find(mut s.tabs[0].search, "")
     s.tabs[0].panel = .None
     s.tabs[0].selection.anchor = 0
     let cte = analyze_sql(EditorJob { ticket: 4, sql: "WITH data AS (SELECT 1) SELECT * FROM data" })

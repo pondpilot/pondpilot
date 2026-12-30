@@ -15,6 +15,21 @@ test "grid uses full final logical pages and distinct lower-bound counts" {
     assert grid_count(Grid {}) == "0 rows"
 }
 
+test "a growing total does not move the columns" {
+    let g = Grid { headers: ["n"], total: 101, streaming: true }
+    for i in 0..100 { g.rows.push([.Some("$i")]) }
+    let width = grid_index_width(g)
+    for total in [2048u64, 440320, 12000000] {
+        g.total = total
+        assert grid_index_width(g) == width
+    }
+    g.streaming = false
+    assert grid_index_width(g) == width
+    // The last page needs room for its longer numbers.
+    g.offset = 11999900
+    assert grid_index_width(g) == 84.0
+}
+
 test "grid drains a parked first page and retains exact counts through overlapping navigation" {
     provide { Duck, std.sys.Host } {
         let s = State { db: open_database("") }

@@ -1087,18 +1087,20 @@ function preview(s) {
   while (end && (bytes[end] & 192) === 128) end--;
   return bytes.toString('utf8', 0, end);
 }
+const lastRow = ({ table, offset, stale, file }) =>
+  Math.min(table.total, offset + (stale && !file ? 40 : 100));
 function gridCount({ table, offset, stale, file }, stream = false) {
   const n = table.total;
   const total = digits(n) + (stream ? '+' : '') + (n === 1 ? ' row' : ' rows');
   if (n <= 100 && !stale) return total;
-  const last = Math.min(n, offset + (stale && !file ? 40 : 100));
+  const last = lastRow({ table, offset, stale, file });
   return digits(offset + 1) + (last > offset + 1 ? '-' + digits(last) : '') + ' out of ' + total;
 }
 const visibleRows = (view) => Math.max(1, Math.floor((view.rect[3] - 54) / 28));
-const indexWidth = (table) => Math.max(52, 20 + String(table.total).length * 8);
+const indexWidth = (model) => Math.max(52, 20 + String(lastRow(model)).length * 8);
 const width = (model, i) => model.widths[i] || 200;
 function rightEdge(model, view, end = model.widths.length) {
-  let room = view.rect[2] - indexWidth(model.table) - 12;
+  let room = view.rect[2] - indexWidth(model) - 12;
   let left = end;
   while (left && (left === end || width(model, left - 1) <= room)) room -= width(model, --left);
   return left;
@@ -1267,7 +1269,7 @@ function verifyView(model, view, want, seen, expect, stream = false) {
       h >= 82,
     'Invalid viewport geometry',
   );
-  const index = indexWidth(table);
+  const index = indexWidth(model);
   let pos = x + index;
   const headers = [];
   for (let i = left; i < names.length && pos <= x + w - 12 - 80; i++) {

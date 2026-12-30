@@ -264,7 +264,9 @@ priv fn editor_hint(s: State, signature: EditorSignature) -> str {
     }
     if !signature.text.is_empty() { return signature.text.clone() }
     // A search selects its match. Its size matters more than a problem there.
-    let chosen = t.selection.anchor != t.selection.caret
+    // The match of an earlier term stays selected when the new one has none.
+    let old_match = !s.focused && editor_searching(t) && !t.search.text.value.is_empty() && t.search.matches.is_empty()
+    let chosen = t.selection.anchor != t.selection.caret && !old_match
     if !(chosen && t.panel != .None) && editor_issue_at(t, t.selection.caret) is .Some(i) {
         // A style suggestion at the initial caret must not obscure a
         // missing relation. Explicit hover and Problems still show it.
@@ -355,7 +357,7 @@ priv fn editor_status(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) {
     if t.column_mode { position = "Column selection    $position" }
     let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
     let labels = v.measure_text(issue, font) + v.measure_text(position, font)
-    let signature = if s.focused && t.signature && t.panel == .None && t.suggestions.is_empty() && !t.manual_empty &&
+    let signature = if t.signature && t.panel == .None && t.suggestions.is_empty() && !t.manual_empty &&
         t.hover.is_none() && t.message.is_empty() { editor_signature_info(t, s.functions, t.selection.caret) }
         else { EditorSignature {} }
     let references = if signature.count > 1 { "" } else { editor_cte_link(t) }
