@@ -278,6 +278,10 @@ export class PrqlLive {
   ): Promise<PrqlWarning[]> {
     const confirmed: PrqlWarning[] = [];
     for (const warning of warnings) {
+      if (!warning.returning) {
+        confirmed.push(warning);
+        continue;
+      }
       const { position, columns } = warning.returning;
       const description = await this.database!.describe(getPrqlUpToStep(source, position), signal);
       const names =
