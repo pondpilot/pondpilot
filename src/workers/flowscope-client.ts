@@ -31,6 +31,7 @@ export class CancelledError extends Error {
 
 type PendingRequest<T> = {
   id: number;
+  key: RequestKey;
   resolve: (value: T) => void;
   reject: (error: Error) => void;
   timeoutId?: ReturnType<typeof setTimeout>;
@@ -153,6 +154,7 @@ class FlowScopeClient {
 
       this.pendingRequests.set(id, {
         id,
+        key: requestKey,
         resolve: resolve as (value: unknown) => void,
         reject,
         timeoutId,
@@ -240,6 +242,11 @@ class FlowScopeClient {
     );
   }
 
+  /** Whether a query that somebody runs waits for its statements. */
+  isNeededForRun(): boolean {
+    return [...this.pendingRequests.values()].some(({ key }) => key === 'split');
+  }
+
   /**
    * Terminate the worker. Call when the editor is unmounted.
    */
@@ -292,7 +299,8 @@ export function getInteractiveFlowScopeClient(): FlowScopeClient {
 }
 
 export function terminateFlowScopeClients(): void {
-  if (clientInstance) {
+  // The run can belong to another tab than the editor that closes.
+  if (clientInstance && !clientInstance.isNeededForRun()) {
     clientInstance.terminate();
     clientInstance = null;
   }
