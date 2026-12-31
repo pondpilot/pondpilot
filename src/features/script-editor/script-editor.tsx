@@ -639,7 +639,7 @@ export const ScriptEditor = ({
     try {
       const result = await compilePrql(source);
       if (result.ok) {
-        showGeneratedSql(sqlScript.name, result.output);
+        showGeneratedSql(sqlScript, result.output);
       } else {
         showError({
           title: 'Error in PRQL query',

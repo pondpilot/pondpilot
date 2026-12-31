@@ -476,7 +476,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             });
             if (isPrql) {
               // The message is about the generated SQL, which the user has not seen.
-              const { name } = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
+              const script = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
               const problem = await new PrqlDatabase(pool, tab.id, () => ({
                 remoteCatalogs: new Set(),
                 isTrusted: true,
@@ -488,7 +488,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
                 message: problem ? describeProblem(query, problem) : message,
                 action: {
                   label: 'Show SQL',
-                  onClick: () => showGeneratedSql(name, queryToExecute),
+                  onClick: () => showGeneratedSql(script, queryToExecute),
                 },
               });
               return;
