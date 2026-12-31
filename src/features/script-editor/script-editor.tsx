@@ -665,6 +665,7 @@ export const ScriptEditor = ({
       e.preventDefault();
       e.stopPropagation();
     } else if (KEY_BINDING.kmenu.match(e)) {
+      e.preventDefault();
       Spotlight.open();
     } else if (KEY_BINDING.openNewScript.match(e)) {
       e.preventDefault();
