@@ -35,6 +35,10 @@ const SNIPPETS: Record<string, string> = {
   take: 'take ${0:10}',
   group: 'group {${1:column}} (\n\taggregate {${2:rows} = ${0:count this}}\n)',
   aggregate: 'aggregate {${1:rows} = ${0:count this}}',
+  from: 'from $0',
+  filter: 'filter $0',
+  append: 'append $0',
+  join: 'join $0',
 };
 
 /* eslint-enable no-template-curly-in-string */
