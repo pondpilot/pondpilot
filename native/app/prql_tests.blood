@@ -283,7 +283,7 @@ test "the results of a PRQL query follow the cursor, but nothing else happens by
         editor_replace(mut s.tabs[i], all, "from orders\nfilter amuont > 50")
         prql_test_follow(mut s, 20)
         assert s.grid.rows[0][0] == .Some("500") && s.grid.error.is_empty()
-        assert prql_state(s).contains("has an error") && s.tabs[i].issues.len() == 1
+        assert prql_state(s).starts_with("Last result. Line 2: ") && prql_state(s).contains("amuont") && s.tabs[i].issues.len() == 1
         assert s.tabs[i].issues[0].span is .Some(span) && s.tabs[i].doc.text()[span.start..span.end] == "amuont"
 
         // Neither writes nor side effects, however they are written.
@@ -573,7 +573,7 @@ test "after a step fails halfway, its table still works" {
         prql_follow_run(mut s)
         prql_test_wait(mut s)
         assert s.grid.rows.len() == 3 && !s.grid.stale && s.grid.error == "" && !prql_follow_due(s)
-        assert prql_state(s) == "Live: the last result, as this step has an error" && !s.tabs[i].issues.is_empty()
+        assert prql_state(s).starts_with("Last result. Line 2: Could not convert string") && !s.tabs[i].issues.is_empty()
         assert full_cell_text(s.grid, 1, 1, 20) == "south"
         s.grid.order = [-3]
         refresh(mut s.grid)
@@ -612,7 +612,7 @@ test "a stopped step stays stopped, and Run takes the place of a running one" {
         // Only the rows on screen are read again.
         for _ in 0..3 { prql_follow_run(mut s); prql_test_wait(mut s) }
         assert !s.grid.busy && !prql_follow_due(s) && s.grid.rows.len() == 3 && !s.grid.stale
-        assert prql_state(s) == "Live: stopped, the last result"
+        assert prql_state(s) == "Last result. The step was stopped."
 
         prql_test_write(mut s, "$PRQL_TEST_SLOW\ntake 4")
         let end = s.tabs[s.active].doc.len()
@@ -738,6 +738,14 @@ test "PRQL says when its compiler would change a query" {
             assert issues.len() == 1 && issues[0].severity == "warning" && issues[0].span is .Some(span) && source[span.start..span.end] == text
             let better = issues[0].message.split("Write it in SQL: ")[1].clone()
             assert prql_compile(program, "from a\nfilter b == $better").sql.contains(literal)
+        }
+        assert prql_compile(program, "from a\nfilter b = null").sql.contains("WHERE NULL") && prql_compile(program, "from a\naggregate {n = count b}").sql.contains("COUNT(*)")
+        for (step, message) in [("filter b = null", "compares with =="), ("aggregate {n = count b}", "s\"count({b})\"")] {
+            let issues = prql_warnings("from a\n$step")
+            assert issues.len() == 1 && issues[0].message.contains(message)
+        }
+        for step in ["filter b == null", "filter b != 1 && c >= 2 && d ~= \"x\"", "aggregate {n = count this}", "aggregate {count = sum b}", "filter (count this) > 1"] {
+            assert prql_warnings("from a\n$step").is_empty()
         }
         let twice = "from a\nselect !{b}\nsort d\nselect !{c}"
         assert !prql_compile(program, twice).sql.contains("b")

@@ -516,6 +516,20 @@ priv fn prql_warnings(source: str) -> Vec<flowscope.Issue> {
         for span in pipeline.steps {
             let first = editor_token_from(t, span.start)
             let name = t.tokens[first].text.clone()
+            // `filter a = null` gives the condition `null` the name `a`, and finds nothing.
+            let last = editor_token_from(t, span.end)
+            for i in first + 1..last {
+                let token = t.tokens[i]
+                let before = t.tokens[i - 1].text.clone()
+                if name == "filter" && token.text == "=" && !(before is "=" | "!" | "<" | ">" | "~") && (i + 1 == last || t.tokens[i + 1].text != "=" || t.tokens[i + 1].start != token.end) {
+                    issues.push(prql_warning("PRQL compares with ==. A single = gives something a name, so this filter does not compare.", token.span()))
+                }
+                if token.text == "count" && token.kind == "word" && before != "." && i + 1 < last && t.tokens[i + 1].ident() && t.tokens[i + 1].text != "this" {
+                    let column = t.tokens[i + 1].text.clone()
+                    let place = flowscope.Span { start: token.start, end: t.tokens[i + 1].end }
+                    issues.push(prql_warning("This counts all rows, also those where $column is empty. For the others, write s\"count({$column})\".", place))
+                }
+            }
             let excludes = name == "select" && first + 1 < t.tokens.len() && t.tokens[first + 1].text.starts_with("!")
             if excludes && excluded { issues.push(prql_warning("PRQL forgets the earlier select !{...}, so those columns come back. Exclude all columns in one step.", span)) }
             if excludes { excluded = true }
@@ -937,6 +951,8 @@ priv fn prql_calculation(t: Tab, name: str, offset: u64, here: bool) -> str {
 
 // ---- Results that follow the cursor ----
 
+priv const PRQL_BROKEN: str = "Last result. This step has an error."
+
 priv struct PrqlFollow {
     // A query from a file, a link or the last session waits for its first run.
     ready: bool = false
@@ -1158,7 +1174,7 @@ priv fn prql_follow_cursor(mut s: State, i: u64) {
     // `select {}` is only on its way to be a step. DuckDB would show a column of NULL.
     let step = s.tabs[i].doc.text()[range.step.start..range.step.end].clone().replace(" ", "")
     if step.replace("\n", "") is "select{}" | "aggregate{}" {
-        if !s.tabs[i].meta.follow.problem.is_empty() { s.tabs[i].meta.follow.problem = "Live: the last result, as this list is empty" }
+        if !s.tabs[i].meta.follow.problem.is_empty() { s.tabs[i].meta.follow.problem = "Last result. This list is still empty." }
         return
     }
     if range.text == s.tabs[i].meta.follow.wanted { return }
@@ -1184,7 +1200,7 @@ priv fn prql_follow_run(mut s: State) needs { Duck, std.sys.Clock } {
     if f.sql.is_empty() {
         // The editor marks what is wrong with it. The rows are from before.
         s.tabs[i].meta.follow.shown = f.wanted.clone()
-        s.tabs[i].meta.follow.problem = "Live: the last result, as this step has an error"
+        s.tabs[i].meta.follow.problem = PRQL_BROKEN.clone()
         return
     }
     if s.grid.busy {
@@ -1257,9 +1273,9 @@ priv fn prql_followed(mut t: Tab, mut g: Grid) -> bool needs { Duck } {
     }
     if cancelled && t.meta.follow.superseded { t.meta.follow.shown = ""; return true }
     if restoring || !current { return true }
-    if cancelled { t.meta.follow.problem = "Live: stopped, the last result"; return true }
+    if cancelled { t.meta.follow.problem = "Last result. The step was stopped."; return true }
     let paused = error.starts_with("This step cannot follow")
-    t.meta.follow.problem = if paused { "Live is paused, as this step reads remote data or has effects" } else { "Live: the last result, as this step has an error" }
+    t.meta.follow.problem = if paused { "Live is paused, as this step reads remote data or has effects" } else { PRQL_BROKEN.clone() }
     if !paused && !(t.issues.any { issue => issue.severity == "error" }) { prql_blame(mut t, error) }
     true
 }
@@ -1285,7 +1301,9 @@ priv fn prql_run_waiting(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs, 
 // DuckDB speaks about the generated SQL. Mark the name that it does not know, or
 // the step at the cursor.
 priv fn prql_blame(mut t: Tab, error: str) {
-    let line = error.split("\n")[0].clone()
+    // The first line can be about the generated SQL: "Line 1, statement 1".
+    let lines = error.split("\n")
+    let line = lines[if lines.len() > 1 && lines[0].starts_with("Line ") && lines[0].contains(", statement ") { 1 } else { 0 }].clone()
     for kind in ["Binder Error: ", "Catalog Error: ", "Conversion Error: ", "Parser Error: "] { line = std.text.strip_prefix(line, kind) ?? line.clone() }
     let span = flowscope.Span { start: 0, end: t.doc.len() }
     if prql_up_to(t, t.selection.caret) is .Some(range) { span = range.step }
@@ -1310,6 +1328,10 @@ priv fn prql_state(s: State) -> str {
 priv fn prql_live_label(s: State) -> str {
     let f = s.tabs[s.active].meta.follow
     if !prql_follows(s, s.active) || f.shown.is_empty() { return "" }
+    if f.problem == PRQL_BROKEN {
+        let t = s.tabs[s.active]
+        for issue in t.issues { if issue.severity == "error" { return "Last result. Line ${line_at(t, editor_problem_span(issue).start) + 1}: ${issue.message}" } }
+    }
     if !f.problem.is_empty() { return f.problem.clone() }
     if f.whole { "Live: all steps" } else { "Live: after line ${f.line}" }
 }
