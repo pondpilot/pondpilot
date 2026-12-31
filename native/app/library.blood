@@ -652,7 +652,8 @@ priv fn library_update(mut s: State, move action: LibraryAction)
                 navigate_tab(mut s, move t)
             } else {
                 let sql = external_sql(s.tabs[i].doc.to_str(), s.tabs[i].meta.info.line_endings)
-                new_script(mut s, name, sql)
+                let language = s.tabs[i].meta.info.language.clone()
+                new_script(mut s, name, sql, language)
             }
         }
         .Rename => { show_dialog(mut s, "rename"); s.dialog.value = name.clone() }

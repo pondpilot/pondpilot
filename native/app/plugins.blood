@@ -15,8 +15,12 @@ priv enum PluginNext {
     Nothing
     Remote { op: str }
     Files
-    Query { current: bool }
+    Query { task: PrqlTask }
 }
+
+// What somebody asked for before the compiler was there. It only goes on with
+// that text in that tab: another one may come from a link.
+priv struct PrqlTask { kind: str = "run", tab: u64 = 0, rev: u64 = 0 }
 
 priv struct PluginState {
     name: str = ""
@@ -132,7 +136,7 @@ priv fn plugin_update(mut s: State, move action: PluginAction) needs { Duck } {
         }
         .Accept => {
             let total = s.plugin.needed
-            if s.plugin.next is .Query { current } { let run = current; plugin_queue(mut s, PRQL, total, .Query { current: run }) }
+            if s.plugin.next is .Query { task } { let wanted = task.clone(); plugin_queue(mut s, PRQL, total, .Query { task: move wanted }) }
             else { plugin_queue(mut s, SQLITE_PLUGIN, total, .Files) }
         }
         .Cancel => if plugin_running(s) { s.plugin.cancelled = true }
@@ -177,8 +181,8 @@ priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, s
                 s.plugin.needed = finished.needed
                 if s.dialog.kind == "plugin" { s.dialog.error = finished.failed.clone() }
             }
-            .Query { current } => {
-                s.plugin.next = .Query { current }
+            .Query { task } => {
+                s.plugin.next = .Query { task: task.clone() }
                 s.plugin.needed = finished.needed
                 if s.dialog.kind == "plugin" { s.dialog.error = finished.failed.clone() }
             }
@@ -193,10 +197,17 @@ priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, s
             if s.remote.open { remote_start(mut s, op) }
         }
         .Files => if s.dialog.kind == "plugin" { close_dialog(mut s) }
-        .Query { current } => {
+        .Query { task } => {
             if s.dialog.kind == "plugin" { close_dialog(mut s) }
             editor_refresh(mut s)
-            if is_prql(s.tabs[s.active]) { run_prql(mut s, current) }
+            let t = s.tabs[s.active]
+            if is_prql(t) && t.meta.info.id == task.tab && t.doc.rev() == task.rev {
+                match task.kind {
+                    "sql" => show_prql_sql(mut s)
+                    "format" => format_prql(mut s)
+                    _ => run_prql(mut s, task.kind == "step")
+                }
+            }
         }
         .Nothing => s.settings.notice = "$title support installed."
     }
@@ -214,7 +225,8 @@ priv fn plugin_message(move action: PluginAction) -> Msg { .Plugin { action: mov
 
 priv fn plugin_dialog(s: State, p: Palette, mut v: ui.View<Msg>) {
     let query = s.plugin.next is .Query { .. }
-    dialog_title(mut v, p, if query { "Run PRQL queries" } else { "Open SQLite files" })
+    let runs = s.plugin.next is .Query { task } && task.kind is "run" | "step"
+    dialog_title(mut v, p, if query { "Use PRQL" } else { "Open SQLite files" })
     if plugin_running(s) {
         v.text("progress", plugin_progress(s.plugin), v.style(ink(p.accent, 14.0, ui.FACE_MEDIUM)))
     } else {
@@ -229,7 +241,7 @@ priv fn plugin_dialog(s: State, p: Palette, mut v: ui.View<Msg>) {
         if plugin_running(s) { v.button_styled("stop", "Cancel", v.style(button(p, false)), plugin_message(.Cancel)) }
         else {
             v.button_styled("cancel", "Cancel", v.style(button(p, false)), .Dismiss)
-            v.button_styled("confirm", if query { "Download and run" } else { "Download and open" }, v.style(primary(p)), plugin_message(.Accept))
+            v.button_styled("confirm", if runs { "Download and run" } else if query { "Download" } else { "Download and open" }, v.style(primary(p)), plugin_message(.Accept))
         }
     }
 }

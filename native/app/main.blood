@@ -90,7 +90,7 @@ priv fn run_editor(mut s: State, current: bool) needs { Duck, std.sys.Clock, std
         s.status = if s.catalog.opening { RUN_TOO_EARLY.clone() } else { s.catalog.open_error.clone() }
         return
     }
-    if s.grid.busy || s.chart.busy { return }
+    if prql_run_later(mut s, current) || s.grid.busy || s.chart.busy { return }
     let i = s.active
     let kind = s.tabs[i].meta.info.kind
     if kind == "file" { refresh_file_preview(mut s); return }
@@ -752,7 +752,7 @@ priv fn run_window(mut s: State) -> u8
                 pending_save(mut s, receipts, reset || msg is .Quit | .Save)
             }
             if msg is .Flush { autosave(mut s, saves); return }
-            if msg is .Edit { action: .Tick } { editor_poll(mut s, jobs, reports, mut cmds); return }
+            if msg is .Edit { action: .Tick } { editor_poll(mut s, jobs, reports, mut cmds); prql_run_waiting(mut s); return }
             if msg is .Tick && plugin_running(s) && plugin_poll(mut s, plugin_jobs, plugin_replies) { plugin_finish(mut s) }
             if msg is .Tick && settings_pending(s) {
                 let before = s.status.clone()

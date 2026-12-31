@@ -168,7 +168,7 @@ test "PRQL queries keep their language in links, files and archives" {
 test "the first PRQL query asks for its compiler" {
     provide { Duck, std.sys.Host, RemoteDriver } {
         let s = State {}
-        s.plugin.next = .Query { current: true }
+        s.plugin.next = .Query { task: PrqlTask { kind: "step" } }
         s.plugin.needed = 4577838
         show_dialog(mut s, "plugin")
         plugin_update(mut s, .Accept)
@@ -401,5 +401,328 @@ test "every kind of value finds its row again" {
         assert prql_literal("VARCHAR", .Some("\\'||nextval('s') --")).is_none()
         assert prql_literal("VARCHAR", .Some("it''s")).is_none()
         assert prql_literal("DOUBLE", .Some("nan")).is_none() && prql_literal("STRUCT(a INTEGER)", .Some("{'a': 1}")).is_none()
+    }
+}
+
+priv fn prql_test_state(setup: str) -> State needs { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+    let s = restore("", "")
+    s.db = open_database("")
+    new_script(mut s, "setup", setup)
+    prql_test_run(mut s)
+    assert s.grid.error == ""
+    move s
+}
+
+priv fn prql_test_run(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    run_editor(mut s, false)
+    if s.grid.busy { Duck.wait(s.grid.id) }
+    poll_tabs(mut s)
+}
+
+test "after the download, only the query that asked for it goes on" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE SEQUENCE ticks")
+        defer release_grids(mut s)
+        new_script(mut s, "mine", "from s\"SELECT 7 AS n\"", PRQL)
+        let t = s.tabs[s.active]
+        let task = PrqlTask { tab: t.meta.info.id, rev: t.doc.rev() }
+        s.plugin.next = .Query { task: task.clone() }
+        plugin_finish(mut s)
+        assert s.grid.busy
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some("7")
+        // The query of a link opens while the download goes on.
+        import_script(mut s, SharedScript { name: "link", content: "from s\"SELECT 8 AS n\"", language: PRQL })
+        s.plugin.next = .Query { task: task.clone() }
+        plugin_finish(mut s)
+        assert !s.grid.busy && s.grid.id == 0
+        // The same tab, but another text.
+        let mine = s.tabs.len() - 2
+        activate(mut s, mine)
+        editor_replace(mut s.tabs[mine], flowscope.Span { start: 0, end: 0 }, "# new\n")
+        s.plugin.next = .Query { task }
+        plugin_finish(mut s)
+        assert !s.grid.busy
+    }
+}
+
+test "every PRQL command asks for the compiler, not for something else" {
+    provide { Duck, std.sys.Host, RemoteDriver } {
+        for kind in ["run", "step", "sql", "format"] {
+            let s = State {}
+            let t = document_tab(mut s, "", "from a", "q")
+            set_language(mut t, PRQL)
+            push_tab(mut s, move t)
+            prql_ask(mut s, kind, 4577838)
+            assert s.dialog.kind == "plugin"
+            plugin_update(mut s, .Accept)
+            assert s.plugin.name == PRQL && s.plugin.next is .Query { task } && task.kind == kind
+        }
+        // Another download goes on, and keeps what it was for.
+        let s = State {}
+        let t = document_tab(mut s, "", "from a", "q")
+        push_tab(mut s, move t)
+        plugin_queue(mut s, SQLITE_PLUGIN, 10, .Files)
+        prql_ask(mut s, "run", 4577838)
+        assert s.plugin.name == SQLITE_PLUGIN && s.plugin.next is .Files && !s.status.is_empty()
+    }
+}
+
+test "a PRQL query calls no functions that change data" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE t AS SELECT 1 AS nextval; CREATE SEQUENCE ticks")
+        defer release_grids(mut s)
+        for sql in ["SELECT nextval('ticks')", "SELECT \"NextVal\" ('ticks')", "SELECT * FROM ducklake_expire_snapshots('lake')",
+            "SELECT * FROM postgres_execute('db', 'DROP TABLE a')", "SELECT 1; SELECT 2", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"] {
+            assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql false"
+        }
+        for sql in ["SELECT nextval FROM t", "SELECT * FROM ducklake_snapshots('lake')", "SELECT 'nextval(1)', count(*) FROM t"] {
+            assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql true"
+        }
+    }
+}
+
+test "a duplicate of a PRQL query is one too" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("SELECT 1")
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        library_update(mut s, .Duplicate)
+        assert is_prql(s.tabs[s.active]) && s.tabs[s.active].doc.text() == "from orders"
+    }
+}
+
+test "a name that PRQL cannot write is not suggested" {
+    let schema: Vec<flowscope.SchemaTable> = [flowscope.SchemaTable { name: "odd", columns: [flowscope.ColumnSchema { name: "a`b" }, flowscope.ColumnSchema { name: "a c" }] }]
+    let t = tab("", "from odd\nselect a", PRQL)
+    place(mut t, 17, false)
+    prql_complete(mut t, schema, false)
+    let labels: Vec<str> = []
+    for item in t.suggestions { if item.kind == "column" { labels.push(item.label.clone()) } }
+    assert labels == ["a c"]
+}
+
+priv const PRQL_TEST_ORDERS: str = "CREATE TABLE orders AS SELECT * FROM (VALUES (1, 'north', 10), (2, 'south', 200), (1, 'north', 300)) t(id, region, amount)"
+priv const PRQL_TEST_SLOW: str = "from s\"SELECT count(*) AS n FROM range(400000) a, range(400000) b WHERE a.range % 7 = b.range % 5\"\ntake 5"
+priv const PRQL_TEST_CAST: str = "from orders\nderive x = s\"CAST(region AS INTEGER)\""
+
+priv fn prql_test_write(mut s: State, text: str) {
+    let i = s.active
+    let all = flowscope.Span { start: 0, end: s.tabs[i].doc.len() }
+    editor_replace(mut s.tabs[i], all, text)
+}
+
+// Starts what the cursor asks for, and leaves it running.
+priv fn prql_test_start(mut s: State, at: u64) needs { Duck, std.sys.Clock, std.sys.Process } {
+    let i = s.active
+    place(mut s.tabs[i], at, false)
+    prql_follow_cursor(mut s, i)
+    let job = EditorJob { ticket: 1, sql: s.tabs[i].doc.to_str(), program: prql_program(), part: s.tabs[i].meta.follow.wanted.clone() }
+    s.tabs[i].dirty = false
+    s.tabs[i].ticket = 1
+    let _ = editor_deliver(mut s, analyze_prql(job))
+    prql_follow_run(mut s)
+}
+
+priv fn prql_test_wait(mut s: State) needs { Duck, std.sys.Clock } {
+    if s.grid.busy { Duck.wait(s.grid.id) }
+    poll_tabs(mut s)
+}
+
+test "a step that stops in another tab leaves this one alone" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        prql_test_run(mut s)
+        let a = s.active
+        let a_id = s.grid.id
+        prql_test_write(mut s, PRQL_TEST_SLOW)
+        prql_test_start(mut s, 3)
+        assert s.grid.busy && s.tabs[a].meta.kept.is_some()
+        new_script(mut s, "b", "SELECT nothing_here")
+        prql_test_run(mut s)
+        let b_id = s.grid.id
+        assert b_id != a_id && s.grid.error.contains("nothing_here")
+        Duck.cancel(a_id)
+        Duck.wait(a_id)
+        poll_tabs(mut s)
+        assert s.grid.id == b_id && s.grid.error.contains("nothing_here")
+        assert s.tabs[a].meta.parked.id == a_id && s.tabs[a].meta.parked.rows.len() == 3 && s.tabs[a].meta.kept.is_none()
+        // And after it is closed, nothing of it is left.
+        activate(mut s, a)
+        prql_test_follow(mut s, 3)
+        close_tab(mut s, a, false)
+        assert s.grid.id == b_id
+    }
+}
+
+test "after a step fails halfway, its table still works" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        prql_test_run(mut s)
+        let i = s.active
+        prql_test_write(mut s, PRQL_TEST_CAST)
+        prql_test_start(mut s, 14)
+        prql_test_wait(mut s)
+        // Until the session has the rows again, nobody reads from it.
+        assert s.grid.rows.len() == 3 && s.grid.stale && s.tabs[i].meta.follow.lost && prql_follow_due(s)
+        prql_follow_run(mut s)
+        prql_test_wait(mut s)
+        assert s.grid.rows.len() == 3 && !s.grid.stale && s.grid.error == "" && !prql_follow_due(s)
+        assert prql_state(s) == "Live: the last result, as this step has an error" && !s.tabs[i].issues.is_empty()
+        assert full_cell_text(s.grid, 1, 1, 20) == "south"
+        s.grid.order = [-3]
+        refresh(mut s.grid)
+        prql_test_wait(mut s)
+        assert s.grid.error == "" && s.grid.rows[0][2] == .Some("300")
+    }
+}
+
+test "a step that DuckDB refuses at once never touches the table" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        prql_test_run(mut s)
+        for text in ["from orders\nderive x = s\"nothing_here\"", "from orders\nderive x = s\"random()\""] {
+            prql_test_write(mut s, text)
+            prql_test_start(mut s, 14)
+            prql_test_wait(mut s)
+            assert !s.grid.stale && !s.tabs[s.active].meta.follow.lost && s.grid.rows.len() == 3
+            assert full_cell_text(s.grid, 1, 1, 20) == "south"
+        }
+    }
+}
+
+test "a stopped step stays stopped, and Run takes the place of a running one" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        prql_test_run(mut s)
+        prql_test_write(mut s, PRQL_TEST_SLOW)
+        prql_test_start(mut s, 3)
+        assert s.grid.busy
+        Duck.cancel(s.grid.id)
+        prql_test_wait(mut s)
+        // Only the rows on screen are read again.
+        for _ in 0..3 { prql_follow_run(mut s); prql_test_wait(mut s) }
+        assert !s.grid.busy && !prql_follow_due(s) && s.grid.rows.len() == 3 && !s.grid.stale
+        assert prql_state(s) == "Live: stopped, the last result"
+
+        prql_test_write(mut s, "$PRQL_TEST_SLOW\ntake 4")
+        let end = s.tabs[s.active].doc.len()
+        prql_test_start(mut s, end)
+        assert s.grid.busy
+        prql_test_write(mut s, "from orders\ntake 1")
+        run_editor(mut s, false)
+        assert s.tabs[s.active].meta.follow.later == .Some(false)
+        prql_test_wait(mut s)
+        prql_follow_run(mut s)
+        assert !s.grid.busy
+        prql_run_waiting(mut s)
+        prql_test_wait(mut s)
+        assert s.grid.error == "" && s.grid.rows.len() == 1 && s.tabs[s.active].meta.follow.later.is_none()
+    }
+}
+
+test "the rows of a step belong to the schema of its tab" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE SCHEMA other; CREATE TABLE main.t AS SELECT * FROM range(10); CREATE TABLE other.t AS SELECT * FROM range(77)")
+        defer release_grids(mut s)
+        let catalog = s.tabs[s.active].meta.info.defaults.catalog.clone()
+        for (schema, rows) in [("main", "1: 10 rows"), ("other", "1: 77 rows"), ("main", "1: 10 rows")] {
+            new_script(mut s, "a", "from t\ntake 1000", PRQL)
+            let i = s.active
+            s.tabs[i].meta.info.defaults = SessionDefaults { catalog: catalog.clone(), schema: schema.clone(), search_path: "" }
+            s.tabs[i].meta.pending_restore = true
+            s.tabs[i].meta.follow.ready = true
+            prql_test_follow(mut s, 3)
+            assert s.grid.error == "" && prql_test_labels(s.tabs[i]) == rows
+        }
+    }
+}
+
+test "the table does not change below an open export" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders\ntake 1", PRQL)
+        prql_test_run(mut s)
+        s.exporting.open = true
+        prql_test_start(mut s, 2)
+        assert !s.grid.busy
+        s.exporting.open = false
+        prql_follow_run(mut s)
+        assert s.grid.busy
+    }
+}
+
+test "a click adds its step behind the rows on screen" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        prql_test_run(mut s)
+        let i = s.active
+        prql_test_write(mut s, "from orders\nfilter amount > 50\nselect {zz = nope.x.y.z +}")
+        prql_test_start(mut s, 14)
+        assert s.grid.busy
+        // The cursor goes on to a broken step while the filter runs.
+        prql_test_start(mut s, 40)
+        prql_test_wait(mut s)
+        assert s.grid.total == 2 && s.tabs[i].meta.follow.at == 30
+        // A space at the end changes no step.
+        let end = s.tabs[i].doc.len()
+        editor_replace(mut s.tabs[i], flowscope.Span { start: end, end }, " ")
+        prql_test_follow(mut s, 14)
+        assert s.tabs[i].meta.follow.at_rev == s.tabs[i].doc.rev() + 1
+
+        // The rows of an earlier step stay when a later one fails halfway.
+        prql_test_write(mut s, PRQL_TEST_CAST)
+        prql_test_follow(mut s, 2)
+        prql_test_follow(mut s, 14)
+        assert prql_state(s) == "Live: the last result, as this step has an error"
+        prql_open_menu(mut s, .Some(1), 1)
+        assert s.dialog.kind == "step" && s.dialog.value == "south"
+        prql_add_step(mut s, .Filter { op: "==" }, 1, .Some("south"))
+        assert s.tabs[i].doc.text() == "from orders\nfilter region == \"south\"\nderive x = s\"CAST(region AS INTEGER)\""
+    }
+}
+
+test "a new step keeps values and names as they are" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE one AS SELECT 'a  b' AS v, 1 AS \"q\"\"q\", 2 AS \"a`b\" UNION ALL SELECT 'a b', NULL, 3")
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from one | sort v | take 100", PRQL)
+        prql_test_run(mut s)
+        prql_test_follow(mut s, 2)
+        let i = s.active
+        prql_add_step(mut s, .Filter { op: "==" }, 0, .Some("a  b"))
+        assert s.tabs[i].doc.text() == "from one | filter v == \"a  b\" | sort v | take 100"
+        prql_test_write(mut s, "from one | take 100")
+        prql_test_follow(mut s, 2)
+        prql_add_step(mut s, .Count, 0, .None)
+        assert s.tabs[i].doc.text() == "from one | group {v} ( aggregate {rows = count this} ) | sort {-rows} | take 100"
+        assert prql_reflow("a \"\\\"  \n\"\n  b", .Some("  ")) == "a \"\\\"  \n\"\n    b"
+
+        prql_test_write(mut s, "from one")
+        prql_test_follow(mut s, 2)
+        // A backtick would be lost, and `ab` could be another column.
+        for step in [PrqlStep.Count, .Summarize, .Keep, .Sort { down: true }] { assert prql_step_text(s, step, 2, .None).is_none() }
+        assert prql_step_text(s, .Remove, 0, .None).is_none()
+        prql_open_menu(mut s, .None, 2)
+        assert prql_menu(s).len() == 1
+        prql_test_click(mut s, .Summarize, 1)
+        assert s.grid.rows[0][1] == .Some("1")
+        assert prql_literal("DATE", .Some("0044-03-15 (BC)")).is_none() && prql_literal("TIMESTAMP", .Some("0044-03-15 12:00:00 (BC)")).is_none()
+        new_script(mut s, "b", "from s\"SELECT TIMESTAMP_NS '2026-01-02 03:04:05.123456789' AS t\"", PRQL)
+        prql_test_run(mut s)
+        prql_test_click(mut s, .Filter { op: ">=" }, 0)
+        assert s.grid.total == 1 && s.tabs[s.active].doc.text().contains(">=")
     }
 }

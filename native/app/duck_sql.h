@@ -320,8 +320,13 @@ static bool materialize(Query *q) {
     // Look before the previous result goes away. It stays if this one fails.
     const bool follow = q->follow;
     q->follow = false;
-    if (follow && (!restore_session(q) || !pond_statement_reads(q->conn, q->sql) ||
-                   !pond_statement_follows(q->conn, q->sql, q->error, sizeof(q->error)))) return false;
+    q->untouched = follow;
+    if (follow) {
+        if (!restore_session(q)) return false;
+        if (!pond_statement_reads(q->conn, q->sql)) return fail(q, POND_NOT_FOLLOWED);
+        if (!pond_statement_follows(q->conn, q->sql, q->error, sizeof(q->error))) return false;
+    }
+    q->untouched = false;
     free_labels(q);
     q->has_result = false;
     q->counted = false;

@@ -187,7 +187,7 @@ priv fn state_prql(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Window
         s.dialog.menu.place = .Some(ui.Rect.new(s.sidebar + 120.0, 400.0, 0.0, 0.0))
     }
     if c.panel == "download" {
-        s.plugin.next = .Query { current: false }
+        s.plugin.next = .Query { task: PrqlTask {} }
         s.plugin.needed = 4577838
         show_dialog(mut s, "plugin")
     }

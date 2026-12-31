@@ -183,6 +183,12 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
         if !s.tabs[i].meta.parked.busy { continue }
         poll(mut s.tabs[i].meta.parked)
         if s.tabs[i].meta.parked.busy { continue }
+        if s.tabs[i].meta.kept.is_some() {
+            let grid = std.mem.replace(mut s.tabs[i].meta.parked, Grid {})
+            let returned = prql_followed(mut s.tabs[i], mut grid)
+            s.tabs[i].meta.parked = move grid
+            if returned { continue }
+        }
         if s.tabs[i].meta.parked.job == "query" {
             let id = s.tabs[i].meta.parked.id
             let ran_script = s.tabs[i].meta.parked.error.is_empty() && s.tabs[i].meta.parked.origin.length > 0
@@ -207,7 +213,8 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
     if !s.grid.busy { return }
     poll(mut s.grid)
     if s.grid.busy { return }
-    if s.followed.is_some() && s.grid.job == "query" && prql_followed(mut s) { return }
+    let active = s.active
+    if prql_followed(mut s.tabs[active], mut s.grid) { return }
     if s.grid.job == "query" {
         let i = s.active
         read_defaults(mut s.tabs[i], s.grid.id, s.grid.error.is_empty() && s.grid.origin.length > 0)

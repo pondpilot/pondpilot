@@ -49,9 +49,13 @@ priv fn prql_literal(kind: str, value: Option<str>) -> Option<str> {
         return .Some(if digits > 18 || text.contains("e") || text.contains("E") { "s\"$text\"" } else { text.clone() })
     }
     if kind == "BOOLEAN" { return if text is "true" | "false" { .Some(text.clone()) } else { .None } }
-    if kind == "DATE" { return if prql_date(text, 10) { .Some("@$text") } else { .None } }
+    if kind == "DATE" { return if text.len() == 10 && prql_date(text, 10) { .Some("@$text") } else { .None } }
     if kind is "TIMESTAMP" | "TIMESTAMP_S" | "TIMESTAMP_MS" | "TIMESTAMP_NS" {
-        return if text.len() >= 19 && prql_date(text, 10) { .Some("@${text[0..10]}T${text[11..text.len()]}") } else { .None }
+        if text.len() < 19 || !prql_date(text, 10) { return .None }
+        // Not `0044-03-15 12:00:00 (BC)`.
+        for i in 11..text.len() { if !script_digit(text.byte(i)) && !(text.byte(i) is ':' | '.') { return .None } }
+        // PRQL has no more than six digits behind the seconds.
+        return .Some(if text.len() > 26 { "s\"TIMESTAMP_NS '$text'\"" } else { "@${text[0..10]}T${text[11..text.len()]}" })
     }
     if kind != "VARCHAR" { return .None }
     let out = "\""
@@ -125,6 +129,7 @@ priv fn prql_step_text(s: State, step: PrqlStep, col: u64, value: Option<str>) -
     let names: Vec<str> = []
     for i in chosen { names.push(prql_column(s, i)) }
     let list = std.text.join(names, ", ")
+    for i in chosen { if step != .Remove && !prql_writable(s.grid.headers[i]) { return .None } }
     match step {
         .Filter { op } => {
             let literal = prql_literal(grid_type(s.grid, col), value)?
@@ -140,7 +145,12 @@ priv fn prql_step_text(s: State, step: PrqlStep, col: u64, value: Option<str>) -
             let rows = prql_free("rows", headers)
             .Some("group {$list} (\n  aggregate {$rows = count this}\n)\nsort {-$rows}")
         }
-        .Summarize => .Some("aggregate {\n  rows = count this,\n  filled = s\"count({$name})\",\n  minimum = min $name,\n  average = average $name,\n  maximum = max $name,\n  total = sum $name,\n}")
+        .Summarize => {
+            // The name can have a quote of its own.
+            let quotes = if name.contains("\"") { "\"\"\"" } else { "\"" }
+            let filled = "s${quotes}count({$name})$quotes"
+            .Some("aggregate {\n  rows = count this,\n  filled = $filled,\n  minimum = min $name,\n  average = average $name,\n  maximum = max $name,\n  total = sum $name,\n}")
+        }
         .Keep | .Remove => {
             let keep = step == .Keep
             // The compiler forgets an earlier `select !{...}`, so always say
@@ -149,6 +159,7 @@ priv fn prql_step_text(s: State, step: PrqlStep, col: u64, value: Option<str>) -
             let used: Vec<str> = []
             for i in 0..s.grid.headers.len() {
                 if chosen.contains(i) != keep { continue }
+                if !prql_writable(s.grid.headers[i]) { return .None }
                 let label = prql_free(s.grid.headers[i], used)
                 used.push(label.clone())
                 let source = prql_column(s, i)
@@ -159,6 +170,33 @@ priv fn prql_step_text(s: State, step: PrqlStep, col: u64, value: Option<str>) -
     }
 }
 
+// The lines of a new step with an indentation, or as a single line. Values and
+// names stay as they are.
+priv fn prql_reflow(text: str, indent: Option<str>) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    let open: u8 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if open != 0 {
+            if b == '\\' && open == '"' { i += 1 } else if b == open { open = 0 }
+        } else if b is '"' | '`' { open = b }
+        else if b == '\n' {
+            out.push(text[from..i])
+            from = i + 1
+            if indent is .Some(space) { out.push("\n"); out.push(space) }
+            else {
+                while from < text.len() && text.byte(from) == ' ' { from += 1 }
+                out.push(if text[from..text.len()].starts_with("sort ") { " | " } else { " " })
+            }
+        }
+        i += 1
+    }
+    out.push(text[from..text.len()])
+    move out
+}
+
 // Behind a step, in the way that the query is written.
 priv fn prql_insert(mut t: Tab, at: u64, text: str) {
     let source = t.doc.text()
@@ -167,9 +205,7 @@ priv fn prql_insert(mut t: Tab, at: u64, text: str) {
     let rest = source[at..end].clone().trim().clone()
     if rest.starts_with("|") || rest.starts_with(")") {
         // `from a | take 5`: more steps, or the bracket of a `let`, follow.
-        let flat = text.replace("\nsort ", " | sort ").replace("\n", " ")
-        while flat.contains("  ") { flat = flat.replace("  ", " ") }
-        let piped = " | $flat"
+        let piped = " | ${prql_reflow(text, .None)}"
         editor_replace(mut t, flowscope.Span { start: at, end: at }, piped)
         place(mut t, at + piped.len(), false)
         return
@@ -179,7 +215,7 @@ priv fn prql_insert(mut t: Tab, at: u64, text: str) {
     for span in prql_steps_of(t) { if span.end == at { first = line_at(t, span.start) } }
     let indent = source[t.starts[first]..t.starts[first] + indentation(source[t.starts[first]..line_end(t, first)])].clone()
     // Behind a comment at the end of the line, which belongs to the step.
-    let inserted = "\n$text".replace("\n", "\n$indent")
+    let inserted = "\n$indent${prql_reflow(text, .Some(indent))}"
     editor_replace(mut t, flowscope.Span { start: end, end }, inserted)
     place(mut t, end + inserted.len(), false)
 }
@@ -194,7 +230,10 @@ priv fn prql_add_step(mut s: State, step: PrqlStep, col: u64, value: Option<str>
     let i = s.active
     let at = s.tabs[i].meta.follow.at
     if !prql_result_menu(s) || s.tabs[i].meta.follow.at_rev != s.tabs[i].doc.rev() + 1 || col >= s.grid.headers.len() { s.status = PRQL_REFUSED; return }
-    let .Some(text) = prql_step_text(s, step, col, value) else { s.status = "This step has no columns left."; return }
+    let .Some(text) = prql_step_text(s, step, col, value) else { 
+        s.status = if (s.grid.headers.any { name => !prql_writable(name) }) { "PRQL cannot write a column name with a backtick." } else { "This step has no columns left." }
+        return
+    }
     let last: Option<flowscope.Span> = .None
     for span in prql_steps_of(s.tabs[i]) { if span.end == at { last = .Some(span) } }
     // A second order in a row would only hide the first one.
@@ -210,13 +249,7 @@ priv fn prql_add_step(mut s: State, step: PrqlStep, col: u64, value: Option<str>
 
 priv fn prql_step_message(move step: PrqlStep) -> Msg { .PrqlStep { step: move step } }
 
-priv fn prql_menu(s: State) -> Vec<MenuItem> {
-    let col = s.dialog.choice
-    let items: Vec<MenuItem> = []
-    if col >= s.grid.headers.len() { return move items }
-    let kind = grid_type(s.grid, col)
-    let value: Option<str> = if s.dialog.flag { .None } else { .Some(s.dialog.value.clone()) }
-    let cell = s.dialog.owner != 0
+priv fn prql_menu_steps(s: State, mut items: Vec<MenuItem>, col: u64, kind: str, value: Option<str>, cell: bool) {
     if cell && value.is_none() {
         items.push(menu_command("only", "Keep only empty values", prql_step_message(.Filter { op: "==" })))
         items.push(menu_command("without", "Remove empty values", prql_step_message(.Filter { op: "!=" })))
@@ -247,8 +280,18 @@ priv fn prql_menu(s: State) -> Vec<MenuItem> {
         items.push(menu_command("keep", if count == 1 { "Keep only this column" } else { "Keep only these $count columns" }, prql_step_message(.Keep)))
         items.push(menu_command("remove", if count == 1 { "Remove column" } else { "Remove $count columns" }, prql_step_message(.Remove)))
     }
+}
+
+priv fn prql_menu(s: State) -> Vec<MenuItem> {
+    let col = s.dialog.choice
+    let items: Vec<MenuItem> = []
+    if col >= s.grid.headers.len() { return move items }
+    let kind = grid_type(s.grid, col)
+    let value: Option<str> = if s.dialog.flag { .None } else { .Some(s.dialog.value.clone()) }
+    let cell = s.dialog.owner != 0
+    if prql_writable(s.grid.headers[col]) { prql_menu_steps(s, mut items, col, kind, value, cell) }
     items.push(menu_command("copy", if cell { "Copy value" } else { "Copy name" },
-        file_msg(.Copy { text: if !cell { s.grid.headers[col].clone() } else if s.dialog.flag { "NULL" } else { s.dialog.value.clone() } }), "", true))
+        file_msg(.Copy { text: if !cell { s.grid.headers[col].clone() } else if s.dialog.flag { "NULL" } else { s.dialog.value.clone() } }), "", !items.is_empty()))
     move items
 }
 
