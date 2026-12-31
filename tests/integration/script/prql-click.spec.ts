@@ -138,6 +138,21 @@ test('adds a step behind the one that the table shows', async ({
   await expect(activeScriptEditor.getByText('Live: after line 5')).toBeVisible();
 });
 
+test('goes behind the visible rows when the last step has an error', async ({
+  page,
+  startPrqlWith,
+  activeScriptEditor,
+  pick,
+  expectQuery,
+}) => {
+  await startPrqlWith(ORDERS, 'from orders');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('filter nothing == 1', { delay: 20 });
+  await expect(activeScriptEditor.getByText('as this step has an error')).toBeVisible();
+  await pick('Sort descending', 'amount');
+  await expectQuery('from orders\nsort {-amount}\nfilter nothing == 1');
+});
+
 test('removing a value keeps empty ones', async ({
   startPrqlWith,
   pick,

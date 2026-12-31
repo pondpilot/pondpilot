@@ -359,8 +359,15 @@ export class PrqlLive {
   }
 
   private markShownEnd(end: number): void {
-    // A range of one character. An empty one would grow with text typed behind it.
-    this.shownEnd.set([{ range: this.toRange(Math.max(0, end - 1), end), options: {} }]);
+    // The last character of the step, without the steps that somebody types behind it.
+    this.shownEnd.set([
+      {
+        range: this.toRange(Math.max(0, end - 1), end),
+        options: {
+          stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+        },
+      },
+    ]);
   }
 
   /** The step that the table shows. After a reload, only its SQL is known. */
@@ -390,6 +397,8 @@ export class PrqlLive {
 
     const { signal } = new AbortController();
     const part = getPrqlUpToStep(source, position);
+    // Somebody changed that step, and it does not compile now.
+    if (this.database && !(await this.database.getQuery(part))) return 'refused';
     const choices = await this.getNameChoices(source, part);
     let edit = addPrqlStep(source, position, request, choices[0]);
     let isImpossible = true;
