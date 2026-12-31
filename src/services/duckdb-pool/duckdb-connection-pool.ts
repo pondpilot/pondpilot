@@ -1,10 +1,11 @@
-import type { AsyncDuckDB, AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
+import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
 import type { TabId } from '@models/tab';
 import { AsyncDuckDBPooledConnection } from '@services/duckdb-pool/duckdb-pooled-connection';
 import {
   AsyncDuckDBPooledStreamReader,
   discardDuckDBResult,
 } from '@services/duckdb-pool/duckdb-pooled-streaming-reader';
+import type { DuckDBWithWatchedFiles } from '@services/duckdb-pool/duckdb-with-watched-files';
 import { PoolTimeoutError } from '@services/duckdb-pool/timeout-error';
 import { toAbortablePromise } from '@utils/abort';
 import {
@@ -96,7 +97,7 @@ export class AsyncDuckDBConnectionPool {
   /** The maximum number of connection this pool can grow to */
   protected readonly _maxSize: number;
   /** The async duckdb */
-  protected readonly _bindings: AsyncDuckDB;
+  protected readonly _bindings: DuckDBWithWatchedFiles;
   /** The list of open duckdb connections (pool) */
   protected readonly _connections: AsyncDuckDBConnection[];
   /** The set of connections in use (indexes) */
@@ -442,7 +443,7 @@ export class AsyncDuckDBConnectionPool {
    * @param checkpointConfig Optional configuration for checkpoint behavior
    */
   constructor(
-    bindings: AsyncDuckDB,
+    bindings: DuckDBWithWatchedFiles,
     maxSize: number,
     updateStateCallback?: UpdateStateFn,
     checkpointConfig?: Partial<CheckpointConfig>,
@@ -1461,7 +1462,7 @@ export class AsyncDuckDBConnectionPool {
   // same or compatible APIs
 
   /** Access the database instance aka bindings */
-  public get bindings(): AsyncDuckDBConnection['bindings'] {
+  public get bindings(): DuckDBWithWatchedFiles {
     return this._bindings;
   }
 

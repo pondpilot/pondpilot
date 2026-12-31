@@ -90,7 +90,7 @@ async function refresh(
 
   await writeGoogleSheetFile(entry.handle, bytes);
   const fileName = `${entry.uniqueAlias}.${entry.ext}`;
-  const file = await registerFileHandle(conn, entry.handle, fileName, true);
+  const file = await registerFileHandle(conn, entry.handle, fileName);
 
   const sources = Array.from(useAppStore.getState().dataSources.values()).filter(
     (source): source is XlsxSheetView =>

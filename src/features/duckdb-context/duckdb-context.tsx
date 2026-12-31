@@ -6,6 +6,7 @@ import { useTabCoordinationContext } from '@features/tab-coordination-context';
 import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import { setCurrentDuckDBConnectionPool } from '@services/duckdb-pool/current-pool';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { DuckDBWithWatchedFiles } from '@services/duckdb-pool/duckdb-with-watched-files';
 import { markTransient, setAppLoadState, useAppStore } from '@store/app-store';
 import {
   buildSearchPathStatement,
@@ -275,7 +276,7 @@ export const DuckDBConnectionPoolProvider = ({
         const bootDatabase = async (
           bundle: duckdb.DuckDBBundle,
           reportErrors: boolean,
-        ): Promise<duckdb.AsyncDuckDB> => {
+        ): Promise<DuckDBWithWatchedFiles> => {
           // Create a blob URL for the worker script. The bootstrap installs a
           // console filter that drops known-noisy MotherDuck wasm_extension logs
           // before loading the real DuckDB worker.
@@ -305,10 +306,10 @@ export const DuckDBConnectionPoolProvider = ({
           }
 
           // Create worker and database
-          let bootedDb: duckdb.AsyncDuckDB;
+          let bootedDb: DuckDBWithWatchedFiles;
           try {
             worker.current = new Worker(worker_url);
-            bootedDb = new duckdb.AsyncDuckDB(logger, worker.current);
+            bootedDb = new DuckDBWithWatchedFiles(logger, worker.current);
             memoizedStatusUpdate({
               state: 'loading',
               message: 'Loading DuckDB... 0%',
