@@ -42,6 +42,8 @@ interface PrqlEditorProps {
   /** Changes when the query may find other data than before. */
   dataVersion: unknown;
   isLive: boolean;
+  /** Whether the query may do something before the user runs it. */
+  isTrusted: boolean;
   remoteCatalogs: Set<string>;
   onChange: (value: string) => void;
   onBlur: () => void;
@@ -92,7 +94,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     [],
   );
 
-  const { active, isLive, dataVersion } = props;
+  const { active, isLive, isTrusted, dataVersion } = props;
   useEffect(() => {
     liveRef.current?.setPool(pool);
   }, [pool]);
@@ -106,6 +108,9 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
   useDidUpdate(() => {
     liveRef.current?.toggle();
   }, [isLive]);
+  useDidUpdate(() => {
+    liveRef.current?.trust();
+  }, [isTrusted]);
 
   const getColumns = async (source: string): Promise<PrqlColumn[]> => {
     const { signal } = new AbortController();
@@ -125,6 +130,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       const { onLiveStep, onLiveStatus, schema: currentSchema } = latestRef.current;
       return {
         isEnabled: latestRef.current.isLive,
+        isTrusted: latestRef.current.isTrusted,
         remoteCatalogs: latestRef.current.remoteCatalogs,
         currentCatalog: currentSchema?.defaultCatalog,
         getShownSql: latestRef.current.getShownSql,

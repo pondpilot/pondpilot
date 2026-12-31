@@ -9,10 +9,12 @@ export function markDataChanged(): void {
   listeners.forEach((listener) => listener());
 }
 
+export const getDataVersion = (): number => version;
+
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
 
 /** Changes whenever a script may have changed data, in any tab. */
-export const useDataVersion = (): number => useSyncExternalStore(subscribe, () => version);
+export const useDataVersion = (): number => useSyncExternalStore(subscribe, getDataVersion);

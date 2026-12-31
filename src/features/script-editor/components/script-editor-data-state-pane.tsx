@@ -27,6 +27,7 @@ const LIVE_HINTS: Record<PrqlLiveStatus, string> = {
   error: 'Live: the table follows the cursor',
   remote: 'Live is paused, as this query reads remote data',
   unsafe: 'Live is paused, as this query may do more than read data',
+  foreign: 'This query came from a link or a file. Click to let the table follow the cursor',
 };
 
 interface ScriptEditorDataStatePaneProps {
@@ -76,7 +77,7 @@ export const ScriptEditorDataStatePane = ({
   const running = scriptState === 'running';
   const error = scriptState === 'error';
   const executedSuccess = scriptState === 'success';
-  const isLivePaused = liveMode?.status === 'remote' || liveMode?.status === 'unsafe';
+  const isLivePaused = !!liveMode && !['on', 'error'].includes(liveMode.status);
 
   const [scriptExecutionTimeInSec, setScriptExecutionTimeInSec] = useState(0);
   const timerRef = useRef<NodeJS.Timeout | null>(null);

@@ -5,7 +5,7 @@ import {
   MIN_VERSION_INTERVAL_MS,
 } from '@consts/version-history';
 import { createScriptVersionController } from '@controllers/script-version';
-import { createSQLScript, updateSQLScriptContent } from '@controllers/sql-script';
+import { createSQLScript, trustSQLScript, updateSQLScriptContent } from '@controllers/sql-script';
 import {
   getOrCreateTabFromScript,
   removeLiveScriptContentSnapshot,
@@ -399,6 +399,7 @@ export const ScriptEditor = ({
     // formatting of "Format on run".
     handleEditorValueChange.cancel();
     await handleQuerySaveRef.current(fullQuery);
+    trustSQLScript(scriptId);
 
     // Create a version before running the query
     await createVersion('run');
@@ -696,6 +697,13 @@ export const ScriptEditor = ({
   useImperativeHandle(addStepRef, () => async (request: PrqlStepRequest) => {
     const outcome = await editorRef.current?.live?.addStep(request);
     if (outcome === 'needs-run') runSelectionFromEditor();
+    if (outcome === 'unchecked') {
+      showAlert({
+        title: 'Step added',
+        message: 'Press Run to see its result.',
+        autoClose: ALERT_TIMING.LONG,
+      });
+    }
     if (outcome === 'refused') {
       showAlert({
         title: 'No step added',
@@ -763,8 +771,11 @@ export const ScriptEditor = ({
                   isEnabled: preferences.prqlLive,
                   status: liveStatus,
                   onToggle: () => {
-                    updatePreference('prqlLive', !preferences.prqlLive);
                     setLiveStep(null);
+                    if (sqlScript.isForeign) {
+                      trustSQLScript(scriptId);
+                      updatePreference('prqlLive', true);
+                    } else updatePreference('prqlLive', !preferences.prqlLive);
                   },
                 }
               : undefined
@@ -805,6 +816,7 @@ export const ScriptEditor = ({
                   active={active ?? true}
                   dataVersion={dataVersion}
                   isLive={preferences.prqlLive && !!showLiveQuery}
+                  isTrusted={!sqlScript?.isForeign}
                   remoteCatalogs={remoteCatalogs}
                   getShownSql={() => {
                     const tab = useAppStore.getState().tabs.get(tabId);
@@ -813,7 +825,7 @@ export const ScriptEditor = ({
                   onLiveStatus={(status) => {
                     setLiveStatus(status);
                     // The table still has the data of an older query then.
-                    if (status === 'remote' || status === 'unsafe') setLiveStep(null);
+                    if (status !== 'on' && status !== 'error') setLiveStep(null);
                   }}
                   onLiveStep={(step) => {
                     setLiveStep(step);
