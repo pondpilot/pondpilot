@@ -18,30 +18,32 @@ priv fn agent_test_catalog(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs
 // Calls a tool like the window does, and lets the app work until it answers.
 priv fn agent_test_call(mut s: State, tool: str, arguments: str) -> AgentReply
     needs { ui.WindowHost, Duck, Exporter, std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    let step = agent_call(mut s, tool, arguments)
-    let pending: Option<AgentWait> = .None
-    match move step {
-        .Done { text } => return AgentReply { text }
-        .Failed { error } => return AgentReply { text: error, failed: true }
-        .Wait { wait } => pending = .Some(move wait)
+    let step = agent_start(mut s, tool, arguments)
+    loop {
+        let pending: Option<AgentWait> = .None
+        match move step {
+            .Done { text } => return AgentReply { text }
+            .Failed { error } => return AgentReply { text: error, failed: true }
+            .Wait { wait } => pending = .Some(move wait)
+        }
+        let .Some(wait) = move pending else { return AgentReply { failed: true } }
+        for turn in 0..10000 {
+            if !agent_waiting(s, wait) { break }
+            agent_test_step(mut s)
+        }
+        step = agent_ready(mut s, wait)
     }
-    let .Some(wait) = move pending else { return AgentReply { failed: true } }
-    for turn in 0..10000 {
-        if !agent_waiting(s, wait) { break }
-        poll(mut s.agent.grid)
-        poll_tabs(mut s)
-        grid_ready(mut s)
-        step_catalog(mut s)
-        if s.chart.busy { chart_poll(mut s) }
-        if s.exporting.job != 0 { export_poll(mut s) }
-        std.time.sleep(std.time.millis(1))
-    }
-    let last = agent_ready(mut s, wait)
-    match move last {
-        .Done { text } => AgentReply { text }
-        .Failed { error } => AgentReply { text: error, failed: true }
-        .Wait { .. } => AgentReply { failed: true }
-    }
+}
+
+// What a tick of the window does.
+priv fn agent_test_step(mut s: State) needs { ui.WindowHost, Duck, Exporter, std.sys.Clock, std.sys.Fs } {
+    if s.agent.grid.busy { poll(mut s.agent.grid) }
+    poll_tabs(mut s)
+    grid_ready(mut s)
+    step_catalog(mut s)
+    if s.chart.busy { chart_poll(mut s) }
+    if s.exporting.job != 0 { export_poll(mut s) }
+    std.time.sleep(std.time.millis(1))
 }
 
 priv fn agent_test_id(reply: AgentReply) -> u64 {
@@ -165,6 +167,79 @@ test "tools name wrong and missing arguments, and wait for a dialog of the user"
         assert agent_call(mut s, "create_script", "{\"text\":\"SELECT 1\"}") is .Failed { error } && error.contains("dialog")
         assert s.dialog.kind == "clear-app"
         assert agent_call(mut s, "get_workspace", "{}") is .Done { text } && text.contains("\"dialog\":\"clear-app\"")
+    }
+}
+
+test "a call waits for its turn instead of failing" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let s = restore("", "")
+        defer release_grids(mut s)
+        agent_test_ready(mut s)
+        // Each call follows directly, before the explorer knows the table.
+        let id = agent_test_id(agent_test_call(mut s, "create_script", "{\"text\":\"CREATE OR REPLACE TABLE fresh AS SELECT 1 AS id\"}"))
+        for tool in ["describe_table", "drop_table"] {
+            assert !agent_test_call(mut s, "run_script", "{\"id\":$id}").failed
+            assert s.refresh_catalog || catalog_busy(s)
+            assert !agent_test_call(mut s, tool, "{\"table\":\"fresh\"}").failed
+        }
+        assert agent_test_call(mut s, "list_tables", "{}").text.contains("\"total\":0")
+
+        // Three agents at once, in the order in which they ask.
+        let dir = std.r#test.TempDir.with_prefix("pond-agent")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        s.folder = dir.path().clone()
+        s.owner = "me"
+        std.sys.Fs.create_dir(agent_folder(s.folder))?
+        for n in 1..4 {
+            let request = AgentRequest { owner: "me", tool: "query", arguments: "{\"sql\":\"SELECT $n AS n, count(*) FROM range(20000000)\"}" }
+            std.sys.write_text("${agent_folder(s.folder)}/$n.request", std.json.encode(request))?
+        }
+        agent_tick(mut s)
+        assert s.agent.waits.len() == 3 && s.agent.grid.busy
+        for turn in 0..10000 {
+            if s.agent.waits.is_empty() { break }
+            agent_test_step(mut s)
+            agent_tick(mut s)
+        }
+        for n in 1..4 {
+            let reply = std.json.decode<AgentReply>(std.sys.Fs.read_text("${agent_folder(s.folder)}/$n.reply")?)?
+            assert !reply.failed && reply.text.contains("[\"$n\",\"20000000\"]")
+        }
+    }
+}
+
+test "a missing download is named and never blocks the other tools" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        defer release_grids(mut s)
+        agent_test_ready(mut s)
+        assert agent_missing("prql").contains("install_support with the name prql,") && agent_missing(SQLITE_PLUGIN).contains("name sqlite,")
+        assert agent_test_call(mut s, "install_support", "{\"name\":\"excel\"}").failed
+        // A download that fails, one that lasts, and one of something else.
+        s.plugin = PluginState { name: "quack", total: 10 }
+        let lasting = agent_ready(mut s, AgentWait { kind: "install", note: "quack" })
+        assert lasting is .Done { text } && text.contains("Still downloading")
+        if plugin_bytes(PRQL) != 0 { assert agent_test_call(mut s, "install_support", "{\"name\":\"prql\"}").text.contains("Quack") }
+        s.plugin.failed = "Could not download Quack support."
+        plugin_finish(mut s)
+        if plugin_bytes("quack") != 0 {
+            let failed = agent_ready(mut s, AgentWait { kind: "install", note: "quack" })
+            assert failed is .Failed { error } && error.contains("Could not download")
+        }
+        // The compiler is only missing where nobody downloaded it.
+        let id = agent_test_id(agent_test_call(mut s, "create_script", "{\"language\":\"prql\",\"text\":\"from s\\\"SELECT 7 AS n\\\"\"}"))
+        let ran = agent_test_call(mut s, "run_script", "{\"id\":$id}")
+        if plugin_bytes(PRQL) != 0 { assert ran.failed && ran.text.contains("install_support") } else { assert !ran.failed && ran.text.contains("[\"7\"]") }
+        assert s.dialog.kind.is_empty()
+
+        let dir = std.r#test.TempDir.with_prefix("pond-agent")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let file = dir.join("notes.sqlite")?
+        std.sys.write_text(file, "SQLite format 3\0${std.text.repeat("\0", 1008)}")?
+        let added = agent_test_call(mut s, "add_data", "{\"paths\":[${std.json.encode(file)}]}")
+        if plugin_bytes(SQLITE_PLUGIN) != 0 { assert added.text.contains("install_support with the name sqlite") }
+        assert s.dialog.kind.is_empty() && s.plugin.files.is_empty()
+        assert !agent_test_call(mut s, "create_script", "{\"text\":\"SELECT 1\"}").failed
     }
 }
 
