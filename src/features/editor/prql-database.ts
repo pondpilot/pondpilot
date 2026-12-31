@@ -98,9 +98,10 @@ export class PrqlDatabase {
         const sql = compiled.output.trim();
         // Typing in one query of a script moves the others, but their SQL is the same.
         return await this.ask(this.checks, `${version} ${sql}`, async () => {
-          const { isSafe, trees } = await this.inspector.inspect(sql);
+          const { isSafe, trees, remoteDatabases } = await this.inspector.inspect(sql);
           const { remoteCatalogs, currentCatalog } = this.getScope();
-          const reach = getSqlReach(trees, remoteCatalogs, currentCatalog);
+          const remote = new Set([...remoteCatalogs, ...remoteDatabases]);
+          const reach = getSqlReach(trees, remote, currentCatalog);
           return { sql, isSafe, reach, version };
         });
       } catch (error) {

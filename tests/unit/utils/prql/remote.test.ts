@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from '@jest/globals';
 import type { AnyDataSource } from '@models/data-source';
-import { getRemoteCatalogs, getSqlReach, SqlReach } from '@utils/prql/remote';
+import { findRemoteDatabases, getRemoteCatalogs, getSqlReach, SqlReach } from '@utils/prql/remote';
 
 // What `json_serialize_sql` of DuckDB 1.5.2 returned for each query.
 const queries = JSON.parse(readFileSync(join(__dirname, 'remote.fixture.json'), 'utf8')) as {
@@ -29,6 +29,21 @@ describe('remote data', () => {
     '%j is %s',
     (sql, expected) => expect(reach(sql)).toBe(expected),
   );
+
+  it('knows databases that the app did not attach', () => {
+    const database = (name: string, type: string, path: string | null) => ({ name, type, path });
+    const remote = findRemoteDatabases([
+      database('memory', 'duckdb', null),
+      database('pondpilot', 'duckdb', '__pondpilot__/pondpilot.db'),
+      database('mine', 'duckdb', 'opfs://mine.duckdb'),
+      // A shared database, which MotherDuck attaches by itself.
+      database('Sample_data', 'motherduck', '_share/sample_data/23b0d623'),
+      database('web', 'duckdb', 'https://example.com/a.duckdb'),
+      database('bucket', 'duckdb', 's3://bucket/a.duckdb'),
+      database('crm', 'postgres', 'host=localhost'),
+    ]);
+    expect([...remote]).toEqual(['sample_data', 'web', 'bucket', 'crm']);
+  });
 
   it('counts the current catalog of the tab', () => {
     expect(reach('SELECT * FROM orders', 'sales')).toBe('remote');

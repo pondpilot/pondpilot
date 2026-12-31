@@ -98,10 +98,13 @@ class SqlToPrql {
 
   /** Whether a query can run now without a cost or an effect. */
   private async mayRun(sql: string): Promise<boolean> {
-    const { isSafe, trees } = await inspectSql(this.pool, sql);
+    const { isSafe, trees, remoteDatabases } = await inspectSql(this.pool, sql);
     if (!isSafe || !this.isTrusted) return false;
     const { dataSources, databaseMetadata, sqlScriptSessions, tabs } = useAppStore.getState();
-    const catalogs = getRemoteCatalogs(dataSources.values(), databaseMetadata.keys());
+    const catalogs = new Set([
+      ...getRemoteCatalogs(dataSources.values(), databaseMetadata.keys()),
+      ...remoteDatabases,
+    ]);
     const tab = tabs.get(this.tabId);
     const session = tab?.type === 'script' ? sqlScriptSessions.get(tab.sqlScriptId) : null;
     return getSqlReach(trees, catalogs, session?.currentCatalog) === 'local';
