@@ -186,8 +186,9 @@ typedef struct {
     char *indexed; // the filter and order that pond_rows was built for
     PondLocation failure;
     bool used_session_state;
-    bool follow; // see pond_follow
+    bool follow, following; // see pond_follow. The second one is for the run that goes on now.
     bool untouched; // this run ended before it replaced the previous result
+    bool only_reads, must_read; // see pond_reads. The second one is for the run that goes on now.
     char error[4096];
 } Query;
 
@@ -491,7 +492,9 @@ void pond_follow(uint64_t id) {
 
 bool pond_reads(uint64_t id, const char *sql) {
     Query *q = (Query *)(uintptr_t)id;
-    return q && sql && pond_statement_reads(q->conn, sql);
+    if (!q || q->running || !sql || !pond_statement_reads(q->conn, sql)) return false;
+    q->only_reads = true;
+    return true;
 }
 
 bool pond_plugin_installed(const char *name) {
@@ -1057,7 +1060,10 @@ static bool start(Query *q, Operation op, const char *path, const char *alias,
     atomic_store(&q->first_page, false);
     q->error[0] = 0;
     q->failure = (PondLocation){0};
-    q->untouched = false;
+    q->untouched = q->following = q->follow;
+    q->follow = false;
+    q->must_read = q->only_reads;
+    q->only_reads = false;
     atomic_store(&q->cancelled, false);
     atomic_store(&q->phase, Q_WORKING);
     q->running = pthread_create(&q->thread, NULL, worker, q) == 0;

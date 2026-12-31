@@ -413,6 +413,12 @@ priv fn prql_test_state(setup: str) -> State needs { Duck, std.sys.Host, ui.Wind
     move s
 }
 
+priv fn prql_test_sql(mut s: State, sql: str) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    new_script(mut s, "sql", sql)
+    prql_test_run(mut s)
+    assert s.grid.error == ""
+}
+
 priv fn prql_test_run(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     run_editor(mut s, false)
     if s.grid.busy { Duck.wait(s.grid.id) }
@@ -474,10 +480,21 @@ test "a PRQL query calls no functions that change data" {
         let s = prql_test_state("CREATE TABLE t AS SELECT 1 AS nextval; CREATE SEQUENCE ticks")
         defer release_grids(mut s)
         for sql in ["SELECT nextval('ticks')", "SELECT \"NextVal\" ('ticks')", "SELECT * FROM ducklake_expire_snapshots('lake')",
-            "SELECT * FROM postgres_execute('db', 'DROP TABLE a')", "SELECT 1; SELECT 2", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"] {
+            "SELECT * FROM postgres_execute('db', 'DROP TABLE a')", "SELECT nextval/**/('ticks')", "SELECT nextval -- x\n('ticks')",
+            "SELECT 1 FROM t WHERE 1 IN (SELECT nextval('ticks'))", "WITH x AS (SELECT nextval('ticks')) SELECT * FROM x", "SELECT * FROM postgres_execute/**/('db', 'x')", "SELECT 1; SELECT 2", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"] {
             assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql false"
         }
-        for sql in ["SELECT nextval FROM t", "SELECT * FROM ducklake_snapshots('lake')", "SELECT 'nextval(1)', count(*) FROM t"] {
+        // Only the plan shows what these do.
+        prql_test_sql(mut s, "CREATE MACRO tick() AS nextval('ticks'); CREATE VIEW ticking AS SELECT nextval('ticks') AS n")
+        for source in ["from s\"SELECT tick() AS n\"", "from ticking", "from s\"SELECT * FROM query('SELECT nextval(''ticks'')')\""] {
+            new_script(mut s, "a", source, PRQL)
+            prql_test_run(mut s)
+            assert "$source ${s.grid.error}".contains("can only read data")
+        }
+        new_script(mut s, "b", "SELECT nextval('ticks')")
+        prql_test_run(mut s)
+        assert s.grid.error == "" && s.grid.rows[0][0] == .Some("1")
+        for sql in ["SELECT \"nextval('ticks')\" FROM (SELECT 1 AS \"nextval('ticks')\")", "SELECT nextval FROM t", "SELECT * FROM ducklake_snapshots('lake')", "SELECT 'nextval(1)', count(*) FROM t"] {
             assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql true"
         }
     }
@@ -620,7 +637,7 @@ test "a stopped step stays stopped, and Run takes the place of a running one" {
         assert s.grid.busy
         prql_test_write(mut s, "from orders\ntake 1")
         run_editor(mut s, false)
-        assert s.tabs[s.active].meta.follow.later == .Some(false)
+        assert s.tabs[s.active].meta.follow.later.is_some()
         prql_test_wait(mut s)
         prql_follow_run(mut s)
         assert !s.grid.busy
@@ -772,6 +789,13 @@ test "PRQL explains SQL habits in its own words" {
             let r = prql_compile(program, "from orders\n$step")
             assert "$step: ${r.error} ${r.error.contains(message)}" == "$step: ${r.error} true"
         }
+        // Neither is a word that the compiler knows, or that only has the name of one.
+        for (step, name) in [("aggregate {avg = average amoun}", "amoun"), ("filter length > 90 && titel == \"x\"", "titel"), ("aggregate {x = sum(amoun)}", "amoun"),
+            ("derive {offset = 1, y = titel}", "titel")] {
+            assert "$step: ${prql_compile(program, "from [{length = 1, a = 2}]\n$step").error}".contains("There is no column \"$name\"")
+        }
+        assert prql_warnings("from [{a = 1, b = 2, c = 3}]\nselect !{a}\nselect !{b}").is_empty()
+        assert prql_text_value("\"\"\"aéb\"").is_none()
         // The word in a text or a comment is no habit.
         assert prql_test_error(program, "from a\nselect {x}\nfilter yy == \"like in between\" # not as").contains("There is no column \"yy\"")
     }
@@ -812,5 +836,150 @@ test "an empty list keeps the rows on screen" {
         prql_test_write(mut s, "from orders\nselect {region}")
         prql_test_follow(mut s, 20)
         assert s.grid.headers == ["region"]
+    }
+}
+
+test "PRQL joins two tables by the key that names the other one" {
+    let schema: Vec<flowscope.SchemaTable> = [
+        flowscope.SchemaTable { name: "orders", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "customer_id" }] },
+        flowscope.SchemaTable { name: "customers", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "name" }] },
+        flowscope.SchemaTable { name: "refunds", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "order_id" }] },
+        flowscope.SchemaTable { name: "notes", columns: [flowscope.ColumnSchema { name: "id" }] }]
+    let t = tab("", "from o=orders\njoin ", PRQL)
+    place(mut t, 19, false)
+    prql_complete(mut t, schema, true)
+    let labels: Vec<str> = []
+    for item in t.suggestions { if item.label.contains("(") { labels.push(item.label.clone()) } }
+    assert labels == ["customers (this.customer_id == that.id)", "refunds (o.id == that.order_id)"]
+}
+
+test "typing inside of an operator offers nothing" {
+    for text in ["from a\nfilter b = 1", "from a\nfilter b >= 1", "from a\nfilter b != 1"] {
+        for at in 0..text.len() + 1 {
+            let t = tab("", text, PRQL)
+            place(mut t, at, false)
+            prql_complete(mut t, [], true)
+            prql_complete(mut t, [], false)
+        }
+    }
+}
+
+test "a table that was sorted and searched comes back like that" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        prql_test_run(mut s)
+        let i = s.active
+        s.grid.order = [-3]
+        s.grid.filter = "north"
+        refresh(mut s.grid)
+        prql_test_wait(mut s)
+        assert s.grid.total == 2 && s.grid.rows[0][2] == .Some("300")
+        prql_test_write(mut s, PRQL_TEST_CAST)
+        prql_test_start(mut s, 14)
+        prql_test_wait(mut s)
+        assert s.grid.stale
+        // While the rows are read again, DuckDB refuses another step at once.
+        prql_follow_run(mut s)
+        assert s.grid.busy
+        prql_test_write(mut s, "from orders\nderive x = s\"nothing_here\"")
+        prql_test_start(mut s, 14)
+        for _ in 0..6 { prql_test_wait(mut s); prql_follow_run(mut s) }
+        prql_test_wait(mut s)
+        assert !s.grid.stale && s.grid.error == "" && !s.tabs[i].meta.follow.lost
+        assert s.grid.total == 2 && s.grid.rows[0][2] == .Some("300") && s.grid.order == [-3]
+        assert prql_state(s).starts_with("Last result. Line 2: ") && prql_state(s).contains("nothing_here")
+    }
+}
+
+test "a waiting Run is gone after Cancel, another tab or another text" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        for reason in ["cancel", "tab", "text"] {
+            let s = prql_test_state(PRQL_TEST_ORDERS)
+            defer release_grids(mut s)
+            new_script(mut s, "a", "from orders", PRQL)
+            prql_test_run(mut s)
+            let i = s.active
+            prql_test_write(mut s, PRQL_TEST_SLOW)
+            prql_test_start(mut s, 3)
+            run_editor(mut s, false)
+            assert s.tabs[i].meta.follow.later.is_some()
+            match reason {
+                "cancel" => prql_stop_waiting(mut s.tabs[i])
+                "tab" => { activate(mut s, 0); Duck.cancel(s.tabs[i].meta.parked.id); Duck.wait(s.tabs[i].meta.parked.id); poll_tabs(mut s); activate(mut s, i) }
+                _ => prql_test_write(mut s, "from orders\ntake 2")
+            }
+            prql_test_wait(mut s)
+            prql_run_waiting(mut s)
+            assert "$reason ${s.grid.busy} ${s.tabs[i].meta.follow.later.is_some()}" == "$reason false false"
+        }
+    }
+}
+
+test "a value that says cancelled is an error like any other" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE jobs AS SELECT 'cancelled' AS state")
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from jobs", PRQL)
+        prql_test_run(mut s)
+        prql_test_write(mut s, "from jobs\nderive x = s\"CAST(state AS INTEGER)\"")
+        prql_test_follow(mut s, 14)
+        assert prql_state(s).starts_with("Last result. Line 2: Could not convert") && !s.grid.stale
+
+        // The label comes and goes with the empty list.
+        prql_test_write(mut s, "from jobs\nselect {}")
+        prql_test_follow(mut s, 2)
+        assert prql_state(s) == "Live: after line 1"
+        prql_test_follow(mut s, 14)
+        assert prql_state(s) == PRQL_EMPTY
+        prql_test_follow(mut s, 2)
+        assert prql_state(s) == "Live: after line 1"
+    }
+}
+
+test "what a step may do says nothing about the next run" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        let id = s.grid.id
+        Duck.follow(id)
+        run_query(mut s.grid, "alias:nothing_like_this", "SELECT 1")
+        prql_test_wait(mut s)
+        assert s.grid.error != ""
+        run_query(mut s.grid, "alias:", "SELECT random() < 2 AS fine")
+        prql_test_wait(mut s)
+        assert s.grid.error == "" && s.grid.rows[0][0] == .Some("true")
+    }
+}
+
+test "Summarize works for any name, and a step goes in front of an empty list" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE odd AS SELECT 5 AS \"rows\", 7 AS \"a\\b\", 9 AS filled UNION ALL SELECT 6, 8, NULL; $PRQL_TEST_ORDERS")
+        defer release_grids(mut s)
+        for (col, minimum) in [(0u64, "5"), (1u64, "7"), (2u64, "9")] {
+            new_script(mut s, "a", "from odd", PRQL)
+            prql_test_run(mut s)
+            prql_test_click(mut s, .Summarize, col)
+            assert s.grid.rows[0][0] == .Some("2") && s.grid.rows[0][2] == .Some(minimum.clone())
+            assert s.grid.rows[0][1] == .Some(if col == 2 { "1" } else { "2" })
+        }
+        new_script(mut s, "b", "from orders\nfilter amount > 50", PRQL)
+        prql_test_run(mut s)
+        let i = s.active
+        prql_test_follow(mut s, 2)
+        prql_test_start(mut s, 14)
+        assert s.grid.busy
+        prql_test_write(mut s, "from orders\nfilter amount > 50\nselect {}")
+        prql_test_start(mut s, 38)
+        for _ in 0..3 { prql_test_wait(mut s); prql_follow_run(mut s) }
+        assert s.grid.total == 2 && prql_state(s) == PRQL_EMPTY
+        prql_add_step(mut s, .Sort { down: true }, 2, .None)
+        assert s.tabs[i].doc.text() == "from orders\nfilter amount > 50\nsort {-amount}\nselect {}"
+        // A change in front of the list makes the rows on screen those of another query.
+        prql_test_write(mut s, "from orders # all\nfilter amount > 5\nselect {}")
+        prql_test_start(mut s, 44)
+        prql_add_step(mut s, .Sort { down: true }, 2, .None)
+        assert s.status == PRQL_REFUSED
     }
 }

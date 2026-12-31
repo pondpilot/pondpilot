@@ -146,10 +146,12 @@ priv fn prql_step_text(s: State, step: PrqlStep, col: u64, value: Option<str>) -
             .Some("group {$list} (\n  aggregate {$rows = count this}\n)\nsort {-$rows}")
         }
         .Summarize => {
-            // The name can have a quote of its own.
+            // The name can have a quote or a backslash of its own.
             let quotes = if name.contains("\"") { "\"\"\"" } else { "\"" }
-            let filled = "s${quotes}count({$name})$quotes"
-            .Some("aggregate {\n  rows = count this,\n  filled = $filled,\n  minimum = min $name,\n  average = average $name,\n  maximum = max $name,\n  total = sum $name,\n}")
+            let filled = "s${quotes}count({${name.replace("\\", "\\\\")}})$quotes"
+            // A new column would take the place of one with the same name.
+            let own: Vec<str> = [s.grid.headers[col].clone()]
+            .Some("aggregate {\n  ${prql_free("rows", own)} = count this,\n  ${prql_free("filled", own)} = $filled,\n  ${prql_free("minimum", own)} = min $name,\n  ${prql_free("average", own)} = average $name,\n  ${prql_free("maximum", own)} = max $name,\n  total = sum $name,\n}")
         }
         .Keep | .Remove => {
             let keep = step == .Keep
