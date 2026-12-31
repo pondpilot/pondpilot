@@ -14,7 +14,7 @@ const { queries, definitions } = JSON.parse(
   readFileSync(join(__dirname, 'safety.fixture.json'), 'utf8'),
 ) as {
   queries: { sql: string; isSafe: boolean; tree: string }[];
-  definitions: { name: string; is_macro: boolean; tree: string }[];
+  definitions: { name: string; kind: string; tree: string | null }[];
 };
 
 const pool = {
@@ -44,7 +44,7 @@ describe('queries that may run by themselves', () => {
     const broken = {
       query: async (sql: string) =>
         sql.includes('duckdb_views')
-          ? { toArray: () => [{ name: 'calm', is_macro: false, tree: '{"error":true}' }] }
+          ? { toArray: () => [{ name: 'calm', kind: 'view', tree: '{"error":true}' }] }
           : pool.query(sql),
     } as unknown as AsyncDuckDBConnectionPool;
     expect((await inspectSql(broken, 'SELECT add_tax(a) FROM calm')).isSafe).toBe(false);
@@ -59,6 +59,15 @@ describe('queries that may run by themselves', () => {
     for (const answer of ['null', '{}', 'no', '{"error":true}']) {
       expect(parseSqlTree(answer)).toBeNull();
     }
+  });
+
+  it('refuses a WITH that writes, which DuckDB 2.0 can write down', () => {
+    // From DuckDB 2.0.1, shortened.
+    const tree = (type: string) =>
+      `{"error":false,"statements":[{"node":{"type":"SELECT_NODE","cte_map":{"map":[{"key":"a","value":{"query_node":{"type":"${type}","table":{"type":"BASE_TABLE","table_name":"x"}}}}]}}}]}`;
+    expect(parseSqlTree(tree('SELECT_NODE'))).not.toBeNull();
+    expect(parseSqlTree(tree('DELETE_QUERY_NODE'))).toBeNull();
+    expect(parseSqlTree(tree('MERGE_QUERY_NODE'))).toBeNull();
   });
 
   it('is strict if DuckDB cannot say', async () => {
