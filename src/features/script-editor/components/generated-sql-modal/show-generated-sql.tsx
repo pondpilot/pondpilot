@@ -3,10 +3,12 @@ import { getOrCreateTabFromScript } from '@controllers/tab';
 import { Button, Code, Group, ScrollArea, Stack } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { copyToClipboard } from '@utils/clipboard';
+import { formatSQLSafe } from '@utils/sql-formatter';
 import { setDataTestId } from '@utils/test-id';
 
 /** Shows the SQL that a PRQL query compiles to. */
 export const showGeneratedSql = (scriptName: string, sql: string): void => {
+  const text = formatSQLSafe(sql).result.trim();
   const modalId = modals.open({
     title: 'Generated SQL',
     size: 700,
@@ -14,20 +16,20 @@ export const showGeneratedSql = (scriptName: string, sql: string): void => {
       <Stack>
         <ScrollArea.Autosize mah="60vh">
           <Code block data-testid={setDataTestId('generated-sql')}>
-            {sql.trim()}
+            {text}
           </Code>
         </ScrollArea.Autosize>
         <Group justify="end">
           <Button
             variant="transparent"
             c="text-secondary"
-            onClick={() => copyToClipboard(sql.trim(), { showNotification: true })}
+            onClick={() => copyToClipboard(text, { showNotification: true })}
           >
             Copy
           </Button>
           <Button
             onClick={() => {
-              getOrCreateTabFromScript(createSQLScript(scriptName, sql.trim()), true);
+              getOrCreateTabFromScript(createSQLScript(scriptName, text), true);
               modals.close(modalId);
             }}
           >

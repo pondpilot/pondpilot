@@ -3,6 +3,7 @@ import {
   compilePrqlSource,
   describePrqlError,
   formatPrqlSource,
+  PRQL_COMPILE_OPTIONS,
   PrqlBindings,
   PrqlCrashError,
 } from '@utils/prql/compiler';
@@ -10,12 +11,8 @@ import * as prqlc from 'prqlc';
 
 // The real compiler, in its build for Node.
 const bindings: PrqlBindings = {
-  compile: (source) => {
-    const options = new prqlc.CompileOptions();
-    options.target = 'sql.duckdb';
-    options.signature_comment = false;
-    return prqlc.compile(source, options);
-  },
+  compile: (source) =>
+    prqlc.compile(source, Object.assign(new prqlc.CompileOptions(), PRQL_COMPILE_OPTIONS)),
   parse: prqlc.prql_to_pl,
   print: prqlc.pl_to_prql,
 };
@@ -36,6 +33,16 @@ const failure = (source: string) => {
 };
 
 describe('PRQL compiler', () => {
+  it('leaves every text alone, also behind a backslash', () => {
+    const result = compile(
+      String.raw`from files
+filter folder == "C:\\" && (name == "a,b  c" || name == "x--y")`,
+    );
+    expect(result.ok && result.output).toContain(
+      String.raw`folder = 'C:\' AND (name = 'a,b  c' OR name = 'x--y')`,
+    );
+  });
+
   it('compiles for DuckDB, whatever target the query asks for', () => {
     expect(compiled('from sales\nfilter amount > 100\ntake 10')).toBe(
       'SELECT * FROM sales WHERE amount > 100 LIMIT 10',
