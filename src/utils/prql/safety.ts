@@ -5,6 +5,7 @@
  * that read, and returns every function and table that they name.
  */
 import { isSafeFunction, isSafeOption } from './safe-functions';
+import { isKnownSqlTree, toKnownSqlTree } from './sql-tree';
 
 type SqlTreeNode = Record<string, unknown>;
 
@@ -17,10 +18,11 @@ export function parseSqlTree(json: string): SqlTreeNode | null {
   try {
     const { error, statements } = JSON.parse(json) ?? {};
     if (error !== false || statements?.length !== 1) return null;
-    [statement] = statements;
+    statement = toKnownSqlTree(statements[0]);
   } catch {
     return null;
   }
+  if (!isKnownSqlTree(statement)) return null;
   let writes = false;
   walkSqlTree(statement, ({ type }) => {
     writes ||= typeof type === 'string' && WRITING_NODE.test(type);

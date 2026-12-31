@@ -16,26 +16,33 @@ import {
 import { bindings } from './bindings';
 
 /**
- * Recorded with DuckDB 1.5.2: its tree of each query, the columns of the tables,
+ * Recorded with DuckDB 2.0.1: its tree of each query, the columns of the tables,
  * and the SQL it wrote for the raw parts. DuckDB also ran each query and its
  * PRQL version, and both gave the same rows.
  */
-const { aggregates, samples } = JSON.parse(
-  readFileSync(join(__dirname, 'from-sql.fixture.json'), 'utf8'),
-) as {
+const recorded = JSON.parse(readFileSync(join(__dirname, 'from-sql.fixture.json'), 'utf8')) as {
   aggregates: string[];
   samples: {
     sql: string;
     isStrict: boolean;
-    tree: SqlNode;
+    json: string;
     columns: Record<string, string[]>;
     parts: string[];
     prql: string;
   }[];
 };
 
+const { aggregates } = recorded;
+const samples = recorded.samples.map((sample) => ({
+  ...sample,
+  /** A new one each time, as the conversion changes it. */
+  get tree(): SqlNode {
+    return readSqlTree(sample.json).statements[0].node;
+  },
+}));
+
 const convert = (tree: SqlNode, columns: Record<string, string[]>, isStrict: boolean) =>
-  convertSqlTree(structuredClone(tree), {
+  convertSqlTree(tree, {
     aggregates: new Set(aggregates),
     columnsByTable: new Map(Object.entries(columns)),
     isStrict,

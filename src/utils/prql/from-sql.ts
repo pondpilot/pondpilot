@@ -13,6 +13,7 @@ import {
   quotePrqlColumn as quoteColumn,
   quotePrqlName as quoteName,
 } from './names';
+import { toKnownSqlTree, writeKnownSqlTree } from './sql-tree';
 import { toPrqlLiteral } from './steps';
 
 /** A node of the tree. Its fields depend on `class` and `type`. */
@@ -1334,7 +1335,7 @@ function describeNode(node: SqlNode): string {
       else if (item.class === 'WINDOW') parts.push(item.function_name);
       else if (item.class !== 'SUBQUERY') {
         for (const [field, part] of Object.entries(item)) {
-          if (!['value', 'cast_type'].includes(field)) collect(part);
+          if (!['value', 'literal', 'cast_type', 'type_expr'].includes(field)) collect(part);
         }
       }
     }
@@ -1442,11 +1443,13 @@ const LONG_NUMBER = '@pondpilot-number:';
  * writes 1000.0 as 1000, so those stay text until `writeSqlTree`.
  */
 export const readSqlTree = (json: string): SqlNode =>
-  JSON.parse(
-    json.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (part) =>
-      part.startsWith('"') || String(Number(part)) === part ? part : `"${LONG_NUMBER}${part}"`,
+  toKnownSqlTree(
+    JSON.parse(
+      json.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (part) =>
+        part.startsWith('"') || String(Number(part)) === part ? part : `"${LONG_NUMBER}${part}"`,
+      ),
     ),
   );
 
 export const writeSqlTree = (tree: SqlNode): string =>
-  JSON.stringify(tree).replace(/"@pondpilot-number:([^"]+)"/g, '$1');
+  writeKnownSqlTree(tree).replace(/"@pondpilot-number:([^"]+)"/g, '$1');
