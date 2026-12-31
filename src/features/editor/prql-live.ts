@@ -13,7 +13,6 @@ import {
   parsePrqlPipelines,
   PrqlStepPosition,
 } from '@utils/prql/pipeline';
-import { readsRemoteData } from '@utils/prql/remote';
 import { getCountedSteps, getRowCountLabel } from '@utils/prql/row-counts';
 import {
   addPrqlStep,
@@ -24,7 +23,7 @@ import {
 } from '@utils/prql/steps';
 
 import { monaco } from './monaco-setup';
-import { PrqlDatabase, PrqlQuery } from './prql-database';
+import { PrqlDatabase } from './prql-database';
 import { compilePrql } from '../../workers/prql-client';
 
 const EDIT_DELAY_MS = 300;
@@ -74,8 +73,9 @@ export class PrqlLive {
   private stepRequest = 0;
   private editTimer: number | undefined;
   private cursorTimer: number | undefined;
+  /** Until the user does something here, the query could be anybody's. */
   private isTouched = false;
-  private isRunning = false;
+  private runs = 0;
   private isOutdated = false;
   /** Live was paused, so nobody knows any more which step the table shows. */
   private wasPaused = false;
@@ -122,7 +122,7 @@ export class PrqlLive {
   setPool(pool: AsyncDuckDBConnectionPool | null): void {
     if (this.pool === pool) return;
     this.pool = pool;
-    this.database = pool && new PrqlDatabase(pool, this.tabId);
+    this.database = pool && new PrqlDatabase(pool, this.tabId, this.getOptions);
     this.schedule(0);
   }
 
@@ -155,13 +155,13 @@ export class PrqlLive {
    */
   startRun(end: number): () => void {
     this.markShownEnd(end);
-    this.isRunning = true;
+    this.runs += 1;
     this.forgetStep();
     this.analysis.abort();
     window.clearTimeout(this.editTimer);
     return () => {
-      this.isRunning = false;
-      this.schedule(0, false);
+      this.runs -= 1;
+      if (this.runs === 0) this.schedule(0, false);
     };
   }
 
@@ -219,10 +219,9 @@ export class PrqlLive {
     const warnings = findPrqlWarnings(source);
     const query = await this.database?.getQuery(source);
     if (signal.aborted) return;
-    const isRemote = !!query && (await this.isRemote(query));
-    if (signal.aborted) return;
-    if (!query?.isSafe || isRemote) {
-      onStatus(isRemote ? 'remote' : query ? 'unsafe' : 'on');
+    if (!query?.isSafe || query.reach !== 'local') {
+      if (!query) onStatus('on');
+      else onStatus(query.isSafe ? 'remote' : 'unsafe');
       this.wasPaused = true;
       this.setProblems(warnings);
       this.counts.clear();
@@ -260,12 +259,6 @@ export class PrqlLive {
     return confirmed;
   }
 
-  private async isRemote({ tree }: PrqlQuery): Promise<boolean> {
-    const { remoteCatalogs, currentCatalog } = this.getOptions();
-    const views = await this.database!.getRemoteViews(remoteCatalogs);
-    return readsRemoteData(tree, remoteCatalogs, views, currentCatalog);
-  }
-
   private setProblems(problems: PrqlProblem[]): void {
     if (this.model.isDisposed()) return;
     this.problems = problems;
@@ -291,7 +284,7 @@ export class PrqlLive {
   private async showStep(): Promise<void> {
     const { isEnabled, onStep, onStatus } = this.getOptions();
     const selection = this.editor.getSelection();
-    if (!isEnabled || this.isRunning || !this.isTouched || !this.database || !selection?.isEmpty())
+    if (!isEnabled || this.runs > 0 || !this.isTouched || !this.database || !selection?.isEmpty())
       return;
 
     this.stepRequest += 1;
@@ -304,13 +297,12 @@ export class PrqlLive {
     const query = await this.database.getQuery(part);
     if (request !== this.stepRequest) return;
     if (!query) onStatus('error');
-    if (!query?.isSafe) return;
+    if (!query?.isSafe || query.reach !== 'local') return;
     const { sql } = query;
     if (sql === this.shownSql && !this.isOutdated && !this.wasPaused) {
       onStatus('on');
       return;
     }
-    if ((await this.isRemote(query)) || request !== this.stepRequest) return;
 
     // The table would only show the error that the editor marks already.
     const description = await this.database.describe(part, new AbortController().signal);
@@ -359,9 +351,10 @@ export class PrqlLive {
    * refused if the result does not belong to the query any more.
    */
   async addStep(request: PrqlStepRequest): Promise<'shown' | 'needs-run' | 'refused'> {
+    this.isTouched = true;
     const source = this.model.getValue();
     const position = await this.findShownStep(source);
-    if (!position || this.isRunning) return 'refused';
+    if (!position || this.runs > 0) return 'refused';
 
     const { signal } = new AbortController();
     const part = getPrqlUpToStep(source, position);
@@ -373,7 +366,7 @@ export class PrqlLive {
       const text = applyEdits(source, candidate);
       const step = findPrqlStep(text, candidate.cursor);
       const description =
-        step && (await this.database?.describe(getPrqlUpToStep(text, step), signal));
+        step && (await this.database?.describe(getPrqlUpToStep(text, step), signal, true));
       // Without an answer, as for a query that must not run by itself, try it.
       if (!description) isImpossible = false;
       if (description && 'columns' in description) {
@@ -402,7 +395,6 @@ export class PrqlLive {
       return 'refused';
     }
 
-    this.isTouched = true;
     this.editor.pushUndoStop();
     this.editor.executeEdits(
       'prql-step',
@@ -422,8 +414,7 @@ export class PrqlLive {
     const query = await this.database?.getQuery(
       getPrqlUpToStep(text, findPrqlStep(text, edit.cursor)!),
     );
-    const isFollowing =
-      this.getOptions().isEnabled && !!query?.isSafe && !(await this.isRemote(query));
+    const isFollowing = this.getOptions().isEnabled && !!query?.isSafe && query.reach === 'local';
     return isFollowing ? 'shown' : 'needs-run';
   }
 
@@ -449,7 +440,11 @@ export class PrqlLive {
     const main = parsePrqlPipelines(source).find(({ declaration }) => !declaration);
     const declarations = source.slice(0, main?.steps[0].start ?? 0);
     const { signal } = new AbortController();
-    const description = await this.database?.describe(`${declarations}from ${table}`, signal);
+    const description = await this.database?.describe(
+      `${declarations}from ${table}`,
+      signal,
+      this.isTouched,
+    );
     return description && 'columns' in description ? description.columns : [];
   }
 

@@ -35,6 +35,7 @@ describe('PRQL corrections', () => {
     ['from a\nfilter b = 1', '=', 'from a\nfilter b == 1'],
     ['from a\nfilter b == 1 and c == "x and y"', 'and', 'from a\nfilter b == 1 && c == "x and y"'],
     ['from a\nfilter b = 1 or c <> 2', '=', 'from a\nfilter b == 1 || c != 2'],
+    ['from a\nfilter señor = 1', '=', 'from a\nfilter señor == 1'],
     ['from a\nfilter b is null', 'is null', 'from a\nfilter b == null'],
     ['from a\nfilter b is not null', 'is not null', 'from a\nfilter b != null'],
     ['from a\nwhere b > 1', 'where', 'from a\nfilter b > 1'],
@@ -139,6 +140,14 @@ describe('errors of DuckDB in PRQL', () => {
       'Binder Error: Table "o" does not have a column named "net amout"\n\nCandidate bindings: : "net amount"',
     );
     expect(apply(source, problem.fixes[0])).toBe('from orders\nsort `net amount`');
+  });
+
+  it('leaves the new name of a column alone', () => {
+    const source = 'from orders\nselect {amout = amout}';
+    const error =
+      'Binder Error: Referenced column "amout" not found in FROM clause!\nCandidate bindings: "amount"';
+    const problem = explainAt(source, 1, error);
+    expect(apply(source, problem.fixes[0])).toBe('from orders\nselect {amout = amount}');
   });
 
   it('points at a wrong table and corrects it', () => {

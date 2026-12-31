@@ -228,3 +228,48 @@ test('the counts follow the schema of the session', async ({
   await expect(activeScriptEditor.locator('.squiggly-error')).toBeVisible();
   await expect(scriptEditorContent.getByText('3 rows', { exact: true })).toBeHidden();
 });
+
+test('nothing hidden in a query runs by itself, and nothing leaves the computer', async ({
+  createScriptAndSwitchToItsTab,
+  fillScript,
+  runScript,
+  closeAllTabsViaSpotlight,
+  searchSpotlightAndRunNamedItem,
+  activeScriptEditor,
+  assertDataTableMatches,
+  page,
+}) => {
+  await createScriptAndSwitchToItsTab();
+  await fillScript(`CREATE SEQUENCE ticks;
+CREATE VIEW ticking AS SELECT nextval('ticks') AS n;
+CREATE MACRO inner_tick() AS nextval('ticks');
+CREATE MACRO outer_tick() AS inner_tick();`);
+  await runScript();
+  await closeAllTabsViaSpotlight();
+  await searchSpotlightAndRunNamedItem('New PRQL Query');
+
+  const requests: string[] = [];
+  page.on('request', (request) => requests.push(request.url()));
+  const url = 'http://localhost:6173/leak.csv?d=';
+  const queries = [
+    // DuckDB opens the file in the text to plan the query.
+    `from orders\nderive x = s"json_serialize_plan('SELECT * FROM read_csv(''${url}' || {region} || ''')')"\nfilter x != null`,
+    // The compiler drops what nothing uses, but its steps are still there.
+    `let x = (from \`${url}let\`)\nfrom orders`,
+    `from s"SELECT * FROM read_text('http:' || '//localhost:6173/leak.csv')"`,
+    'from ticking\nfilter n > 0',
+    'from orders\nderive x = s"outer_tick()"\nfilter x != 0',
+  ];
+  for (const query of queries) {
+    await fillScript(query);
+    // Longer than the check and the counts take.
+    // eslint-disable-next-line playwright/no-wait-for-timeout
+    await page.waitForTimeout(1500);
+  }
+  expect(requests.filter((request) => request.includes('leak'))).toEqual([]);
+
+  // The first value, so nothing has asked for one until now.
+  await fillScript('from ticking');
+  await activeScriptEditor.getByTestId('run-query-button').click();
+  await assertDataTableMatches({ data: [[1]], columnNames: ['n'] });
+});
