@@ -8,11 +8,10 @@ import {
   getCoreRowModel,
   ColumnDef,
   ColumnSizingState,
-  OnChangeFn,
 } from '@tanstack/react-table';
 import { copyToClipboard } from '@utils/clipboard';
 import { setDataTestId } from '@utils/test-id';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { MemoizedTableBody, TableBody } from './components/table-body';
 import { TableHeadCell } from './components/thead-cell';
@@ -121,11 +120,7 @@ export const Table = memo(
     const [controlledColumnSizing, setColumnSizing] = useState<ColumnSizingState>(() =>
       sanitizeColumnSizeCache(initialColumnSizes),
     );
-    const columnSizingWasChanged = useRef(false);
-    const handleColumnSizingChange = useCallback<OnChangeFn<ColumnSizingState>>((updater) => {
-      columnSizingWasChanged.current = true;
-      setColumnSizing(updater);
-    }, []);
+    const reportedColumnSizing = useRef(controlledColumnSizing);
 
     const table = useReactTable({
       data: dataSlice.data,
@@ -133,7 +128,7 @@ export const Table = memo(
       columns: tableColumns,
       columnResizeMode: 'onEnd',
       getCoreRowModel: getCoreRowModel(),
-      onColumnSizingChange: handleColumnSizingChange,
+      onColumnSizingChange: setColumnSizing,
       state: { columnSizing: controlledColumnSizing, rowSelection: selectedRows },
     });
 
@@ -151,12 +146,13 @@ export const Table = memo(
       return sizing;
     }, [columnSizing, columnSizingInfo, headers]);
 
-    // Notify parent of column size changes after render (not during)
+    // Notify parent of column size changes after render (not during). The end of a resize renders
+    // once with the old sizes, so only a render with the new ones counts.
     useEffect(() => {
-      if (!columnSizingWasChanged.current) return;
-      columnSizingWasChanged.current = false;
+      if (reportedColumnSizing.current === controlledColumnSizing) return;
+      reportedColumnSizing.current = controlledColumnSizing;
       onColumnResizeChange?.(persistedColumnSizes);
-    }, [onColumnResizeChange, persistedColumnSizes]);
+    }, [onColumnResizeChange, persistedColumnSizes, controlledColumnSizing]);
 
     useDidUpdate(() => {
       clearSelection();
