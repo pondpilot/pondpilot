@@ -611,6 +611,7 @@ test "PRQL explains SQL habits in its own words" {
 
 test "PRQL suggestions open where something can follow" {
     let schema: Vec<flowscope.SchemaTable> = [
+        flowscope.SchemaTable { name: "data", columns: [flowscope.ColumnSchema { name: "customer_id" }] },
         flowscope.SchemaTable { name: "orders", columns: [flowscope.ColumnSchema { name: "region" }, flowscope.ColumnSchema { name: "customer_id" }] },
         flowscope.SchemaTable { name: "customers", columns: [flowscope.ColumnSchema { name: "region" }, flowscope.ColumnSchema { name: "customer_id" }] },
         flowscope.SchemaTable { name: "other", columns: [flowscope.ColumnSchema { name: "x" }] }]
