@@ -10,6 +10,13 @@ revision=$(< native/tests/web-revision)
 work=$(mktemp -d "${TMPDIR:-/tmp}/pondpilot-verifiers.XXXXXXXX")
 trap 'git worktree remove --force "$work/tree" 2>/dev/null || :; rm -rf "$work"' EXIT
 
+# The reviewed DuckDB 2.0 commit is not in main, because its pull request was
+# squashed. A fresh clone only gets it from that pull request.
+duckdb=$(sed -n "s/^export const duckdb = '\(.*\)';$/\1/p" native/tests/coverage/source.mjs)
+git cat-file -e "$duckdb^{commit}" 2>/dev/null ||
+    git fetch --quiet --no-tags https://github.com/pondpilot/pondpilot.git refs/pull/353/head
+git cat-file -e "$duckdb^{commit}"
+
 git worktree add --quiet --detach "$work/tree" "$revision"
 rm -rf "$work/tree/native"
 git ls-files -z --cached --others --exclude-standard native |

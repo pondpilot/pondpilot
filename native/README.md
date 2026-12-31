@@ -36,6 +36,26 @@ Filter, sort and copy typed results in the grid. Use **Export** for CSV, TSV, Ex
 
 **Comparison** accepts tables or SQL queries. Choose keys, map columns and inspect added, removed and modified rows. **Auto** runs one **Full outer join** at every size. DuckDB moves a large join to disk. **Hash diff** compares one bucket at a time, so you can finish a long comparison early and see partial results. **Random sampling** samples keys from source A, so additions only present in B are omitted. The comparison controls have no left, right or inner join selector. Write those joins in the SQL editor.
 
+## Work with an AI agent
+
+An AI agent such as Claude Code or Codex can work in the open app, through the Model Context Protocol (MCP). Add PondPilot to the agent once, with the full path if `pondpilot` is not on your `PATH`:
+
+```sh
+claude mcp add pondpilot -- pondpilot mcp
+codex mcp add pondpilot -- pondpilot mcp
+```
+
+The agent can do most of what you can do: write, run, rename, arrange and delete scripts, restore versions, link files, compare tables, draw charts and export results. You see all of it in the window, except for the read-only `query` tool, which has no tab.
+
+| Tools | What they do |
+| --- | --- |
+| Read-only: `get_workspace`, `list_tables`, `describe_table`, `query`, `read_script`, `read_result` | Look at scripts, data and results. `query` runs a single `SELECT` on local data and refuses everything else. `read_result` can turn the page of the table that you see. |
+| All others | Change scripts, tabs, data and preferences, or write files. `run_script` runs any SQL. |
+
+You decide in the agent which tools it may use, and which ones it has to ask for. The write tools do not ask again in PondPilot, not even for databases that a script attaches. `pondpilot mcp --read-only` leaves them out completely. Rows that the agent reads go to the provider of its model.
+
+The app has to be open. Setting up connections to remote databases is not part of the tools, as those need private values.
+
 ## Keyboard controls
 
 | Action | Default shortcut on Linux |

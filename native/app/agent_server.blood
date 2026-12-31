@@ -1,0 +1,104 @@
+namespace pond
+
+priv const AGENT_PROTOCOL: str = "2025-06-18"
+priv const AGENT_GUIDE: str = "PondPilot is a desktop app for analyzing data with DuckDB. The user sees everything you do in its window. Start with get_workspace and list_tables. Use query for a quick look at local data. Use create_script and run_script for work that the user should see and keep. Scripts can be SQL or PRQL. Results have pages: ask for the next one with read_result."
+
+priv fn agent_text(text: str) -> str { std.json.encode(text) }
+
+priv fn agent_schema(tool: AgentTool) -> str {
+    let fields: Vec<str> = []
+    let required: Vec<str> = []
+    for field in tool.fields {
+        let kind = match field.kind {
+            "strings" => "\"type\":\"array\",\"items\":{\"type\":\"string\"}"
+            "integers" => "\"type\":\"array\",\"items\":{\"type\":\"integer\"}"
+            _ => "\"type\":${agent_text(field.kind)}"
+        }
+        let choices = if field.choices.is_empty() { "" } else { ",\"enum\":${std.json.encode(field.choices.split(" "))}" }
+        fields.push("${agent_text(field.name)}:{$kind$choices,\"description\":${agent_text(field.about)}}")
+        if field.required { required.push(field.name.clone()) }
+    }
+    "{\"type\":\"object\",\"properties\":{${std.text.join(fields, ",")}},\"required\":${std.json.encode(required)},\"additionalProperties\":false}"
+}
+
+priv fn agent_listing(read_only: bool) -> str {
+    let list: Vec<str> = []
+    for tool in agent_tools() {
+        if read_only && tool.writes { continue }
+        list.push("{\"name\":${agent_text(tool.name)},\"description\":${agent_text(tool.about)},\"inputSchema\":${agent_schema(tool)},\"annotations\":{\"readOnlyHint\":${!tool.writes},\"destructiveHint\":${tool.destructive},\"openWorldHint\":${tool.writes}}}")
+    }
+    "{\"tools\":[${std.text.join(list, ",")}]}"
+}
+
+priv fn agent_error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${agent_text(message)}}}"
+}
+
+// Returns the answer to one line, or nothing for a notification.
+priv fn agent_line(folder: str, line: str, read_only: bool, nonce: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let message = std.json.Cursor.new(line)
+    let id = "null"
+    let method = ""
+    let tool = ""
+    let arguments = "{}"
+    let version = AGENT_PROTOCOL.clone()
+    let valid = try {
+        message.skip_value()?
+        if !message.at_end() { fail std.json.Bad { at: 0, expected: "one message", found: .Other } }
+        message = std.json.Cursor.new(line)
+        method = message.str_or("method", "")?
+        if message.opt_field("id")? is .Some(value) { id = std.text.from_utf8_slice(value.raw()?) ?? "null" }
+        if message.opt_field("params")? is .Some(params) {
+            tool = params.str_or("name", "")?
+            version = params.str_or("protocolVersion", version)?
+            if params.opt_field("arguments")? is .Some(value) { arguments = std.text.from_utf8_slice(value.raw()?) ?? "{}" }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if !valid { return agent_error("null", -32700, "This is not a JSON-RPC message.") }
+    if id == "null" { return "" }
+    let result = match method {
+        "initialize" => "{\"protocolVersion\":${agent_text(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"pondpilot\",\"title\":\"PondPilot\",\"version\":${agent_text(SETTINGS_VERSION)}},\"instructions\":${agent_text(AGENT_GUIDE)}}"
+        "ping" => "{}"
+        "tools/list" => agent_listing(read_only)
+        "tools/call" => {
+            let known = agent_tools().any { item => item.name == tool && !(read_only && item.writes) }
+            if !known { return agent_error(id, -32602, "There is no tool named $tool.") }
+            let reply = agent_send(folder, tool, arguments, nonce)
+            "{\"content\":[{\"type\":\"text\",\"text\":${agent_text(reply.text)}}],\"isError\":${reply.failed}}"
+        }
+        _ => return agent_error(id, -32601, "PondPilot does not support $method.")
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+priv fn agent_serve(folder: str, options: [str]) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let read_only = false
+    for option in options {
+        if option == "--read-only" { read_only = true }
+        else {
+            std.sys.Stdio.eprintln("Usage: pondpilot mcp [--read-only]\n\nLets an AI agent work in the open PondPilot app. Add this command to the agent as an MCP server, for example:\n  claude mcp add pondpilot -- pondpilot mcp\n  codex mcp add pondpilot -- pondpilot mcp\n\nWith --read-only, the agent can look at scripts, data and results, but change nothing.")
+            return if option is "--help" | "-h" { 0 } else { 2 }
+        }
+    }
+    let (_, nonce) = std.sys.Fs.temp_seed("agent")
+    let input = std.bytes.Bytes.new()
+    loop {
+        let start: u64 = 0
+        for at in 0..input.len() {
+            if input.byte(at) != 10 { continue }
+            let line = std.text.from_utf8_slice(input.view_of()[start..at]) ?? "\0"
+            start = at + 1
+            if line.trim().is_empty() { continue }
+            nonce = nonce / 2 + 1 + nonce % 1000003
+            let answer = agent_line(folder, line, read_only, nonce)
+            if answer.is_empty() { continue }
+            std.sys.Stdio.write_out("$answer\n") catch { std.sys.IoError { .. } => return 0 }
+        }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(input.view_of()[start..input.len()])
+        input = move rest
+        let count = std.sys.Stdio.read_in(mut input) catch { std.sys.IoError { .. } => return 1 }
+        if count == 0 { return 0 }
+    }
+}

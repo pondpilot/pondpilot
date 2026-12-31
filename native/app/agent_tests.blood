@@ -1,0 +1,193 @@
+namespace pond
+
+priv fn agent_test_ready(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    s.db = open_database("")
+    s.refresh_catalog = true
+    agent_test_catalog(mut s)
+}
+
+priv fn agent_test_catalog(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    for step in 0..4000 {
+        step_catalog(mut s)
+        if !catalog_busy(s) && !s.refresh_catalog { return }
+        std.time.sleep(std.time.millis(2))
+    }
+    assert false
+}
+
+// Calls a tool like the window does, and lets the app work until it answers.
+priv fn agent_test_call(mut s: State, tool: str, arguments: str) -> AgentReply
+    needs { ui.WindowHost, Duck, Exporter, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let step = agent_call(mut s, tool, arguments)
+    let pending: Option<AgentWait> = .None
+    match move step {
+        .Done { text } => return AgentReply { text }
+        .Failed { error } => return AgentReply { text: error, failed: true }
+        .Wait { wait } => pending = .Some(move wait)
+    }
+    let .Some(wait) = move pending else { return AgentReply { failed: true } }
+    for turn in 0..10000 {
+        if !agent_waiting(s, wait) { break }
+        poll(mut s.agent.grid)
+        poll_tabs(mut s)
+        grid_ready(mut s)
+        step_catalog(mut s)
+        if s.chart.busy { chart_poll(mut s) }
+        if s.exporting.job != 0 { export_poll(mut s) }
+        std.time.sleep(std.time.millis(1))
+    }
+    let last = agent_ready(mut s, wait)
+    match move last {
+        .Done { text } => AgentReply { text }
+        .Failed { error } => AgentReply { text: error, failed: true }
+        .Wait { .. } => AgentReply { failed: true }
+    }
+}
+
+priv fn agent_test_id(reply: AgentReply) -> u64 {
+    assert !reply.failed
+    std.json.Cursor.new(reply.text).u64_or("id", 0) ?? 0
+}
+
+test "an agent writes, runs, edits, versions and deletes scripts" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let s = restore("", "")
+        defer release_grids(mut s)
+        agent_test_ready(mut s)
+        let id = agent_test_id(agent_test_call(mut s, "create_script", "{\"name\":\"Numbers\",\"text\":\"SELECT i AS n, 'a' || i AS t FROM range(300) x(i);\\nSELECT 7 AS seven\"}"))
+        assert s.tabs[s.active].meta.info.name == "Numbers" && !s.grid.busy && s.grid.headers.is_empty()
+
+        let one = agent_test_call(mut s, "run_script", "{\"id\":$id,\"line\":1,\"limit\":2}")
+        assert !one.failed && one.text.contains("\"total_rows\":300") && one.text.contains("[\"1\",\"a1\"]") && one.text.contains("\"next_offset\":2")
+        // A page that is not loaded yet.
+        let later = agent_test_call(mut s, "read_result", "{\"id\":$id,\"offset\":250,\"limit\":1}")
+        assert !later.failed && later.text.contains("[\"250\",\"a250\"]")
+        let sorted = agent_test_call(mut s, "arrange_result", "{\"id\":$id,\"sort\":[\"-n\"],\"filter\":\"a29\",\"limit\":1}")
+        assert !sorted.failed && sorted.text.contains("[\"299\",\"a299\"]") && sorted.text.contains("\"total_rows\":11")
+        assert agent_test_call(mut s, "run_script", "{\"id\":$id}").text.contains("\"seven\"")
+
+        assert agent_test_call(mut s, "edit_script", "{\"id\":$id,\"old_text\":\"SELECT\",\"text\":\"x\"}").text.contains("more than once")
+        assert !agent_test_call(mut s, "edit_script", "{\"id\":$id,\"old_text\":\"SELECT 7 AS seven\",\"text\":\"SELECT 8 AS eight\"}").failed
+        assert s.tabs[s.active].doc.text().ends_with("SELECT 8 AS eight")
+        assert agent_test_call(mut s, "save_version", "{\"id\":$id,\"name\":\"Eight\"}").text.contains("Saved version")
+        assert !agent_test_call(mut s, "edit_script", "{\"id\":$id,\"text\":\"SELECT broken FROM nowhere\"}").failed
+        let failed = agent_test_call(mut s, "run_script", "{\"id\":$id}")
+        assert failed.failed && failed.text.contains("nowhere")
+        let count = s.tabs[s.active].meta.info.versions.len()
+        let saved: u64 = 0
+        for i in 0..count { if s.tabs[s.active].meta.info.versions[i].name == "Eight" { saved = i + 1 } }
+        assert !agent_test_call(mut s, "restore_version", "{\"id\":$id,\"version\":$saved}").failed
+        assert s.tabs[s.active].doc.text().ends_with("SELECT 8 AS eight")
+
+        assert !agent_test_call(mut s, "rename_script", "{\"id\":$id,\"new_name\":\"Better\"}").failed
+        assert agent_test_call(mut s, "rename_script", "{\"id\":$id,\"new_name\":\"a/b\"}").failed && s.dialog.kind.is_empty()
+        assert !agent_test_call(mut s, "close_tabs", "{\"ids\":[$id]}").failed
+        assert agent_test_call(mut s, "get_workspace", "{}").text.contains("\"name\":\"Better\",\"kind\":\"script\",\"language\":\"sql\",\"open\":false")
+        assert agent_test_call(mut s, "read_script", "{\"id\":$id}").text.contains("SELECT 8 AS eight")
+        assert agent_test_call(mut s, "delete_scripts", "{\"ids\":[$id,999]}").failed && query_name(s, id) == "Better"
+        assert !agent_test_call(mut s, "delete_scripts", "{\"ids\":[$id]}").failed && query_name(s, id).is_empty()
+    }
+}
+
+test "the read-only tools cannot write, and leave the open tab alone" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let s = restore("", "")
+        defer release_grids(mut s)
+        agent_test_ready(mut s)
+        let id = agent_test_id(agent_test_call(mut s, "create_script", "{\"text\":\"CREATE TABLE kept AS SELECT 1 AS id\"}"))
+        assert !agent_test_call(mut s, "run_script", "{\"id\":$id}").failed
+        s.refresh_catalog = true
+        agent_test_catalog(mut s)
+        assert agent_test_call(mut s, "describe_table", "{\"table\":\"kept\"}").text.contains("\"name\":\"id\",\"type\":\"INTEGER\"")
+        let tab = s.tabs[s.active].doc.to_str()
+        let tabs = s.tabs.len()
+        for sql in ["DROP TABLE kept", "DELETE FROM kept", "WITH x AS (DELETE FROM kept RETURNING *) SELECT * FROM x", "SELECT 1; DROP TABLE kept",
+            "COPY kept TO '/tmp/pondpilot-agent.csv'", "ATTACH 'x.db'", "SELECT * FROM read_text('/etc/hostname')", "SELECT * FROM 'https://example.invalid/a.csv'",
+            "CREATE TABLE other AS SELECT 1", "SET threads = 1", ""] {
+            assert agent_test_call(mut s, "query", "{\"sql\":${std.json.encode(sql)}}").failed
+        }
+        let rows = agent_test_call(mut s, "query", "{\"sql\":\"SELECT count(*) AS n FROM kept\"}")
+        assert !rows.failed && rows.text.contains("[\"1\"]")
+        assert s.tabs.len() == tabs && s.tabs[s.active].doc.text() == tab
+    }
+}
+
+test "an agent adds data, compares, charts and exports it" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-agent")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let first = dir.join("first.csv")?
+        let second = dir.join("second.csv")?
+        std.sys.write_text(first, "id,name,amount\n1,a,10\n2,b,20\n3,c,30\n")?
+        std.sys.write_text(second, "id,name,amount\n1,a,10\n2,b,25\n4,d,40\n")?
+        let s = restore("", "")
+        defer release_grids(mut s)
+        agent_test_ready(mut s)
+        assert agent_test_call(mut s, "add_data", "{\"paths\":[\"relative.csv\"]}").text.contains("not an absolute path")
+        assert !agent_test_call(mut s, "add_data", "{\"paths\":[${std.json.encode(first)},${std.json.encode(second)}]}").failed
+        assert agent_test_call(mut s, "list_tables", "{\"filter\":\"first\"}").text.contains("\"total\":1")
+        assert !agent_test_call(mut s, "rename_data", "{\"name\":\"second\",\"new_name\":\"newer\"}").failed
+        assert agent_find_table(s, "newer").is_some() && agent_find_table(s, "second").is_none()
+
+        let compared = agent_test_call(mut s, "compare_tables", "{\"left\":\"first\",\"right\":\"newer\",\"keys\":[\"id\"]}")
+        assert !compared.failed && compared.text.contains("\"added\":1,\"removed\":1,\"modified\":1,\"unchanged\":null")
+
+        assert !agent_test_call(mut s, "open_tab", "{\"table\":\"first\"}").failed
+        let chart = agent_test_call(mut s, "show_chart", "{\"kind\":\"line\",\"x\":\"name\",\"y\":\"amount\"}")
+        assert !chart.failed && chart.text.contains("\"kind\":\"Line\",\"x\":\"name\",\"y\":\"amount\"") && chart.text.contains("\"points\":3")
+        assert agent_test_call(mut s, "show_chart", "{\"kind\":\"bar\",\"x\":\"nothing\"}").text.contains("no column nothing")
+        assert agent_test_call(mut s, "show_chart", "{\"kind\":\"line\",\"x\":\"id\",\"y\":\"amount\",\"group_by\":\"name\",\"aggregation\":\"none\"}").text.contains("such as sum")
+        assert !agent_test_call(mut s, "show_chart", "{\"kind\":\"table\"}").failed
+
+        let out = dir.join("out.tsv")?
+        assert !agent_test_call(mut s, "export_result", "{\"path\":${std.json.encode(out)}}").failed
+        assert std.sys.Fs.read_text(out)?.starts_with("id\tname\tamount")
+        assert agent_test_call(mut s, "export_result", "{\"path\":${std.json.encode(out)}}").text.contains("exists already")
+        // PondPilot never writes over the data that it shows.
+        assert agent_test_call(mut s, "export_result", "{\"overwrite\":true,\"path\":${std.json.encode(first)}}").failed
+        assert std.sys.Fs.read_text(first)?.starts_with("id,name,amount")
+
+        assert agent_test_call(mut s, "remove_data", "{\"names\":[\"first\",\"wrong\"]}").failed && agent_find_table(s, "first").is_some()
+        assert !agent_test_call(mut s, "remove_data", "{\"names\":[\"first\"]}").failed && agent_find_table(s, "first").is_none()
+        assert std.sys.Fs.exists(first)?
+    }
+}
+
+test "tools name wrong and missing arguments, and wait for a dialog of the user" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let s = restore("", "")
+        defer release_grids(mut s)
+        assert agent_call(mut s, "rename_script", "{\"id\":1,\"name\":\"x\"}") is .Failed { error } && error.contains("no argument name") && error.contains("new_name")
+        assert agent_call(mut s, "run_script", "{}") is .Failed { error } && error.contains("needs the argument id")
+        assert agent_call(mut s, "run_script", "[1]") is .Failed { .. }
+        assert agent_call(mut s, "run_script", "{\"id\":\"one\"}") is .Failed { .. }
+        show_dialog(mut s, "clear-app")
+        assert agent_call(mut s, "create_script", "{\"text\":\"SELECT 1\"}") is .Failed { error } && error.contains("dialog")
+        assert s.dialog.kind == "clear-app"
+        assert agent_call(mut s, "get_workspace", "{}") is .Done { text } && text.contains("\"dialog\":\"clear-app\"")
+    }
+}
+
+test "the server speaks the protocol and only lists the allowed tools" {
+    provide { std.sys.Host } {
+        let hello = agent_line("", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}}", false, 1)
+        assert hello.starts_with("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"")
+        assert agent_line("", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", false, 1).is_empty()
+        assert agent_line("", "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"ping\"}", false, 1) == "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"result\":{}}"
+        assert agent_line("", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\"}", false, 1).contains("-32601")
+        assert agent_line("", "not json", false, 1).contains("-32700") && agent_line("", "{} {}", false, 1).contains("-32700")
+
+        let all = agent_line("", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}", false, 1)
+        let few = agent_line("", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}", true, 1)
+        let cursor = std.json.Cursor.new(all)
+        cursor.skip_value()?
+        assert cursor.at_end()
+        for tool in agent_tools() {
+            assert all.contains("\"name\":\"${tool.name}\"")
+            assert few.contains("\"name\":\"${tool.name}\"") != tool.writes
+            assert !tool.destructive || tool.writes
+        }
+        assert agent_line("", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"run_script\",\"arguments\":{\"id\":1}}}", true, 1).contains("no tool named run_script")
+        assert agent_line("/nonexistent-pondpilot", "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"get_workspace\"}}", false, 1).contains("is not open")
+    }
+}
