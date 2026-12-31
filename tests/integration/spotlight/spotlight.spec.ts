@@ -93,3 +93,32 @@ test('Create scripts using spotlight menu', async ({
   await switchToTab('query_1');
   await expect(await getScriptEditorContent()).toContainText('select 4 as spotlight_query_2');
 });
+
+test('No letter gets lost after the menu was opened from an editor', async ({
+  page,
+  createScriptViaSpotlight,
+  getScriptEditorContent,
+  fillScript,
+}) => {
+  await createScriptViaSpotlight();
+  await fillScript('select 1');
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.getByTestId('spotlight-search')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('spotlight-menu')).toBeHidden();
+
+  await (await getScriptEditorContent()).click();
+  await page.keyboard.type(' as x');
+  await expect(await getScriptEditorContent()).toContainText('select 1 as x');
+});
+
+test('A command comes before a new script with its name', async ({ page, openSpotlight }) => {
+  await openSpotlight({ trigger: 'click' });
+  const actions = page.locator('[data-testid^="spotlight-action-"]');
+  await page.getByTestId('spotlight-search').fill('PRQL');
+  await expect(actions).toHaveText([/New PRQL Query/, /Create "PRQL" query/]);
+
+  // Without such a command, the new script is the first thing to choose.
+  await page.getByTestId('spotlight-search').fill('monthly report');
+  await expect(actions).toHaveText([/Create "monthly report" query/]);
+});

@@ -18,4 +18,11 @@ import 'monaco-editor/esm/vs/editor/contrib/wordHighlighter/browser/wordHighligh
 
 loader.config({ monaco });
 
+// Ctrl+K opens the command palette. Monaco has shortcuts that start with the same key, so it would
+// also wait for a second one, and swallow the next letter in any editor.
+monaco.editor.addKeybindingRule({
+  keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK,
+  command: null,
+});
+
 export { monaco };
