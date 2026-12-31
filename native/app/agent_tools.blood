@@ -125,6 +125,8 @@ priv fn agent_tools() -> Vec<AgentTool> {
             agent_field("overwrite", "boolean", "Replaces an existing file.") ] }
 
         AgentTool { name: "add_data", about: "Links files and folders. Also imports .sql, .prql and .zip files as scripts.", fields: [agent_field("paths", "strings", "Absolute paths.", true)] }
+        AgentTool { name: "install_support", about: "Downloads what PondPilot needs for PRQL scripts, SQLite files or a kind of connection. Tools say so when it is missing.", fields: [
+            agent_field("name", "string", "What to support.", true, "prql sqlite iceberg ducklake motherduck quack"), wait.clone() ] }
         AgentTool { name: "rename_data", about: "Gives a linked file another name for queries.", fields: [
             agent_field("name", "string", "The current name, from get_workspace.", true), agent_field("new_name", "string", "The new name.", true) ] }
         AgentTool { name: "remove_data", about: "Removes linked files or folders from PondPilot. The files on the disk stay.", fields: [agent_field("names", "strings", "Names of files, or paths of folders, from get_workspace.", true)] }
@@ -388,7 +390,7 @@ priv fn agent_prepare(mut s: State) -> str needs { ui.WindowHost } {
     if !s.picker.kind.is_empty() || s.remote.open || s.exporting.open || s.exporting.job != 0 { return "PondPilot shows a form or writes a file. Wait until the user is done." }
     if s.settings.open { settings_leave(mut s, true) }
     if menu_kind(s.dialog.kind) || s.dialog.kind is "onboarding" | "spotlight" | "wizard" { close_dialog(mut s) }
-    if !s.dialog.kind.is_empty() { return "PondPilot shows a dialog that waits for the user." }
+    if !s.dialog.kind.is_empty() { return "PondPilot shows a dialog that waits for the user (${s.dialog.kind})." }
     s.chart.fullscreen = false
     ""
 }
@@ -460,6 +462,7 @@ priv fn agent_run(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.
         let at = s.tabs[i].starts[args.line - 1]
         place(mut s.tabs[i], at, false)
     }
+    if is_prql(s.tabs[i]) && prql_program().is_empty() && plugin_bytes(PRQL) != 0 { return agent_failed(agent_missing(PRQL)) }
     s.status = ""
     s.grid.error = ""
     run_editor(mut s, args.line != 0)
@@ -544,12 +547,40 @@ priv fn agent_export(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, s
     agent_wait("export", s.tabs[i].meta.info.id, AgentArgs { wait_seconds: 120 })
 }
 
+// The app asks the user with a dialog, which would block the other tools.
+priv fn agent_missing(name: str) -> str needs { Duck } {
+    let tool = if name == SQLITE_PLUGIN { "sqlite" } else { name }
+    "PondPilot needs a one-time download of ${plugin_size(plugin_bytes(name))} for ${plugin_title(name)}. Call install_support with the name $tool, then try again. The user can also get it in the settings, under Extensions."
+}
+
+priv fn agent_install(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
+    let name = if args.name == "sqlite" { SQLITE_PLUGIN } else { args.name.clone() }
+    if !(PLUGINS.any { known => known == name }) { return agent_failed("PondPilot has no support for ${args.name} to download.") }
+    let bytes = plugin_bytes(name)
+    if bytes == 0 {
+        if name == PRQL && prql_program().is_empty() { return agent_failed("PRQL is not available on this computer.") }
+        return agent_done(0, plugin_title(name), "Installed already.")
+    }
+    if plugin_running(s) && s.plugin.name != name { return agent_failed("PondPilot is downloading ${plugin_title(s.plugin.name)} support. Try again after that.") }
+    plugin_queue(mut s, name, bytes, .Nothing)
+    let .Wait { wait } = agent_wait("install", 0, args) else { return agent_failed("") }
+    let pending = move wait
+    pending.note = move name
+    .Wait { wait: pending }
+}
+
 priv fn agent_add(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock, std.sys.Fs } {
     let notes: Vec<str> = []
     for path in args.paths {
         if !std.path.is_abs_in(std.path.host_flavor(), path) { notes.push("$path: not an absolute path"); continue }
         s.status = ""
+        let files = s.plugin.files.len()
         import_path(mut s, path, false)
+        if s.dialog.kind == "plugin" {
+            close_dialog(mut s)
+            if plugin_running(s) { s.plugin.files.truncate(files) } else { s.plugin = PluginState {} }
+            s.status = agent_missing(SQLITE_PLUGIN)
+        }
         if !s.status.is_empty() { notes.push("$path: ${s.status}") }
     }
     let .Wait { wait } = agent_wait("catalog", 0, AgentArgs { wait_seconds: 120 }) else { return agent_failed("") }
@@ -654,6 +685,20 @@ priv fn agent_preferences(mut s: State, args: AgentArgs) -> AgentStep {
     agent_done(0, "", "Changed.")
 }
 
+// These need the tables as the last call left them. A script that creates a
+// table is done before the explorer has read it.
+priv const AGENT_TABLES: [str; 6] = ["list_tables", "describe_table", "open_tab", "compare_tables", "show_schema", "drop_table"]
+
+// Starts a call, or lets it wait for its turn. After that it starts anyway,
+// and says itself what is in its way.
+priv fn agent_start(mut s: State, tool: str, arguments: str) -> AgentStep
+    needs { ui.WindowHost, Duck, Exporter, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let kind = if tool == "query" { "turn" } else if (AGENT_TABLES.any { name => name == tool }) { "tables" } else { "" }
+    let wait = AgentWait { kind: kind.clone(), tool: tool.clone(), note: arguments.clone(), until: std.sys.Clock.now() + AGENT_TURN }
+    if !kind.is_empty() && agent_waiting(s, wait) { return .Wait { wait } }
+    agent_call(mut s, tool, arguments)
+}
+
 priv fn agent_call(mut s: State, tool: str, arguments: str) -> AgentStep
     needs { ui.WindowHost, Duck, Exporter, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let problem = agent_arguments(tool, arguments)
@@ -735,6 +780,7 @@ priv fn agent_call(mut s: State, tool: str, arguments: str) -> AgentStep
         "show_chart" => agent_chart(mut s, args)
         "export_result" => agent_export(mut s, args)
         "add_data" => agent_add(mut s, args)
+        "install_support" => agent_install(mut s, args)
         "rename_data" => agent_rename_data(mut s, args)
         "remove_data" => agent_remove_data(mut s, args)
         "refresh_data" => { file_update(mut s, .Refresh); agent_wait("catalog", 0, args) }
@@ -774,7 +820,9 @@ priv fn agent_arguments(name: str, arguments: str) -> str {
 
 priv fn agent_waiting(s: State, wait: AgentWait) -> bool {
     match wait.kind {
-        "query" => s.agent.grid.busy
+        "query" | "turn" => s.agent.grid.busy
+        "tables" => !database_unavailable(s) && (catalog_busy(s) || s.refresh_catalog)
+        "install" => plugin_running(s) && s.plugin.name == wait.note
         "export" => s.exporting.job != 0
         "catalog" => catalog_loading(s) || s.refresh_catalog
         _ => {
@@ -793,12 +841,20 @@ priv fn agent_waiting(s: State, wait: AgentWait) -> bool {
     }
 }
 
-priv fn agent_ready(mut s: State, wait: AgentWait) -> AgentStep needs { Duck } {
+priv fn agent_ready(mut s: State, wait: AgentWait) -> AgentStep
+    needs { ui.WindowHost, Duck, Exporter, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if !wait.tool.is_empty() { return agent_call(mut s, wait.tool, wait.note) }
     let late = agent_waiting(s, wait)
     match wait.kind {
         "query" => {
             if late { Duck.cancel(s.agent.grid.id); return agent_failed("The query took too long and was stopped. Use a longer wait_seconds, or run_script.") }
             return agent_rows(s.agent.grid, 0, 0, wait.limit, "")
+        }
+        "install" => {
+            let title = plugin_title(wait.note)
+            if late { return agent_done(0, title, "Still downloading. Call install_support again to wait for it.") }
+            if plugin_bytes(wait.note) == 0 { return agent_done(0, title, "Installed.") }
+            return agent_failed(if s.settings.notice.is_empty() { "Could not download $title support." } else { s.settings.notice.clone() })
         }
         "export" => {
             if late { return agent_failed("PondPilot is still writing this file.") }

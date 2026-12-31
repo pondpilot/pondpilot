@@ -8,6 +8,8 @@ priv const AGENT_ACTIVE: u64 = 5000000000
 priv const AGENT_PAGE: u64 = 100
 // Longer than any call can wait in the app.
 priv const AGENT_PATIENCE: u64 = 150000000000
+// How long a call waits for its turn, on top of its own work.
+priv const AGENT_TURN: u64 = 20000000000
 
 @derive(std.Json)
 priv struct AgentRequest {
@@ -32,6 +34,8 @@ priv struct AgentWait {
     limit: u64 = 0
     until: u64 = 0
     note: str = ""
+    // A call that has not started yet, with its arguments in the note.
+    tool: str = ""
 }
 
 priv struct AgentState {
@@ -109,7 +113,7 @@ priv fn agent_tick(mut s: State)
         let request = std.json.decode<AgentRequest>(text) catch { std.json.Bad { .. } => continue }
         if request.owner != s.owner { continue }
         s.agent.used = now
-        let step = agent_call(mut s, request.tool, request.arguments)
+        let step = agent_start(mut s, request.tool, request.arguments)
         agent_finish(mut s, name, move step)
     }
 }

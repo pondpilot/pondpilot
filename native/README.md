@@ -50,7 +50,7 @@ The agent can do most of what you can do: write, run, rename, arrange and delete
 | Tools | What they do |
 | --- | --- |
 | Read-only: `get_workspace`, `list_tables`, `describe_table`, `query`, `read_script`, `read_result` | Look at scripts, data and results. `query` runs a single `SELECT` on local data and refuses everything else. `read_result` can turn the page of the table that you see. |
-| All others | Change scripts, tabs, data and preferences, or write files. `run_script` runs any SQL. |
+| All others | Change scripts, tabs, data and preferences, or write files. `run_script` runs any SQL. `install_support` downloads what PRQL, SQLite files or a connection need. |
 
 You decide in the agent which tools it may use, and which ones it has to ask for. The write tools do not ask again in PondPilot, not even for databases that a script attaches. `pondpilot mcp --read-only` leaves them out completely. Rows that the agent reads go to the provider of its model.
 
