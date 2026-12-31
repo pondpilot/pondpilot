@@ -64,6 +64,38 @@ export function getRemoteViews(
   return remote;
 }
 
+/** Table functions that make rows up, or take them from values. */
+const LOCAL_FUNCTIONS = /^(?:range|generate_series|unnest|repeat|repeat_row|json_each|json_tree)$/i;
+
+/** Whether an argument is more than a constant, a list of them, or an option. */
+function isComputed(argument: unknown): boolean {
+  const node = argument as Record<string, unknown>;
+  switch (node.class) {
+    case 'CONSTANT':
+      return false;
+    case 'CAST':
+      return isComputed(node.child);
+    case 'COMPARISON':
+      return isComputed(node.right);
+    case 'FUNCTION':
+      return (
+        !['list_value', 'struct_pack'].includes(String(node.function_name)) ||
+        !Array.isArray(node.children) ||
+        node.children.some(isComputed)
+      );
+    default:
+      return true;
+  }
+}
+
+/** A file name can be put together from parts, and any part of a URL can carry data. */
+function mayReadUrl(call: unknown): boolean {
+  if (REMOTE_URL.test(JSON.stringify(call))) return true;
+  const { function_name: name, children } = call as Record<string, unknown>;
+  if (LOCAL_FUNCTIONS.test(String(name))) return false;
+  return !Array.isArray(children) || children.some(isComputed);
+}
+
 /**
  * Whether a query reads over the network, which can be slow and cost money.
  * `tree` is what `json_serialize_sql` returned for it.
@@ -91,9 +123,7 @@ export function readsRemoteData(
         )
       );
     }
-    if (node.type === 'TABLE_FUNCTION' && REMOTE_URL.test(JSON.stringify(node.function))) {
-      return true;
-    }
+    if (node.type === 'TABLE_FUNCTION' && mayReadUrl(node.function)) return true;
     return Object.values(node).some(isRemote);
   };
   return isRemote(tree);
