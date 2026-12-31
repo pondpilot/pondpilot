@@ -4,6 +4,14 @@ import type * as arrow from 'apache-arrow';
 import { ColumnSortSpecList, DataTable, DBColumn, DBTableOrViewSchema } from './db';
 
 /**
+ * Runs `operation` with a `query` function bound to one DuckDB connection/session,
+ * so several statements (e.g. DESCRIBE, then COPY) see the same session state.
+ */
+export type SourceSessionRunner = <T>(
+  operation: (query: (sql: string) => Promise<arrow.Table>) => Promise<T>,
+) => Promise<T>;
+
+/**
  * A custom error class that represents a cancelled data adapter operation.
  */
 export class CancelledOperation extends Error {
@@ -284,6 +292,14 @@ export interface DataAdapterApi {
   copyToParquet: ((tempFileName: string, compression: string) => Promise<void>) | null;
 
   /**
+   * Optional runner for helper statements over `sourceQuery` (e.g. DESCRIBE
+   * and COPY for JSON export) on the session that owns the data, for adapters
+   * that need session-aware execution, such as script tabs with pinned DuckDB
+   * sessions. When null, callers run the statements on `pool` directly.
+   */
+  runInSourceSession: SourceSessionRunner | null;
+
+  /**
    * Cancels the current data read.
    *
    * By default the read is only paused and resumes when the user pages or
@@ -332,6 +348,13 @@ export interface DataAdapterQueries {
    * execute COPY in a particular connection/session.
    */
   copyToParquet?: (tempFileName: string, compression: string) => Promise<void>;
+
+  /**
+   * Optional runner for helper statements over `sourceQuery` for data sources
+   * that must execute them in a particular connection/session.
+   */
+  runInSourceSession?: SourceSessionRunner;
+
   /**
    * If data source supports quick precise row count retrieval, returns the count.
    */

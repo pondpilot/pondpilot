@@ -62,7 +62,7 @@ type DataViewFixtures = {
    * @param format The export format.
    */
   openExportModalAndSelectFormat: (
-    format: 'csv' | 'tsv' | 'xlsx' | 'sql' | 'xml' | 'md',
+    format: 'csv' | 'tsv' | 'xlsx' | 'sql' | 'xml' | 'md' | 'parquet' | 'json' | 'ndjson',
   ) => Promise<void>;
 
   /**
@@ -124,6 +124,17 @@ type DataViewFixtures = {
     includeHeader?: boolean;
     mdFormat?: 'github' | 'standard';
     alignColumns?: boolean;
+    filename?: string;
+  }) => Promise<void>;
+
+  /**
+   * Exports the data table to JSON (array) or NDJSON via the export modal.
+   *
+   * @param options The export options.
+   */
+  exportTableToJsonAdvanced: (options: {
+    path: string;
+    format: 'json' | 'ndjson';
     filename?: string;
   }) => Promise<void>;
 };
@@ -524,5 +535,27 @@ export const test = base.extend<DataViewFixtures>({
         await download.saveAs(path);
       },
     );
+  },
+
+  exportTableToJsonAdvanced: async ({ page, openExportModalAndSelectFormat }, use) => {
+    await use(async ({ path, format, filename = `export.${format}` }) => {
+      await openExportModalAndSelectFormat(format);
+
+      // The JSON panel has no options; it only explains the output.
+      await expect(page.getByTestId(`export-${format}-options`)).toBeVisible();
+      // Switching format swaps the extension of the suggested file name.
+      await expect(page.getByTestId('export-filename')).toHaveValue(new RegExp(`\\.${format}$`));
+
+      const filenameInput = page.getByTestId('export-filename');
+      await filenameInput.fill(filename);
+
+      const exportButton = page.getByTestId('export-confirm');
+      const downloadPromise = page.waitForEvent('download');
+      await exportButton.click();
+
+      const download = await downloadPromise;
+      expect(download.suggestedFilename()).toBe(filename);
+      await download.saveAs(path);
+    });
   },
 });

@@ -19,6 +19,7 @@ import {
   BaseExportOptions,
   DelimitedTextExportOptions,
   ExportFormat,
+  JsonExportOptions,
   MarkdownExportOptions,
   ParquetCompression,
   ParquetExportOptions,
@@ -39,6 +40,7 @@ import {
   XmlOptions,
   MarkdownOptions,
   ParquetOptions,
+  JsonOptions,
   FormatSelector,
 } from './components';
 import { LARGE_DATASET_THRESHOLD } from './constants';
@@ -195,6 +197,9 @@ export function ExportOptionsModal({
         return (
           <ParquetOptions compression={parquetCompression} setCompression={setParquetCompression} />
         );
+      case 'json':
+      case 'ndjson':
+        return <JsonOptions format={format} />;
       default:
         return null;
     }
@@ -281,6 +286,13 @@ export function ExportOptionsModal({
             compression: parquetCompression,
           };
           _result = await onExport(format, parquetOptions, exportFilename);
+          break;
+        }
+        case 'json':
+        case 'ndjson': {
+          // includeHeader has no meaning for JSON: every row object carries its keys.
+          const jsonOptions: JsonExportOptions = { includeHeader };
+          _result = await onExport(format, jsonOptions, exportFilename);
           break;
         }
         default:
