@@ -87,7 +87,9 @@ test('explains errors and keeps working after them', async ({
   await fillScript('from a\nselect {b}\nfilter c > 1');
   await expect(activeScriptEditor.locator('.squiggly-error')).toBeVisible();
   await runScriptButton.click();
-  await expect(page.getByText('Line 3: Unknown name `c`. Available columns: a.b.')).toBeVisible();
+  await expect(
+    page.getByText('Line 3: There is no column "c" at this step. It has "b".'),
+  ).toBeVisible();
 
   // An unfinished query with a special character crashes this compiler version.
   await fillScript('from é\nderive {b = 1');

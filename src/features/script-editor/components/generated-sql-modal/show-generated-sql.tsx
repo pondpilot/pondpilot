@@ -2,12 +2,13 @@ import { createSQLScript } from '@controllers/sql-script';
 import { getOrCreateTabFromScript } from '@controllers/tab';
 import { Button, Code, Group, ScrollArea, Stack } from '@mantine/core';
 import { modals } from '@mantine/modals';
+import type { SQLScript } from '@models/sql-script';
 import { copyToClipboard } from '@utils/clipboard';
 import { formatSQLSafe } from '@utils/sql-formatter';
 import { setDataTestId } from '@utils/test-id';
 
 /** Shows the SQL that a PRQL query compiles to. */
-export const showGeneratedSql = (scriptName: string, sql: string): void => {
+export const showGeneratedSql = (script: SQLScript, sql: string): void => {
   const text = formatSQLSafe(sql).result.trim();
   const modalId = modals.open({
     title: 'Generated SQL',
@@ -29,7 +30,10 @@ export const showGeneratedSql = (scriptName: string, sql: string): void => {
           </Button>
           <Button
             onClick={() => {
-              getOrCreateTabFromScript(createSQLScript(scriptName, text), true);
+              getOrCreateTabFromScript(
+                createSQLScript(script.name, text, 'sql', script.isForeign),
+                true,
+              );
               modals.close(modalId);
             }}
           >

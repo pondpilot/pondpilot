@@ -189,13 +189,3 @@ export function formatPrqlSource(bindings: PrqlBindings, source: string): PrqlRe
   const tree = checked(bindings.parse, source);
   return tree.ok ? call(bindings.print, tree.output, source, (text) => text) : tree;
 }
-
-/** The error as sentences, with its line. */
-export function describePrqlError(source: string, { message, hints, span }: PrqlError): string {
-  const text = [message, ...hints]
-    .map((part) => part.trim().replace(/\.$/, ''))
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join('. ');
-  const line = span && source.slice(0, span.start).split('\n').length;
-  return line ? `Line ${line}: ${text}.` : `${text}.`;
-}

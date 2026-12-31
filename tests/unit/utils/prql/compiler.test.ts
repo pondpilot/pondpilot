@@ -1,21 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
-import {
-  compilePrqlSource,
-  describePrqlError,
-  formatPrqlSource,
-  PRQL_COMPILE_OPTIONS,
-  PrqlBindings,
-  PrqlCrashError,
-} from '@utils/prql/compiler';
-import * as prqlc from 'prqlc';
+import { compilePrqlSource, formatPrqlSource, PrqlCrashError } from '@utils/prql/compiler';
 
-// The real compiler, in its build for Node.
-const bindings: PrqlBindings = {
-  compile: (source) =>
-    prqlc.compile(source, Object.assign(new prqlc.CompileOptions(), PRQL_COMPILE_OPTIONS)),
-  parse: prqlc.prql_to_pl,
-  print: prqlc.pl_to_prql,
-};
+import { bindings } from './bindings';
 
 const compile = (source: string) => compilePrqlSource(bindings, source);
 
@@ -91,14 +77,6 @@ filter folder == "C:\\" && (name == "a,b  c" || name == "x--y")`,
     const error = failure('from sales\ntake 5\nderive x = foo 1\nsort x');
     expect(error.text).toBe('derive x = foo 1');
     expect(error.message).not.toContain('github.com');
-  });
-
-  it('describes an error with its line and hints', () => {
-    const source = 'from a\nselect {b}\nfilter c > 1';
-    const result = compile(source);
-    expect(!result.ok && describePrqlError(source, result.errors[0])).toBe(
-      'Line 3: Unknown name `c`. Available columns: a.b.',
-    );
   });
 
   it('tells a crash from a compiler message', () => {

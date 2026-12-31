@@ -1,7 +1,7 @@
 import { showError, showSuccess, showWarning } from '@components/app-notifications';
 import type { monaco } from '@features/editor/monaco-setup';
 import type { SQLScript } from '@models/sql-script';
-import { describePrqlError } from '@utils/prql/compiler';
+import { describeCompilerError } from '@utils/prql/fixes';
 import { hasPrqlComments } from '@utils/prql/pipeline';
 
 import { updateSQLScriptContent } from './sql-script';
@@ -26,7 +26,7 @@ async function formatOrExplain(source: string): Promise<string | null> {
     if (result.ok) return result.output;
     showError({
       title: 'PRQL formatting failed',
-      message: describePrqlError(source, result.errors[0]),
+      message: describeCompilerError(source, result.errors[0]),
       autoClose: 3000,
       id: 'prql-format-error',
     });

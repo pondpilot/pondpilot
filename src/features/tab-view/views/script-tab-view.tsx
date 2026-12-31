@@ -12,6 +12,7 @@ import {
 } from '@controllers/tab';
 import { useChartData, useSmallMultiplesData } from '@features/chart-view';
 import { useInitializedDuckDBConnectionPool } from '@features/duckdb-context/duckdb-context';
+import { PrqlDatabase } from '@features/editor/prql-database';
 import { checkIsRead } from '@features/editor/prql-safety';
 import { ScriptEditor } from '@features/script-editor';
 import { showGeneratedSql } from '@features/script-editor/components/generated-sql-modal';
@@ -38,6 +39,7 @@ import {
   parseIcebergAttachStatement,
   parseMotherDuckAttachStatement,
 } from '@utils/attach-parser';
+import { markDataChanged } from '@utils/data-version';
 import { buildUseStatement, checkValidDuckDBIdentifer } from '@utils/duckdb/identifier';
 import {
   splitSQLByStats,
@@ -49,7 +51,7 @@ import {
   ClassifiedSQLStatement,
 } from '@utils/editor/sql';
 import { isNotReadableError, getErrorMessage } from '@utils/error-classification';
-import { describePrqlError } from '@utils/prql/compiler';
+import { describeCompilerError, describeProblem } from '@utils/prql/fixes';
 import { pooledConnectionQueryWithCorsRetry } from '@utils/query-with-cors-retry';
 import { formatSQLSafe } from '@utils/sql-formatter';
 import { Allotment } from 'allotment';
@@ -179,7 +181,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         try {
           const compiled = await compilePrql(query);
           if (!compiled.ok) {
-            failed(describePrqlError(query, compiled.errors[0]));
+            failed(describeCompilerError(query, compiled.errors[0]));
             return;
           }
           // PRQL only reads data. Raw SQL inside of it must not get around that,
@@ -476,13 +478,19 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             });
             if (isPrql) {
               // The message is about the generated SQL, which the user has not seen.
-              const { name } = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
+              const script = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
+              const problem = await new PrqlDatabase(pool, tab.id, () => ({
+                remoteCatalogs: new Set(),
+                isTrusted: true,
+              }))
+                .findProblem(query, new AbortController().signal, true)
+                .catch(() => null);
               showErrorWithAction({
                 title: 'Error executing PRQL query',
-                message,
+                message: problem ? describeProblem(query, problem) : message,
                 action: {
                   label: 'Show SQL',
-                  onClick: () => showGeneratedSql(name, queryToExecute),
+                  onClick: () => showGeneratedSql(script, queryToExecute),
                 },
               });
               return;
@@ -639,6 +647,10 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
           await handleCreateSecretStatements(classifiedStatements);
         }
       } finally {
+        // Also after an error, as the statements before it may have run.
+        if (classifiedStatements.some(({ type }) => type !== SQLStatement.SELECT)) {
+          markDataChanged();
+        }
         await readBackSessionState();
         // Release the pooled connection
         await conn.close();
@@ -664,6 +676,16 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       tab.sqlScriptId,
       formatStatementError,
     ],
+  );
+
+  const showLiveQuery = useCallback(
+    (sql: string, isReload: boolean) => {
+      setScriptExecutionState('idle');
+      clearTabExecutionError(tabId);
+      if (isReload) incrementScriptVersion();
+      updateScriptTabLastExecutedQuery({ tabId, lastExecutedQuery: sql, force: isReload });
+    },
+    [tabId, incrementScriptVersion],
   );
 
   const runScriptQuery = useCallback(
@@ -698,6 +720,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             tabId={tab.id}
             active={active}
             runScriptQuery={runScriptQuery}
+            showLiveQuery={showLiveQuery}
             scriptState={scriptExecutionState}
           />
         </Allotment.Pane>
