@@ -1031,6 +1031,8 @@ priv struct PrqlFollow {
     line: u64 = 0
     whole: bool = false
     problem: str = ""
+    // The cursor is in a list without anything in it.
+    empty: bool = false
     // Where the step ends whose rows are on screen, and the text that is for.
     at: u64 = 0
     at_rev: u64 = 0
@@ -1223,8 +1225,8 @@ priv fn prql_follow_cursor(mut s: State, i: u64) {
     let .Some(range) = prql_up_to(s.tabs[i], caret) else { return }
     // `select {}` is only on its way to be a step. DuckDB would show a column of NULL.
     let step = s.tabs[i].doc.text()[range.step.start..range.step.end].clone().replace(" ", "")
-    if step.replace("\n", "") is "select{}" | "aggregate{}" {
-        s.tabs[i].meta.follow.problem = PRQL_EMPTY.clone()
+    s.tabs[i].meta.follow.empty = step.replace("\n", "") is "select{}" | "aggregate{}"
+    if s.tabs[i].meta.follow.empty {
         // The rows on screen are from the steps in front of it.
         if range.step.start > 0 && prql_up_to(s.tabs[i], range.step.start - 1) is .Some(before) { prql_note_place(mut s.tabs[i], before.text, before.step.end) }
         return
@@ -1234,12 +1236,7 @@ priv fn prql_follow_cursor(mut s: State, i: u64) {
     s.tabs[i].meta.follow.end_rev = rev
     s.tabs[i].meta.follow.line = line_at(s.tabs[i], range.step.end) + 1
     s.tabs[i].meta.follow.whole = prql_last_step(s.tabs[i]) == range.step.end
-    if range.text == s.tabs[i].meta.follow.wanted {
-        if s.tabs[i].meta.follow.problem == PRQL_EMPTY {
-            s.tabs[i].meta.follow.problem = if (s.tabs[i].issues.any { issue => issue.severity == "error" }) { PRQL_BROKEN.clone() } else { "" }
-        }
-        return
-    }
+    if range.text == s.tabs[i].meta.follow.wanted { return }
     s.tabs[i].meta.follow.wanted = range.text.clone()
     s.tabs[i].dirty = true
 }
@@ -1322,7 +1319,7 @@ priv fn prql_followed(mut t: Tab, mut g: Grid) -> bool needs { Duck } {
         // The cursor can be in another step by now, and the text can be another.
         t.meta.follow.at = t.meta.follow.run_end
         t.meta.follow.at_rev = t.meta.follow.run_rev
-        if current && t.meta.follow.problem != PRQL_EMPTY { t.meta.follow.problem = "" }
+        if current { t.meta.follow.problem = "" }
         return false
     }
     let error = g.error.clone()
@@ -1404,6 +1401,7 @@ priv fn prql_state(s: State) -> str {
 priv fn prql_live_label(s: State) -> str {
     let f = s.tabs[s.active].meta.follow
     if !prql_follows(s, s.active) || f.shown.is_empty() { return "" }
+    if f.empty { return PRQL_EMPTY.clone() }
     if f.problem == PRQL_BROKEN {
         let t = s.tabs[s.active]
         for issue in t.issues { if issue.severity == "error" { return "Last result. Line ${line_at(t, editor_problem_span(issue).start) + 1}: ${issue.message}" } }

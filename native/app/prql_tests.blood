@@ -934,6 +934,13 @@ test "a value that says cancelled is an error like any other" {
         assert prql_state(s) == "Live: after line 1"
         prql_test_follow(mut s, 14)
         assert prql_state(s) == PRQL_EMPTY
+        // Typing it passes `select`, which is an error.
+        prql_test_write(mut s, "from jobs\nselect")
+        prql_test_follow(mut s, 14)
+        assert prql_state(s).starts_with("Last result. Line 2: ")
+        prql_test_write(mut s, "from jobs\nselect {}")
+        prql_test_follow(mut s, 18)
+        assert s.tabs[s.active].issues.is_empty() && prql_state(s) == PRQL_EMPTY
         prql_test_follow(mut s, 2)
         assert prql_state(s) == "Live: after line 1"
     }
