@@ -5,13 +5,8 @@
  * is also the only thing that a crash of the compiler takes down, see
  * prql-client.ts.
  */
-import {
-  compilePrqlSource,
-  formatPrqlSource,
-  PrqlBindings,
-  PrqlCrashError,
-  PrqlResult,
-} from '@utils/prql/compiler';
+import { compilePrqlSource, PrqlBindings, PrqlCrashError, PrqlResult } from '@utils/prql/compiler';
+import { formatPrqlWithComments } from '@utils/prql/format';
 import init, {
   compile,
   CompileOptions,
@@ -47,7 +42,7 @@ self.onmessage = async ({ data }: MessageEvent<PrqlRequest>) => {
   try {
     ready ??= init({ module_or_path: wasmUrl });
     await ready;
-    const run = type === 'format' ? formatPrqlSource : compilePrqlSource;
+    const run = type === 'format' ? formatPrqlWithComments : compilePrqlSource;
     respond({ id, status: 'done', result: run(bindings, source) });
   } catch (error) {
     if (error instanceof PrqlCrashError) {

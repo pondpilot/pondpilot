@@ -51,8 +51,12 @@ function tokenize(source: string): Token[] {
   });
 }
 
-export const hasPrqlComments = (source: string): boolean =>
-  tokenize(source).some((token) => token.kind === 'comment');
+export const getPrqlComments = (source: string): string[] =>
+  tokenize(source)
+    .filter((token) => token.kind === 'comment')
+    .map((token) => token.text.trimEnd());
+
+export const hasPrqlComments = (source: string): boolean => getPrqlComments(source).length > 0;
 
 /** Splits tokens at newlines and pipes outside of brackets. A `\` joins lines. */
 function splitSteps(tokens: Token[]): { step: PrqlStep; tokens: Token[]; piped: boolean }[] {
@@ -92,6 +96,10 @@ function splitSteps(tokens: Token[]): { step: PrqlStep; tokens: Token[]; piped: 
   finish();
   return result;
 }
+
+/** All steps and declarations at the top level, in the order of the text. */
+export const getPrqlStatements = (source: string): PrqlStep[] =>
+  splitSteps(tokenize(source)).map(({ step }) => step);
 
 export function parsePrqlPipelines(source: string): PrqlPipeline[] {
   const pipelines: PrqlPipeline[] = [];

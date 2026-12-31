@@ -27,6 +27,9 @@ const CURSOR_DELAY_MS = 120;
 /** Counting reads all data. Give up on a step, and on the query, after a while. */
 const MAX_COUNT_MS = 4_000;
 const MAX_TOTAL_COUNT_MS = 12_000;
+/** For tooltips and suggestions, which are only useful at once. */
+const MAX_LOOKUP_MS = 1_500;
+const MAX_VALUES = 50;
 const MARKER_OWNER = 'prql';
 
 export type PrqlLiveStep = {
@@ -37,7 +40,8 @@ export type PrqlLiveStep = {
   isWholeQuery: boolean;
 };
 
-export type PrqlLiveStatus = 'on' | 'remote';
+/** `error`: the step at the cursor does not work, so the table shows an older one. */
+export type PrqlLiveStatus = 'on' | 'remote' | 'error';
 
 export type PrqlLiveOptions = {
   isEnabled: boolean;
@@ -114,6 +118,12 @@ export class PrqlLive {
     this.schedule(EDIT_DELAY_MS, false);
   }
 
+  /** The query got its first table from a click, which counts as editing. */
+  start(): void {
+    this.isTouched = true;
+    this.schedule(0);
+  }
+
   /** Live was turned on or off. */
   toggle(): void {
     this.shownSql = null;
@@ -166,6 +176,7 @@ export class PrqlLive {
     }
     if (!result.ok) {
       this.setProblems([explainCompilerError(source, result.errors[0])]);
+      this.getOptions().onStatus('on');
       if (showsStep) await this.showStep();
       return;
     }
@@ -215,7 +226,7 @@ export class PrqlLive {
 
   /** Reports the step at the cursor, unless the table shows it already. */
   private async showStep(): Promise<void> {
-    const { isEnabled, onStep } = this.getOptions();
+    const { isEnabled, onStep, onStatus } = this.getOptions();
     const selection = this.editor.getSelection();
     if (!isEnabled || !this.isTouched || !this.database || !selection?.isEmpty()) return;
 
@@ -227,12 +238,26 @@ export class PrqlLive {
 
     const part = getPrqlUpToStep(source, position);
     const sql = await this.database.getSql(part);
-    if (request !== this.stepRequest || !sql || sql === this.shownSql || this.isRemote(sql)) return;
+    if (request !== this.stepRequest) return;
+    if (!sql) {
+      onStatus('error');
+      return;
+    }
+    if (this.isRemote(sql)) return;
+    if (sql === this.shownSql) {
+      onStatus('on');
+      return;
+    }
 
     // The table would only show the error that the editor marks already.
     const description = await this.database.describe(part, new AbortController().signal);
-    if (request !== this.stepRequest || (description && 'error' in description)) return;
+    if (request !== this.stepRequest) return;
+    if (description && 'error' in description) {
+      onStatus('error');
+      return;
+    }
 
+    onStatus('on');
     this.shownSql = sql;
     this.markShownEnd(position.pipeline.steps[position.index].end);
     onStep({
@@ -332,6 +357,50 @@ export class PrqlLive {
     );
   }
 
+  async describeStep(part: string): Promise<PrqlColumn[]> {
+    const description = await this.database?.describe(part, new AbortController().signal);
+    return description && 'columns' in description ? description.columns : [];
+  }
+
+  /**
+   * The range and variety of the values. Null for remote data, and if it takes
+   * longer than somebody wants to wait for a tooltip.
+   */
+  async summarizeColumn(part: string, column: string): Promise<string | null> {
+    const [row] = await this.readLocally(
+      `${part}\naggregate {pp_min = min ${column}, pp_max = max ${column}, pp_values = count_distinct ${column}, pp_filled = s"count({${column}})", pp_rows = count this}`,
+    );
+    if (!row) return null;
+
+    const [min, max, values, filled, rows] = row;
+    const empty = Number(rows) - Number(filled);
+    const format = (count: number) => count.toLocaleString('en-US');
+    const shorten = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
+    return [
+      min !== null && max !== null && `${shorten(min)} to ${shorten(max)}`,
+      Number(values) > 0 && `${format(Number(values))} different`,
+      empty > 0 && `${format(empty)} empty`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+  }
+
+  /** The most frequent values of a column. */
+  async findValues(part: string, column: string): Promise<{ value: string; count: number }[]> {
+    const rows = await this.readLocally(
+      `${part}\ngroup {pp_value = ${column}} (aggregate {pp_rows = count this})\nsort {-pp_rows, pp_value}\ntake ${MAX_VALUES}`,
+    );
+    return rows.flatMap(([value, count]) =>
+      value === null ? [] : [{ value, count: Number(count) }],
+    );
+  }
+
+  private async readLocally(query: string): Promise<(string | null)[][]> {
+    const sql = await this.database?.getSql(query);
+    if (!sql || this.isRemote(sql)) return [];
+    return this.withTimeout((signal) => this.database!.readRows(query, signal), MAX_LOOKUP_MS);
+  }
+
   /** The columns of a table, a file, or a name that `let` defines. */
   async describeTable(source: string, table: string): Promise<PrqlColumn[]> {
     const main = parsePrqlPipelines(source).find(({ declaration }) => !declaration);
@@ -403,20 +472,28 @@ export class PrqlLive {
     this.counts.set(labels);
   }
 
-  private async countWithin(
+  private countWithin(
     source: string,
     milliseconds: number,
     signal: AbortSignal,
   ): Promise<number | null> {
+    return this.withTimeout((inner) => this.database!.count(source, inner), milliseconds, signal);
+  }
+
+  private async withTimeout<T>(
+    run: (signal: AbortSignal) => Promise<T>,
+    milliseconds: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const controller = new AbortController();
     const abort = () => controller.abort();
-    signal.addEventListener('abort', abort);
+    signal?.addEventListener('abort', abort);
     const timer = window.setTimeout(abort, milliseconds);
     try {
-      return await this.database!.count(source, controller.signal);
+      return await run(controller.signal);
     } finally {
       window.clearTimeout(timer);
-      signal.removeEventListener('abort', abort);
+      signal?.removeEventListener('abort', abort);
     }
   }
 }

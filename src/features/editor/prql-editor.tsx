@@ -11,7 +11,8 @@ import {
   PrqlColumn,
   PrqlCompletionKind,
 } from '@utils/prql/completion';
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { toPrqlLiteral } from '@utils/prql/steps';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
 import {
   createSqlEditorOptions,
@@ -22,8 +23,10 @@ import {
 } from './editor-options';
 import { useEditorTheme } from './hooks';
 import { monaco } from './monaco-setup';
+import { registerPrqlExplanations } from './prql-explanations';
 import { PRQL_LANGUAGE_ID } from './prql-language';
 import { PrqlLive, PrqlLiveStatus, PrqlLiveStep } from './prql-live';
+import { PrqlStart } from './prql-start';
 import { useDuckDBConnectionPool } from '../duckdb-context/duckdb-context';
 import './prql-editor.css';
 
@@ -71,6 +74,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
   latestRef.current = { ...props, pool, preferences, updatePreference };
 
   const liveRef = useRef<PrqlLive | null>(null);
+  const [isEmpty, setIsEmpty] = useState(!value.trim());
 
   useImperativeHandle(ref, () => ({
     get editor() {
@@ -209,14 +213,43 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
           };
         },
       }),
+      ...registerPrqlExplanations(model, live),
       monaco.languages.registerCompletionItemProvider(PRQL_LANGUAGE_ID, {
-        triggerCharacters: ['.', ' ', '{', '(', '`'],
+        triggerCharacters: ['.', ' ', '{', '(', '`', '"', '='],
         provideCompletionItems: async (target, position) => {
           // Providers are global, and every open script has an editor.
           if (target !== model) return { suggestions: [] };
 
           const context = getPrqlCompletionContext(target.getValue(), target.getOffsetAt(position));
-          const needsColumns = !context.wantsTable && !context.atStepStart && !context.qualifier;
+          if (context.value) {
+            const { column, start } = context.value;
+            const values = context.previousSteps
+              ? await live.findValues(context.previousSteps, column)
+              : [];
+            if (target.isDisposed()) return { suggestions: [] };
+            const from = target.getPositionAt(start);
+            // Take the closing quote along, so that the cursor ends up behind it.
+            const isClosed = target.getValue()[target.getOffsetAt(position)] === '"';
+            return {
+              suggestions: values.map(({ value: text, count }, index) => ({
+                label: text,
+                insertText: `${toPrqlLiteral('string', text)?.slice(1, -1) ?? text}"`,
+                filterText: text,
+                detail: `${count.toLocaleString('en-US')} ${count === 1 ? 'row' : 'rows'}`,
+                kind: monaco.languages.CompletionItemKind.Value,
+                sortText: String(index).padStart(6, '0'),
+                range: new monaco.Range(
+                  from.lineNumber,
+                  from.column,
+                  position.lineNumber,
+                  position.column + (isClosed ? 1 : 0),
+                ),
+              })),
+            };
+          }
+
+          const needsColumns =
+            context.isJoin || (!context.wantsTable && !context.atStepStart && !context.qualifier);
           const columns =
             needsColumns && context.previousSteps ? await getColumns(context.previousSteps) : [];
           if (target.isDisposed()) return { suggestions: [] };
@@ -230,8 +263,14 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
           );
           // The schema has no files and no names from `let`.
           const relationColumns = new Map<string, PrqlColumn[]>();
-          if (context.relations.length > 1 || context.qualifier) {
-            for (const { source: table } of context.relations) {
+          const tables = [
+            ...(context.relations.length > 1 || context.qualifier
+              ? context.relations.map((relation) => relation.source)
+              : []),
+            ...(context.joinSource ? [context.joinSource] : []),
+          ];
+          if (tables.length > 0) {
+            for (const table of tables) {
               if (!getRelationColumns(table, latestRef.current.schema).length) {
                 relationColumns.set(table, await live.describeTable(target.getValue(), table));
               }
@@ -248,8 +287,12 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
           return {
             suggestions: completions.map((item, index) => ({
               label: item.label,
-              insertText: item.insertText,
+              insertText: item.snippet ?? item.insertText,
+              insertTextRules: item.snippet
+                ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
+                : undefined,
               detail: item.detail,
+              documentation: item.documentation && { value: item.documentation },
               kind: COMPLETION_KINDS[item.kind],
               sortText: String(index).padStart(6, '0'),
               range,
@@ -265,8 +308,19 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     monaco.editor.setTheme(themeName);
   }, [themeName, themeData]);
 
+  const startWith = (table: string) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const text = `from ${table}\n`;
+    editor.executeEdits('prql-start', [{ range: new monaco.Range(1, 1, 1, 1), text }]);
+    editor.setPosition({ lineNumber: 2, column: 1 });
+    editor.focus();
+    liveRef.current?.start();
+  };
+
   return (
     <div className="relative w-full h-full">
+      {isEmpty && <PrqlStart schema={schema} onPick={startWith} />}
       <MonacoEditor
         value={value}
         defaultLanguage={PRQL_LANGUAGE_ID}
@@ -274,6 +328,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
         path={path}
         onMount={handleMount}
         onChange={(newValue) => {
+          setIsEmpty(!newValue?.trim());
           if (typeof newValue === 'string') onChange(newValue);
         }}
         options={{

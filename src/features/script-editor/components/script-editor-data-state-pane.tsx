@@ -1,5 +1,5 @@
 import { showAlert } from '@components/app-notifications';
-import type { PrqlLiveStep } from '@features/editor';
+import type { PrqlLiveStatus, PrqlLiveStep } from '@features/editor';
 import { ActionIcon, Button, Group, Text, Tooltip } from '@mantine/core';
 import { useDidUpdate, useOs } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
@@ -34,7 +34,7 @@ interface ScriptEditorDataStatePaneProps {
   ranUpToLine?: number | null;
   /** The step that the table shows while it follows the cursor. */
   liveStep?: PrqlLiveStep | null;
-  liveMode?: { isEnabled: boolean; isPaused: boolean; onToggle: () => void };
+  liveMode?: { isEnabled: boolean; status: PrqlLiveStatus; onToggle: () => void };
 
   handleRunQuery: (mode?: 'all' | 'selection') => Promise<void>;
   onAIAssistantClick: () => void;
@@ -195,8 +195,15 @@ export const ScriptEditorDataStatePane = ({
     <Group className="px-3 h-10" justify="space-between">
       <Group gap={2}>
         {liveStep && !running ? (
-          <Text c="text-success" className="text-sm font-medium">
-            {liveStep.isWholeQuery ? 'Live: all steps' : `Live: after line ${liveStep.line}`}
+          <Text
+            c={liveMode?.status === 'error' ? 'text-secondary' : 'text-success'}
+            className="text-sm font-medium"
+          >
+            {liveMode?.status === 'error'
+              ? 'Live: the last result, as this step has an error'
+              : liveStep.isWholeQuery
+                ? 'Live: all steps'
+                : `Live: after line ${liveStep.line}`}
           </Text>
         ) : (
           <>
@@ -259,7 +266,7 @@ export const ScriptEditorDataStatePane = ({
                   position="bottom"
                   label={
                     liveMode.isEnabled
-                      ? liveMode.isPaused
+                      ? liveMode.status === 'remote'
                         ? 'Live is paused, as this query reads remote data'
                         : 'Live: the table follows the cursor'
                       : 'Turn on Live: the table follows the cursor'
@@ -267,7 +274,7 @@ export const ScriptEditorDataStatePane = ({
                 >
                   <ActionIcon
                     c={
-                      liveMode.isEnabled && !liveMode.isPaused
+                      liveMode.isEnabled && liveMode.status !== 'remote'
                         ? 'background-accent'
                         : 'icon-disabled'
                     }

@@ -20,6 +20,7 @@ export class PrqlDatabase {
   private compiled = new Map<string, Promise<PrqlResult>>();
   private descriptions = new Map<string, Promise<PrqlDescription | null>>();
   private counts = new Map<string, number>();
+  private rows = new Map<string, (string | null)[][]>();
 
   constructor(
     private readonly pool: AsyncDuckDBConnectionPool,
@@ -30,6 +31,7 @@ export class PrqlDatabase {
   reset(): void {
     this.descriptions.clear();
     this.counts.clear();
+    this.rows.clear();
   }
 
   private remember<K, V>(cache: Map<K, V>, key: K, value: V): V {
@@ -121,6 +123,28 @@ export class PrqlDatabase {
       return Number.isFinite(count) ? this.remember(this.counts, sql, count) : null;
     } catch {
       return null;
+    }
+  }
+
+  /** The rows of a small result, with all values as text. */
+  async readRows(source: string, signal: AbortSignal): Promise<(string | null)[][]> {
+    const sql = await this.getSql(source);
+    if (!sql || signal.aborted) return [];
+    const known = this.rows.get(sql);
+    if (known) return known;
+    try {
+      const result = await this.pool.queryAbortableWithTabSession<any>(
+        this.tabId,
+        `SELECT COLUMNS(*)::VARCHAR FROM (${sql}\n)`,
+        signal,
+      );
+      if (result.aborted) return [];
+      const rows = result.value.toArray().map((row) => Object.values(row.toJSON())) as (
+        string | null
+      )[][];
+      return this.remember(this.rows, sql, rows);
+    } catch {
+      return [];
     }
   }
 

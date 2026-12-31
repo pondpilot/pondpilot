@@ -738,7 +738,7 @@ export const ScriptEditor = ({
             databaseReady
               ? {
                   isEnabled: preferences.prqlLive,
-                  isPaused: liveStatus === 'remote',
+                  status: liveStatus,
                   onToggle: () => {
                     updatePreference('prqlLive', !preferences.prqlLive);
                     setLiveStep(null);

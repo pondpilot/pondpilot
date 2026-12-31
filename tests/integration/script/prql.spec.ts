@@ -173,20 +173,3 @@ test('suggests tables, and the columns of the step before', async ({
   await page.keyboard.insertText(' > 1');
   await runScript();
 });
-
-test('formats a query, unless that would remove comments', async ({
-  createPrqlScript,
-  fillScript,
-  scriptEditorContent,
-  page,
-}) => {
-  await createPrqlScript();
-  await fillScript('from   sales | take    5');
-  await page.keyboard.press('ControlOrMeta+Shift+F');
-  await expect(scriptEditorContent).toContainText('take 5');
-
-  await fillScript('from   sales # all of them');
-  await page.keyboard.press('ControlOrMeta+Shift+F');
-  await expect(page.getByText('would remove your comments')).toBeVisible();
-  await expect(scriptEditorContent).toContainText('# all of them');
-});

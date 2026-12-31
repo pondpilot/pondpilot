@@ -1,6 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
 import type { SchemaMetadata } from '@pondpilot/flowscope-core';
-import { getPrqlCompletionContext, getPrqlCompletions, PrqlColumn } from '@utils/prql/completion';
+import {
+  getPrqlCompletionContext,
+  getPrqlCompletions,
+  getSharedColumns,
+  PrqlColumn,
+} from '@utils/prql/completion';
 
 const schema: SchemaMetadata = {
   defaultCatalog: 'pondpilot',
@@ -83,5 +88,37 @@ describe('PRQL completion', () => {
   it('offers the columns of an alias, and the functions of a module', () => {
     expect(inserts('from o=orders\nfilter o.¦')).toEqual(['customer_id', '`net amount`']);
     expect(inserts('from orders\nderive x = math.¦')).toContain('round');
+  });
+
+  it('offers a join together with its condition', () => {
+    const [first] = suggest('from orders\njoin ¦', [{ name: 'customer_id' }, { name: 'net' }]);
+    expect(first.insertText).toBe('shop.main.customers (==customer_id)');
+    expect(
+      inserts('from orders\njoin c=shop.main.customers (==¦', [{ name: 'customer_id' }]),
+    ).toEqual(['customer_id']);
+  });
+
+  it('prefers columns that look like keys', () => {
+    const columns = ['name', 'userId', 'other'].map((name) => ({ name }));
+    expect(getSharedColumns(columns, [{ name: 'USERID' }, { name: 'name' }])).toEqual([
+      'userId',
+      'name',
+    ]);
+  });
+
+  it('knows when a string is compared with a column', () => {
+    expect(contextOf('from a\nfilter o.`net x` == "no¦').value).toMatchObject({
+      column: 'o.`net x`',
+    });
+    expect(contextOf('from a\nfilter b == "no" && c != "¦"').value?.column).toBe('c');
+    expect(contextOf('from a\nfilter b == "no"¦').value).toBeNull();
+    expect(contextOf('from a\nderive x = "¦').value).toBeNull();
+  });
+
+  it('documents functions and prepares steps to fill in', () => {
+    const group = suggest('from a\ngr¦').find(({ label }) => label === 'group');
+    expect(group?.snippet).toContain('aggregate');
+    const round = suggest('from a\nderive x = ¦').find(({ label }) => label === 'math.round');
+    expect(round?.documentation).toContain('math.round digits column');
   });
 });

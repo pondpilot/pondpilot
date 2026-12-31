@@ -1,6 +1,7 @@
 import type { SchemaMetadata, SchemaTable } from '@pondpilot/flowscope-core';
 
 import { findPrqlStep, getPrqlUpToStep, PrqlStep } from './pipeline';
+import { describePrqlEntry, PRQL_REFERENCE, PrqlReferenceEntry } from './reference';
 
 export type PrqlCompletionKind = 'transform' | 'function' | 'table' | 'column';
 
@@ -8,37 +9,30 @@ export type PrqlCompletion = {
   label: string;
   kind: PrqlCompletionKind;
   insertText: string;
+  /** With placeholders, if there is something to fill in. */
+  snippet?: string;
   detail?: string;
+  /** In Markdown. */
+  documentation?: string;
 };
 
 export type PrqlColumn = { name: string; type?: string };
 
-const TRANSFORMS: [name: string, detail: string][] = [
-  ['from', 'Start with a table'],
-  ['select', 'Keep these columns'],
-  ['derive', 'Add columns'],
-  ['filter', 'Keep matching rows'],
-  ['sort', 'Order rows, -column for descending'],
-  ['take', 'Keep the first rows or a range'],
-  ['group', 'Run steps for each group'],
-  ['aggregate', 'Summarize into one row'],
-  ['join', 'Add columns of another table'],
-  ['window', 'Run steps over a moving window'],
-  ['append', 'Add rows of another table'],
-  ['loop', 'Repeat steps on their own result'],
-];
+/* eslint-disable no-template-curly-in-string */
+/** What a step looks like, with places to fill in. */
+const SNIPPETS: Record<string, string> = {
+  select: 'select {$0}',
+  derive: 'derive {${1:name} = $0}',
+  sort: 'sort {$0}',
+  take: 'take ${0:10}',
+  group: 'group {${1:column}} (\n\taggregate {${2:rows} = ${0:count this}}\n)',
+  aggregate: 'aggregate {${1:rows} = ${0:count this}}',
+};
 
-// All of these compile for DuckDB. PRQL also has `remove` and `intersect`, but
-// not for DuckDB unless every column is listed.
-const FUNCTIONS = [
-  ...['sum', 'average', 'count', 'count_distinct', 'min', 'max', 'stddev', 'any'],
-  ...['concat_array', 'lag', 'lead', 'first', 'last', 'rank', 'rank_dense', 'row_number'],
-  ...['as', 'in', 'case', 'this', 'that', 'null', 'true', 'false'],
-  ...['math.abs', 'math.floor', 'math.ceil', 'math.round', 'math.sqrt', 'math.pow', 'math.ln'],
-  ...['math.log10', 'math.exp', 'text.lower', 'text.upper', 'text.trim', 'text.ltrim'],
-  ...['text.rtrim', 'text.length', 'text.extract', 'text.replace', 'text.starts_with'],
-  ...['text.contains', 'text.ends_with', 'date.to_text', 'date.trunc'],
-];
+/* eslint-enable no-template-curly-in-string */
+
+/** Words that are no functions, so the reference does not have them. */
+const WORDS = ['this', 'that', 'null', 'true', 'false'];
 
 const TABLE_STEPS = new Set(['from', 'join', 'append']);
 /** After these, a query has new columns and no longer those of its tables. */
@@ -64,11 +58,24 @@ function readRelation(text: string): PrqlRelation | null {
   return { alias: match[1] ?? lastPart, source: match[2] };
 }
 
+export type PrqlStringValue = {
+  /** The column that is compared, as it is written. */
+  column: string;
+  /** Where the text behind the quote starts. */
+  start: number;
+};
+
 export type PrqlCompletionContext = {
+  /** The cursor is in a string that is compared with a column. */
+  value: PrqlStringValue | null;
+  /** The table of a join whose condition is at the cursor. */
+  joinSource: string | null;
   /** The cursor is at the first word of a step. */
   atStepStart: boolean;
   /** The step at the cursor takes the name of a table here. */
   wantsTable: boolean;
+  /** That table is for a join. */
+  isJoin: boolean;
   /** The alias in front of the cursor, as in `c.` */
   qualifier: string | null;
   /** The query before this step. Its result has the columns to offer. */
@@ -86,9 +93,17 @@ export function getPrqlCompletionContext(source: string, offset: number): PrqlCo
   const beforeCursor = source.slice(lineStart, offset);
   const qualifier = new RegExp(`(${NAME})\\.(?:[\\p{L}\\p{N}_]*)$`, 'u').exec(beforeCursor)?.[1];
 
+  const compared = new RegExp(
+    `(${NAME}(?:\\.${NAME})*)\\s*(?:==|!=)\\s*"((?:[^"\\\\]|\\\\.)*)$`,
+    'u',
+  ).exec(beforeCursor);
+
   const context: PrqlCompletionContext = {
+    value: compared && { column: compared[1], start: offset - compared[2].length },
+    joinSource: null,
     atStepStart: /(?:^|[|(])\s*[\p{L}_]*$/u.test(beforeCursor),
     wantsTable: false,
+    isJoin: false,
     qualifier: qualifier ?? null,
     previousSteps: null,
     relations: [],
@@ -109,7 +124,18 @@ export function getPrqlCompletionContext(source: string, offset: number): PrqlCo
     context.wantsTable =
       !typed.includes('(') &&
       new RegExp(`^\\w+\\s+(?:side:\\w+\\s+)?(?:${NAME}\\s*=\\s*)?[^\\s=]*$`, 'u').test(typed);
-    if (context.wantsTable) context.atStepStart = false;
+    if (context.wantsTable) {
+      context.atStepStart = false;
+      context.isJoin = step.name === 'join';
+    }
+  }
+
+  if (inStep && step.name === 'join' && !context.wantsTable) {
+    const typed = source.slice(step.start, offset);
+    if (/\(\s*(?:==)?\s*[\p{L}\p{N}_`]*$/u.test(typed)) {
+      context.joinSource = readRelation(text(step))?.source ?? null;
+      context.atStepStart = false;
+    }
   }
 
   const previous = pipeline.steps.slice(0, previousCount);
@@ -148,6 +174,10 @@ function getTableName(table: SchemaTable, schema: SchemaMetadata): string {
     .join('.');
 }
 
+/** All tables, as a query has to write them. */
+export const getTableNames = (schema?: SchemaMetadata): string[] =>
+  (schema?.tables ?? []).map((table) => getTableName(table, schema!));
+
 /** Columns of a table that the schema knows, without asking the database. */
 export function getRelationColumns(source: string, schema?: SchemaMetadata): PrqlColumn[] {
   const table = schema?.tables?.find((candidate) =>
@@ -156,8 +186,42 @@ export function getRelationColumns(source: string, schema?: SchemaMetadata): Prq
   return (table?.columns ?? []).map((column) => ({ name: column.name, type: column.dataType }));
 }
 
+/** Columns that two tables share, the ones that look like keys first. */
+export function getSharedColumns(left: PrqlColumn[], right: PrqlColumn[]): string[] {
+  const names = new Set(right.map(({ name }) => name.toLowerCase()));
+  const isKey = (name: string) => /(?:^|_)(?:id|key|code|uuid)$|[a-z]Id$/i.test(name);
+  return left
+    .map(({ name }) => name)
+    .filter((name) => names.has(name.toLowerCase()))
+    .sort((a, b) => Number(isKey(b)) - Number(isKey(a)));
+}
+
+const entriesOf = (kind: PrqlReferenceEntry['kind']) =>
+  [...PRQL_REFERENCE.values()].filter((entry) => entry.kind === kind);
+
+const FUNCTION_COMPLETIONS: PrqlCompletion[] = [
+  ...entriesOf('function').map((entry): PrqlCompletion => ({
+    label: entry.name,
+    insertText: entry.name,
+    kind: 'function',
+    detail: entry.signature,
+    documentation: describePrqlEntry(entry),
+  })),
+  ...WORDS.map((word): PrqlCompletion => ({ label: word, insertText: word, kind: 'function' })),
+];
+
+const TRANSFORM_COMPLETIONS = entriesOf('transform').map((entry): PrqlCompletion => ({
+  label: entry.name,
+  insertText: entry.name,
+  snippet: SNIPPETS[entry.name],
+  kind: 'transform',
+  detail: entry.description,
+  documentation: describePrqlEntry(entry),
+}));
+
 export function getPrqlCompletions(
   context: PrqlCompletionContext,
+  /** What the query has in front of this step. */
   columns: PrqlColumn[],
   schema?: SchemaMetadata,
   /** Columns of tables that the schema does not know, by their name in the query. */
@@ -172,6 +236,9 @@ export function getPrqlCompletions(
     detail: column.type,
   });
 
+  // Only the database knows the values.
+  if (context.value) return [];
+
   if (context.wantsTable) {
     const variables = context.variables.map((name): PrqlCompletion => ({
       label: name,
@@ -179,21 +246,50 @@ export function getPrqlCompletions(
       kind: 'table',
       detail: 'let',
     }));
-    const tables = (schema?.tables ?? []).map((table): PrqlCompletion => {
+    const tables = (schema?.tables ?? []).map((table) => {
       const name = getTableName(table, schema!);
-      return { label: name.replaceAll('`', ''), insertText: name, kind: 'table' };
+      const tableColumns = (table.columns ?? []).map((column) => ({ name: column.name }));
+      return { name, label: name.replaceAll('`', ''), tableColumns };
     });
-    return [...variables, ...tables];
+    // A join needs a condition as well, and a shared column is most likely it.
+    const used = new Set(context.relations.map(({ source }) => source));
+    const joins = context.isJoin
+      ? tables.flatMap(({ name, label, tableColumns }): PrqlCompletion[] => {
+          const [shared] = getSharedColumns(columns, tableColumns);
+          if (!shared || used.has(name)) return [];
+          const condition = `(==${quotePrqlName(shared)})`;
+          return [
+            { label: `${label} ${condition}`, insertText: `${name} ${condition}`, kind: 'table' },
+          ];
+        })
+      : [];
+    return [
+      ...joins,
+      ...variables,
+      ...tables.map(({ name, label, tableColumns }): PrqlCompletion => ({
+        label,
+        insertText: name,
+        kind: 'table',
+        detail: tableColumns
+          .slice(0, 6)
+          .map((column) => column.name)
+          .join(', '),
+      })),
+    ];
   }
 
-  if (context.atStepStart) {
-    return TRANSFORMS.map(([name, detail]) => ({
-      label: name,
-      insertText: name,
-      kind: 'transform',
-      detail,
-    }));
+  if (context.joinSource) {
+    return getSharedColumns(columns, getColumns(context.joinSource)).map(
+      (name): PrqlCompletion => ({
+        label: name,
+        insertText: quotePrqlName(name),
+        kind: 'column',
+        detail: 'in both tables',
+      }),
+    );
   }
+
+  if (context.atStepStart) return TRANSFORM_COMPLETIONS;
 
   if (context.qualifier) {
     const relation = context.relations.find(({ alias }) => alias === context.qualifier);
@@ -202,10 +298,12 @@ export function getPrqlCompletions(
     }
     const { qualifier } = context;
     if (qualifier !== 'this') {
-      return FUNCTIONS.filter((name) => name.startsWith(`${qualifier}.`)).map((name) => {
-        const label = name.slice(qualifier.length + 1);
-        return { label, insertText: label, kind: 'function' };
-      });
+      return FUNCTION_COMPLETIONS.filter(({ label }) => label.startsWith(`${qualifier}.`)).map(
+        (item) => {
+          const label = item.label.slice(qualifier.length + 1);
+          return { ...item, label, insertText: label };
+        },
+      );
     }
   }
 
@@ -224,10 +322,5 @@ export function getPrqlCompletions(
     .filter((column) => !known.has(column.name))
     .map((column) => toColumn(column));
 
-  const functions = FUNCTIONS.map((name): PrqlCompletion => ({
-    label: name,
-    insertText: name,
-    kind: 'function',
-  }));
-  return [...unqualified, ...qualified, ...functions];
+  return [...unqualified, ...qualified, ...FUNCTION_COMPLETIONS];
 }
