@@ -789,10 +789,13 @@ priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.Schema
         let opens = count == first + 1 && step is "filter" | "sort" | "select" | "group"
         if automatic && typed.is_empty() && !argument && !opens { return [] }
         if argument {
+            // `data` is another name for the source of the tab, so its own name comes first.
+            let named = schema.clone()
+            named.sort_by_key { table => if table.name == "data" { 1u64 } else { 0u64 } }
             if step == "join" {
                 // A join needs a condition as well, and a shared column is most likely it.
                 let (columns, tables) = prql_columns(t, head[first].start, schema)
-                for table in schema {
+                for table in named {
                     if !prql_writable(table.name) || !((table.schema ?? "main") == "main") || tables.any({ other => same_name(other.name, table.name) }) { continue }
                     if prql_shared(columns, table.columns) is .Some(name) {
                         let text = "${prql_name(table.name)} (==${prql_name(name)})"
@@ -800,7 +803,7 @@ priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.Schema
                     }
                 }
             }
-            for table in schema {
+            for table in named {
                 if !prql_writable(table.name) || !prql_writable(table.schema ?? "") { continue }
                 let outside = !((table.schema ?? "main") == "main")
                 let name = if outside { "${prql_name(table.schema ?? "")}.${prql_name(table.name)}" } else { prql_name(table.name) }
@@ -1154,7 +1157,10 @@ priv fn prql_follow_cursor(mut s: State, i: u64) {
     }
     // `select {}` is only on its way to be a step. DuckDB would show a column of NULL.
     let step = s.tabs[i].doc.text()[range.step.start..range.step.end].clone().replace(" ", "")
-    if step.replace("\n", "") is "select{}" | "aggregate{}" { return }
+    if step.replace("\n", "") is "select{}" | "aggregate{}" {
+        if !s.tabs[i].meta.follow.problem.is_empty() { s.tabs[i].meta.follow.problem = "Live: the last result, as this list is empty" }
+        return
+    }
     if range.text == s.tabs[i].meta.follow.wanted { return }
     s.tabs[i].meta.follow.wanted = range.text.clone()
     s.tabs[i].dirty = true
