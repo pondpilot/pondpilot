@@ -220,6 +220,7 @@ export interface SqlEditorHandle {
 }
 
 interface SqlEditorProps {
+  focusOnMount?: boolean;
   colorSchemeDark: boolean;
   value: string;
   readOnly?: boolean;
@@ -456,6 +457,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       onBlur,
       functionTooltips,
       path,
+      focusOnMount,
     }: SqlEditorProps,
     ref,
   ) => {
@@ -1130,6 +1132,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
     ) => {
       editorRef.current = editor;
       monacoRef.current = monacoInstance;
+      if (focusOnMount) editor.focus();
 
       monacoInstance.editor.defineTheme(themeName, themeData as monaco.editor.IStandaloneThemeData);
       monacoInstance.editor.setTheme(themeName);

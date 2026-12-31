@@ -1402,6 +1402,8 @@ export const restoreAppDataFromIDB = async (
       tabs: coreReadyChanges.tabs,
       tabOrder: coreReadyChanges.tabOrder,
       activeTabId: coreReadyChanges.activeTabId,
+      // Not the one that somebody opened while the rest was loading.
+      restoredTabId: newActiveTabId,
       previewTabId: coreReadyChanges.previewTabId,
       dataSourceAccessTimes,
       scriptAccessTimes: coreReadyChanges.scriptAccessTimes,
