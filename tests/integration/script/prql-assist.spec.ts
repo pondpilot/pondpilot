@@ -35,18 +35,6 @@ test.beforeEach(
   },
 );
 
-test('an empty query offers the tables', async ({
-  page,
-  activeScriptEditor,
-  scriptEditorContent,
-}) => {
-  await page.getByTestId('prql-start').getByRole('button', { name: 'orders' }).click();
-  await expect(scriptEditorContent).toContainText('from orders');
-  await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
-  await expect(page.getByText('3 columns, 4 rows', { exact: true })).toBeVisible();
-  await expect(page.getByTestId('prql-start')).toBeHidden();
-});
-
 test('suggests the values of a column, the most frequent first', async ({
   page,
   fillScript,

@@ -173,12 +173,6 @@ export class PrqlLive {
     this.schedule(EDIT_DELAY_MS, this.isOutdated);
   }
 
-  /** The query got its first table from a click, which counts as editing. */
-  start(): void {
-    this.isTouched = true;
-    this.schedule(0);
-  }
-
   /** The user ran a query that somebody else wrote, or turned Live on for it. */
   trust(): void {
     if (this.runs > 0) this.refresh();

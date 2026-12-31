@@ -262,10 +262,6 @@ function getTableName(table: SchemaTable, schema: SchemaMetadata): string {
     .join('.');
 }
 
-/** All tables, as a query has to write them. */
-export const getTableNames = (schema?: SchemaMetadata): string[] =>
-  (schema?.tables ?? []).map((table) => getTableName(table, schema!));
-
 /** Columns of a table that the schema knows, without asking the database. */
 export function getRelationColumns(source: string, schema?: SchemaMetadata): PrqlColumn[] {
   const table = schema?.tables?.find((candidate) =>
