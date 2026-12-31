@@ -453,6 +453,7 @@ export const importSQLFilesAndCreateScripts = async (handles: FileSystemFileHand
       name: nameWithoutExt,
       content: fileContent,
       ...(language !== 'sql' && { language }),
+      isForeign: true,
     };
 
     newScripts.push([sqlScriptId, sqlScript]);

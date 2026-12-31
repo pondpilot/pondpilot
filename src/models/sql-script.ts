@@ -18,6 +18,11 @@ export type SQLScript = {
    * compiled to SQL first and then runs like any other script.
    */
   language?: ScriptLanguage;
+  /**
+   * Set while the script is as it came from a link or a file. Nothing of it may
+   * run by itself until the user has run it once, as anybody can have written it.
+   */
+  isForeign?: boolean;
 };
 
 export type SQLScriptSession = {

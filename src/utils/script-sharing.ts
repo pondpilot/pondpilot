@@ -140,5 +140,6 @@ export function sharedScriptToSQLScript(sharedScript: SharedScript): SQLScript {
     name: sharedScript.name,
     content: sharedScript.content,
     ...(sharedScript.language === 'prql' && { language: sharedScript.language }),
+    isForeign: true,
   };
 }

@@ -34,13 +34,20 @@ export function getRemoteCatalogs(
 }
 
 /**
- * How far a query goes. `computed` means that a file name comes from a
- * calculation: it could be a URL, and the URL could carry data.
+ * How far a query goes. `computed` means that nobody can tell from the text
+ * where it goes, or what it sends there: a file name comes from a calculation,
+ * or an address has settings for DuckDB.
  */
 export type SqlReach = 'local' | 'remote' | 'computed';
 
 /** Any scheme but the ones for files in the browser, and the short ones of extensions. */
 const REMOTE_URL = /\b(?!(?:opfs|file|blob):)[a-z][a-z0-9+.-]*:\/\/|\b(?:md|motherduck|quack):/i;
+
+/**
+ * DuckDB takes settings from what follows a `?` in the address of a storage, for
+ * example another server, and would send that one the user's credentials.
+ */
+const STORAGE_OPTIONS = /\b(?!https?:)[a-z][a-z0-9+.-]*:\/\/[^\s"']*\?|[?&](?:s3|gcs|r2)_/i;
 
 /** Table functions that make rows up, or take them from values. */
 const LOCAL_FUNCTIONS = /^(?:range|generate_series|unnest|repeat|repeat_row|json_each|json_tree)$/i;
@@ -66,11 +73,16 @@ function isOption({ class: kind, right }: Record<string, unknown>): boolean {
   );
 }
 
+function getTextReach(text: string): SqlReach {
+  if (STORAGE_OPTIONS.test(text)) return 'computed';
+  return REMOTE_URL.test(text) ? 'remote' : 'local';
+}
+
 function getCallReach(call: Record<string, unknown>): SqlReach {
   if (LOCAL_FUNCTIONS.test(String(call.function_name))) return 'local';
   const children = (call.children ?? []) as Record<string, unknown>[];
   if (children.some((child) => !isOption(child) && isComputed(child))) return 'computed';
-  return REMOTE_URL.test(JSON.stringify(children)) ? 'remote' : 'local';
+  return getTextReach(JSON.stringify(children));
 }
 
 /**
@@ -90,8 +102,10 @@ export function getSqlReach(
       const parts = [node.catalog_name, node.schema_name, node.table_name].map(String);
       // DuckDB reads "https://example".csv as one name. With two parts, the
       // first one can be a catalog or a schema.
+      const reach = getTextReach(parts.filter(Boolean).join('.'));
+      hasComputed ||= reach === 'computed';
       isRemote ||=
-        REMOTE_URL.test(parts.filter(Boolean).join('.')) ||
+        reach === 'remote' ||
         parts.slice(0, 2).some((name) => remoteCatalogs.has(name.toLowerCase()));
     } else if (node.type === 'TABLE_FUNCTION') {
       const reach = getCallReach(node.function as Record<string, unknown>);

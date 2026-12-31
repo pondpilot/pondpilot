@@ -37,14 +37,15 @@ export type PrqlLiveStep = {
 
 /**
  * `error`: the step at the cursor does not work, so the table shows an older one.
- * With `remote` and `unsafe`, nothing runs until the user asks for it.
+ * With the others, nothing runs until the user asks for it.
  */
-export type PrqlLiveStatus = 'on' | 'error' | 'remote' | 'unsafe';
+export type PrqlLiveStatus = 'on' | 'error' | 'remote' | 'unsafe' | 'foreign';
 
 export type PrqlLiveOptions = {
   isEnabled: boolean;
   remoteCatalogs: Set<string>;
   currentCatalog?: string | null;
+  isTrusted: boolean;
   onStep: (step: PrqlLiveStep) => void;
   onStatus: (status: PrqlLiveStatus) => void;
 };
@@ -129,6 +130,12 @@ export class PrqlLive {
     this.schedule(EDIT_DELAY_MS, this.isOutdated);
   }
 
+  /** The user ran a query that somebody else wrote, or turned Live on for it. */
+  trust(): void {
+    if (this.runs > 0) this.refresh();
+    else this.toggle();
+  }
+
   /** Live was turned on or off. */
   toggle(): void {
     this.forgetStep();
@@ -179,7 +186,7 @@ export class PrqlLive {
 
   private async analyze(signal: AbortSignal, showsStep: boolean): Promise<void> {
     const source = this.model.getValue();
-    const { onStatus, isEnabled } = this.getOptions();
+    const { onStatus, isEnabled, isTrusted } = this.getOptions();
     if (!source.trim()) {
       this.setProblems([]);
       this.counts.clear();
@@ -195,12 +202,18 @@ export class PrqlLive {
     }
     if (!result.ok) {
       this.setProblems([explainCompilerError(source, result.errors[0])]);
-      onStatus('on');
+      onStatus(isTrusted ? 'on' : 'foreign');
       if (showsStep) await this.showStep();
       return;
     }
 
     const warnings = findPrqlWarnings(source);
+    if (!isTrusted) {
+      onStatus('foreign');
+      this.setProblems(warnings);
+      this.counts.clear();
+      return;
+    }
     const query = await this.database?.getQuery(source);
     if (signal.aborted) return;
     if (!query?.isSafe || query.reach !== 'local') {
@@ -266,9 +279,16 @@ export class PrqlLive {
 
   /** Reports the step at the cursor, unless the table shows it already. */
   private async showStep(): Promise<void> {
-    const { isEnabled, onStep, onStatus } = this.getOptions();
+    const { isEnabled, isTrusted, onStep, onStatus } = this.getOptions();
     const selection = this.editor.getSelection();
-    if (!isEnabled || this.runs > 0 || !this.isTouched || !this.database || !selection?.isEmpty())
+    if (
+      !isTrusted ||
+      !isEnabled ||
+      this.runs > 0 ||
+      !this.isTouched ||
+      !this.database ||
+      !selection?.isEmpty()
+    )
       return;
 
     this.stepRequest += 1;
