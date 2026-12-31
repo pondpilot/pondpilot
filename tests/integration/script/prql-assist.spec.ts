@@ -109,6 +109,8 @@ test('explains columns, steps and functions', async ({
     'from orders\nderive {net = amount * 0.8}\nderive {rounded = math.round 0 net}\nfilter rounded > 5',
   );
   await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
+  // The counts move the text, which closes an open tooltip.
+  await expect(scriptEditorContent.getByText('4 → 3 rows')).toBeVisible();
   const hover = page.locator('.monaco-hover:visible');
   const word = (line: string, text: string) =>
     scriptEditorContent
