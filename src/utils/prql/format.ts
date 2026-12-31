@@ -1,6 +1,5 @@
 import { compilePrqlSource, formatPrqlSource, PrqlBindings, PrqlResult } from './compiler';
-import { maskPrqlText } from './fixes';
-import { getPrqlComments, getPrqlStatements, hasPrqlComments } from './pipeline';
+import { getPrqlComments, getPrqlStatements, hasPrqlComments, maskPrqlText } from './pipeline';
 
 /** The numbers as they are written, without the ones in strings and names. */
 const getNumbers = (text: string) =>

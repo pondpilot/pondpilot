@@ -1,6 +1,5 @@
 import type { SchemaMetadata, SchemaTable } from '@pondpilot/flowscope-core';
 
-import { maskPrqlText } from './fixes';
 import { canWritePrqlName, isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
 import {
   findPrqlStep,
@@ -8,6 +7,7 @@ import {
   PRQL_OPAQUE_TEXT,
   PRQL_TRANSFORMS,
   PrqlStep,
+  maskPrqlText,
 } from './pipeline';
 import { describePrqlEntry, PRQL_REFERENCE, PrqlReferenceEntry } from './reference';
 

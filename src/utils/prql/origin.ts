@@ -1,5 +1,4 @@
-import { maskPrqlText } from './fixes';
-import { findPrqlStep, PrqlPipeline, PrqlStep } from './pipeline';
+import { findPrqlStep, PrqlPipeline, PrqlStep, maskPrqlText } from './pipeline';
 
 export type PrqlDefinition = {
   name: string;

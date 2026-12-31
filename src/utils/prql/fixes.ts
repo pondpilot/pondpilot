@@ -3,17 +3,20 @@
  * PRQL are SQL habits, and the compiler reports them in terms of its own types.
  */
 import type { PrqlError } from './compiler';
+import { findSqlHabit } from './habits';
 import { isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
 import {
   findPrqlStep,
   getPrqlComments,
   hasPrqlComments,
+  maskPrqlText,
   parsePrqlPipelines,
   PRQL_OPAQUE_TEXT,
   PRQL_TRANSFORMS,
   PrqlStep,
   PrqlStepPosition,
 } from './pipeline';
+import { PRQL_REFERENCE } from './reference';
 
 export type PrqlFix = {
   title: string;
@@ -27,12 +30,6 @@ export type PrqlProblem = {
   /** The query works, but does something else than it says. */
   isWarning?: boolean;
 };
-
-/** The text with the same length, but nothing left in strings, names and comments. */
-export const maskPrqlText = (text: string): string =>
-  text.replace(PRQL_OPAQUE_TEXT, (part) =>
-    part.replace(/[^\n]/g, part.startsWith('#') ? ' ' : 'x'),
-  );
 
 export function editDistance(left: string, right: string): number {
   // Swapped neighbors count as one mistake, as in `fliter`.
@@ -188,6 +185,28 @@ const applyFix = (source: string, { edits }: PrqlFix): string =>
     .sort((a, b) => b.start - a.start)
     .reduce((text, edit) => text.slice(0, edit.start) + edit.text + text.slice(edit.end), source);
 
+function getFixTitle(text: string): string {
+  const [firstLine] = text.split('\n');
+  return `Replace with ${firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine}`;
+}
+
+/** Corrects everything in a step, as one habit seldom comes alone. */
+function correctStep(text: string): string {
+  let corrected = text;
+  for (let round = 0; round < 10; round += 1) {
+    const [name] = /^[\p{L}_]*/u.exec(corrected)!;
+    // Some corrections add a step of their own.
+    const end = corrected.search(/\n(?=group this)/);
+    const first = end < 0 ? corrected : corrected.slice(0, end);
+    const problem = explainStep(first, { name, start: 0, end: first.length });
+    if (problem?.fixes.length !== 1) break;
+    const next = applyFix(first, problem.fixes[0]) + corrected.slice(first.length);
+    if (next === corrected) break;
+    corrected = next;
+  }
+  return corrected;
+}
+
 function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   const text = source.slice(step.start, step.end);
   const nameSpan = { start: step.start, end: step.start + step.name.length };
@@ -197,22 +216,35 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   if (clause) {
     const newRest = clause.rest ? clause.rest(rest) : rest;
     const renamed = `${clause.step} ${newRest}`.trim();
-    // `where a = 1 and b = 2` has more to correct than its first word.
-    const again = explainStep(renamed, { name: clause.step, start: 0, end: renamed.length });
-    const corrected = again?.fixes.length === 1 ? applyFix(renamed, again.fixes[0]) : renamed;
-    const [firstLine] = corrected.split('\n');
+    const corrected = correctStep(renamed);
     return {
       message: `PRQL has no "${step.name}". The step is called ${clause.step}.`,
       span: nameSpan,
       fixes: [
         {
-          title:
-            corrected === renamed
-              ? `Replace with ${clause.step}`
-              : `Replace with ${firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine}`,
+          title: corrected === renamed ? `Replace with ${clause.step}` : getFixTitle(corrected),
           edits: [{ start: step.start, end: step.end, text: corrected }],
         },
       ],
+    };
+  }
+
+  const habit = findSqlHabit(text);
+  if (habit) {
+    const { message, span } = habit;
+    const corrected = habit.text === null ? null : correctStep(habit.text);
+    return {
+      message,
+      span: { start: step.start + span.start, end: step.start + span.end },
+      fixes:
+        corrected === null
+          ? []
+          : [
+              {
+                title: getFixTitle(corrected),
+                edits: [{ start: step.start, end: step.end, text: corrected }],
+              },
+            ],
     };
   }
 
@@ -278,7 +310,7 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   }
 
   // `select a, b` needs braces.
-  if (['select', 'derive', 'sort', 'group'].includes(step.name) && !/[({]/.test(masked)) {
+  if (['select', 'derive', 'sort', 'group'].includes(step.name) && !/[({[]/.test(masked)) {
     if (masked.includes(',')) {
       const comma = step.start + masked.indexOf(',');
       return {
@@ -375,6 +407,26 @@ function explainError(
 
   const explained = explainStep(source, step);
   if (explained) return explained;
+
+  const text = source.slice(step.start, step.end);
+  const { signature } = PRQL_REFERENCE.get(step.name) ?? {};
+  const isIncomplete =
+    maskPrqlText(text).trim() === step.name ||
+    (['join', 'group', 'window', 'loop'].includes(step.name) &&
+      /Argument might be missing/.test(original.message));
+  if (signature && isIncomplete) {
+    return {
+      message: `The step is not complete. It is written as: ${signature}.`,
+      span: { start: step.start, end: step.end },
+      fixes: [],
+    };
+  }
+  const found = /^expected .*, but (?:(didn't find anything)|found (.+))/i.exec(error.message);
+  if (found && /^expected one of/i.test(error.message)) {
+    original.message = found[1]
+      ? 'Something is missing at the end of this step.'
+      : `Unexpected ${found[2].replace(/\.$/, '')}. Something is missing in front of it, or it does not belong here.`;
+  }
 
   const word = findReservedColumn(source, step);
   if (word && /but found a type|expected type|found `?func/i.test(error.message)) {
