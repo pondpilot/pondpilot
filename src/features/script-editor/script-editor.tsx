@@ -12,7 +12,14 @@ import {
   tabsBeingDeleted,
   updateLiveScriptContentSnapshot,
 } from '@controllers/tab';
-import { PrqlEditor, SqlEditor, SqlEditorHandle } from '@features/editor';
+import {
+  PrqlEditor,
+  PrqlEditorHandle,
+  PrqlLiveStatus,
+  PrqlLiveStep,
+  SqlEditor,
+  SqlEditorHandle,
+} from '@features/editor';
 import {
   showAIAssistant,
   hideAIAssistant,
@@ -21,6 +28,7 @@ import {
 import { convertToFlowScopeSchema } from '@features/editor/auto-complete';
 import { monaco } from '@features/editor/monaco-setup';
 import { useAppTheme } from '@hooks/use-app-theme';
+import { useEditorPreferences } from '@hooks/use-editor-preferences';
 import { Group } from '@mantine/core';
 import { useDebouncedCallback, useDidUpdate } from '@mantine/hooks';
 import { Spotlight } from '@mantine/spotlight';
@@ -30,8 +38,9 @@ import { TabId } from '@models/tab';
 import { useAppStore, useDuckDBFunctions } from '@store/app-store';
 import { convertFunctionsToTooltips } from '@utils/convert-functions-to-tooltip';
 import { KEY_BINDING } from '@utils/hotkey/key-matcher';
-import { describePrqlError } from '@utils/prql/compiler';
+import { describeCompilerError } from '@utils/prql/fixes';
 import { findPrqlStep, getPrqlUpToStep } from '@utils/prql/pipeline';
+import { getRemoteCatalogs } from '@utils/prql/remote';
 import { getScriptLanguage } from '@utils/script-language';
 import { getScriptMetadata } from '@utils/script-version';
 import { setDataTestId } from '@utils/test-id';
@@ -85,7 +94,7 @@ function versionTrackingReducer(
 }
 
 type ScriptEditorHandle = Pick<SqlEditorHandle, 'editor'> &
-  Partial<Pick<SqlEditorHandle, 'getStatementRangeAtOffset'>>;
+  Partial<Pick<SqlEditorHandle, 'getStatementRangeAtOffset'> & Pick<PrqlEditorHandle, 'live'>>;
 
 interface ScriptEditorProps {
   id: SQLScriptId;
@@ -96,6 +105,8 @@ interface ScriptEditorProps {
   databaseReady?: boolean;
 
   runScriptQuery: (query: string, isWholeScript: boolean) => Promise<void>;
+  /** Shows the data of a query that is known to work and only reads. */
+  showLiveQuery?: (sql: string) => void;
 }
 
 export const ScriptEditor = ({
@@ -104,6 +115,7 @@ export const ScriptEditor = ({
   active,
   databaseReady = true,
   runScriptQuery,
+  showLiveQuery,
   scriptState,
 }: ScriptEditorProps) => {
   /**
@@ -114,6 +126,11 @@ export const ScriptEditor = ({
   const sqlScript = useAppStore((state) => state.sqlScripts.get(scriptId)!);
   const language = getScriptLanguage(sqlScript);
   const databaseMetadata = useAppStore.use.databaseMetadata();
+  const dataSources = useAppStore.use.dataSources();
+  const remoteCatalogs = useMemo(
+    () => getRemoteCatalogs(dataSources.values(), databaseMetadata.keys()),
+    [dataSources, databaseMetadata],
+  );
   const scriptSession = useAppStore((state) => state.sqlScriptSessions.get(scriptId));
   const iDbConn = useAppStore((state) => state._iDbConn);
 
@@ -122,6 +139,9 @@ export const ScriptEditor = ({
    */
   const editorRef = useRef<ScriptEditorHandle | null>(null);
   const [ranUpToLine, setRanUpToLine] = useState<number | null>(null);
+  const { preferences, updatePreference } = useEditorPreferences();
+  const [liveStep, setLiveStep] = useState<PrqlLiveStep | null>(null);
+  const [liveStatus, setLiveStatus] = useState<PrqlLiveStatus>('on');
   const [dirty, setDirty] = useState(false);
   const [lastExecutedContent, setLastExecutedContent] = useState('');
   const [shouldShowVersionHistory, setShouldShowVersionHistory] = useState(false);
@@ -341,6 +361,8 @@ export const ScriptEditor = ({
       }
     }
     setRanUpToLine(lastLine);
+    setLiveStep(null);
+    editorHandle?.live?.handleRun();
 
     // Save what was just typed. Otherwise the delayed save would later undo the
     // formatting of "Format on run".
@@ -605,7 +627,7 @@ export const ScriptEditor = ({
       } else {
         showError({
           title: 'Error in PRQL query',
-          message: describePrqlError(source, result.errors[0]),
+          message: describeCompilerError(source, result.errors[0]),
         });
       }
     } catch (error) {
@@ -690,6 +712,19 @@ export const ScriptEditor = ({
           onShowSqlClick={handleShowSqlClick}
           language={language}
           ranUpToLine={ranUpToLine}
+          liveStep={liveStep}
+          liveMode={
+            databaseReady
+              ? {
+                  isEnabled: preferences.prqlLive,
+                  isPaused: liveStatus === 'remote',
+                  onToggle: () => {
+                    updatePreference('prqlLive', !preferences.prqlLive);
+                    setLiveStep(null);
+                  },
+                }
+              : undefined
+          }
           historyMode={historyMode}
           onEnterHistoryMode={shouldShowVersionHistory ? handleEnterHistoryMode : undefined}
           onExitHistoryMode={handleExitHistoryMode}
@@ -713,7 +748,7 @@ export const ScriptEditor = ({
             <Group className="h-full">
               {language === 'prql' ? (
                 <PrqlEditor
-                  ref={editorRef}
+                  ref={editorRef as Ref<PrqlEditorHandle>}
                   tabId={tabId}
                   onBlur={handleQuerySave}
                   colorSchemeDark={colorScheme === 'dark'}
@@ -723,6 +758,14 @@ export const ScriptEditor = ({
                   path={editorPath}
                   onRun={runFromEditor}
                   onRunToCursor={runSelectionFromEditor}
+                  dataVersion={databaseMetadata}
+                  isLive={preferences.prqlLive && !!showLiveQuery}
+                  remoteCatalogs={remoteCatalogs}
+                  onLiveStatus={setLiveStatus}
+                  onLiveStep={(step) => {
+                    setLiveStep(step);
+                    showLiveQuery?.(step.sql);
+                  }}
                   onKeyDown={handleEditorKeyDown}
                 />
               ) : (

@@ -29,6 +29,12 @@ type Token = {
 const TOKEN =
   /(?<comment>#[^\n]*)|(?<newline>\r?\n)|(?<string>[a-z]?(?:"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|`[^`\n]*`?)|(?<word>[\p{L}_][\p{L}\p{N}_]*)|(?<open>[([{])|(?<close>[)\]}])|(?<pipe>\|\|?)|(?<other>[^\s])/gu;
 
+/** All steps of the language, also the ones that do not compile for DuckDB. */
+export const PRQL_TRANSFORMS = new Set([
+  ...['from', 'select', 'derive', 'filter', 'sort', 'take', 'group', 'aggregate', 'join'],
+  ...['window', 'append', 'remove', 'intersect', 'loop', 'into'],
+]);
+
 const DECLARATIONS = new Set(['prql', 'let', 'into', 'module', 'type', 'import']);
 
 function tokenize(source: string): Token[] {

@@ -1,5 +1,6 @@
 import { formatPrqlInEditor } from '@controllers/prql-formatter';
 import { useEditorPreferences } from '@hooks/use-editor-preferences';
+import { useDidUpdate } from '@mantine/hooks';
 import type { TabId } from '@models/tab';
 import MonacoEditor from '@monaco-editor/react';
 import type { SchemaMetadata } from '@pondpilot/flowscope-core';
@@ -20,16 +21,14 @@ import {
 } from './editor-options';
 import { useEditorTheme } from './hooks';
 import { monaco } from './monaco-setup';
-import { describePrqlColumns } from './prql-columns';
 import { PRQL_LANGUAGE_ID } from './prql-language';
-import { compilePrql } from '../../workers/prql-client';
+import { PrqlLive, PrqlLiveStatus, PrqlLiveStep } from './prql-live';
 import { useDuckDBConnectionPool } from '../duckdb-context/duckdb-context';
-
-const DIAGNOSTICS_DELAY_MS = 300;
-const MARKER_OWNER = 'prql';
+import './prql-editor.css';
 
 export interface PrqlEditorHandle {
   editor: monaco.editor.IStandaloneCodeEditor | null;
+  live: PrqlLive | null;
 }
 
 interface PrqlEditorProps {
@@ -38,10 +37,16 @@ interface PrqlEditorProps {
   value: string;
   schema?: SchemaMetadata;
   path?: string;
+  /** Changes when the data may have changed. */
+  dataVersion: unknown;
+  isLive: boolean;
+  remoteCatalogs: Set<string>;
   onChange: (value: string) => void;
   onBlur: () => void;
   onRun: () => void;
   onRunToCursor: () => void;
+  onLiveStep: (step: PrqlLiveStep) => void;
+  onLiveStatus: (status: PrqlLiveStatus) => void;
   onKeyDown: (event: monaco.IKeyboardEvent) => void;
 }
 
@@ -64,14 +69,14 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
   const latestRef = useRef({ ...props, pool, preferences, updatePreference });
   latestRef.current = { ...props, pool, preferences, updatePreference };
 
-  const columnsRef = useRef<{ source: string; columns: Promise<PrqlColumn[]> } | null>(null);
-  useEffect(() => {
-    columnsRef.current = null;
-  }, [schema]);
+  const liveRef = useRef<PrqlLive | null>(null);
 
   useImperativeHandle(ref, () => ({
     get editor() {
       return editorRef.current;
+    },
+    get live() {
+      return liveRef.current;
     },
   }));
 
@@ -83,14 +88,21 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     [],
   );
 
-  const getColumns = (source: string): Promise<PrqlColumn[]> => {
-    const { pool: currentPool, tabId } = latestRef.current;
-    if (!currentPool) return Promise.resolve([]);
-    if (columnsRef.current?.source !== source) {
-      const columns = describePrqlColumns(currentPool, tabId, source).catch(() => []);
-      columnsRef.current = { source, columns };
-    }
-    return columnsRef.current.columns;
+  const { isLive, remoteCatalogs, dataVersion } = props;
+  useEffect(() => {
+    liveRef.current?.setPool(pool);
+  }, [pool]);
+  useDidUpdate(() => {
+    liveRef.current?.refresh();
+  }, [dataVersion, remoteCatalogs]);
+  useDidUpdate(() => {
+    liveRef.current?.toggle();
+  }, [isLive]);
+
+  const getColumns = async (source: string): Promise<PrqlColumn[]> => {
+    const { signal } = new AbortController();
+    const description = await liveRef.current?.getDatabase()?.describe(source, signal);
+    return description && 'columns' in description ? description.columns : [];
   };
 
   const handleMount = (editor: monaco.editor.IStandaloneCodeEditor) => {
@@ -101,36 +113,18 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     monaco.editor.defineTheme(themeName, themeData as monaco.editor.IStandaloneThemeData);
     monaco.editor.setTheme(themeName);
 
-    let diagnosticsTimer: number | undefined;
-    const showDiagnostics = async () => {
-      const version = model.getVersionId();
-      const source = model.getValue();
-      const result = source.trim() ? await compilePrql(source).catch(() => null) : null;
-      if (model.isDisposed() || model.getVersionId() !== version) return;
-
-      const markers = result && !result.ok ? result.errors : [];
-      monaco.editor.setModelMarkers(
-        model,
-        MARKER_OWNER,
-        markers.map(({ message, hints, span }) => {
-          const start = model.getPositionAt(span?.start ?? 0);
-          const end = model.getPositionAt(span?.end ?? source.length);
-          return {
-            severity: monaco.MarkerSeverity.Error,
-            message: [message, ...hints].join('\n'),
-            startLineNumber: start.lineNumber,
-            startColumn: start.column,
-            endLineNumber: end.lineNumber,
-            endColumn: end.column,
-          };
-        }),
-      );
-    };
-    const scheduleDiagnostics = () => {
-      window.clearTimeout(diagnosticsTimer);
-      diagnosticsTimer = window.setTimeout(showDiagnostics, DIAGNOSTICS_DELAY_MS);
-    };
-    showDiagnostics();
+    const live = new PrqlLive(editor, latestRef.current.tabId, () => {
+      const { onLiveStep, onLiveStatus, schema: currentSchema } = latestRef.current;
+      return {
+        isEnabled: latestRef.current.isLive,
+        remoteCatalogs: latestRef.current.remoteCatalogs,
+        currentCatalog: currentSchema?.defaultCatalog,
+        onStep: onLiveStep,
+        onStatus: onLiveStatus,
+      };
+    });
+    liveRef.current = live;
+    live.setPool(latestRef.current.pool);
 
     const updateQuickOpen = () => updateQuickOpenPositionVars(editor);
     updateQuickOpen();
@@ -155,12 +149,12 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     disposablesRef.current.push(
       {
         dispose: () => {
-          window.clearTimeout(diagnosticsTimer);
+          live.dispose();
+          liveRef.current = null;
           window.removeEventListener('resize', updateQuickOpen);
         },
       },
       editor.onDidLayoutChange(updateQuickOpen),
-      editor.onDidChangeModelContent(scheduleDiagnostics),
       editor.onDidBlurEditorText(() => latestRef.current.onBlur()),
       editor.onKeyDown((event) => latestRef.current.onKeyDown(event)),
       editor.addAction({
@@ -170,6 +164,49 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
         contextMenuGroupId: 'navigation',
         contextMenuOrder: 0,
         run: () => latestRef.current.onRunToCursor(),
+      }),
+      monaco.languages.registerCodeActionProvider(PRQL_LANGUAGE_ID, {
+        provideCodeActions: (target, range) => {
+          const actions = target === model ? live.problems : [];
+          return {
+            dispose: () => undefined,
+            actions: actions.flatMap(({ message, span, fixes }) => {
+              const from = model.getPositionAt(span?.start ?? 0);
+              const to = model.getPositionAt(span?.end ?? model.getValueLength());
+              const isHere =
+                range.startLineNumber <= to.lineNumber && range.endLineNumber >= from.lineNumber;
+              return isHere
+                ? fixes.map((fix, index) => ({
+                    title: fix.title,
+                    kind: 'quickfix',
+                    isPreferred: index === 0 && fixes.length === 1,
+                    diagnostics: monaco.editor
+                      .getModelMarkers({ resource: model.uri })
+                      .filter((marker) => marker.message === message),
+                    edit: {
+                      edits: fix.edits.map(({ start, end, text }) => {
+                        const first = model.getPositionAt(start);
+                        const last = model.getPositionAt(end);
+                        return {
+                          resource: model.uri,
+                          versionId: model.getVersionId(),
+                          textEdit: {
+                            text,
+                            range: new monaco.Range(
+                              first.lineNumber,
+                              first.column,
+                              last.lineNumber,
+                              last.column,
+                            ),
+                          },
+                        };
+                      }),
+                    },
+                  }))
+                : [];
+            }),
+          };
+        },
       }),
       monaco.languages.registerCompletionItemProvider(PRQL_LANGUAGE_ID, {
         triggerCharacters: ['.', ' ', '{', '(', '`'],

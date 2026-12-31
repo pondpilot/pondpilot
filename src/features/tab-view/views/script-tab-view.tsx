@@ -12,6 +12,7 @@ import {
 } from '@controllers/tab';
 import { useChartData, useSmallMultiplesData } from '@features/chart-view';
 import { useInitializedDuckDBConnectionPool } from '@features/duckdb-context/duckdb-context';
+import { PrqlDatabase } from '@features/editor/prql-database';
 import { ScriptEditor } from '@features/script-editor';
 import { showGeneratedSql } from '@features/script-editor/components/generated-sql-modal';
 import { useEditorPreferences } from '@hooks/use-editor-preferences';
@@ -48,7 +49,7 @@ import {
   ClassifiedSQLStatement,
 } from '@utils/editor/sql';
 import { isNotReadableError, getErrorMessage } from '@utils/error-classification';
-import { describePrqlError } from '@utils/prql/compiler';
+import { describeCompilerError, describeProblem } from '@utils/prql/fixes';
 import { pooledConnectionQueryWithCorsRetry } from '@utils/query-with-cors-retry';
 import { formatSQLSafe } from '@utils/sql-formatter';
 import { Allotment } from 'allotment';
@@ -178,7 +179,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         try {
           const compiled = await compilePrql(query);
           if (!compiled.ok) {
-            failed(describePrqlError(query, compiled.errors[0]));
+            failed(describeCompilerError(query, compiled.errors[0]));
             return;
           }
           queryToExecute = compiled.output;
@@ -478,9 +479,12 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             if (isPrql) {
               // The message is about the generated SQL, which the user has not seen.
               const { name } = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
+              const problem = await new PrqlDatabase(pool, tab.id)
+                .findProblem(query, new AbortController().signal)
+                .catch(() => null);
               showErrorWithAction({
                 title: 'Error executing PRQL query',
-                message,
+                message: problem ? describeProblem(query, problem) : message,
                 action: {
                   label: 'Show SQL',
                   onClick: () => showGeneratedSql(name, queryToExecute),
@@ -667,6 +671,15 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
     ],
   );
 
+  const showLiveQuery = useCallback(
+    (sql: string) => {
+      setScriptExecutionState('idle');
+      clearTabExecutionError(tabId);
+      updateScriptTabLastExecutedQuery({ tabId, lastExecutedQuery: sql, force: false });
+    },
+    [tabId],
+  );
+
   const setPanelSize = ([editor, table]: number[]) => {
     updateScriptTabLayout(tab.id, [editor, table]);
   };
@@ -684,6 +697,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             tabId={tab.id}
             active={active}
             runScriptQuery={runScriptQuery}
+            showLiveQuery={showLiveQuery}
             scriptState={scriptExecutionState}
           />
         </Allotment.Pane>

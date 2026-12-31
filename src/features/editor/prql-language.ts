@@ -1,11 +1,8 @@
+import { PRQL_TRANSFORMS } from '@utils/prql/pipeline';
+
 import { monaco } from './monaco-setup';
 
 export const PRQL_LANGUAGE_ID = 'prql';
-
-const TRANSFORMS = [
-  ...['from', 'select', 'derive', 'filter', 'sort', 'take', 'group', 'aggregate', 'join'],
-  ...['window', 'append', 'remove', 'intersect', 'loop'],
-];
 
 if (!monaco.languages.getLanguages().some(({ id }) => id === PRQL_LANGUAGE_ID)) {
   monaco.languages.register({ id: PRQL_LANGUAGE_ID, extensions: ['.prql'], aliases: ['PRQL'] });
@@ -35,7 +32,7 @@ if (!monaco.languages.getLanguages().some(({ id }) => id === PRQL_LANGUAGE_ID)) 
 
   monaco.languages.setMonarchTokensProvider(PRQL_LANGUAGE_ID, {
     unicode: true,
-    transforms: TRANSFORMS,
+    transforms: [...PRQL_TRANSFORMS],
     keywords: ['prql', 'let', 'into', 'module', 'type', 'case', 'func', 'import', 'internal'],
     constants: ['true', 'false', 'null', 'this', 'that'],
     tokenizer: {
