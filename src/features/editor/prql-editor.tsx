@@ -106,7 +106,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
 
   const getColumns = async (source: string): Promise<PrqlColumn[]> => {
     const { signal } = new AbortController();
-    const description = await liveRef.current?.getDatabase()?.describe(source, signal);
+    const description = await liveRef.current?.getDatabase()?.describe(source, signal, true);
     return description && 'columns' in description ? description.columns : [];
   };
 

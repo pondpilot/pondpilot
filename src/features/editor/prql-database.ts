@@ -3,15 +3,22 @@ import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-con
 import type { PrqlColumn } from '@utils/prql/completion';
 import { explainDatabaseError, PrqlProblem } from '@utils/prql/fixes';
 import { getPrqlUpToStep, parsePrqlPipelines } from '@utils/prql/pipeline';
-import { getRemoteViews } from '@utils/prql/remote';
+import { getSqlReach, SqlReach } from '@utils/prql/remote';
 
-import { checkMayRunByItself, forgetSafeFunctions } from './prql-safety';
+import { inspectSql } from './prql-safety';
 import { compilePrql } from '../../workers/prql-client';
 
 export type PrqlDescription = { columns: PrqlColumn[] } | { error: string };
 
-/** `isSafe` means that it may run without anybody asking for it. */
-export type PrqlQuery = { sql: string; isSafe: boolean; tree: unknown };
+export type PrqlQuery = {
+  sql: string;
+  /** It only reads, whatever its functions and views do. */
+  isSafe: boolean;
+  reach: SqlReach;
+};
+
+/** What is not on this computer. */
+export type PrqlScope = { remoteCatalogs: Set<string>; currentCatalog?: string | null };
 
 const MAX_CACHED_QUERIES = 500;
 
@@ -19,19 +26,20 @@ const MAX_CACHED_QUERIES = 500;
 const LASTING_ERROR = /\b(?:Binder|Catalog|Parser) Error\b/;
 
 /**
- * Asks DuckDB about PRQL queries while somebody writes them. Everything here
- * runs in the background, so it only ever gets a single query that reads.
+ * Asks DuckDB about PRQL queries while somebody writes them. Nobody asked for
+ * these queries, and the script can come from a stranger. So each one is
+ * inspected here before it runs: it must only read, and only from this computer.
  */
 export class PrqlDatabase {
   // A new map after each change, so that answers from before end up nowhere.
   private queries = new Map<string, Promise<PrqlQuery | null>>();
   private descriptions = new Map<string, Promise<PrqlDescription | null>>();
   private counts = new Map<string, number>();
-  private views: Promise<{ name: string; sql: string }[]> | null = null;
 
   constructor(
     private readonly pool: AsyncDuckDBConnectionPool,
     private readonly tabId: TabId,
+    private readonly getScope: () => PrqlScope,
   ) {}
 
   /** Forget everything that depends on the data or on the current schema. */
@@ -39,8 +47,6 @@ export class PrqlDatabase {
     this.queries = new Map();
     this.descriptions = new Map();
     this.counts = new Map();
-    this.views = null;
-    forgetSafeFunctions(this.pool);
   }
 
   /** Remembers an answer, unless it turns out to be null. */
@@ -67,8 +73,9 @@ export class PrqlDatabase {
         const compiled = await compilePrql(source);
         if (!compiled.ok) return null;
         const sql = compiled.output.trim();
-        const { safety, tree } = await checkMayRunByItself(this.pool, sql);
-        return { sql, isSafe: safety.isSafe, tree };
+        const { isSafe, trees } = await inspectSql(this.pool, sql);
+        const { remoteCatalogs, currentCatalog } = this.getScope();
+        return { sql, isSafe, reach: getSqlReach(trees, remoteCatalogs, currentCatalog) };
       } catch (error) {
         console.warn('Could not check a PRQL query:', error);
         return null;
@@ -76,25 +83,19 @@ export class PrqlDatabase {
     });
   }
 
-  /** The names of local views that read from one of these catalogs, or from a URL. */
-  async getRemoteViews(remoteCatalogs: Set<string>): Promise<Set<string>> {
-    this.views ??= this.pool
-      .query('SELECT view_name, sql FROM duckdb_views() WHERE NOT internal')
-      .then((result) =>
-        result.toArray().map((row) => ({ name: String(row.view_name), sql: String(row.sql) })),
-      );
-    try {
-      return getRemoteViews(await this.views, remoteCatalogs);
-    } catch (error) {
-      this.views = null;
-      throw error;
-    }
-  }
-
-  /** The columns of a query. Null if that is unknown. */
-  async describe(source: string, signal: AbortSignal): Promise<PrqlDescription | null> {
+  /**
+   * The columns of a query. Null if that is unknown. With `mayBeRemote`, which
+   * needs something that the user did, it may look into a remote source as well,
+   * as long as the query says where that is.
+   */
+  async describe(
+    source: string,
+    signal: AbortSignal,
+    mayBeRemote = false,
+  ): Promise<PrqlDescription | null> {
     const query = await this.getQuery(source);
     if (!query?.isSafe || signal.aborted) return null;
+    if (query.reach !== 'local' && !(mayBeRemote && query.reach === 'remote')) return null;
 
     const { descriptions } = this;
     const ask = () => this.ask(descriptions, query.sql, () => this.runDescribe(query.sql, signal));
@@ -126,7 +127,7 @@ export class PrqlDatabase {
 
   async count(source: string, signal: AbortSignal): Promise<number | null> {
     const query = await this.getQuery(source);
-    if (!query?.isSafe || signal.aborted) return null;
+    if (!query?.isSafe || query.reach !== 'local' || signal.aborted) return null;
     const { counts } = this;
     const known = counts.get(query.sql);
     if (known !== undefined) return known;
@@ -149,8 +150,12 @@ export class PrqlDatabase {
   }
 
   /** Finds the step that DuckDB does not accept, although the query compiles. */
-  async findProblem(source: string, signal: AbortSignal): Promise<PrqlProblem | null> {
-    const whole = await this.describe(source, signal);
+  async findProblem(
+    source: string,
+    signal: AbortSignal,
+    mayBeRemote = false,
+  ): Promise<PrqlProblem | null> {
+    const whole = await this.describe(source, signal, mayBeRemote);
     if (!whole || 'columns' in whole) return null;
 
     for (const pipeline of parsePrqlPipelines(source)) {
@@ -158,6 +163,7 @@ export class PrqlDatabase {
         const description = await this.describe(
           getPrqlUpToStep(source, { pipeline, index }),
           signal,
+          mayBeRemote,
         );
         if (signal.aborted) return null;
         if (description && 'error' in description) {

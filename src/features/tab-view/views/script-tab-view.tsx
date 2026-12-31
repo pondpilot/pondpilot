@@ -186,8 +186,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
           }
           // PRQL only reads data. Raw SQL inside of it must not get around that,
           // so DuckDB has to agree that it is one statement that reads.
-          const safety = await checkIsRead(pool, compiled.output);
-          if (!safety.isSafe) {
+          if (!(await checkIsRead(pool, compiled.output))) {
             failed('A PRQL query can only read data. Use a SQL query for other statements.');
             return;
           }
@@ -478,8 +477,10 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             if (isPrql) {
               // The message is about the generated SQL, which the user has not seen.
               const { name } = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
-              const problem = await new PrqlDatabase(pool, tab.id)
-                .findProblem(query, new AbortController().signal)
+              const problem = await new PrqlDatabase(pool, tab.id, () => ({
+                remoteCatalogs: new Set(),
+              }))
+                .findProblem(query, new AbortController().signal, true)
                 .catch(() => null);
               showErrorWithAction({
                 title: 'Error executing PRQL query',

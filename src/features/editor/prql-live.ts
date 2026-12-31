@@ -12,11 +12,10 @@ import {
   parsePrqlPipelines,
   PrqlStepPosition,
 } from '@utils/prql/pipeline';
-import { readsRemoteData } from '@utils/prql/remote';
 import { getCountedSteps, getRowCountLabel } from '@utils/prql/row-counts';
 
 import { monaco } from './monaco-setup';
-import { PrqlDatabase, PrqlQuery } from './prql-database';
+import { PrqlDatabase } from './prql-database';
 import { compilePrql } from '../../workers/prql-client';
 
 const EDIT_DELAY_MS = 300;
@@ -65,7 +64,7 @@ export class PrqlLive {
   private editTimer: number | undefined;
   private cursorTimer: number | undefined;
   private isTouched = false;
-  private isRunning = false;
+  private runs = 0;
   private isOutdated = false;
   /** Live was paused, so nobody knows any more which step the table shows. */
   private wasPaused = false;
@@ -109,7 +108,7 @@ export class PrqlLive {
   setPool(pool: AsyncDuckDBConnectionPool | null): void {
     if (this.pool === pool) return;
     this.pool = pool;
-    this.database = pool && new PrqlDatabase(pool, this.tabId);
+    this.database = pool && new PrqlDatabase(pool, this.tabId, this.getOptions);
     this.schedule(0);
   }
 
@@ -141,13 +140,13 @@ export class PrqlLive {
    * Returns what to call when the run has ended.
    */
   startRun(): () => void {
-    this.isRunning = true;
+    this.runs += 1;
     this.forgetStep();
     this.analysis.abort();
     window.clearTimeout(this.editTimer);
     return () => {
-      this.isRunning = false;
-      this.schedule(0, false);
+      this.runs -= 1;
+      if (this.runs === 0) this.schedule(0, false);
     };
   }
 
@@ -204,10 +203,9 @@ export class PrqlLive {
     const warnings = findPrqlWarnings(source);
     const query = await this.database?.getQuery(source);
     if (signal.aborted) return;
-    const isRemote = !!query && (await this.isRemote(query));
-    if (signal.aborted) return;
-    if (!query?.isSafe || isRemote) {
-      onStatus(isRemote ? 'remote' : query ? 'unsafe' : 'on');
+    if (!query?.isSafe || query.reach !== 'local') {
+      if (!query) onStatus('on');
+      else onStatus(query.isSafe ? 'remote' : 'unsafe');
       this.wasPaused = true;
       this.setProblems(warnings);
       this.counts.clear();
@@ -245,12 +243,6 @@ export class PrqlLive {
     return confirmed;
   }
 
-  private async isRemote({ tree }: PrqlQuery): Promise<boolean> {
-    const { remoteCatalogs, currentCatalog } = this.getOptions();
-    const views = await this.database!.getRemoteViews(remoteCatalogs);
-    return readsRemoteData(tree, remoteCatalogs, views, currentCatalog);
-  }
-
   private setProblems(problems: PrqlProblem[]): void {
     if (this.model.isDisposed()) return;
     this.problems = problems;
@@ -276,7 +268,7 @@ export class PrqlLive {
   private async showStep(): Promise<void> {
     const { isEnabled, onStep, onStatus } = this.getOptions();
     const selection = this.editor.getSelection();
-    if (!isEnabled || this.isRunning || !this.isTouched || !this.database || !selection?.isEmpty())
+    if (!isEnabled || this.runs > 0 || !this.isTouched || !this.database || !selection?.isEmpty())
       return;
 
     this.stepRequest += 1;
@@ -289,13 +281,12 @@ export class PrqlLive {
     const query = await this.database.getQuery(part);
     if (request !== this.stepRequest) return;
     if (!query) onStatus('error');
-    if (!query?.isSafe) return;
+    if (!query?.isSafe || query.reach !== 'local') return;
     const { sql } = query;
     if (sql === this.shownSql && !this.isOutdated && !this.wasPaused) {
       onStatus('on');
       return;
     }
-    if ((await this.isRemote(query)) || request !== this.stepRequest) return;
 
     // The table would only show the error that the editor marks already.
     const description = await this.database.describe(part, new AbortController().signal);
