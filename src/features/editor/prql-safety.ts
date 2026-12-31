@@ -1,7 +1,7 @@
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import {
   findSqlNames,
-  findUnsafeFunction,
+  findUnsafeCall,
   getDefinitionsQuery,
   looksLikeRead,
   parseSqlTree,
@@ -34,7 +34,7 @@ export async function checkIsRead(pool: AsyncDuckDBConnectionPool, sql: string):
 export type SqlInspection = {
   /** Whether the query may run without anybody asking for it. */
   isSafe: boolean;
-  /** The query, and every macro and view that it uses, directly or not. */
+  /** The query, and every macro, view and calculated column that it uses. */
   trees: unknown[];
 };
 
@@ -60,14 +60,20 @@ export async function inspectSql(
     names.forEach((name) => seen.add(name));
     if (names.length > 0) {
       const definitions = await pool.query(getDefinitionsQuery(names));
-      for (const row of definitions.toArray()) {
+      const rows = definitions.toArray();
+      const builtins = new Set(
+        rows.filter(({ kind }) => kind === 'builtin').map(({ name }) => name),
+      );
+      for (const row of rows.filter(({ kind }) => kind !== 'builtin')) {
+        // With the same name, nobody knows which of the two a call means.
+        if (row.kind === 'macro' && builtins.has(row.name)) return { isSafe: false, trees };
         const definition = parseSqlTree(String(row.tree));
         // DuckDB cannot write down every query, for example no PIVOT.
         if (!definition) return { isSafe: false, trees };
         trees.push(definition);
-        if (row.is_macro) macros.add(String(row.name));
+        if (row.kind === 'macro') macros.add(String(row.name));
       }
     }
   }
-  return { isSafe: trees.every((part) => findUnsafeFunction(part, macros) === null), trees };
+  return { isSafe: trees.every((part) => findUnsafeCall(part, macros) === null), trees };
 }
