@@ -394,32 +394,29 @@ export async function reAttachDatabase(
 }
 
 /**
- * Register a file handle with DuckDB
+ * Register a file handle with DuckDB. Excel files are read from memory, which is
+ * a lot faster.
  *
  * @param conn - DuckDB connection pool
  * @param handle - File handle to register
  * @param fileName - A valid, unique name to register the file as
- * @param inMemory - Gives DuckDB a copy of the content. Reading an Excel file is
- *                   then a hundred times faster, but DuckDB does not notice when
- *                   the file changes. Only for files that nobody else can change.
  * @returns The registered file
  */
 export async function registerFileHandle(
   conn: AsyncDuckDBConnectionPool,
   handle: FileSystemFileHandle,
   fileName: string,
-  inMemory = false,
 ): Promise<File> {
-  const file = await handle.getFile();
   const db = conn.bindings;
+
+  if (/\.xlsx$/i.test(fileName)) {
+    return db.registerWatchedFile(fileName, handle);
+  }
+
+  const file = await handle.getFile();
 
   // Drop file if it already exists
   await db.dropFile(fileName).catch(console.error);
-
-  if (inMemory) {
-    await db.registerFileBuffer(fileName, new Uint8Array(await file.arrayBuffer()));
-    return file;
-  }
 
   // Register the file handle with DuckDB
   await db.registerFileHandle(fileName, file, duckdb.DuckDBDataProtocol.BROWSER_FILEREADER, true);

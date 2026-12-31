@@ -177,7 +177,7 @@ export const addLocalFileOrFolders = async (
         for (const sheetName of sheetNames) {
           try {
             if (!regFile) {
-              regFile = await registerFileHandle(conn, file.handle, fileName, !!file.googleSheet);
+              regFile = await registerFileHandle(conn, file.handle, fileName);
               newRegisteredFiles.push([file.id, regFile]);
             }
             const sheetDataSource = addXlsxSheetDataSource(file, sheetName, reservedViews);
@@ -641,7 +641,6 @@ export const syncFiles = async (conn: AsyncDuckDBConnectionPool) => {
           conn,
           source.handle,
           `${source.uniqueAlias}.${source.ext}`,
-          !!source.googleSheet,
         );
         newRegisteredFiles.set(source.id, regFile);
 

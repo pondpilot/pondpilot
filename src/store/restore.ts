@@ -961,12 +961,7 @@ export const restoreAppDataFromIDB = async (
           const fileName = `${localEntry.uniqueAlias}.${localEntry.ext}`;
 
           // Register file handle - this may throw NotFoundError if the file no longer exists
-          const regFile = await registerFileHandle(
-            conn,
-            localEntry.handle,
-            fileName,
-            !!localEntry.googleSheet,
-          );
+          const regFile = await registerFileHandle(conn, localEntry.handle, fileName);
           registeredFiles.set(localEntry.id, regFile);
 
           // Find all data sources associated with this file
