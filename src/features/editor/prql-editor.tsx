@@ -15,6 +15,7 @@ import {
 import { toPrqlLiteral } from '@utils/prql/steps';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
+import { addEditorCommand } from './editor-commands';
 import {
   createSqlEditorOptions,
   FontWeight,
@@ -156,14 +157,15 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     };
 
     const { KeyCode, KeyMod } = monaco;
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Space, () =>
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Space, () =>
       editor.trigger('keyboard', 'editor.action.triggerSuggest', {}),
     );
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Enter, () => latestRef.current.onRun());
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Enter, () => latestRef.current.onRun());
     // The list of columns opens right behind `select {`. There, Enter starts a new line, unless
     // somebody has chosen a column with the arrow keys.
     const opensLine = editor.createContextKey<boolean>('prqlEnterOpensLine', false);
-    editor.addCommand(
+    addEditorCommand(
+      editor,
       KeyCode.Enter,
       () => {
         editor.trigger('keyboard', 'hideSuggestWidget', {});
@@ -171,9 +173,9 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       },
       'suggestWidgetVisible && prqlEnterOpensLine',
     );
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Equal, () => changeFontSize(0.1));
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Minus, () => changeFontSize(-0.1));
-    editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () =>
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Equal, () => changeFontSize(0.1));
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Minus, () => changeFontSize(-0.1));
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () =>
       formatPrqlInEditor(editor),
     );
 
