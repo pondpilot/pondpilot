@@ -1,76 +1,77 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { checkIsRead, inspectSql } from '@features/editor/prql-safety';
 import { describe, expect, it } from '@jest/globals';
-import {
-  checkSqlSafety,
-  DuckDBFunctionInfo,
-  getSafeFunctions,
-  looksLikeRead,
-  quoteSqlText,
-} from '@utils/prql/safety';
+import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { looksLikeRead, parseSqlTree, quoteSqlText } from '@utils/prql/safety';
 
-// What DuckDB 1.5.2 returned: its functions, and `json_serialize_sql` for each query.
-const { functions, queries } = JSON.parse(
+/**
+ * What DuckDB 1.5.2 returned: `json_serialize_sql` for each query, and the
+ * macros and views of a database in which some of them change a sequence.
+ */
+const { queries, definitions } = JSON.parse(
   readFileSync(join(__dirname, 'safety.fixture.json'), 'utf8'),
 ) as {
-  functions: [string, string, boolean | null, string | null][];
   queries: { sql: string; isSafe: boolean; tree: string }[];
+  definitions: { name: string; is_macro: boolean; tree: string }[];
 };
 
-const infos = functions.map(([name, type, hasSideEffects, definition]): DuckDBFunctionInfo => ({
-  name,
-  type,
-  hasSideEffects,
-  definition,
-}));
-const safe = getSafeFunctions(infos);
+const pool = {
+  query: async (sql: string) => {
+    const query = queries.find((item) => sql.includes(`(${quoteSqlText(item.sql)})::VARCHAR`));
+    const rows = query
+      ? [{ tree: query.tree }]
+      : definitions.filter(({ name }) => sql.includes(quoteSqlText(name)));
+    return { toArray: () => rows };
+  },
+} as unknown as AsyncDuckDBConnectionPool;
 
 describe('queries that may run by themselves', () => {
-  it.each(
-    queries.map(
-      ({ sql, isSafe, tree }) => [isSafe ? 'allows' : 'refuses', sql, isSafe, tree] as const,
-    ),
-  )('%s %j', (_, __, isSafe, tree) => {
-    expect(checkSqlSafety(tree, safe).isSafe).toBe(isSafe);
+  it.each(queries.map(({ sql, isSafe }) => [isSafe ? 'allows' : 'refuses', sql, isSafe] as const))(
+    '%s %j',
+    async (_, sql, isSafe) => {
+      expect((await inspectSql(pool, sql)).isSafe).toBe(isSafe);
+    },
+  );
+
+  it('returns the views and macros behind a query', async () => {
+    const { trees } = await inspectSql(pool, 'SELECT add_tax(a) FROM calm');
+    expect(trees).toHaveLength(3);
   });
 
-  it('only looks at the statement if the user runs it', () => {
-    const find = (sql: string) => queries.find((query) => query.sql === sql)!.tree;
-    expect(checkSqlSafety(find("SELECT nextval('s')")).isSafe).toBe(true);
-    expect(checkSqlSafety(find('SELECT 1; DROP TABLE x')).isSafe).toBe(false);
+  it('refuses a definition that DuckDB cannot write down', async () => {
+    const broken = {
+      query: async (sql: string) =>
+        sql.includes('duckdb_views')
+          ? { toArray: () => [{ name: 'calm', is_macro: false, tree: '{"error":true}' }] }
+          : pool.query(sql),
+    } as unknown as AsyncDuckDBConnectionPool;
+    expect((await inspectSql(broken, 'SELECT add_tax(a) FROM calm')).isSafe).toBe(false);
   });
 
-  it('looks into macros', () => {
-    const macro = (name: string, definition: string): DuckDBFunctionInfo => ({
-      name,
-      type: 'macro',
-      hasSideEffects: null,
-      definition,
-    });
-    const functionsWithMacros = getSafeFunctions([
-      ...infos,
-      macro('add_tax', '(x * 1.19)'),
-      macro('take_number', "nextval('numbers')"),
-    ]);
-    expect(functionsWithMacros.has('add_tax')).toBe(true);
-    expect(functionsWithMacros.has('take_number')).toBe(false);
+  it('only looks at the statement if the user runs it', async () => {
+    expect(await checkIsRead(pool, "SELECT nextval('s')")).toBe(true);
+    expect(await checkIsRead(pool, 'SELECT 1; DROP TABLE x')).toBe(false);
   });
 
   it('refuses an answer that is not a tree', () => {
-    expect(checkSqlSafety('null', safe).isSafe).toBe(false);
-    expect(checkSqlSafety('{}', safe).isSafe).toBe(false);
-    expect(checkSqlSafety('no', safe).isSafe).toBe(false);
+    for (const answer of ['null', '{}', 'no', '{"error":true}']) {
+      expect(parseSqlTree(answer)).toBeNull();
+    }
   });
 
-  it('is strict if DuckDB cannot say', () => {
+  it('is strict if DuckDB cannot say', async () => {
     expect(looksLikeRead('WITH t AS (SELECT 1 AS updated_at) SELECT * FROM t')).toBe(true);
     expect(looksLikeRead('SELECT 1; SELECT 2')).toBe(false);
     expect(looksLikeRead('WITH t AS (SELECT 1) DELETE FROM kept')).toBe(false);
     expect(looksLikeRead('DROP TABLE kept')).toBe(false);
-  });
 
-  it('quotes text for DuckDB', () => {
-    expect(quoteSqlText("it's")).toBe("'it''s'");
+    const offline = {
+      query: () => Promise.reject(new Error('Failed to download extension "json"')),
+    } as unknown as AsyncDuckDBConnectionPool;
+    expect(await checkIsRead(offline, 'SELECT 1')).toBe(true);
+    await expect(checkIsRead(offline, 'DROP TABLE kept')).rejects.toThrow('json');
+    await expect(inspectSql(offline, 'SELECT 1')).rejects.toThrow('json');
   });
 });

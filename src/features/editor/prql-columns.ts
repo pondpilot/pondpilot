@@ -2,7 +2,7 @@ import type { TabId } from '@models/tab';
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import type { PrqlColumn } from '@utils/prql/completion';
 
-import { checkMayRunByItself } from './prql-safety';
+import { inspectSql } from './prql-safety';
 import { compilePrql } from '../../workers/prql-client';
 
 /**
@@ -19,7 +19,7 @@ export async function describePrqlColumns(
 
   // PRQL can contain any SQL, and WASM runs every statement of a text. While
   // somebody types, nothing but one query that reads may reach the database.
-  const { isSafe } = await checkMayRunByItself(pool, compiled.output);
+  const { isSafe } = await inspectSql(pool, compiled.output);
   if (!isSafe) return [];
 
   // The connection of the tab knows its current database, but may be busy.

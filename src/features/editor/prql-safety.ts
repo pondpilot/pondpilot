@@ -1,37 +1,12 @@
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import {
-  checkSqlSafety,
-  DUCKDB_FUNCTIONS_QUERY,
-  DuckDBFunctionInfo,
-  getSafeFunctions,
+  findSqlNames,
+  findUnsafeFunction,
+  getDefinitionsQuery,
   looksLikeRead,
-  PrqlSafety,
+  parseSqlTree,
   quoteSqlText,
 } from '@utils/prql/safety';
-
-const functionsByPool = new WeakMap<AsyncDuckDBConnectionPool, Promise<Set<string>>>();
-
-function loadSafeFunctions(
-  pool: AsyncDuckDBConnectionPool,
-  isReload = false,
-): Promise<Set<string>> {
-  const known = functionsByPool.get(pool);
-  if (known && !isReload) return known;
-
-  const loading = pool.query(DUCKDB_FUNCTIONS_QUERY).then((result) =>
-    getSafeFunctions(
-      result.toArray().map((row): DuckDBFunctionInfo => ({
-        name: String(row.function_name),
-        type: String(row.function_type),
-        hasSideEffects: row.has_side_effects,
-        definition: row.macro_definition,
-      })),
-    ),
-  );
-  functionsByPool.set(pool, loading);
-  loading.catch(() => functionsByPool.delete(pool));
-  return loading;
-}
 
 const serialize = async (pool: AsyncDuckDBConnectionPool, sql: string): Promise<string> => {
   const result = await pool.query(
@@ -40,35 +15,59 @@ const serialize = async (pool: AsyncDuckDBConnectionPool, sql: string): Promise<
   return String(result.toArray()[0]?.tree);
 };
 
-/** Whether the text is one statement that only reads. */
-export async function checkIsRead(
-  pool: AsyncDuckDBConnectionPool,
-  sql: string,
-): Promise<PrqlSafety> {
+/**
+ * Whether the text is one statement that only reads. The user runs it, so its
+ * functions are trusted, as in SQL.
+ */
+export async function checkIsRead(pool: AsyncDuckDBConnectionPool, sql: string): Promise<boolean> {
   let json: string;
   try {
     json = await serialize(pool, sql);
   } catch (error) {
     // Without a network, the `json` extension may be missing.
-    if (looksLikeRead(sql)) return { isSafe: true };
+    if (looksLikeRead(sql)) return true;
     throw error;
   }
-  return checkSqlSafety(json);
+  return parseSqlTree(json) !== null;
 }
 
+export type SqlInspection = {
+  /** Whether the query may run without anybody asking for it. */
+  isSafe: boolean;
+  /** The query, and every macro and view that it uses, directly or not. */
+  trees: unknown[];
+};
+
 /**
- * Whether a query may run without anybody asking for it. This is stricter than
- * `checkIsRead`, as a function can change something in a query that reads.
- * Throws if DuckDB cannot say.
+ * Looks at everything that a query would do. This is stricter than `checkIsRead`,
+ * as a function can change something in a query that reads. Throws if DuckDB
+ * cannot say.
  */
-export async function checkMayRunByItself(
+export async function inspectSql(
   pool: AsyncDuckDBConnectionPool,
   sql: string,
-): Promise<PrqlSafety> {
-  const json = await serialize(pool, sql);
-  const safety = checkSqlSafety(json, await loadSafeFunctions(pool));
-  // An extension or a script can have added the function in the meantime.
-  return safety.isSafe || !safety.functionName
-    ? safety
-    : checkSqlSafety(json, await loadSafeFunctions(pool, true));
+): Promise<SqlInspection> {
+  const tree = parseSqlTree(await serialize(pool, sql));
+  if (!tree) return { isSafe: false, trees: [] };
+
+  const trees: unknown[] = [tree];
+  const macros = new Set<string>();
+  const seen = new Set<string>();
+  // The list grows while macros and views name others.
+  for (const current of trees) {
+    const { functions, tableFunctions, tables } = findSqlNames(current);
+    const names = [...functions, ...tableFunctions, ...tables].filter((name) => !seen.has(name));
+    names.forEach((name) => seen.add(name));
+    if (names.length > 0) {
+      const definitions = await pool.query(getDefinitionsQuery(names));
+      for (const row of definitions.toArray()) {
+        const definition = parseSqlTree(String(row.tree));
+        // DuckDB cannot write down every query, for example no PIVOT.
+        if (!definition) return { isSafe: false, trees };
+        trees.push(definition);
+        if (row.is_macro) macros.add(String(row.name));
+      }
+    }
+  }
+  return { isSafe: trees.every((part) => findUnsafeFunction(part, macros) === null), trees };
 }
