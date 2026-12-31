@@ -340,6 +340,10 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
               insertTextRules: item.snippet
                 ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
                 : undefined,
+              // Goes on with the tables or the columns, unless Tab first goes to a placeholder.
+              command: /^\w+ \{?\$0\}?$/.test(item.snippet ?? '')
+                ? { id: 'editor.action.triggerSuggest', title: '' }
+                : undefined,
               detail: item.detail,
               documentation: item.documentation && { value: item.documentation },
               kind: COMPLETION_KINDS[item.kind],
@@ -389,6 +393,8 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
           automaticLayout: true,
           linkedEditing: false,
           codeLens: false,
+          // Behind a word that is complete, Enter starts the next step.
+          acceptSuggestionOnEnter: 'smart',
         }}
       />
     </div>

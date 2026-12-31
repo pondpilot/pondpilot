@@ -103,6 +103,23 @@ test('a complete step leaves the Enter key alone, and a list on several lines ha
   await assertDataTableMatches({ data: [[200]], columnNames: ['amount'] });
 });
 
+test('a chosen step goes on with its columns', async ({
+  page,
+  fillScript,
+  scriptEditorContent,
+}) => {
+  await fillScript('from orders\n');
+  await page.keyboard.type('fil', { delay: 50 });
+  const suggestions = page.locator('.suggest-widget.visible .monaco-list-row');
+  await expect(suggestions.first()).toContainText('filter');
+  await page.keyboard.press('Tab');
+  await expect(suggestions.first()).toContainText('customer_id');
+  await page.keyboard.type('reg', { delay: 50 });
+  await expect(suggestions.first()).toContainText('region');
+  await page.keyboard.press('Tab');
+  await expect(scriptEditorContent).toContainText('filter region');
+});
+
 test('replaces the whole text with a suggested value', async ({
   page,
   fillScript,
