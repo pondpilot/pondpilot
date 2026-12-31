@@ -141,6 +141,7 @@ export const renameXlsxFile = async (
     conn,
     updatedLocalEntry.handle,
     `${updatedLocalEntry.uniqueAlias}.${updatedLocalEntry.ext}`,
+    'googleSheet' in updatedLocalEntry && !!updatedLocalEntry.googleSheet,
   );
 
   // Get all data sources that are associated with this file

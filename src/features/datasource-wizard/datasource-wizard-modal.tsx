@@ -8,6 +8,7 @@ import {
   IconFilePlus,
   IconFolderPlus,
   IconLayersLinked,
+  IconTable,
   IconX,
   IconClipboard,
   IconSnowflake,
@@ -19,6 +20,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { BaseActionCard } from './components/base-action-card';
 import { ClipboardImportConfig } from './components/clipboard-import-config';
 import { DuckLakeCatalogConfig } from './components/ducklake-catalog-config';
+import { GoogleSheetsConfig } from './components/google-sheets-config';
 import { IcebergCatalogConfig } from './components/iceberg-catalog-config';
 import { MotherDuckConfig } from './components/motherduck-config';
 import { QuackConfig } from './components/quack-config';
@@ -40,6 +42,7 @@ export type WizardStep =
   | 'ducklake-config'
   | 'motherduck-config'
   | 'quack-config'
+  | 'google-sheets-config'
   | 'clipboard-csv'
   | 'clipboard-json';
 
@@ -55,6 +58,8 @@ const getStepTitle = (step: WizardStep): string => {
       return 'MOTHERDUCK';
     case 'quack-config':
       return 'QUACK SERVER';
+    case 'google-sheets-config':
+      return 'GOOGLE SHEETS';
     case 'clipboard-csv':
       return 'IMPORT CSV FROM CLIPBOARD';
     case 'clipboard-json':
@@ -369,6 +374,20 @@ export function DatasourceWizardModal({
 
   const remoteCards = [
     {
+      type: 'google-sheets' as const,
+      onClick: () => setStep('google-sheets-config'),
+      icon: (
+        <IconTable
+          size={48}
+          className="text-textSecondary-light dark:text-textSecondary-dark"
+          stroke={1.5}
+        />
+      ),
+      title: 'Google Sheets',
+      description: 'Shared by link',
+      testId: 'add-google-sheets-card',
+    },
+    {
       type: 'remote' as const,
       onClick: handleRemoteDatabaseClick,
       icon: (
@@ -512,6 +531,10 @@ export function DatasourceWizardModal({
 
       {step === 'motherduck-config' && (
         <MotherDuckConfig onBack={handleBack} onClose={onClose} pool={pool} />
+      )}
+
+      {step === 'google-sheets-config' && (
+        <GoogleSheetsConfig onBack={handleBack} onClose={onClose} pool={pool} />
       )}
 
       {step === 'quack-config' && <QuackConfig onBack={handleBack} onClose={onClose} pool={pool} />}

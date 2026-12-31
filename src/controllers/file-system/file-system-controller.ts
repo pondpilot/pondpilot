@@ -17,6 +17,7 @@ import { DataBaseModel, CSV_MAX_LINE_SIZE_MB } from '@models/db';
 import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import {
   DataSourceLocalFile,
+  GoogleSheetOrigin,
   ignoredFolders,
   LocalEntry,
   LocalEntryId,
@@ -37,7 +38,7 @@ import { findUniqueName } from '@utils/helpers';
 import { sanitizeErrorMessage } from '@utils/sanitize-error';
 import { getLanguageFromFileName } from '@utils/script-language';
 import { makeSQLScriptId } from '@utils/sql-script';
-import { getXlsxSheetNames } from '@utils/xlsx';
+import { getXlsxSheetNames, isSheetWithoutTable } from '@utils/xlsx';
 
 import { persistAddLocalEntry, persistDeleteLocalEntry } from './persist';
 
@@ -50,6 +51,8 @@ import { persistAddLocalEntry, persistDeleteLocalEntry } from './persist';
 export const addLocalFileOrFolders = async (
   conn: AsyncDuckDBConnectionPool,
   handles: (FileSystemDirectoryHandle | FileSystemFileHandle)[],
+  /** If the file is a download of a Google Sheet. */
+  googleSheet?: GoogleSheetOrigin,
 ): Promise<{
   skippedExistingEntries: LocalEntry[];
   skippedUnsupportedFiles: string[];
@@ -174,7 +177,7 @@ export const addLocalFileOrFolders = async (
         for (const sheetName of sheetNames) {
           try {
             if (!regFile) {
-              regFile = await registerFileHandle(conn, file.handle, fileName);
+              regFile = await registerFileHandle(conn, file.handle, fileName, !!file.googleSheet);
               newRegisteredFiles.push([file.id, regFile]);
             }
             const sheetDataSource = addXlsxSheetDataSource(file, sheetName, reservedViews);
@@ -184,8 +187,7 @@ export const addLocalFileOrFolders = async (
             newDataSources.push([sheetDataSource.id, sheetDataSource]);
             succeededSheets.push(sheetName);
           } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes('No rows found')) {
+            if (isSheetWithoutTable(err)) {
               skippedSheets.push(sheetName);
               continue;
             }
@@ -329,6 +331,7 @@ export const addLocalFileOrFolders = async (
     }
 
     if (isDataSourceFile) {
+      if (googleSheet) localEntry.googleSheet = googleSheet;
       // Add data source file only if at least one sheet/view was registered
       const added = await addFile(localEntry);
       if (added) {
@@ -638,6 +641,7 @@ export const syncFiles = async (conn: AsyncDuckDBConnectionPool) => {
           conn,
           source.handle,
           `${source.uniqueAlias}.${source.ext}`,
+          !!source.googleSheet,
         );
         newRegisteredFiles.set(source.id, regFile);
 
