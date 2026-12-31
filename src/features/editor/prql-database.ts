@@ -41,6 +41,7 @@ const LASTING_ERROR = /\b(?:Binder|Catalog|Parser) Error\b/;
 export class PrqlDatabase {
   // A new map after each change, so that answers from before end up nowhere.
   private queries = new Map<string, Promise<PrqlQuery | null>>();
+  private checks = new Map<string, Promise<PrqlQuery | null>>();
   private descriptions = new Map<string, Promise<PrqlDescription | null>>();
   private counts = new Map<string, number>();
   private rows = new Map<string, Promise<(string | null)[][] | null>>();
@@ -57,6 +58,7 @@ export class PrqlDatabase {
   /** Forget everything that depends on the data or on the current schema. */
   reset(): void {
     this.queries = new Map();
+    this.checks = new Map();
     this.descriptions = new Map();
     this.counts = new Map();
     this.rows = new Map();
@@ -94,9 +96,13 @@ export class PrqlDatabase {
         const compiled = await compilePrql(source);
         if (!compiled.ok) return null;
         const sql = compiled.output.trim();
-        const { isSafe, trees } = await this.inspector.inspect(sql);
-        const { remoteCatalogs, currentCatalog } = this.getScope();
-        return { sql, isSafe, reach: getSqlReach(trees, remoteCatalogs, currentCatalog), version };
+        // Typing in one query of a script moves the others, but their SQL is the same.
+        return await this.ask(this.checks, `${version} ${sql}`, async () => {
+          const { isSafe, trees } = await this.inspector.inspect(sql);
+          const { remoteCatalogs, currentCatalog } = this.getScope();
+          const reach = getSqlReach(trees, remoteCatalogs, currentCatalog);
+          return { sql, isSafe, reach, version };
+        });
       } catch (error) {
         console.warn('Could not check a PRQL query:', error);
         return null;

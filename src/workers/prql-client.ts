@@ -1,4 +1,5 @@
-import type { PrqlResult } from '@utils/prql/compiler';
+import type { PrqlError, PrqlResult } from '@utils/prql/compiler';
+import { getPrqlQueries } from '@utils/prql/pipeline';
 
 import type { PrqlRequest, PrqlResponse } from './prql-worker';
 
@@ -73,6 +74,28 @@ function send(type: PrqlRequest['type'], source: string): Promise<PrqlResult> {
 
 /** Compiles PRQL to DuckDB SQL. Rejects only if the compiler does not load or answer. */
 export const compilePrql = (source: string): Promise<PrqlResult> => send('compile', source);
+
+export type PrqlCompiledQuery = {
+  /** The query for the compiler, with the same positions as in the script. */
+  text: string;
+  start: number;
+  sql: string;
+};
+
+/** Compiles every query of a script. Stops at the first one with an error. */
+export async function compilePrqlScript(
+  source: string,
+): Promise<
+  { ok: true; queries: PrqlCompiledQuery[] } | { ok: false; text: string; error: PrqlError }
+> {
+  const queries: PrqlCompiledQuery[] = [];
+  for (const { text, start } of getPrqlQueries(source)) {
+    const result = await compilePrql(text);
+    if (!result.ok) return { ok: false, text, error: result.errors[0] };
+    queries.push({ text, start, sql: result.output });
+  }
+  return { ok: true, queries };
+}
 
 /** Formats PRQL and keeps its comments. */
 export const formatPrql = (source: string): Promise<PrqlResult> => send('format', source);

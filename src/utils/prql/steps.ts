@@ -177,9 +177,11 @@ function insertAfter(source: string, position: PrqlStepPosition, text: string): 
     };
   }
 
+  // The semicolon behind a query stays behind it.
+  const isLastInLine = !/^\s*;/.test(rest);
   const indent = /^[^\S\n]*/.exec(source.slice(lineStart))![0];
   // Behind a comment at the end of the line, which belongs to the step.
-  const at = lineEnd;
+  const at = isLastInLine ? lineEnd : step.end;
   const inserted = `\n${text}`.replaceAll('\n', `\n${indent}`);
   return { edits: [{ start: at, end: at, text: inserted }], cursor: at + inserted.length };
 }

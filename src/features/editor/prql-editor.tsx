@@ -12,6 +12,7 @@ import {
   PrqlColumn,
   PrqlCompletionKind,
 } from '@utils/prql/completion';
+import { getPrqlDefinitions } from '@utils/prql/pipeline';
 import { toPrqlLiteral } from '@utils/prql/steps';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 
@@ -319,9 +320,10 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
             ...(context.joinSource ? [context.joinSource] : []),
           ];
           if (tables.length > 0) {
+            const definitions = getPrqlDefinitions(target.getValue(), target.getOffsetAt(position));
             for (const table of tables) {
               if (!getRelationColumns(table, latestRef.current.schema).length) {
-                relationColumns.set(table, await live.describeTable(target.getValue(), table));
+                relationColumns.set(table, await live.describeTable(definitions, table));
               }
             }
           }

@@ -1,6 +1,6 @@
 import { quotePrqlColumn, quotePrqlName } from '@utils/prql/names';
 import { findPrqlName, findPrqlOrigin, findStepAt } from '@utils/prql/origin';
-import { getPrqlUpToStep, parsePrqlPipelines } from '@utils/prql/pipeline';
+import { getPrqlDefinitions, getPrqlUpToStep, parsePrqlPipelines } from '@utils/prql/pipeline';
 import { describePrqlEntry, findPrqlCall, PRQL_REFERENCE } from '@utils/prql/reference';
 
 import { monaco } from './monaco-setup';
@@ -101,7 +101,10 @@ export function registerPrqlExplanations(
         if (declaration) return show([code(source.slice(declaration.start, declaration.end))]);
         if (!at || (at.index > 0 && at.step.name !== 'join')) return null;
 
-        const tableColumns = await live.describeTable(source, source.slice(token.start, token.end));
+        const tableColumns = await live.describeTable(
+          getPrqlDefinitions(source, offset),
+          source.slice(token.start, token.end),
+        );
         return tableColumns.length
           ? show([
               `**${plain(token.text)}** ${tableColumns.length} columns`,
