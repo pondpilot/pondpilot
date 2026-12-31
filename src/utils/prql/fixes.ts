@@ -88,15 +88,19 @@ const CLAUSES: Record<string, { step: string; rest?: (text: string) => string }>
   with: { step: 'derive' },
 };
 
+/** A whole word. `\b` would find `or` in `señor`. */
+const word = (pattern: string) =>
+  new RegExp(`(?<![\\p{L}\\p{N}_])${pattern}(?![\\p{L}\\p{N}_])`, 'giu');
+
 const WORD_RULES: Rule[] = [
   {
-    pattern: /\band\b/gi,
+    pattern: word('and'),
     message: 'PRQL writes "and" as &&.',
     title: 'Replace with &&',
     replace: () => '&&',
   },
   {
-    pattern: /\bor\b/gi,
+    pattern: word('or'),
     message: 'PRQL writes "or" as ||.',
     title: 'Replace with ||',
     replace: () => '||',
@@ -108,13 +112,13 @@ const WORD_RULES: Rule[] = [
     replace: () => '!=',
   },
   {
-    pattern: /\bis\s+not\s+null\b/gi,
+    pattern: word('is\\s+not\\s+null'),
     message: 'PRQL compares with null using !=.',
     title: 'Replace with != null',
     replace: () => '!= null',
   },
   {
-    pattern: /\bis\s+null\b/gi,
+    pattern: word('is\\s+null'),
     message: 'PRQL compares with null using ==.',
     title: 'Replace with == null',
     replace: () => '== null',
@@ -411,18 +415,27 @@ export const explainCompilerError = (source: string, error: PrqlError): PrqlProb
 
 const DUCKDB_TYPES = /\b(INTEGER|DECIMAL|STRING|NULL)_LITERAL\b/g;
 
-/** Where a name occurs in a step, outside of strings and comments. */
-function findName(source: string, step: PrqlStep, name: string): PrqlProblem['span'] {
+const IS_ASSIGNED = /^\s*=(?!=)/;
+
+/** Where a step uses a name, outside of strings and comments. `name = ` defines it. */
+function findName(
+  source: string,
+  step: PrqlStep,
+  name: string,
+  findsDefinition = false,
+): PrqlProblem['span'] {
   const text = source.slice(step.start, step.end);
   for (const { 0: part, index } of text.matchAll(PRQL_OPAQUE_TEXT)) {
-    if (part === `\`${name}\``) {
+    const isUsed = findsDefinition || !IS_ASSIGNED.test(text.slice(index + part.length));
+    if (part === `\`${name}\`` && isUsed) {
       return { start: step.start + index, end: step.start + index + part.length };
     }
   }
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'u').exec(
-    maskPrqlText(text),
-  );
+  const match = new RegExp(
+    `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_]${findsDefinition ? '' : '|\\s*=(?!=)'})`,
+    'u',
+  ).exec(maskPrqlText(text));
   if (!match) return null;
   return { start: step.start + match.index, end: step.start + match.index + name.length };
 }
@@ -464,7 +477,16 @@ export function explainDatabaseError(source: string, step: PrqlStep, error: stri
           ? [
               {
                 title: `Replace with ${similar}`,
-                edits: [{ ...span, text: quotePrqlColumn(similar) }],
+                edits: [
+                  {
+                    ...span,
+                    // `o.count` works as it is, but `count` needs `this.`.
+                    text:
+                      source[span.start - 1] === '.'
+                        ? quotePrqlName(similar)
+                        : quotePrqlColumn(similar),
+                  },
+                ],
               },
             ]
           : [],
@@ -559,7 +581,7 @@ export function findPrqlWarnings(source: string): PrqlWarning[] {
         const between = steps.slice(first.index + 1, index);
         // An excluded column can only be mentioned again if a step defines it.
         const returning = first.columns.filter(
-          (column) => !between.some((other) => findName(source, other, getShortName(column))),
+          (column) => !between.some((other) => findName(source, other, getShortName(column), true)),
         );
         if (returning.length > 0) {
           const old = steps[first.index];
