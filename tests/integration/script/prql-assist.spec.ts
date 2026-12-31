@@ -140,6 +140,24 @@ test('replaces the whole text with a suggested value', async ({
   await expect(scriptEditorContent).toContainText('filter region == "north west" && amount > 1');
 });
 
+test('knows which table of a join has a column', async ({
+  page,
+  fillScript,
+  scriptEditorContent,
+}) => {
+  await fillScript('from orders\njoin customers (==customer_id)\nfilter name == "Bob"');
+  await expect(scriptEditorContent.locator('.squiggly-error')).toBeVisible();
+  const menu = page.locator('.action-widget');
+  await expect(async () => {
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ControlOrMeta+.');
+    await expect(menu).toContainText('Replace with customers.name', { timeout: 1000 });
+    await expect(menu).not.toContainText('orders.name', { timeout: 100 });
+  }).toPass();
+  await page.keyboard.press('Enter');
+  await expect(scriptEditorContent.locator('.view-lines')).toContainText('customers.name');
+});
+
 test('suggests a join with its condition', async ({ page, fillScript, scriptEditorContent }) => {
   await fillScript('from orders\njoin ');
   await page.keyboard.press('Control+Space');

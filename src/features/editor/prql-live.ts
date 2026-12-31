@@ -1,5 +1,6 @@
 import type { TabId } from '@models/tab';
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import type { PrqlError } from '@utils/prql/compiler';
 import { getPrqlCompletionContext, PrqlColumn } from '@utils/prql/completion';
 import {
   explainCompilerError,
@@ -229,9 +230,13 @@ export class PrqlLive {
       return;
     }
     if (!result.ok) {
-      this.setProblems([explainCompilerError(source, result.errors[0])]);
+      const [error] = result.errors;
+      this.setProblems([explainCompilerError(source, error)]);
       onStatus(isTrusted ? 'on' : 'foreign');
       if (showsStep) await this.showStep();
+      if (isTrusted && /^ambiguous name/i.test(error.message)) {
+        await this.nameTables(source, error);
+      }
       return;
     }
 
@@ -501,8 +506,10 @@ export class PrqlLive {
     const format = (count: number) => count.toLocaleString('en-US');
     const shorten = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
     return [
-      min !== null && max !== null && `${shorten(min)} to ${shorten(max)}`,
-      Number(values) > 0 && `${format(Number(values))} different`,
+      min !== null &&
+        max !== null &&
+        (min === max ? `always ${shorten(min)}` : `${shorten(min)} to ${shorten(max)}`),
+      Number(values) > 1 && `${format(Number(values))} different`,
       empty > 0 && `${format(empty)} empty`,
     ]
       .filter(Boolean)
@@ -519,20 +526,42 @@ export class PrqlLive {
     );
   }
 
+  /** Leaves out the tables that do not have the column of an error. */
+  private async nameTables(source: string, error: PrqlError): Promise<void> {
+    const { relations } = getPrqlCompletionContext(source, error.span?.end ?? source.length);
+    const columns = new Map<string, Set<string>>();
+    for (const { alias, source: table } of relations) {
+      const names = (await this.describeTable(source, table, false)).map(({ name }) =>
+        name.toLowerCase(),
+      );
+      if (names.length > 0) columns.set(alias, new Set(names));
+    }
+    if (this.model.isDisposed() || this.model.getValue() !== source) return;
+    this.setProblems([
+      explainCompilerError(source, error, (table, column) =>
+        columns.get(table)?.has(column.toLowerCase()),
+      ),
+    ]);
+  }
+
   private async readLocally(query: string): Promise<(string | null)[][]> {
     if (!this.database) return [];
     return this.withTimeout((signal) => this.database!.readRows(query, signal), MAX_LOOKUP_MS);
   }
 
   /** The columns of a table, a file, or a name that `let` defines. */
-  async describeTable(source: string, table: string): Promise<PrqlColumn[]> {
+  async describeTable(
+    source: string,
+    table: string,
+    mayBeRemote = this.isTouched,
+  ): Promise<PrqlColumn[]> {
     const main = parsePrqlPipelines(source).find(({ declaration }) => !declaration);
     const declarations = source.slice(0, main?.steps[0].start ?? 0);
     const { signal } = new AbortController();
     const description = await this.database?.describe(
       `${declarations}from ${table}`,
       signal,
-      this.isTouched,
+      mayBeRemote,
     );
     return description && 'columns' in description ? description.columns : [];
   }

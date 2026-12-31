@@ -327,7 +327,14 @@ function findReservedColumn(source: string, step: PrqlStep): PrqlProblem['span']
 
 const unquote = (name: string) => name.replaceAll('`', '');
 
-function explainError(source: string, error: PrqlError): PrqlProblem {
+/** Whether a table of the query, by its name there, has a column. Undefined if that is unknown. */
+export type PrqlColumnLookup = (table: string, column: string) => boolean | undefined;
+
+function explainError(
+  source: string,
+  error: PrqlError,
+  hasColumn: PrqlColumnLookup = () => undefined,
+): PrqlProblem {
   const original: PrqlProblem = {
     message: [error.message, ...error.hints]
       .map((part) => part.trim().replace(/\.$/, ''))
@@ -382,13 +389,22 @@ function explainError(source: string, error: PrqlError): PrqlProblem {
   // `Ambiguous name` lists what it could be. `this` is the query so far.
   if (error.span && /^ambiguous name/i.test(error.message)) {
     const hint = error.hints.find((text) => text.startsWith('could be any of:')) ?? '';
-    const options = hint
+    const all = hint
       .replace(/^could be any of:\s*/, '')
       .split(/,\s*/)
       .filter(Boolean);
+    // The compiler does not know the tables, but the database does.
+    const possible = all.filter((name) => {
+      const parts = name.split('.').map(unquote);
+      return parts.length !== 2 || hasColumn(parts[0], parts[1]) !== false;
+    });
+    const options = possible.length > 0 ? possible : all;
     const { span } = error;
     return {
-      message: `Several tables have this column. Say which one: ${options.join(' or ')}.`,
+      message:
+        options.length === 1
+          ? `After a join, a column needs its table: ${options[0]}.`
+          : `Several tables have this column. Say which one: ${options.join(' or ')}.`,
       span,
       fixes: options.map((name) => ({
         title: `Replace with ${name}`,
@@ -423,8 +439,11 @@ function explainError(source: string, error: PrqlError): PrqlProblem {
 }
 
 /** Turns an error of the compiler into a problem at the right place. */
-export const explainCompilerError = (source: string, error: PrqlError): PrqlProblem =>
-  keepComments(source, explainError(source, error));
+export const explainCompilerError = (
+  source: string,
+  error: PrqlError,
+  hasColumn?: PrqlColumnLookup,
+): PrqlProblem => keepComments(source, explainError(source, error, hasColumn));
 
 const DUCKDB_TYPES = /\b(INTEGER|DECIMAL|STRING|NULL)_LITERAL\b/g;
 

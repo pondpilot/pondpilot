@@ -77,6 +77,20 @@ describe('PRQL corrections', () => {
     expect(corrected.sort()).toEqual(['filter c.amount > 1', 'filter o.amount > 1']);
   });
 
+  it('offers only the tables that have the column', () => {
+    const source = 'from o=orders\njoin c=customers (==id)\nfilter name == "Ann"';
+    const result = compilePrqlSource(bindings, source);
+    if (result.ok) throw new Error('Expected an error');
+    const has = (known: string[]) =>
+      explainCompilerError(source, result.errors[0], (table) => known.includes(table));
+    expect(has(['c']).message).toBe('After a join, a column needs its table: c.name.');
+    expect(has(['c']).fixes.map((fix) => apply(source, fix).split('\n')[2])).toEqual([
+      'filter c.name == "Ann"',
+    ]);
+    // Nobody has it, so the lookup does not help.
+    expect(has([]).fixes).toHaveLength(2);
+  });
+
   it('only offers tables, and no other advice of the compiler', () => {
     const { fixes } = explain('from o=orders\njoin c=customers (==id)\nselect amount');
     expect(fixes.map(({ title }) => title).sort()).toEqual([
