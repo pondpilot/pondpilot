@@ -69,6 +69,32 @@ test('suggests the values of a column, the most frequent first', async ({
   });
 });
 
+test('a complete step leaves the Enter key alone, and a list on several lines has columns', async ({
+  page,
+  fillScript,
+  scriptEditorContent,
+  assertDataTableMatches,
+}) => {
+  await fillScript('from orders\nfilter region == ');
+  await page.keyboard.type('"south');
+  await page.keyboard.press('Escape');
+  await page.keyboard.type('"');
+  await assertDataTableMatches({
+    data: [[2, 'south', 200]],
+    columnNames: ['customer_id', 'region', 'amount'],
+  });
+  // With a list open, Enter would insert the first suggestion.
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('select {');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('amo');
+  const suggestions = page.locator('.suggest-widget.visible .monaco-list-row');
+  await expect(suggestions.first()).toContainText('amount');
+  await page.keyboard.press('Tab');
+  await expect(scriptEditorContent).toContainText('filter region == "south"');
+  await assertDataTableMatches({ data: [[200]], columnNames: ['amount'] });
+});
+
 test('replaces the whole text with a suggested value', async ({
   page,
   fillScript,

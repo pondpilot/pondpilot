@@ -39,6 +39,8 @@ describe('PRQL corrections', () => {
     ['from a\nfilter b is null', 'is null', 'from a\nfilter b == null'],
     ['from a\nfilter b is not null', 'is not null', 'from a\nfilter b != null'],
     ['from a\nwhere b > 1', 'where', 'from a\nfilter b > 1'],
+    ['from a\nwhere b = "x" and c = 2', 'where', 'from a\nfilter b == "x" && c == 2'],
+    ['from a\norder by b desc, c', 'order', 'from a\nsort {-b, c}'],
     ['from a\nlimit 5', 'limit', 'from a\ntake 5'],
     ['from a\norder by b', 'order', 'from a\nsort b'],
     ['from a\nfliter b > 1', 'fliter', 'from a\nfilter b > 1'],

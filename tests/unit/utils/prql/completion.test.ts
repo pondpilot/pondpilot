@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 import type { SchemaMetadata } from '@pondpilot/flowscope-core';
 import {
+  expectsPrqlValue,
   getPrqlCompletionContext,
   getPrqlCompletions,
   getSharedColumns,
@@ -55,6 +56,58 @@ describe('PRQL completion', () => {
     'from a\njoin side:left c=¦',
   ])('offers tables at %j', (marked) => {
     expect(inserts(marked)).toEqual(['orders', 'shop.main.customers']);
+  });
+
+  it.each([
+    'from orders\nselect {¦',
+    'from orders\nselect {\n  ¦',
+    'from orders\nselect {\n  a,\n  b¦',
+    'from orders\nfilter (¦',
+    'from orders\nderive x = case [\n  ¦',
+    'from orders\ngroup {a} (aggregate {\n  t = sum b,\n  ¦',
+  ])('offers the columns in the brackets at %j', (marked) => {
+    expect(contextOf(marked).previousSteps).toBe('from orders');
+    expect(inserts(marked, [{ name: 'region' }])).toEqual(
+      expect.arrayContaining(['region', 'sum']),
+    );
+    expect(inserts(marked)).not.toContain('filter');
+  });
+
+  it.each([
+    'from orders\ngroup a (¦',
+    'from orders\ngroup {\n  a,\n  b\n} (\n  ¦',
+    'from orders\nwindow rolling:3 (\n  so¦',
+    'let top = (\n  ¦',
+    'let top = (\n  from orders\n  ¦',
+  ])('offers steps in the brackets at %j', (marked) => {
+    expect(inserts(marked)).toContain('filter');
+  });
+
+  it.each([
+    'from ¦',
+    'from orders\nfilter ¦',
+    'from orders\nfilter region == ¦',
+    'from orders\nfilter region == "DE" && ¦',
+    'from orders\nderive x = math.round 2 ¦',
+    'from orders\nselect {a, ¦',
+    'from orders\nselect {a = `¦',
+    'from orders\njoin ¦',
+  ])('opens the list at %j', (marked) => {
+    expect(expectsPrqlValue(marked.replace('¦', ''), marked.indexOf('¦'))).toBe(true);
+  });
+
+  it.each([
+    'from orders ¦',
+    'from orders\nfilter region == "DE"¦',
+    'from orders\nfilter region == "it\\"s"¦',
+    'from orders\nfilter region == "DE" ¦',
+    'from orders\nfilter `net amount`¦',
+    'from orders\nfilter a > 1 ¦',
+    'from orders\ntake 5 ¦',
+    'from orders\nsort {a} ¦',
+    'from orders\nderive x = sum amount ¦',
+  ])('stays closed at %j', (marked) => {
+    expect(expectsPrqlValue(marked.replace('¦', ''), marked.indexOf('¦'))).toBe(false);
   });
 
   it('offers the names from let as tables', () => {

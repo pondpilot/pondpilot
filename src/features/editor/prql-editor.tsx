@@ -5,6 +5,7 @@ import type { TabId } from '@models/tab';
 import MonacoEditor from '@monaco-editor/react';
 import type { SchemaMetadata } from '@pondpilot/flowscope-core';
 import {
+  expectsPrqlValue,
   getPrqlCompletionContext,
   getPrqlCompletions,
   getRelationColumns,
@@ -230,11 +231,19 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       ...registerPrqlExplanations(model, live),
       monaco.languages.registerCompletionItemProvider(PRQL_LANGUAGE_ID, {
         triggerCharacters: ['.', ' ', '{', '(', '`', '"', '='],
-        provideCompletionItems: async (target, position) => {
+        provideCompletionItems: async (target, position, { triggerKind }) => {
           // Providers are global, and every open script has an editor.
           if (target !== model) return { suggestions: [] };
 
           const context = getPrqlCompletionContext(target.getValue(), target.getOffsetAt(position));
+          const isTyped = triggerKind === monaco.languages.CompletionTriggerKind.TriggerCharacter;
+          if (
+            isTyped &&
+            !context.value &&
+            !expectsPrqlValue(target.getValue(), target.getOffsetAt(position))
+          ) {
+            return { suggestions: [] };
+          }
           if (context.value) {
             const { column, start } = context.value;
             const values = context.previousSteps
