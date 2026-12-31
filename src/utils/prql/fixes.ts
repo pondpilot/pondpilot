@@ -643,6 +643,8 @@ export type PrqlWarning = PrqlProblem & {
   returning?: { position: PrqlStepPosition; columns: string[] };
 };
 
+const COLUMN = '(?:[\\p{L}_][\\p{L}\\p{N}_]*|`[^`]*`)(?:\\.(?:[\\p{L}_][\\p{L}\\p{N}_]*|`[^`]*`))*';
+
 const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
 
 /** What a text stands for, or null for an escape that is not known here. */
@@ -694,6 +696,39 @@ function findChangedTexts(source: string): PrqlWarning[] {
   return warnings;
 }
 
+/** Steps that compile, but not to what they look like. */
+function findSilentSteps(source: string): PrqlWarning[] {
+  const warnings: PrqlWarning[] = [];
+  for (const step of parsePrqlPipelines(source).flatMap(({ steps }) => steps)) {
+    const text = source.slice(step.start, step.end);
+    const masked = maskPrqlText(text);
+    if (step.name === 'filter') {
+      // `filter a = null` gives the condition `null` the name `a`, and finds nothing.
+      const problem = applyRules(step, source, FILTER_RULES.slice(0, 1));
+      if (problem) warnings.push({ ...problem, isWarning: true });
+    }
+    const count = new RegExp(`(?<![\\p{L}\\p{N}_.])count\\s+(?!this\\b)(${COLUMN})`, 'gu');
+    for (const match of masked.matchAll(count)) {
+      const start = step.start + match.index;
+      const span = { start, end: start + match[0].length };
+      const column = source.slice(span.end - match[1].length, span.end);
+      warnings.push({
+        isWarning: true,
+        message: `This counts all rows, also those where ${column} is empty.`,
+        span,
+        fixes: [
+          { title: 'Count all rows: count this', edits: [{ ...span, text: 'count this' }] },
+          {
+            title: `Count only the rows with a value in ${column}`,
+            edits: [{ ...span, text: `s"count({${column}})"` }],
+          },
+        ],
+      });
+    }
+  }
+  return warnings;
+}
+
 /** Steps that can stand between two exclusions without changing which columns exist. */
 const SIMPLE_STEPS = new Set(['derive', 'filter', 'sort', 'take']);
 
@@ -702,7 +737,7 @@ const SIMPLE_STEPS = new Set(['derive', 'filter', 'sort', 'take']);
  * columns are known, and the excluded columns come back without an error.
  */
 export function findPrqlWarnings(source: string): PrqlWarning[] {
-  const warnings: PrqlWarning[] = findChangedTexts(source);
+  const warnings: PrqlWarning[] = [...findChangedTexts(source), ...findSilentSteps(source)];
 
   for (const pipeline of parsePrqlPipelines(source)) {
     const { steps } = pipeline;
