@@ -43,12 +43,6 @@ export type SqlReach = 'local' | 'remote' | 'computed';
 /** Any scheme but the ones for files in the browser, and the short ones of extensions. */
 const REMOTE_URL = /\b(?!(?:opfs|file|blob):)[a-z][a-z0-9+.-]*:\/\/|\b(?:md|motherduck|quack):/i;
 
-/**
- * DuckDB takes settings from what follows a `?` in the address of a storage, for
- * example another server, and would send that one the user's credentials.
- */
-const STORAGE_OPTIONS = /\b(?!https?:)[a-z][a-z0-9+.-]*:\/\/[^\s"']*\?|[?&](?:s3|gcs|r2)_/i;
-
 /** Table functions that make rows up, or take them from values. */
 const LOCAL_FUNCTIONS = /^(?:range|generate_series|unnest|repeat|repeat_row|json_each|json_tree)$/i;
 
@@ -64,25 +58,45 @@ function isComputed(argument: Record<string, unknown>): boolean {
   );
 }
 
-/** `header = true` is an option. The parser writes `true` as a cast. */
-function isOption({ class: kind, right }: Record<string, unknown>): boolean {
-  const value = (right ?? {}) as Record<string, unknown>;
-  return (
-    kind === 'COMPARISON' &&
-    !isComputed(value.class === 'CAST' ? (value.child as Record<string, unknown>) : value)
-  );
+/** `header = true` or `header := true`. The parser writes `true` as a cast. */
+function isOption(argument: Record<string, unknown>): boolean {
+  if (argument.class !== 'COMPARISON' && !argument.alias) return false;
+  const value = (argument.alias ? argument : (argument.right ?? {})) as Record<string, unknown>;
+  return !isComputed(value.class === 'CAST' ? (value.child as Record<string, unknown>) : value);
 }
 
-function getTextReach(text: string): SqlReach {
-  if (STORAGE_OPTIONS.test(text)) return 'computed';
-  return REMOTE_URL.test(text) ? 'remote' : 'local';
+/**
+ * Where a file name goes. DuckDB takes settings from what follows a `?` in the
+ * address of a storage, for example another server, which would then get the
+ * credentials of the user. Those names can be written in many ways, so every
+ * `?` in such an address counts.
+ */
+function getNameReach(name: string): SqlReach {
+  if (!REMOTE_URL.test(name)) return 'local';
+  const isWeb = /^\s*https?:\/\//i.test(name);
+  return !isWeb && name.includes('?') ? 'computed' : 'remote';
+}
+
+const getFurthest = (reaches: SqlReach[]): SqlReach =>
+  reaches.find((reach) => reach === 'computed') ??
+  reaches.find((reach) => reach === 'remote') ??
+  'local';
+
+function getConstants(argument: Record<string, unknown>): string[] {
+  const constants: string[] = [];
+  walkSqlTree(argument, ({ class: kind, value }) => {
+    if (kind === 'CONSTANT') constants.push(String((value as Record<string, unknown>)?.value));
+  });
+  return constants;
 }
 
 function getCallReach(call: Record<string, unknown>): SqlReach {
   if (LOCAL_FUNCTIONS.test(String(call.function_name))) return 'local';
   const children = (call.children ?? []) as Record<string, unknown>[];
   if (children.some((child) => !isOption(child) && isComputed(child))) return 'computed';
-  return getTextReach(JSON.stringify(children));
+  // Iceberg finds its files, and maybe a catalog, by itself.
+  if (/^iceberg_/i.test(String(call.function_name))) return 'remote';
+  return getFurthest(children.flatMap(getConstants).map(getNameReach));
 }
 
 /**
@@ -102,7 +116,7 @@ export function getSqlReach(
       const parts = [node.catalog_name, node.schema_name, node.table_name].map(String);
       // DuckDB reads "https://example".csv as one name. With two parts, the
       // first one can be a catalog or a schema.
-      const reach = getTextReach(parts.filter(Boolean).join('.'));
+      const reach = getNameReach(parts.filter(Boolean).join('.'));
       hasComputed ||= reach === 'computed';
       isRemote ||=
         reach === 'remote' ||
