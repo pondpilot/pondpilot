@@ -292,6 +292,14 @@ test "PRQL says when its compiler would change a query" {
             let better = issues[0].message.split("Write it in SQL: ")[1].clone()
             assert prql_compile(program, "from a\nfilter b == $better").sql.contains(literal)
         }
+        assert prql_compile(program, "from a\nfilter b = null").sql.contains("WHERE NULL") && prql_compile(program, "from a\naggregate {n = count b}").sql.contains("COUNT(*)")
+        for (step, message) in [("filter b = null", "compares with =="), ("aggregate {n = count b}", "s\"count({b})\"")] {
+            let issues = prql_warnings("from a\n$step")
+            assert issues.len() == 1 && issues[0].message.contains(message)
+        }
+        for step in ["filter b == null", "filter b != 1 && c >= 2 && d ~= \"x\"", "aggregate {n = count this}", "aggregate {count = sum b}", "filter (count this) > 1"] {
+            assert prql_warnings("from a\n$step").is_empty()
+        }
         let twice = "from a\nselect !{b}\nsort d\nselect !{c}"
         assert !prql_compile(program, twice).sql.contains("b")
         assert prql_warnings(twice).len() == 1
