@@ -39,13 +39,22 @@ function literals(path, name) {
 
 export function registrations(path, property) {
   const values = [];
+  const file = syntax(path);
+  // A registration can also use the name of a constant at the top of its file.
+  const constants = new Map();
+  for (const statement of file.statements.filter(ts.isVariableStatement)) {
+    for (const { name, initializer } of statement.declarationList.declarations) {
+      if (initializer && ts.isStringLiteralLike(initializer))
+        constants.set(name.getText(), initializer.text);
+    }
+  }
   function visit(node) {
-    if (
-      ts.isPropertyAssignment(node) &&
-      node.name.getText() === property &&
-      ts.isStringLiteralLike(node.initializer)
-    )
-      values.push(node.initializer.text);
+    if (ts.isPropertyAssignment(node) && node.name.getText() === property) {
+      const { initializer } = node;
+      if (ts.isStringLiteralLike(initializer)) values.push(initializer.text);
+      else if (ts.isIdentifier(initializer) && constants.has(initializer.text))
+        values.push(constants.get(initializer.text));
+    }
     if (
       property === 'flag' &&
       ts.isPropertyAccessExpression(node) &&
@@ -79,7 +88,7 @@ export function registrations(path, property) {
     }
     ts.forEachChild(node, visit);
   }
-  visit(syntax(path));
+  visit(file);
   return values;
 }
 

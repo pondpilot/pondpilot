@@ -138,7 +138,7 @@ def saved_tab(tab):
     info = tab["info"]
     result = {k: info[k] for k in ("id", "name", "kind", "preview", "binding", "object", "caret", "anchor")}
     result.update(
-        sql=tab["sql"], recent=str(info["recent"]), runs=sum(v["kind"] == "run" for v in info["versions"]),
+        sql=tab["sql"], language=info.get("language", ""), recent=str(info["recent"]), runs=sum(v["kind"] == "run" for v in info["versions"]),
         cache={k: tab["cache"][k] for k in ("headers", "rows", "total")},
     )
     if info["kind"] == "comparison":
