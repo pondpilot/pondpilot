@@ -29,7 +29,7 @@ test('installed navigation covers the pinned menus, controls and Playwright case
   const menus = rows('coverage/menus.tsv').filter(([id]) => id.startsWith('spotlight.'));
   const expected = [...web, ...menus, ...controls].map(([id]) => id).concat('host.file-picker');
   assert.equal(web.length, 14);
-  assert.equal(expected.length, 55);
+  assert.equal(expected.length, 56);
   assert.deepEqual(navigationIds.toSorted(), expected.sort());
   assert.equal(new Set(navigationIds).size, navigationIds.length);
 });

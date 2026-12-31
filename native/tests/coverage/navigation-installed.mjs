@@ -14,6 +14,7 @@ const queries = 'Search queries';
 const sources = 'Search data sources';
 const guide = 'Start data analysis with quick actions';
 const newQuery = 'New Query, Ctrl Alt N';
+const newPrql = 'New PRQL Query';
 const newComparison = 'New Comparison, Ctrl Alt C';
 const format = 'Format SQL, Ctrl Shift F';
 const remote = 'Add Remote Database, Ctrl Alt D';
@@ -573,6 +574,15 @@ menu('create-new-script', [
   quit({ active: 'query', tabs: [...tabPair, 'query'], scripts: { ...scripts, query: '' },
     verify: (e, marks) => {
       preservedResult(e, marks);
+      check(!tab(e).runs && !tab(e).cache.headers.length && tab(e).id !== tab(marks.result).id, 'New query inherited prior results');
+    } }),
+]);
+menu('create-new-prql-script', [
+  populated, accept(newPrql, doc('query', '', { tabs: [...tabPair, 'query'], hide: ['Downloading PRQL support'], verify: preservedResult }), frame),
+  quit({ active: 'query', tabs: [...tabPair, 'query'], scripts: { ...scripts, query: '' },
+    verify: (e, marks) => {
+      preservedResult(e, marks);
+      check(tab(e).language === 'prql' && !byName(e, 'forecast').language, 'New query is not in PRQL, or the prior one is');
       check(!tab(e).runs && !tab(e).cache.headers.length && tab(e).id !== tab(marks.result).id, 'New query inherited prior results');
     } }),
 ]);

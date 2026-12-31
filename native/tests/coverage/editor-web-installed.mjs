@@ -35,6 +35,7 @@ const bundle = buildSync({
   stdin: {
     contents: [
       "import { makeSQLScriptId } from './utils/sql-script.ts';",
+      "import { getLanguageFromFileName, getScriptFileName } from './utils/script-language.ts';",
       "export { decodeBase64ToScript } from './utils/script-sharing.ts';",
       importer.getText(code),
       exporter.getText(exportCode),
