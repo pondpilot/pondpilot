@@ -1,5 +1,11 @@
 import { compilePrqlSource, formatPrqlSource, PrqlBindings, PrqlResult } from './compiler';
-import { getPrqlComments, getPrqlStatements, hasPrqlComments, maskPrqlText } from './pipeline';
+import {
+  getPrqlComments,
+  getPrqlQueries,
+  getPrqlStatements,
+  hasPrqlComments,
+  maskPrqlText,
+} from './pipeline';
 
 /** The numbers as they are written, without the ones in strings and names. */
 const getNumbers = (text: string) =>
@@ -11,8 +17,10 @@ const getNumbers = (text: string) =>
  * itself, and a step that would suffer stays as it is.
  */
 export function formatPrqlWithComments(bindings: PrqlBindings, source: string): PrqlResult {
-  const whole = formatPrqlSource(bindings, source);
-  if (!whole.ok) return whole;
+  for (const { text } of getPrqlQueries(source)) {
+    const whole = formatPrqlSource(bindings, text);
+    if (!whole.ok) return whole;
+  }
 
   let result = '';
   let position = 0;
@@ -35,20 +43,20 @@ export function formatPrqlWithComments(bindings: PrqlBindings, source: string): 
   return { ok: true, output: isSame ? output : source };
 }
 
-function getSql(bindings: PrqlBindings, source: string): string | null {
-  const result = compilePrqlSource(bindings, source);
+function getSql(bindings: PrqlBindings, source: string): string {
+  const queries = getPrqlQueries(source).map(({ text }) => compilePrqlSource(bindings, text));
   // Half of a query, or one for tables that do not exist, can be formatted too.
-  return result.ok ? result.output : null;
+  return JSON.stringify(queries.map((result) => (result.ok ? result.output : null)));
 }
 
-/** What is between two steps: pipes, line breaks and comments. */
+/** What is between two steps: pipes, line breaks, comments, and semicolons between queries. */
 function formatGap(gap: string, isStart: boolean): string {
   const [sameLine, ...lines] = gap.split('\n');
   const comment = (line: string) => /#.*$/.exec(line)?.[0].trimEnd() ?? '';
 
   const trailing = comment(sameLine);
-  let result = '';
-  if (trailing) result = isStart ? trailing : ` ${trailing}`;
+  let result = !isStart && maskPrqlText(gap).includes(';') ? ';' : '';
+  if (trailing) result += isStart ? trailing : ` ${trailing}`;
   if (lines.length === 0) return isStart ? '' : `${result}\n`;
 
   let blankLines = 0;

@@ -59,7 +59,7 @@ import { formatSQLSafe } from '@utils/sql-formatter';
 import { Allotment } from 'allotment';
 import { memo, useCallback, useRef, useState } from 'react';
 
-import { compilePrql } from '../../../workers/prql-client';
+import { compilePrqlScript, PrqlCompiledQuery } from '../../../workers/prql-client';
 import { DataView, DataViewInfoPane } from '../components';
 import { useDataAdapter } from '../hooks/use-data-adapter';
 
@@ -175,24 +175,27 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       setScriptExecutionState('running');
 
       let queryToExecute = query;
+      let prqlQueries: PrqlCompiledQuery[] = [];
       if (isPrql) {
         const failed = (message: string) => {
           setScriptExecutionState('error');
           showError({ title: 'Error in PRQL query', message });
         };
         try {
-          const compiled = await compilePrql(query);
+          const compiled = await compilePrqlScript(query);
           if (!compiled.ok) {
-            failed(describeCompilerError(query, compiled.errors[0]));
+            failed(describeCompilerError(compiled.text, compiled.error));
             return;
           }
           // PRQL only reads data. Raw SQL inside of it must not get around that,
-          // so DuckDB has to agree that it is one statement that reads.
-          if (!(await checkIsRead(pool, compiled.output))) {
-            failed('A PRQL query can only read data. Use a SQL query for other statements.');
-            return;
+          // so DuckDB has to agree that each query is one statement that reads.
+          for (const { sql } of compiled.queries) {
+            if (!(await checkIsRead(pool, sql))) {
+              failed('A PRQL query can only read data. Use a SQL query for other statements.');
+              return;
+            }
           }
-          queryToExecute = compiled.output;
+          prqlQueries = compiled.queries;
         } catch (error) {
           failed(getErrorMessage(error));
           return;
@@ -220,10 +223,15 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         }
       }
       // Parse query into statements
-      // DuckDB said that PRQL is one statement. Another parser could disagree and
-      // find a second one inside of a string, which would run by itself then.
+      // DuckDB said that a PRQL query is one statement. Another parser could disagree
+      // and find a second one inside of a string, which would run by itself then.
       const statements = isPrql
-        ? [{ code: queryToExecute, lineNumber: 1, start: 0, end: queryToExecute.length }]
+        ? prqlQueries.map(({ sql, start }) => ({
+            code: sql,
+            lineNumber: query.slice(0, start).split('\n').length,
+            start: 0,
+            end: sql.length,
+          }))
         : await splitSQLByStats(queryToExecute);
 
       // Classify statements
@@ -415,12 +423,35 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
           }
         };
 
+        const showPrqlError = async (statementIndex: number, message: string) => {
+          // The message is about the generated SQL, which the user has not seen.
+          const script = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
+          const { text, sql } = prqlQueries[statementIndex];
+          const problem = await new PrqlDatabase(pool, tab.id, () => ({
+            remoteCatalogs: new Set(),
+            isTrusted: true,
+          }))
+            .findProblem(text, new AbortController().signal, true)
+            .catch(() => null);
+          showErrorWithAction({
+            title: 'Error executing PRQL query',
+            message: problem ? describeProblem(text, problem) : message,
+            action: { label: 'Show SQL', onClick: () => showGeneratedSql(script, sql) },
+          });
+        };
+
         // Execute each statement except the last one
         const statsExceptLast = classifiedStatements.slice(0, -1);
         for (const statement of statsExceptLast) {
           try {
             if (statement.type === SQLStatement.USE) {
               await commitTransactionIfActive();
+            }
+            if (isPrql) {
+              // It only reads, and nobody sees its rows. So look for errors, but do
+              // not load what can be a whole table.
+              await (await prepQueryWithFileSyncAndRetry(statement.code)).close();
+              continue;
             }
             await beginTransactionIfNeeded(statement);
             await runQueryWithFileSyncAndRetry(statement);
@@ -437,6 +468,10 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
               statementIndex: statement.statementIndex,
               statementCode: statement.code.substring(0, 200),
             });
+            if (isPrql) {
+              await showPrqlError(statement.statementIndex, message);
+              return;
+            }
             showErrorWithAction({
               title: 'Error executing SQL statement',
               message: formatStatementError(statement, message),
@@ -479,22 +514,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
               statementCode: lastStatement.code.substring(0, 200),
             });
             if (isPrql) {
-              // The message is about the generated SQL, which the user has not seen.
-              const script = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
-              const problem = await new PrqlDatabase(pool, tab.id, () => ({
-                remoteCatalogs: new Set(),
-                isTrusted: true,
-              }))
-                .findProblem(query, new AbortController().signal, true)
-                .catch(() => null);
-              showErrorWithAction({
-                title: 'Error executing PRQL query',
-                message: problem ? describeProblem(query, problem) : message,
-                action: {
-                  label: 'Show SQL',
-                  onClick: () => showGeneratedSql(script, queryToExecute),
-                },
-              });
+              await showPrqlError(lastStatement.statementIndex, message);
               return;
             }
             showErrorWithAction({

@@ -41,7 +41,7 @@ import { convertFunctionsToTooltips } from '@utils/convert-functions-to-tooltip'
 import { useDataVersion } from '@utils/data-version';
 import { KEY_BINDING } from '@utils/hotkey/key-matcher';
 import { describeCompilerError } from '@utils/prql/fixes';
-import { findPrqlStep, getPrqlUpToStep } from '@utils/prql/pipeline';
+import { getPrqlQueries, getPrqlSelection } from '@utils/prql/pipeline';
 import { getRemoteCatalogs } from '@utils/prql/remote';
 import type { PrqlStepRequest } from '@utils/prql/steps';
 import { getScriptLanguage } from '@utils/script-language';
@@ -63,7 +63,7 @@ import { ScriptEditorDataStatePane } from './components';
 import { showGeneratedSql } from './components/generated-sql-modal';
 import { VersionHistorySidebar, VersionDiffEditor } from './components/version-history';
 import { ScriptSessionSelector } from './script-session-selector';
-import { compilePrql } from '../../workers/prql-client';
+import { compilePrqlScript } from '../../workers/prql-client';
 
 // Version tracking state - tracks content and timing for version creation
 interface VersionTrackingState {
@@ -378,13 +378,16 @@ export const ScriptEditor = ({
 
     // A part of a PRQL query only makes sense together with the steps before it.
     if (language === 'prql') {
-      queryToRun = fullQuery;
-      const step = mode === 'selection' ? findPrqlStep(fullQuery, cursorOffset) : null;
-      if (step) {
-        queryToRun = getPrqlUpToStep(fullQuery, step);
-        shownEnd = step.pipeline.steps[step.index].end;
-        lastLine = model.getPositionAt(shownEnd).lineNumber;
-      }
+      const [start, end] = selectedText
+        ? [
+            model.getOffsetAt(selection!.getStartPosition()),
+            model.getOffsetAt(selection!.getEndPosition()),
+          ]
+        : [cursorOffset, cursorOffset];
+      const selected = mode === 'selection' ? getPrqlSelection(fullQuery, start, end) : null;
+      queryToRun = selected?.text ?? fullQuery;
+      shownEnd = selected?.last.end ?? getPrqlQueries(fullQuery).at(-1)!.end;
+      lastLine = selected && model.getPositionAt(shownEnd).lineNumber;
     }
     setRanUpToLine(lastLine);
     setLiveStep(null);
@@ -656,13 +659,13 @@ export const ScriptEditor = ({
   const handleShowSqlClick = async () => {
     const source = editorRef.current?.editor?.getModel()?.getValue() ?? latestValueRef.current;
     try {
-      const result = await compilePrql(source);
+      const result = await compilePrqlScript(source);
       if (result.ok) {
-        showGeneratedSql(sqlScript, result.output);
+        showGeneratedSql(sqlScript, result.queries.map(({ sql }) => sql.trimEnd()).join(';\n\n'));
       } else {
         showError({
           title: 'Error in PRQL query',
-          message: describeCompilerError(source, result.errors[0]),
+          message: describeCompilerError(result.text, result.error),
         });
       }
     } catch (error) {

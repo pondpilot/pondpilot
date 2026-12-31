@@ -10,12 +10,17 @@ import {
   PrqlWarning,
 } from '@utils/prql/fixes';
 import {
+  findPrqlQuery,
   findPrqlStep,
+  getPrqlDefinitions,
+  getPrqlQueries,
   getPrqlUpToStep,
+  isPrqlResult,
   parsePrqlPipelines,
+  PrqlScriptQuery,
   PrqlStepPosition,
 } from '@utils/prql/pipeline';
-import { getCountedSteps, getRowCountLabel } from '@utils/prql/row-counts';
+import { getCountedSteps, getRowCountLabel, PrqlCountedStep } from '@utils/prql/row-counts';
 import {
   addPrqlStep,
   applyEdits,
@@ -70,6 +75,16 @@ export type PrqlLiveOptions = {
   onProblem: (problem: string | null) => void;
 };
 
+type PrqlCheck = {
+  /** Where the query starts. */
+  start: number;
+  /** `broken` does not compile, `paused` must not run by itself. */
+  state: 'ready' | 'broken' | 'paused';
+  /** Null if the compiler is not there. */
+  status: PrqlLiveStatus | null;
+  problems: PrqlProblem[];
+};
+
 /**
  * Follows what happens in a PRQL editor: marks problems, counts the rows of
  * each step, and reports the step at the cursor to show its data.
@@ -96,6 +111,9 @@ export class PrqlLive {
   private problems: PrqlProblem[] = [];
   /** The version of the text that the positions of the problems belong to. */
   private problemsVersion = 0;
+  private checks: PrqlCheck[] = [];
+  /** The query whose status the user sees. */
+  private reportedStart: number | null = null;
 
   constructor(
     editor: monaco.editor.IStandaloneCodeEditor,
@@ -120,6 +138,7 @@ export class PrqlLive {
       editor.onDidChangeCursorPosition(() => {
         window.clearTimeout(this.cursorTimer);
         this.cursorTimer = window.setTimeout(() => {
+          this.followQuery();
           this.showStep().catch((error) => {
             console.warn('Could not show the data of a PRQL step:', error);
           });
@@ -218,62 +237,105 @@ export class PrqlLive {
 
   private async analyze(signal: AbortSignal, showsStep: boolean): Promise<void> {
     const source = this.model.getValue();
-    const { onStatus, isEnabled, isTrusted } = this.getOptions();
+    const { onStatus, onProblem, isEnabled } = this.getOptions();
     if (!source.trim()) {
+      this.checks = [];
       this.setProblems([]);
-      this.counts.clear();
+      this.setLabels([]);
+      onProblem(null);
       onStatus('on');
       return;
     }
 
-    const result = await compilePrql(source).catch(() => null);
-    if (signal.aborted) return;
-    if (!result) {
-      this.setProblems([]);
-      return;
+    const queries = getPrqlQueries(source);
+    const checks: PrqlCheck[] = [];
+    for (const query of queries) {
+      const check = await this.checkQuery(query, signal);
+      if (signal.aborted || !check) return;
+      checks.push(check);
     }
+    this.checks = checks;
+    this.setProblems(checks.flatMap(({ problems }) => problems));
+
+    const offset = this.getCursorOffset();
+    const current = checks[findPrqlQuery(source, queries, offset)];
+    this.reportCheck(current);
+    if (current.state === 'paused') this.wasPaused = true;
+    else if (showsStep) await this.showStep();
+    if (signal.aborted) return;
+
+    if (isEnabled) await this.countRows(source, checks, current, signal);
+    else this.setLabels([]);
+  }
+
+  /** Checks one query of the script by itself, so that an error in it stays there. */
+  private async checkQuery(
+    { text, start }: PrqlScriptQuery,
+    signal: AbortSignal,
+  ): Promise<PrqlCheck | null> {
+    const { isTrusted } = this.getOptions();
+    const result = await compilePrql(text).catch(() => null);
+    if (signal.aborted) return null;
+    if (!result) return { start, state: 'paused', status: null, problems: [] };
     if (!result.ok) {
       const [error] = result.errors;
-      const problem = explainCompilerError(source, error);
-      const fixes = await this.keepReadable(source, problem.fixes);
-      if (signal.aborted) return;
-      this.setProblems([{ ...problem, fixes }]);
-      onStatus(isTrusted ? 'on' : 'foreign');
-      if (showsStep) await this.showStep();
-      if (isTrusted && /^ambiguous name/i.test(error.message)) {
-        await this.nameTables(source, error);
-      }
-      return;
+      const problem =
+        isTrusted && /^ambiguous name/i.test(error.message)
+          ? await this.nameTables(text, error)
+          : explainCompilerError(text, error);
+      const fixes = await this.keepReadable(text, problem.fixes);
+      return {
+        start,
+        state: 'broken',
+        status: isTrusted ? 'on' : 'foreign',
+        problems: [{ ...problem, fixes }],
+      };
     }
 
-    const warnings = findPrqlWarnings(source);
-    if (!isTrusted) {
-      onStatus('foreign');
-      this.setProblems(warnings);
-      this.counts.clear();
-      return;
-    }
-    const query = await this.database?.getQuery(source);
-    if (signal.aborted) return;
-    if (!query?.isSafe || query.reach !== 'local') {
-      if (!query) onStatus('on');
-      else onStatus(query.isSafe ? 'remote' : 'unsafe');
-      this.wasPaused = true;
-      this.setProblems(warnings);
-      this.counts.clear();
-      return;
-    }
+    const warnings = findPrqlWarnings(text);
+    const pause = (status: PrqlLiveStatus): PrqlCheck => ({
+      start,
+      state: 'paused',
+      status,
+      problems: warnings,
+    });
+    if (!isTrusted) return pause('foreign');
+    const query = await this.database?.getQuery(text);
+    if (signal.aborted) return null;
+    if (!query) return pause('on');
+    if (!query.isSafe) return pause('unsafe');
+    if (query.reach !== 'local') return pause('remote');
 
-    const problem = await this.database!.findProblem(source, signal);
-    if (signal.aborted) return;
-    const confirmed = problem ? [] : await this.confirmWarnings(source, warnings, signal);
-    if (signal.aborted) return;
-    onStatus('on');
-    this.setProblems(problem ? [problem, ...warnings] : confirmed);
+    const problem = await this.database!.findProblem(text, signal);
+    if (signal.aborted) return null;
+    const problems = problem
+      ? [problem, ...warnings]
+      : await this.confirmWarnings(text, warnings, signal);
+    return { start, state: 'ready', status: 'on', problems };
+  }
 
-    if (showsStep) await this.showStep();
-    if (isEnabled) await this.countRows(source, signal);
-    else this.counts.clear();
+  /** The state of the script is that of the query at the cursor. */
+  private reportCheck({ start, status, problems }: PrqlCheck): void {
+    this.reportedStart = start;
+    const { onStatus, onProblem } = this.getOptions();
+    const error = problems.find(({ isWarning }) => !isWarning);
+    const line = this.model.getPositionAt(error?.span?.start ?? 0).lineNumber;
+    onProblem(error ? `Line ${line}: ${error.message}` : null);
+    if (status) onStatus(status);
+  }
+
+  /** The cursor went to another query, which can be fine although the last one was not. */
+  private followQuery(): void {
+    if (this.model.getVersionId() !== this.problemsVersion || this.checks.length < 2) return;
+    const source = this.model.getValue();
+    const index = findPrqlQuery(source, getPrqlQueries(source), this.getCursorOffset());
+    const check = this.checks[index];
+    if (check && check.start !== this.reportedStart) this.reportCheck(check);
+  }
+
+  private getCursorOffset(): number {
+    const position = this.editor.getPosition();
+    return position ? this.model.getOffsetAt(position) : 0;
   }
 
   /** Drops the warnings about columns that are not there after all. */
@@ -301,15 +363,15 @@ export class PrqlLive {
 
   private setProblems(problems: PrqlProblem[]): void {
     if (this.model.isDisposed()) return;
-    this.problems = problems;
+    // Every query below a definition finds the problems of that definition again.
+    const getKey = ({ message, span }: PrqlProblem) =>
+      JSON.stringify([message, span?.start, span?.end]);
+    this.problems = [...new Map(problems.map((problem) => [getKey(problem), problem])).values()];
     this.problemsVersion = this.model.getVersionId();
-    const error = problems.find(({ isWarning }) => !isWarning);
-    const line = this.model.getPositionAt(error?.span?.start ?? 0).lineNumber;
-    this.getOptions().onProblem(error ? `Line ${line}: ${error.message}` : null);
     monaco.editor.setModelMarkers(
       this.model,
       MARKER_OWNER,
-      problems.map(({ message, span, isWarning }) => ({
+      this.problems.map(({ message, span, isWarning }) => ({
         ...this.toRange(span?.start ?? 0, span?.end ?? this.model.getValueLength()),
         severity: isWarning ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error,
         message,
@@ -375,7 +437,7 @@ export class PrqlLive {
     onStep({
       sql,
       line: this.model.getPositionAt(position.pipeline.steps[position.index].end).lineNumber,
-      isWholeQuery: this.isLastStep(source, position),
+      isWholeQuery: isPrqlResult(position),
       isReload,
     });
   }
@@ -421,7 +483,7 @@ export class PrqlLive {
     const part = getPrqlUpToStep(source, position);
     // Somebody changed that step, and it does not compile now.
     if (this.database && !(await this.database.getQuery(part))) return 'refused';
-    const choices = await this.getNameChoices(source, part);
+    const choices = await this.getNameChoices(part);
     let edit = addPrqlStep(source, position, request, choices[0]);
     let isImpossible = true;
     for (const write of choices) {
@@ -482,14 +544,15 @@ export class PrqlLive {
     return this.getOptions().isEnabled && query.reach === 'local' ? 'shown' : 'needs-run';
   }
 
-  private async getNameChoices(source: string, part: string): Promise<PrqlNameChoice[]> {
+  private async getNameChoices(part: string): Promise<PrqlNameChoice[]> {
     const { relations } = getPrqlCompletionContext(`${part}\n`, part.length + 1);
+    const definitions = getPrqlDefinitions(part, part.length);
     const columns = new Map<string, string[]>();
     if (relations.length > 1) {
       for (const { alias, source: table } of relations) {
         columns.set(
           alias,
-          (await this.describeTable(source, table)).map(({ name }) => name),
+          (await this.describeTable(definitions, table)).map(({ name }) => name),
         );
       }
     }
@@ -559,21 +622,19 @@ export class PrqlLive {
   }
 
   /** Leaves out the tables that do not have the column of an error. */
-  private async nameTables(source: string, error: PrqlError): Promise<void> {
+  private async nameTables(source: string, error: PrqlError): Promise<PrqlProblem> {
+    const definitions = getPrqlDefinitions(source, error.span?.start ?? source.length);
     const { relations } = getPrqlCompletionContext(source, error.span?.end ?? source.length);
     const columns = new Map<string, Set<string>>();
     for (const { alias, source: table } of relations) {
-      const names = (await this.describeTable(source, table, false)).map(({ name }) =>
+      const names = (await this.describeTable(definitions, table, false)).map(({ name }) =>
         name.toLowerCase(),
       );
       if (names.length > 0) columns.set(alias, new Set(names));
     }
-    if (this.model.isDisposed() || this.model.getValue() !== source) return;
-    this.setProblems([
-      explainCompilerError(source, error, (table, column) =>
-        columns.get(table)?.has(column.toLowerCase()),
-      ),
-    ]);
+    return explainCompilerError(source, error, (table, column) =>
+      columns.get(table)?.has(column.toLowerCase()),
+    );
   }
 
   private async readLocally(query: string): Promise<(string | null)[][]> {
@@ -581,51 +642,105 @@ export class PrqlLive {
     return this.withTimeout((signal) => this.database!.readRows(query, signal), MAX_LOOKUP_MS);
   }
 
-  /** The columns of a table, a file, or a name that `let` defines. */
+  /** The columns of a table, a file, or a name that the definitions have. */
   async describeTable(
-    source: string,
+    definitions: string,
     table: string,
     mayBeRemote = this.isTouched,
   ): Promise<PrqlColumn[]> {
-    const main = parsePrqlPipelines(source).find(({ declaration }) => !declaration);
-    const declarations = source.slice(0, main?.steps[0].start ?? 0);
     const { signal } = new AbortController();
     const description = await this.database?.describe(
-      `${declarations}from ${table}`,
+      `${definitions}\nfrom ${table}`,
       signal,
       mayBeRemote,
     );
     return description && 'columns' in description ? description.columns : [];
   }
 
-  private isLastStep(source: string, { pipeline, index }: PrqlStepPosition): boolean {
-    const main = parsePrqlPipelines(source)
-      .filter(({ declaration }) => !declaration)
-      .at(-1);
-    return (
-      !pipeline.declaration &&
-      pipeline.steps[0].start === main?.steps[0].start &&
-      index === pipeline.steps.length - 1
+  /** Counts that an edit can have changed. The other queries keep theirs. */
+  private clearCountsFrom(offset: number): void {
+    const labels = this.getLabels();
+    if (labels.length === 0) return;
+    const { lineNumber } = this.model.getPositionAt(offset);
+    const position = findPrqlStep(this.model.getValue(), offset);
+    const lastStep = position?.pipeline.steps.at(-1);
+    // Everything below may use a definition.
+    const isInQuery =
+      !!lastStep && isPrqlResult({ ...position!, index: position!.pipeline.steps.length - 1 });
+    const lastLine = isInQuery
+      ? Math.max(lineNumber, this.model.getPositionAt(lastStep.end).lineNumber)
+      : Infinity;
+    this.setLabels(
+      labels.filter(
+        ({ range }) => range.endLineNumber < lineNumber || range.endLineNumber > lastLine,
+      ),
     );
   }
 
-  private clearCountsFrom(offset: number): void {
-    const { lineNumber } = this.model.getPositionAt(offset);
-    const keep = this.counts.getRanges().map((range) => range.endLineNumber < lineNumber);
-    if (keep.includes(false)) {
-      this.labels = this.labels.filter((_, index) => keep[index]);
-      this.counts.set(this.labels);
-    }
+  /** The labels where they are now, as they move with the text. */
+  private getLabels(): monaco.editor.IModelDeltaDecoration[] {
+    const ranges = this.counts.getRanges();
+    return ranges.length === this.labels.length
+      ? this.labels.map((label, index) => ({ ...label, range: ranges[index] }))
+      : [];
+  }
+
+  private setLabels(labels: monaco.editor.IModelDeltaDecoration[]): void {
+    this.labels = labels;
+    this.counts.set(labels);
   }
 
   private labels: monaco.editor.IModelDeltaDecoration[] = [];
 
-  private async countRows(source: string, signal: AbortSignal): Promise<void> {
+  private async countRows(
+    source: string,
+    checks: PrqlCheck[],
+    current: PrqlCheck,
+    signal: AbortSignal,
+  ): Promise<void> {
     const deadline = Date.now() + MAX_TOTAL_COUNT_MS;
+    const steps = getCountedSteps(source);
+    const starts = checks.map(({ start }) => start);
+    // Definitions, and then the queries with the one at the cursor first.
+    const getCheck = ({ position }: PrqlCountedStep) =>
+      checks[starts.indexOf(position.pipeline.steps[0].start)];
+    const ready = checks.filter(({ state }) => state === 'ready');
+    const parts = [
+      ...(ready.length > 0 ? [steps.filter((step) => !getCheck(step))] : []),
+      ...[...ready.filter((check) => check === current), ...ready.filter((c) => c !== current)].map(
+        (check) => steps.filter((step) => getCheck(step) === check),
+      ),
+    ];
+
+    const isIn = (part: PrqlCountedStep[], { range }: monaco.editor.IModelDeltaDecoration) => {
+      const offset = this.model.getOffsetAt({
+        lineNumber: range.endLineNumber,
+        column: range.endColumn,
+      });
+      return part.some(({ step }) => offset > step.start && offset <= step.end);
+    };
+    for (const part of parts) {
+      const labels = await this.countSteps(source, part, deadline, signal);
+      if (signal.aborted) return;
+      this.setLabels([...this.getLabels().filter((label) => !isIn(part, label)), ...labels]);
+    }
+    // What does not compile keeps the counts above the edit.
+    const broken = checks.find(({ state }) => state === 'broken');
+    const isBroken = (step: PrqlCountedStep) => (getCheck(step) ?? broken)?.state === 'broken';
+    const kept = [...parts.flat(), ...steps.filter(isBroken)];
+    this.setLabels(this.getLabels().filter((label) => isIn(kept, label)));
+  }
+
+  private async countSteps(
+    source: string,
+    steps: PrqlCountedStep[],
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<monaco.editor.IModelDeltaDecoration[]> {
     const labels: monaco.editor.IModelDeltaDecoration[] = [];
     let previous: number | null = null;
 
-    for (const counted of getCountedSteps(source)) {
+    for (const counted of steps) {
       if (counted.position.index === 0) previous = null;
       if (counted.changesRows || previous === null) {
         const remaining = Math.min(MAX_COUNT_MS, deadline - Date.now());
@@ -633,7 +748,7 @@ export class PrqlLive {
           remaining > 0
             ? await this.countWithin(getPrqlUpToStep(source, counted.position), remaining, signal)
             : null;
-        if (signal.aborted) return;
+        if (signal.aborted) return labels;
 
         const label = count === null ? null : getRowCountLabel(counted, count, previous);
         if (label) {
@@ -656,8 +771,7 @@ export class PrqlLive {
         previous = count;
       }
     }
-    this.labels = labels;
-    this.counts.set(labels);
+    return labels;
   }
 
   private countWithin(

@@ -116,7 +116,11 @@ function isInList(typed: string): boolean {
 }
 
 export function getPrqlCompletionContext(source: string, offset: number): PrqlCompletionContext {
-  const variables = Array.from(source.matchAll(/^let\s+([\p{L}_][\p{L}\p{N}_]*)/gmu), (m) => m[1]);
+  // Those further down are not defined yet.
+  const variables = Array.from(
+    source.slice(0, offset).matchAll(/^let\s+([\p{L}_][\p{L}\p{N}_]*)/gmu),
+    (match) => match[1],
+  );
   const position = findPrqlStep(source, offset);
   const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
   const beforeCursor = source.slice(lineStart, offset);
