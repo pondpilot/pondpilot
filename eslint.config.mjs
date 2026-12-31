@@ -177,6 +177,7 @@ export default [
         {
           assertFunctionNames: [
             'assertDataTableMatches',
+            'assertFileExplorerItems',
             'assertScriptExplorerItems',
             'assertScriptNodesSelected',
             'expectNotificationWithText',

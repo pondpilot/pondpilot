@@ -30,7 +30,7 @@ const test = mergeTests(
 
       const query =
         rowCount > 0
-          ? `SELECT * FROM UNNEST(GENERATE_SERIES(1, ${rowCount})) AS numbers;`
+          ? `SELECT * FROM UNNEST(GENERATE_SERIES(1, ${rowCount})) AS numbers(value);`
           : 'SELECT 1 WHERE FALSE;';
       await fillScript(query);
       await runScript();
@@ -86,7 +86,7 @@ test.describe('Data Viewer Pagination', () => {
       '2-101 out of 101 rows',
     );
     const dataTable = await waitForDataTable();
-    const valueColumnId = getTableColumnId('unnest', 0);
+    const valueColumnId = getTableColumnId('value', 0);
     await expect(getDataCellValue(dataTable, valueColumnId, 0)).toHaveText('2');
     await expect(getDataCellValue(dataTable, valueColumnId, 99)).toHaveText('101');
 

@@ -97,6 +97,9 @@ const createFakeStreamReader = () => {
     async next() {
       return { done: true as const, value: null };
     },
+    async readAll() {
+      return [];
+    },
     [Symbol.asyncIterator]() {
       return reader;
     },
@@ -863,7 +866,7 @@ describe('AsyncDuckDBConnectionPool pinned tab sessions', () => {
     expect(connections[(pool as any)._pinnedTabs.get(tabId('tab-a'))].calls).toEqual([
       'cancelSent',
       'SELECT * FROM large_result',
-      'cancelSent',
+      'SELECT 1 WHERE FALSE',
       'SELECT count(*) FROM large_result',
     ]);
   });
@@ -887,7 +890,7 @@ describe('AsyncDuckDBConnectionPool pinned tab sessions', () => {
     expect(connections[(pool as any)._pinnedTabs.get(tabId('tab-a'))].calls).toEqual([
       'cancelSent',
       'SELECT * FROM large_result',
-      'cancelSent',
+      'SELECT 1 WHERE FALSE',
       'cancelSent',
     ]);
   });

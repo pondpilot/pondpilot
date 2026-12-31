@@ -1,4 +1,4 @@
-/* eslint-disable playwright/no-skipped-test -- Quack browser E2E is gated until DuckDB-WASM ships compatible Quack support. */
+/* eslint-disable playwright/no-skipped-test -- Quack browser E2E downloads and starts DuckDB CLI. */
 import { getNodeDataTestIdPrefix } from '@components/explorer-tree/utils/node-test-id';
 import { expect, mergeTests } from '@playwright/test';
 

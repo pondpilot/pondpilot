@@ -7,7 +7,7 @@ import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-con
 import { looksLikeRead, parseSqlTree, quoteSqlText } from '@utils/prql/safety';
 
 /**
- * What DuckDB 1.5.2 returned: `json_serialize_sql` for each query, and the
+ * What DuckDB 2.0.1 returned: `json_serialize_sql` for each query, and the
  * macros and views of a database in which some of them change a sequence.
  */
 const { queries, definitions } = JSON.parse(

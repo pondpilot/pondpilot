@@ -1,6 +1,17 @@
+import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
 import type * as arrow from 'apache-arrow';
 
-type IteratorResult<T extends arrow.TypeMap = any> =
+/**
+ * Releases a result abandoned after `send()` returned. DuckDB-Wasm 2.0's
+ * cancelSent() only cancels pending queries. Starting another pending query
+ * replaces an open result while preserving connection-local state.
+ */
+export async function discardDuckDBResult(conn: AsyncDuckDBConnection): Promise<void> {
+  const empty = await conn.send('SELECT 1 WHERE FALSE', false);
+  await empty.readAll();
+}
+
+type BatchResult<T extends arrow.TypeMap = any> =
   { done: false; value: arrow.RecordBatch<T> } | { done: true; value: null };
 
 /**
@@ -15,17 +26,23 @@ type IteratorResult<T extends arrow.TypeMap = any> =
 export class AsyncDuckDBPooledStreamReader<T extends { [key: string]: arrow.DataType }> {
   /** The underlying arrow stream reader */
   private _reader: arrow.AsyncRecordBatchStreamReader<T> | null;
+  private _read: Promise<IteratorResult<arrow.RecordBatch<T>>> | undefined;
+  private _close: Promise<void> | undefined;
+  private readonly _conn: AsyncDuckDBConnection;
   /** A callabck that this reader will call when exhausted/closed/cancelled */
   private _onClose: () => Promise<void>;
 
   constructor({
     reader,
+    conn,
     onClose,
   }: {
     reader: arrow.AsyncRecordBatchStreamReader<T>;
+    conn: AsyncDuckDBConnection;
     onClose: () => Promise<void>;
   }) {
     this._reader = reader;
+    this._conn = conn;
     this._onClose = onClose;
   }
 
@@ -43,20 +60,28 @@ export class AsyncDuckDBPooledStreamReader<T extends { [key: string]: arrow.Data
    * Gracefully close reader. If `closed` this is a no-op.
    */
   public async close() {
-    // If we are closed, just return
-    if (this._reader === null) {
-      return;
+    await this.finish(false);
+  }
+
+  private async finish(exhausted: boolean) {
+    const reader = this._reader;
+    if (reader) {
+      this._reader = null;
+      this._close = (async () => {
+        try {
+          // Let an in-flight read and Arrow's prefetched request finish before
+          // replacing the result on this connection.
+          await this._read?.catch(() => {});
+          if (!exhausted) {
+            await reader.cancel();
+            await discardDuckDBResult(this._conn);
+          }
+        } finally {
+          await this._onClose();
+        }
+      })();
     }
-
-    // Cancel the arrow stream reader.
-    // AFAIK this does nothing as of time writing, but better safe than sorry
-    await this._reader.cancel();
-
-    // Call the onClose callback
-    await this._onClose();
-
-    // Mark as closed by setting the reader to null
-    this._reader = null;
+    await this._close;
   }
 
   // Re-expose smart versions of some the reader APIs
@@ -73,17 +98,20 @@ export class AsyncDuckDBPooledStreamReader<T extends { [key: string]: arrow.Data
    *
    * If `closed`, this will continue to return `done: true`.
    */
-  public async next(): Promise<IteratorResult<T>> {
+  public async next(): Promise<BatchResult<T>> {
     if (this._reader === null) {
       // If we are closed, just return
       return { done: true, value: null };
     }
 
-    const { done, value } = await this._reader.next();
+    const read = this._reader.next();
+    this._read = read;
+    const { done, value } = await read;
+    if (this._reader === null) return { done: true, value: null };
 
     if (done || !value) {
       // If we are done, close the reader
-      await this.close();
+      await this.finish(true);
 
       return { done: true, value: null };
     }

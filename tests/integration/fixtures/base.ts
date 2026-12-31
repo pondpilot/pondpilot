@@ -24,7 +24,6 @@ export const test = base.extend<{ forEachTest: void }>({
         ...getHostsFromUrls([
           process.env.VITE_DUCKDB_WASM_MAIN_MODULE,
           process.env.VITE_DUCKDB_WASM_MAIN_WORKER,
-          process.env.VITE_DUCKDB_WASM_PTHREAD_WORKER,
           process.env.VITE_QUACK_WASM_EXTENSION_URL,
         ]),
       ]);

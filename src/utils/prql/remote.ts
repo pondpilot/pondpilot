@@ -2,6 +2,7 @@ import type { AnyDataSource } from '@models/data-source';
 import { parseMotherDuckDbKey } from '@utils/data-source';
 
 import { walkSqlTree } from './safety';
+import { isPlainConstant } from './sql-tree';
 
 const REMOTE_TYPES = new Set<AnyDataSource['type']>([
   'remote-db',
@@ -65,7 +66,7 @@ const LOCAL_FUNCTIONS = /^(?:range|generate_series|unnest|repeat|repeat_row|json
 
 /** Whether an argument is more than a constant or a list of them. */
 function isComputed(argument: Record<string, unknown>): boolean {
-  if (argument.class === 'CONSTANT') return false;
+  if (argument.class === 'CONSTANT') return !isPlainConstant(argument);
   const { children } = argument;
   return (
     argument.class !== 'FUNCTION' ||

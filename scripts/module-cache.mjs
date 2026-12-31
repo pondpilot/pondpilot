@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
-export const DUCKDB_WASM_VERSION = '1.33.1-dev53.0';
-export const DUCKDB_EXTENSION_VERSION = '1.5.2';
+export const DUCKDB_WASM_VERSION = '1.33.1-dev124.0';
+export const DUCKDB_EXTENSION_VERSION = '2.0.1';
 
 const duckDbWasmBase = `https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@${DUCKDB_WASM_VERSION}/dist`;
 const duckDbExtensionBase = `https://extensions.duckdb.org/v${DUCKDB_EXTENSION_VERSION}`;
@@ -12,54 +12,57 @@ const duckDbExtensionBase = `https://extensions.duckdb.org/v${DUCKDB_EXTENSION_V
  */
 export const moduleCacheResources = Object.freeze([
   {
-    url: `${duckDbWasmBase}/duckdb-browser-eh.worker.js`,
-    sha256: '644e3f454c48992b7f5831c31f637944d08bdfa0407f850107fef51b80974001',
+    url: `${duckDbWasmBase}/duckdb-browser-base.worker.js`,
+    sha256: 'e7d044df869a7f30f0511eab223396262d0234dc72d3944e4787ae6a73130c40',
   },
   {
-    url: `${duckDbWasmBase}/duckdb-eh.wasm`,
-    sha256: 'c359111b0688d604e1e4e9c4d1ec3376adfe318d43546d0562f2deea73a5316f',
+    url: `${duckDbWasmBase}/duckdb-base.wasm`,
+    sha256: '2acaf8b433bf3adf623c88df96844c8577b1ed3c8556809e766670cba978d144',
   },
   ...[
     {
       name: 'httpfs',
-      eh: 'c50b7965a2622b7715dcd652290f77701fa45d42827ddd316649096d984b64b2',
+      sha256: '081ae1f21417983af873bc870f863b20a4c275bd762de5646dad60f148d87523',
     },
     {
       name: 'iceberg',
-      eh: '5dfc5857b87e28fa88c5c762cab015a1e5ba0446e474ca8e6a065a576ce8305d',
+      sha256: '3339e49312750ff2dee8b2c675e7454ec368e751576776075869d45ec3b66eeb',
     },
     {
       name: 'parquet',
-      eh: 'e68f467c4f5d7502ebed06eec190d1a2d5dee0f218f328547e2c2a41ae58435e',
+      sha256: 'fa88a43aa7366f3ac3b6d0ea6b3a0292c8da45b06070aabcd56da1233078ebcf',
     },
     {
       name: 'avro',
-      eh: 'da055b981d64b69609a7a29431e2a7763aa3ecf618744ec87e4f0233b7b0f283',
+      sha256: 'e80549a68d6e9dc9958f058d7482395c1d4e2ad76c5141d860144f88ed347ee8',
     },
     {
       name: 'json',
-      eh: '637a59cde9e686976de825a150f6ab9bc3ec5ac60fd0809ed01623aae110d0eb',
+      sha256: '01a1b18983a3515e606863c8cf284ec9ee988e7a7f578dbd1ef9c83c5b096389',
     },
     {
       name: 'excel',
-      eh: '888bf118999ec4b733e581e530c1c0b0df30412af3aea9d717bd42ba3d669477',
+      sha256: '6a96bc7f47c4a622c7e9bc6aa8f5f17fe79611fde47be4bb30a583a2d38e958b',
     },
-  ].map(({ name, eh }) => ({
+  ].map(({ name, sha256 }) => ({
     url: `${duckDbExtensionBase}/wasm_eh/${name}.duckdb_extension.wasm`,
-    sha256: eh,
+    sha256,
   })),
-  // Patched Quack build loaded by src/utils/quack.ts (see duckdb/duckdb-quack#143). Only the
-  // opt-in RUN_QUACK_E2E scenarios request it.
+  // Quack build pinned by src/utils/quack.ts. Only the opt-in RUN_QUACK_E2E scenarios request it.
   {
-    url: `https://nightly-extensions.duckdb.org/v${DUCKDB_EXTENSION_VERSION}/wasm_eh/quack.duckdb_extension.wasm`,
-    sha256: '88e3d0766e67c31fb31853bc652ef6cf90dc170e790e203dea8d0518b2b4f64b',
+    url: `${duckDbExtensionBase}/wasm_eh/quack.duckdb_extension.wasm`,
+    sha256: 'd28dc1c9d1c8cf47a3d8c3afd3e8f7ae30d95203ad1107c0b58ee9c415f0481f',
   },
 ]);
 
 export const localModuleArtifacts = Object.freeze([
   {
     path: 'public/duckdb-extensions/read_stat/read_stat.duckdb_extension.wasm',
-    sha256: '6002e7b04b9063f325ed61345e10bd78505053558fcb53188089db3436ba2ff2',
+    sha256: 'def7439baf6c167a5b1cf96df9b616eb20fc9fc381610ba458bb50847e7ce24f',
+  },
+  {
+    path: 'public/duckdb-extensions/read_stat/wasm_threads/read_stat.duckdb_extension.wasm',
+    sha256: 'd85b28740cc31b112ae9b866d43f1fc2dd3a6b7ecca8398f45289a44d4d77134',
   },
 ]);
 

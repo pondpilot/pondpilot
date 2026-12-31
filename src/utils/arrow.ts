@@ -10,6 +10,15 @@ import { DataType } from 'apache-arrow';
 
 import { getTableColumnId } from './db';
 
+export function getArrowValue(vector: Vector | null, rowIndex: number) {
+  const value = vector?.get(rowIndex);
+  // DuckDB 2.0 exports HUGEINT as Arrow Decimal with scale zero.
+  if (value != null && vector && DataType.isDecimal(vector.type) && vector.type.scale === 0) {
+    return BigInt(value.toString());
+  }
+  return value;
+}
+
 /**
  * Returns an Apache Arrow table as an array of row records.
  */
@@ -28,7 +37,10 @@ export function convertArrowTable(
     .fill(null)
     .map((_, rowIndex) =>
       Object.fromEntries(
-        columnVectorsAndIds.map(([colId, colVector]) => [colId, colVector?.get(rowIndex)]),
+        columnVectorsAndIds.map(([colId, colVector]) => [
+          colId,
+          getArrowValue(colVector, rowIndex),
+        ]),
       ),
     );
 }

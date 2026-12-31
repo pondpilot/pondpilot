@@ -1,10 +1,11 @@
 import { AnyFlatFileDataSource } from '@models/data-source';
+import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { getFileViewIdentifier } from '@utils/data-source';
 import { DescribeResult } from '@utils/duckdb/models';
 import { Node } from 'reactflow';
 
 import { getTableConstraints } from './constraints';
-import { escapeIdentifier } from './sql-escape';
 import { QUERY_TIMEOUT_DESCRIBE } from '../constants';
 import { SchemaNodeData, SchemaColumnData } from '../model';
 
@@ -29,9 +30,7 @@ export async function extractFlatFileSchema(
     const pooledConn = await pool.getBackgroundConnection();
     try {
       // Set up query with timeout
-      const queryPromise = pooledConn.query(`
-        DESCRIBE ${escapeIdentifier('main')}.${escapeIdentifier(source.viewName)};
-      `);
+      const queryPromise = pooledConn.query(`DESCRIBE ${getFileViewIdentifier(source.viewName)};`);
 
       const timeoutPromise = new Promise((_, reject) => {
         const timeoutId = setTimeout(() => {
@@ -58,7 +57,7 @@ export async function extractFlatFileSchema(
     // Get constraint information
     const { primaryKeys, foreignKeys, notNullColumns } = await getTableConstraints(
       pool,
-      'main',
+      PERSISTENT_DB_NAME,
       'main',
       source.viewName,
       abortSignal,

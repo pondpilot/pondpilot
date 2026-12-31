@@ -53,7 +53,7 @@ for (const resource of moduleCacheResources) {
 
 console.log(
   `Verified ${moduleCacheResources.length} cached network modules and ` +
-    `${localModuleArtifacts.length} local WASM artifact${offline ? ' (offline)' : ''}.`,
+    `${localModuleArtifacts.length} local WASM artifacts${offline ? ' (offline)' : ''}.`,
 );
 
 async function readIfPresent(filePath) {

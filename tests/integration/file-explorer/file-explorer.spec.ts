@@ -124,21 +124,14 @@ export const FILE_SYSTEM_TREE: FileSystemNode[] = [
   },
 ];
 
-test('Should create file tree structure and verify persistence after reload', async ({
-  page,
-  filePicker,
+test('persists the nested file tree after reload', async ({
   clickFileByName,
   assertFileExplorerItems,
   reloadPage,
-  renameFileInExplorer,
   setupFileSystem,
 }) => {
-  expect(filePicker).toBeDefined();
-
-  // Create files and directories
   await setupFileSystem(FILE_SYSTEM_TREE);
 
-  // 5. Check the file tree structure
   // Note: XLSX files appear as expandable nodes with sheets as children, not at root level
   const rootFiles = ['a', 'a_1 (a)', 'a_2 (a)', 'a_3 (a)'];
   const rootStructure = ['dir-a', ...rootFiles];
@@ -162,12 +155,18 @@ test('Should create file tree structure and verify persistence after reload', as
   };
   await checkFileTreeStructure();
 
-  // 7. Rename files and check persistence
   await reloadPage();
   await checkFileTreeStructure();
+});
 
-  // Now reload (to collapse everything) and rename files
-  await reloadPage();
+test('persists renamed files after reload', async ({
+  getFileNodeByName,
+  reloadPage,
+  renameFileInExplorer,
+  setupFileSystem,
+}) => {
+  await setupFileSystem([...FILES, { type: 'dir', name: 'dir-a', children: [FILES[0]] }]);
+  await expect(await getFileNodeByName('dir-a')).toBeVisible();
   await renameFileInExplorer({
     oldName: 'a',
     newName: 'a_renamed',
@@ -189,48 +188,12 @@ test('Should create file tree structure and verify persistence after reload', as
     expectedNameInExplorer: 'a_3_renamed (a)',
   });
 
-  // Give time for any async operations to complete
-
-  // Check the file tree structure after renaming
-  // The renamed files should be present, and testSheet might appear if XLSX was expanded
-  const checkRenamedStructure = async () => {
-    const actualItems = await page.evaluate(() => {
-      const nodes = document.querySelectorAll(
-        '[data-testid*="data-explorer-fs-tree-node-"][data-testid$="-container"]',
-      );
-      const rootNodes: string[] = [];
-
-      Array.from(nodes).forEach((node) => {
-        const testId = node.getAttribute('data-testid') || '';
-        const match = testId.match(/data-explorer-.*-tree-node-(.*)-container/);
-        if (!match) return;
-
-        const nodeId = match[1];
-        // Only include root level nodes (no dots in ID except at start)
-        if (!nodeId.includes('.') || nodeId.startsWith('.')) {
-          rootNodes.push(node.textContent?.trim() || '');
-        }
-      });
-
-      return rootNodes.sort();
-    });
-
-    // Check that we have the renamed files and dir-a
-    expect(actualItems).toContain('dir-a');
-    expect(actualItems).toContain('a_renamed (a)');
-    expect(actualItems).toContain('a_1_renamed (a)');
-    expect(actualItems).toContain('a_2_renamed (a)');
-    expect(actualItems).toContain('a_3_renamed (a)');
-    // testSheet may or may not be present depending on XLSX expansion state
-  };
-
-  await checkRenamedStructure();
-
-  // 6. Reload the page and re-check persistence
   await reloadPage();
 
-  // Repeat checks after reload
-  await checkRenamedStructure();
+  await expect(await getFileNodeByName('dir-a')).toBeVisible();
+  for (const name of ['a_renamed (a)', 'a_1_renamed (a)', 'a_2_renamed (a)', 'a_3_renamed (a)']) {
+    await expect(await getFileNodeByName(name)).toBeVisible();
+  }
 });
 
 test('Should persist file after reload and setupFileSystem', async ({

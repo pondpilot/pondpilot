@@ -2,14 +2,16 @@ import * as duckdb from '@duckdb/duckdb-wasm';
 import { CSV_MAX_LINE_SIZE } from '@models/db';
 import { ReadStatViewType, supportedFlatFileDataSourceFileExt } from '@models/file-system';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
-import { isReadStatViewType } from '@utils/data-source';
-import { toDuckDBIdentifier } from '@utils/duckdb/identifier';
+import { getFileViewIdentifier, isReadStatViewType } from '@utils/data-source';
 import { quote } from '@utils/helpers';
-import { buildAttachQuery, buildDetachQuery, buildDropViewQuery } from '@utils/sql-builder';
+import { buildAttachQuery, buildDetachQuery } from '@utils/sql-builder';
 import { createXlsxSheetViewQuery } from '@utils/xlsx';
 
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+const buildDropFileViewQuery = (viewName: string): string =>
+  `DROP VIEW IF EXISTS ${getFileViewIdentifier(viewName)}`;
 
 const withContext = (context: string, error: unknown, rollbackError?: unknown): Error => {
   const rollbackContext = rollbackError
@@ -30,7 +32,7 @@ async function createCSVView(
   fileName: string,
 ): Promise<void> {
   await conn.query(
-    `CREATE OR REPLACE VIEW ${toDuckDBIdentifier(viewName)} AS SELECT * FROM read_csv(${quote(fileName, { single: true })}, strict_mode=false, max_line_size=${CSV_MAX_LINE_SIZE});`,
+    `CREATE OR REPLACE VIEW ${getFileViewIdentifier(viewName)} AS SELECT * FROM read_csv(${quote(fileName, { single: true })}, strict_mode=false, max_line_size=${CSV_MAX_LINE_SIZE});`,
   );
 }
 
@@ -40,7 +42,7 @@ async function createReadStatView(
   fileExt: ReadStatViewType,
   fileName: string,
 ): Promise<void> {
-  const sanitizedView = toDuckDBIdentifier(viewName);
+  const sanitizedView = getFileViewIdentifier(viewName);
   const sanitizedFile = quote(fileName, { single: true });
   // zsav is compressed SPSS; the read_stat extension uses 'sav' for both
   const format = fileExt === 'zsav' ? 'sav' : fileExt;
@@ -105,7 +107,7 @@ export async function registerFileSourceAndCreateView(
     }
 
     await conn.query(
-      `CREATE OR REPLACE VIEW ${toDuckDBIdentifier(viewName)} AS SELECT * FROM ${quote(fileName, { single: true })};`,
+      `CREATE OR REPLACE VIEW ${getFileViewIdentifier(viewName)} AS SELECT * FROM ${quote(fileName, { single: true })};`,
     );
     return file;
   } catch (error) {
@@ -137,7 +139,7 @@ export async function dropViewAndUnregisterFile(
   /**
    * Drop the view
    */
-  const dropQuery = buildDropViewQuery(viewName, true);
+  const dropQuery = buildDropFileViewQuery(viewName);
   try {
     await conn.query(dropQuery);
   } catch (error) {
@@ -191,7 +193,7 @@ export async function reCreateView(
     }
 
     await conn.query(
-      `CREATE OR REPLACE VIEW ${toDuckDBIdentifier(newViewName)} AS SELECT * FROM ${quote(fileName, { single: true })};`,
+      `CREATE OR REPLACE VIEW ${getFileViewIdentifier(newViewName)} AS SELECT * FROM ${quote(fileName, { single: true })};`,
     );
   };
 
@@ -205,12 +207,12 @@ export async function reCreateView(
     return;
   }
 
-  const dropQuery = buildDropViewQuery(oldViewName, true);
+  const dropQuery = buildDropFileViewQuery(oldViewName);
   try {
     await conn.query(dropQuery);
   } catch (error) {
     try {
-      await conn.query(buildDropViewQuery(newViewName, true));
+      await conn.query(buildDropFileViewQuery(newViewName));
     } catch (rollbackError) {
       throw withContext(
         `Failed to replace view "${oldViewName}" with "${newViewName}"`,
@@ -470,7 +472,7 @@ export async function reCreateXlsxSheetView(
   /**
    * Drop the old view
    */
-  const dropQuery = buildDropViewQuery(oldViewName, true);
+  const dropQuery = buildDropFileViewQuery(oldViewName);
   await conn.query(dropQuery).catch(console.error);
 
   // Create the view with the new name

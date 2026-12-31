@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from '@jest/globals';
 import type { AnyDataSource } from '@models/data-source';
 import { findRemoteDatabases, getRemoteCatalogs, getSqlReach, SqlReach } from '@utils/prql/remote';
+import { parseSqlTree } from '@utils/prql/safety';
 
-// What `json_serialize_sql` of DuckDB 1.5.2 returned for each query.
+// What `json_serialize_sql` of DuckDB 2.0.1 returned for each query.
 const queries = JSON.parse(readFileSync(join(__dirname, 'remote.fixture.json'), 'utf8')) as {
   sql: string;
   reach: SqlReach;
@@ -22,7 +23,11 @@ const catalogs = getRemoteCatalogs(
 );
 
 const reach = (sql: string, currentCatalog?: string) =>
-  getSqlReach([queries.find((query) => query.sql === sql)!.tree], catalogs, currentCatalog);
+  getSqlReach(
+    [parseSqlTree(JSON.stringify(queries.find((query) => query.sql === sql)!.tree))],
+    catalogs,
+    currentCatalog,
+  );
 
 describe('remote data', () => {
   it.each(queries.map(({ sql, reach: expected }) => [sql, expected] as const))(

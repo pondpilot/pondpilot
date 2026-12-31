@@ -1,5 +1,4 @@
-import type { AsyncPreparedStatement } from '@duckdb/duckdb-wasm';
-import type { AsyncDuckDBPooledConnection } from '@services/duckdb-pool/duckdb-pooled-connection';
+import type { AsyncDuckDBConnection, AsyncPreparedStatement } from '@duckdb/duckdb-wasm';
 import { AsyncDuckDBPooledStreamReader } from '@services/duckdb-pool/duckdb-pooled-streaming-reader';
 import type * as arrow from 'apache-arrow';
 
@@ -23,7 +22,7 @@ export class AsyncDuckDBPooledPreparedStatement<
   } = any,
 > {
   /** The underlying DuckDB conection */
-  private _conn: AsyncDuckDBPooledConnection;
+  private readonly _conn: AsyncDuckDBConnection;
   /** The underlying DuckDB prepared statemet */
   private _stmt: AsyncPreparedStatement | null;
   /** An arrow stream reader created via send */
@@ -36,7 +35,7 @@ export class AsyncDuckDBPooledPreparedStatement<
     stmt,
     onClose,
   }: {
-    conn: AsyncDuckDBPooledConnection;
+    conn: AsyncDuckDBConnection;
     stmt: AsyncPreparedStatement;
     onClose: () => Promise<void>;
   }) {
@@ -127,17 +126,14 @@ export class AsyncDuckDBPooledPreparedStatement<
     const reader = await this._stmt!.send(...params);
 
     // Return a pooled reader
-    return new AsyncDuckDBPooledStreamReader<T>({
+    const pooledReader = new AsyncDuckDBPooledStreamReader<T>({
       reader,
+      conn: this._conn,
       onClose: async () => {
-        // cancelPending in the connection in case reader haven't reached the end.
-        // Note that DuckDB will return `false` if the query is already done, but
-        // we do not check the result.
-        await this._conn.cancelSent();
-
-        // Nullify the reader
         this._reader = null;
       },
     });
+    this._reader = pooledReader;
+    return pooledReader;
   }
 }

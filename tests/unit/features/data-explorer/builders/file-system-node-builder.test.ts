@@ -526,7 +526,7 @@ describe('file-system-node-builder', () => {
       queryItem?.onClick?.(node, {} as any);
       expect(createSQLScript).toHaveBeenCalledWith(
         'data_csv_query',
-        'SELECT * FROM main.data_csv;',
+        'SELECT * FROM pondpilot.main.data_csv;',
       );
 
       const comparisonMenu = menuItems.find((item) => item.label === 'Comparison');

@@ -23,6 +23,7 @@ import { ExportFormat } from '@models/export-options';
 import { LocalEntry, LocalEntryId } from '@models/file-system';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { copyToClipboard } from '@utils/clipboard';
+import { getFileViewIdentifier } from '@utils/data-source';
 import { toDuckDBIdentifier } from '@utils/duckdb/identifier';
 import {
   getFlatFileDataSourceIcon,
@@ -185,7 +186,7 @@ function buildXlsxSheetNode(
   const { nodeMap, anyNodeIdToNodeTypeMap } = context;
   const sheetLabel = sheet.sheetName;
   const sheetId = `${entry.id}::${sheet.sheetName}`;
-  const fqn = `main.${toDuckDBIdentifier(sheet.viewName)}`;
+  const fqn = getFileViewIdentifier(sheet.viewName);
 
   nodeMap.set(sheetId, { entryId: entry.id, isSheet: true, sheetName: sheet.sheetName });
   anyNodeIdToNodeTypeMap.set(sheetId, 'sheet');
@@ -386,7 +387,7 @@ export function buildFileNode(
   const label = getFlatFileDataSourceName(relatedSource, entry);
   const iconType = getFlatFileDataSourceIcon(relatedSource);
   const value = entry.id;
-  const fqn = `main.${toDuckDBIdentifier(relatedSource.viewName)}`;
+  const fqn = getFileViewIdentifier(relatedSource.viewName);
 
   // Get columns metadata if enabled
   const getFileColumns = (
