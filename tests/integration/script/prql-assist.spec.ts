@@ -159,3 +159,36 @@ test('says when the table shows an older result', async ({
   await page.keyboard.type(' 5');
   await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
 });
+
+test('an explanation cannot load anything from the web', async ({
+  page,
+  fillScript,
+  activeScriptEditor,
+  scriptEditorContent,
+}) => {
+  const requests: string[] = [];
+  page.on('request', (request) => requests.push(request.url()));
+  const image = '![x](http://localhost:6173/leak.png)';
+  await fillScript(
+    [
+      'let hidden = (from orders | derive b = "```")',
+      `from s"""SELECT from_json('{{}}', '{{"\`${image}\`":"INTEGER"}}') AS shape"""`,
+      `derive again = """\`\`\` ${image}"""`,
+      'filter again != "" && shape != null',
+    ].join('\n'),
+  );
+  await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
+  const hover = page.locator('.monaco-hover:visible');
+  const word = (text: string) =>
+    scriptEditorContent
+      .locator('.view-line', { hasText: 'filter' })
+      .locator('span > span', { hasText: text })
+      .first();
+  await word('shape').hover();
+  await expect(hover).toContainText('shape STRUCT');
+  await page.mouse.move(0, 0);
+  await expect(hover).toBeHidden();
+  await word('again').hover();
+  await expect(hover).toContainText('again VARCHAR');
+  expect(requests.filter((url) => url.includes('leak'))).toEqual([]);
+});

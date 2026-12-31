@@ -1,7 +1,7 @@
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import {
   findSqlNames,
-  findUnsafeFunction,
+  findUnsafeCall,
   getDefinitionsQuery,
   looksLikeRead,
   parseSqlTree,
@@ -34,40 +34,70 @@ export async function checkIsRead(pool: AsyncDuckDBConnectionPool, sql: string):
 export type SqlInspection = {
   /** Whether the query may run without anybody asking for it. */
   isSafe: boolean;
-  /** The query, and every macro and view that it uses, directly or not. */
+  /** The query, and every macro, view and calculated column that it uses. */
   trees: unknown[];
 };
 
+type Definition = { name: string; kind: string; tree: string | null };
+
 /**
  * Looks at everything that a query would do. This is stricter than `checkIsRead`,
- * as a function can change something in a query that reads. Throws if DuckDB
- * cannot say.
+ * as a function can change something in a query that reads. It remembers macros
+ * and views, so use a new one after something may have changed.
  */
-export async function inspectSql(
-  pool: AsyncDuckDBConnectionPool,
-  sql: string,
-): Promise<SqlInspection> {
-  const tree = parseSqlTree(await serialize(pool, sql));
-  if (!tree) return { isSafe: false, trees: [] };
+export class SqlInspector {
+  private readonly definitions = new Map<string, Definition[]>();
 
-  const trees: unknown[] = [tree];
-  const macros = new Set<string>();
-  const seen = new Set<string>();
-  // The list grows while macros and views name others.
-  for (const current of trees) {
-    const { functions, tableFunctions, tables } = findSqlNames(current);
-    const names = [...functions, ...tableFunctions, ...tables].filter((name) => !seen.has(name));
-    names.forEach((name) => seen.add(name));
-    if (names.length > 0) {
-      const definitions = await pool.query(getDefinitionsQuery(names));
-      for (const row of definitions.toArray()) {
-        const definition = parseSqlTree(String(row.tree));
-        // DuckDB cannot write down every query, for example no PIVOT.
-        if (!definition) return { isSafe: false, trees };
-        trees.push(definition);
-        if (row.is_macro) macros.add(String(row.name));
+  constructor(private readonly pool: AsyncDuckDBConnectionPool) {}
+
+  private async findDefinitions(tree: unknown): Promise<Definition[]> {
+    const { functions, tableFunctions, tables } = findSqlNames(tree);
+    const names = [...new Set([...functions, ...tableFunctions, ...tables])];
+    const unknown = names.filter((name) => !this.definitions.has(name));
+    if (unknown.length > 0) {
+      const rows: Definition[] = (await this.pool.query(getDefinitionsQuery(unknown)))
+        .toArray()
+        .map(({ name, kind, tree: definition }) => ({ name, kind, tree: definition }));
+      for (const name of unknown) {
+        this.definitions.set(
+          name,
+          rows.filter((row) => row.name === name),
+        );
       }
     }
+    return names.flatMap((name) => this.definitions.get(name)!);
   }
-  return { isSafe: trees.every((part) => findUnsafeFunction(part, macros) === null), trees };
+
+  /** Throws if DuckDB cannot say. */
+  async inspect(sql: string): Promise<SqlInspection> {
+    const tree = parseSqlTree(await serialize(this.pool, sql));
+    if (!tree) return { isSafe: false, trees: [] };
+
+    const trees: unknown[] = [tree];
+    const macros = new Set<string>();
+    const seen = new Set<string | null>();
+    // The list grows while macros and views name others.
+    for (const current of trees) {
+      const rows = await this.findDefinitions(current);
+      const builtins = new Set(
+        rows.filter(({ kind }) => kind === 'builtin').map(({ name }) => name),
+      );
+      for (const row of rows.filter(({ kind }) => kind !== 'builtin')) {
+        // With the same name, nobody knows which of the two a call means.
+        if (row.kind === 'macro' && builtins.has(row.name)) return { isSafe: false, trees };
+        if (row.kind === 'macro') macros.add(row.name);
+        if (!seen.has(row.tree)) {
+          seen.add(row.tree);
+          const definition = parseSqlTree(String(row.tree));
+          // DuckDB cannot write down every query, for example no PIVOT.
+          if (!definition) return { isSafe: false, trees };
+          trees.push(definition);
+        }
+      }
+    }
+    return { isSafe: trees.every((part) => findUnsafeCall(part, macros) === null), trees };
+  }
 }
+
+export const inspectSql = (pool: AsyncDuckDBConnectionPool, sql: string): Promise<SqlInspection> =>
+  new SqlInspector(pool).inspect(sql);

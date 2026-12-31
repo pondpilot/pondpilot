@@ -48,9 +48,12 @@ export type PrqlLiveStep = {
 
 /**
  * `error`: the step at the cursor does not work, so the table shows an older one.
- * With `remote` and `unsafe`, nothing runs until the user asks for it.
+ * With the others, nothing runs until the user asks for it.
  */
-export type PrqlLiveStatus = 'on' | 'error' | 'remote' | 'unsafe';
+export type PrqlLiveStatus = 'on' | 'error' | 'remote' | 'unsafe' | 'foreign';
+
+/** What came of a step from a click. An `unchecked` one waits for the user to run it. */
+export type PrqlStepOutcome = 'shown' | 'needs-run' | 'unchecked' | 'refused';
 
 export type PrqlLiveOptions = {
   isEnabled: boolean;
@@ -58,6 +61,7 @@ export type PrqlLiveOptions = {
   currentCatalog?: string | null;
   /** The SQL of the result in the table, also after a reload. */
   getShownSql: () => string | null;
+  isTrusted: boolean;
   onStep: (step: PrqlLiveStep) => void;
   onStatus: (status: PrqlLiveStatus) => void;
 };
@@ -152,6 +156,12 @@ export class PrqlLive {
     this.schedule(0);
   }
 
+  /** The user ran a query that somebody else wrote, or turned Live on for it. */
+  trust(): void {
+    if (this.runs > 0) this.refresh();
+    else this.toggle();
+  }
+
   /** Live was turned on or off. */
   toggle(): void {
     this.forgetStep();
@@ -204,7 +214,7 @@ export class PrqlLive {
 
   private async analyze(signal: AbortSignal, showsStep: boolean): Promise<void> {
     const source = this.model.getValue();
-    const { onStatus, isEnabled } = this.getOptions();
+    const { onStatus, isEnabled, isTrusted } = this.getOptions();
     if (!source.trim()) {
       this.setProblems([]);
       this.counts.clear();
@@ -220,12 +230,18 @@ export class PrqlLive {
     }
     if (!result.ok) {
       this.setProblems([explainCompilerError(source, result.errors[0])]);
-      onStatus('on');
+      onStatus(isTrusted ? 'on' : 'foreign');
       if (showsStep) await this.showStep();
       return;
     }
 
     const warnings = findPrqlWarnings(source);
+    if (!isTrusted) {
+      onStatus('foreign');
+      this.setProblems(warnings);
+      this.counts.clear();
+      return;
+    }
     const query = await this.database?.getQuery(source);
     if (signal.aborted) return;
     if (!query?.isSafe || query.reach !== 'local') {
@@ -291,9 +307,16 @@ export class PrqlLive {
 
   /** Reports the step at the cursor, unless the table shows it already. */
   private async showStep(): Promise<void> {
-    const { isEnabled, onStep, onStatus } = this.getOptions();
+    const { isEnabled, isTrusted, onStep, onStatus } = this.getOptions();
     const selection = this.editor.getSelection();
-    if (!isEnabled || this.runs > 0 || !this.isTouched || !this.database || !selection?.isEmpty())
+    if (
+      !isTrusted ||
+      !isEnabled ||
+      this.runs > 0 ||
+      !this.isTouched ||
+      !this.database ||
+      !selection?.isEmpty()
+    )
       return;
 
     this.stepRequest += 1;
@@ -359,7 +382,7 @@ export class PrqlLive {
    * Adds a step behind the one that the table shows, and goes there. This is
    * refused if the result does not belong to the query any more.
    */
-  async addStep(request: PrqlStepRequest): Promise<'shown' | 'needs-run' | 'refused'> {
+  async addStep(request: PrqlStepRequest): Promise<PrqlStepOutcome> {
     this.isTouched = true;
     const source = this.model.getValue();
     const position = await this.findShownStep(source);
@@ -423,8 +446,9 @@ export class PrqlLive {
     const query = await this.database?.getQuery(
       getPrqlUpToStep(text, findPrqlStep(text, edit.cursor)!),
     );
-    const isFollowing = this.getOptions().isEnabled && !!query?.isSafe && query.reach === 'local';
-    return isFollowing ? 'shown' : 'needs-run';
+    // The step can hold a value from the data, so it must not run what it hides.
+    if (!query?.isSafe || query.reach === 'computed') return 'unchecked';
+    return this.getOptions().isEnabled && query.reach === 'local' ? 'shown' : 'needs-run';
   }
 
   private async getNameChoices(source: string, part: string): Promise<PrqlNameChoice[]> {

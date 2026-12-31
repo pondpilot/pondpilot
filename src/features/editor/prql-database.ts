@@ -1,11 +1,12 @@
 import type { TabId } from '@models/tab';
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { getDataVersion } from '@utils/data-version';
 import type { PrqlColumn } from '@utils/prql/completion';
 import { explainDatabaseError, PrqlProblem } from '@utils/prql/fixes';
 import { getPrqlUpToStep, parsePrqlPipelines } from '@utils/prql/pipeline';
 import { getSqlReach, SqlReach } from '@utils/prql/remote';
 
-import { inspectSql } from './prql-safety';
+import { SqlInspector } from './prql-safety';
 import { compilePrql } from '../../workers/prql-client';
 
 export type PrqlDescription = { columns: PrqlColumn[] } | { error: string };
@@ -15,10 +16,17 @@ export type PrqlQuery = {
   /** It only reads, whatever its functions and views do. */
   isSafe: boolean;
   reach: SqlReach;
+  /** The data version at the time of the check, see `isCurrent`. */
+  version: number;
 };
 
-/** What is not on this computer. */
-export type PrqlScope = { remoteCatalogs: Set<string>; currentCatalog?: string | null };
+export type PrqlScope = {
+  /** What is not on this computer. */
+  remoteCatalogs: Set<string>;
+  currentCatalog?: string | null;
+  /** The user wrote the query, or decided to run it. Otherwise nothing reaches DuckDB. */
+  isTrusted: boolean;
+};
 
 const MAX_CACHED_QUERIES = 500;
 
@@ -36,12 +44,15 @@ export class PrqlDatabase {
   private descriptions = new Map<string, Promise<PrqlDescription | null>>();
   private counts = new Map<string, number>();
   private rows = new Map<string, Promise<(string | null)[][] | null>>();
+  private inspector: SqlInspector;
 
   constructor(
     private readonly pool: AsyncDuckDBConnectionPool,
     private readonly tabId: TabId,
     private readonly getScope: () => PrqlScope,
-  ) {}
+  ) {
+    this.inspector = new SqlInspector(pool);
+  }
 
   /** Forget everything that depends on the data or on the current schema. */
   reset(): void {
@@ -49,6 +60,7 @@ export class PrqlDatabase {
     this.descriptions = new Map();
     this.counts = new Map();
     this.rows = new Map();
+    this.inspector = new SqlInspector(this.pool);
   }
 
   /** Remembers an answer, unless it turns out to be null. */
@@ -68,16 +80,23 @@ export class PrqlDatabase {
     return answer;
   }
 
-  /** Null if the query does not compile, or if DuckDB cannot check it now. */
+  /** A script can have replaced a view since the query was inspected. */
+  private isCurrent(query: PrqlQuery): boolean {
+    return this.getScope().isTrusted && query.version === getDataVersion();
+  }
+
+  /** Null if the query does not compile, or if nobody can check it now. */
   async getQuery(source: string): Promise<PrqlQuery | null> {
+    if (!this.getScope().isTrusted) return null;
     return this.ask(this.queries, source, async () => {
       try {
+        const version = getDataVersion();
         const compiled = await compilePrql(source);
         if (!compiled.ok) return null;
         const sql = compiled.output.trim();
-        const { isSafe, trees } = await inspectSql(this.pool, sql);
+        const { isSafe, trees } = await this.inspector.inspect(sql);
         const { remoteCatalogs, currentCatalog } = this.getScope();
-        return { sql, isSafe, reach: getSqlReach(trees, remoteCatalogs, currentCatalog) };
+        return { sql, isSafe, reach: getSqlReach(trees, remoteCatalogs, currentCatalog), version };
       } catch (error) {
         console.warn('Could not check a PRQL query:', error);
         return null;
@@ -96,7 +115,7 @@ export class PrqlDatabase {
     mayBeRemote = false,
   ): Promise<PrqlDescription | null> {
     const query = await this.getQuery(source);
-    if (!query?.isSafe || signal.aborted) return null;
+    if (!query?.isSafe || !this.isCurrent(query) || signal.aborted) return null;
     if (query.reach !== 'local' && !(mayBeRemote && query.reach === 'remote')) return null;
 
     const { descriptions } = this;
@@ -129,7 +148,8 @@ export class PrqlDatabase {
 
   async count(source: string, signal: AbortSignal): Promise<number | null> {
     const query = await this.getQuery(source);
-    if (!query?.isSafe || query.reach !== 'local' || signal.aborted) return null;
+    if (!query?.isSafe || query.reach !== 'local') return null;
+    if (!this.isCurrent(query) || signal.aborted) return null;
     const { counts } = this;
     const known = counts.get(query.sql);
     if (known !== undefined) return known;
@@ -154,7 +174,8 @@ export class PrqlDatabase {
   /** The rows of a small result, with all values as text. */
   async readRows(source: string, signal: AbortSignal): Promise<(string | null)[][]> {
     const query = await this.getQuery(source);
-    if (!query?.isSafe || query.reach !== 'local' || signal.aborted) return [];
+    if (!query?.isSafe || query.reach !== 'local') return [];
+    if (!this.isCurrent(query) || signal.aborted) return [];
     const { sql } = query;
     const rows = await this.ask(this.rows, sql, async () => {
       try {
