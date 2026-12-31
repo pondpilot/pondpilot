@@ -686,7 +686,7 @@ test "a click adds its step behind the rows on screen" {
         prql_test_write(mut s, PRQL_TEST_CAST)
         prql_test_follow(mut s, 2)
         prql_test_follow(mut s, 14)
-        assert prql_state(s) == "Live: the last result, as this step has an error"
+        assert prql_state(s).starts_with("Last result. Line 2: Could not convert")
         prql_open_menu(mut s, .Some(1), 1)
         assert s.dialog.kind == "step" && s.dialog.value == "south"
         prql_add_step(mut s, .Filter { op: "==" }, 1, .Some("south"))
