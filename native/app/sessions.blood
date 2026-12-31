@@ -17,6 +17,8 @@ priv fn release_grids(mut s: State) needs { Duck } {
     }
     Duck.close(s.counter.id)
     s.counter = PrqlCounter {}
+    Duck.close(s.agent.grid.id)
+    s.agent.grid = Grid {}
     Duck.close(s.functions_job)
     s.functions_job = 0
     Duck.close(s.db)

@@ -339,7 +339,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Quit => quit_window(mut s, mut cmds)
         .Tick => {
             heartbeat(mut s, mut cmds)
-            if !s.quit_requested && !s.restart { picker_tick(mut s) }
+            if !s.quit_requested && !s.restart { picker_tick(mut s); if !s.block { agent_tick(mut s) } }
         }
         .Takeover => { take_over(mut s); if s.restart { cmds.quit() } }
         .Poll => poll_app(mut s)
@@ -632,6 +632,7 @@ priv fn desktop_news(s: State, now: u64) -> bool needs { Duck, std.sys.Fs } {
     let chord = s.dialog.spotlight.chord_until
     if (chord != 0 && now >= chord) || (s.notice_until != 0 && now >= s.notice_until) { return true }
     if s.block { return false }
+    if !s.agent.waits.is_empty() || !agent_requests(s.folder).is_empty() { return true }
     if s.system_theme {
         let mode = Duck.theme()
         if mode > 0 && s.light != (mode == 2) { return true }
@@ -695,11 +696,12 @@ priv fn window_resized(mut s: State, width: f32, height: f32) {
 
 // Returns how long the window can sleep, in milliseconds.
 priv fn look_for_work(mut s: State, now: u64) -> u64 needs { Duck, std.sys.Fs } {
-    if s.tick_at == 0 && now >= s.looked + 120000000 {
+    let agent = agent_active(s, now)
+    if s.tick_at == 0 && now >= s.looked + (if agent { 12000000 } else { 120000000 }) {
         s.looked = now
         if desktop_news(s, now) { s.tick_at = now }
     }
-    if s.block || !working(s) { return 120 }
+    if s.block || !working(s) { return if agent { 12 } else { 120 } }
     if s.poll_at == 0 && work_news(s, now) { s.poll_at = now }
     8
 }
@@ -859,6 +861,7 @@ priv fn run_workspace(folder: str, exe: str, args: [str], opening: bool) -> u8
         }
         s.status = s.storage_warning.clone()
     } else {
+        if !agent_cleanup(folder) { std.sys.Stdio.eprintln("PondPilot could not clean up the files of agents.") }
         claim_workspace(mut s)
         export_recovery = recover_export(s.folder)
         if !cleanup_imports(folder) { std.sys.Stdio.eprintln("PondPilot could not clean up clipboard staging files.") }
@@ -923,6 +926,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let root = std.sys.state_dir() ?? ""
         let folder = if root.is_empty() { "" } else { std.path.join(root, "pondpilot") }
+        if !args.is_empty() && args[0] == "mcp" { return agent_serve(folder, args[1..]) }
         if !private_folder(folder) { return run_workspace("", exe, args, true) }
         let opening = true
         loop {

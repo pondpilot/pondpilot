@@ -201,6 +201,7 @@ priv struct State {
     leaving: Option<Grid> = .None
     // The result from before a step that follows the cursor, until that one is there.
     counter: PrqlCounter = PrqlCounter {}
+    agent: AgentState = AgentState {}
     focused: bool = false
     editor_cursor_pending: bool = false
     dragging: bool = false

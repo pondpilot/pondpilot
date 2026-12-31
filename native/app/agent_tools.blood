@@ -1,0 +1,842 @@
+namespace pond
+
+priv struct AgentField {
+    name: str
+    kind: str
+    about: str
+    required: bool = false
+    // The accepted values, with spaces between them.
+    choices: str = ""
+}
+
+priv struct AgentTool {
+    name: str
+    about: str
+    fields: Vec<AgentField> = []
+    writes: bool = true
+    destructive: bool = false
+}
+
+// All arguments of all tools. A tool only names its own in its schema.
+@derive(std.Json)
+priv struct AgentArgs {
+    id: u64 = 0
+    ids: Vec<u64> = []
+    name: str = ""
+    new_name: str = ""
+    names: Vec<str> = []
+    description: str = ""
+    text: str = ""
+    old_text: str = ""
+    language: str = ""
+    sql: str = ""
+    table: str = ""
+    tables: Vec<str> = []
+    filter: str = ""
+    sort: Vec<str> = []
+    offset: u64 = 0
+    limit: u64 = 0
+    line: u64 = 0
+    version: u64 = 0
+    position: u64 = 0
+    wait_seconds: u64 = 30
+    path: str = ""
+    paths: Vec<str> = []
+    format: str = ""
+    overwrite: bool = false
+    header: bool = true
+    kind: str = ""
+    x: str = ""
+    y: str = ""
+    group_by: str = ""
+    aggregation: str = ""
+    order: str = ""
+    title: str = ""
+    left: str = ""
+    right: str = ""
+    keys: Vec<str> = []
+    theme: str = ""
+    font_size: u64 = 0
+    wrap: Option<bool> = .None
+    minimap: Option<bool> = .None
+    format_on_run: Option<bool> = .None
+    live: Option<bool> = .None
+}
+
+priv fn agent_field(name: str, kind: str, about: str, required: bool = false, choices: str = "") -> AgentField {
+    AgentField { name: name.clone(), kind: kind.clone(), about: about.clone(), required, choices: choices.clone() }
+}
+
+priv fn agent_tools() -> Vec<AgentTool> {
+    let script = agent_field("id", "integer", "The ID of the script, from get_workspace.", true)
+    let tab = agent_field("id", "integer", "The ID of the tab, from get_workspace. Without it, the active tab.")
+    let offset = agent_field("offset", "integer", "The first row, from 0.")
+    let limit = agent_field("limit", "integer", "How many rows at most, up to 100.")
+    let wait = agent_field("wait_seconds", "integer", "How long to wait for the end, up to 120. The work goes on after that.")
+    [
+        AgentTool { name: "get_workspace", writes: false, about: "Lists the scripts, open tabs, files, folders and connections of PondPilot, and what it is doing now." }
+        AgentTool { name: "list_tables", writes: false, about: "Lists tables, views and linked files that queries can use.", fields: [
+            agent_field("filter", "string", "Only names that contain this text."),
+            agent_field("offset", "integer", "How many tables to skip.") ] }
+        AgentTool { name: "describe_table", writes: false, about: "Shows the columns of a table with their types and keys.", fields: [
+            agent_field("table", "string", "The full name from list_tables, or a unique short name.", true) ] }
+        AgentTool { name: "query", writes: false, about: "Runs one SELECT that only reads local data, without a tab. It refuses everything else, and remote data.", fields: [
+            agent_field("sql", "string", "One SELECT in the SQL of DuckDB.", true), limit.clone(), wait.clone() ] }
+        AgentTool { name: "read_script", writes: false, about: "Returns the text of a script, the problems that the editor found, and its saved versions.", fields: [
+            script.clone(), agent_field("version", "integer", "Returns this version instead of the current text. The first one is 1.") ] }
+        AgentTool { name: "read_result", writes: false, about: "Returns rows of the result in a tab, or says that its query still runs.", fields: [tab.clone(), offset.clone(), limit.clone()] }
+
+        AgentTool { name: "create_script", about: "Creates a script and opens it in a tab. It does not run.", fields: [
+            agent_field("name", "string", "Letters, digits, spaces, dashes, underscores and parentheses."),
+            agent_field("text", "string", "The SQL or PRQL.", true),
+            agent_field("language", "string", "SQL without it.", false, "sql prql") ] }
+        AgentTool { name: "edit_script", about: "Changes a script. With old_text, only that part is replaced, and it must occur exactly once. Without it, the whole text is.", fields: [
+            script.clone(), agent_field("text", "string", "The new text.", true), agent_field("old_text", "string", "The text to replace.") ] }
+        AgentTool { name: "rename_script", about: "Gives a script another name.", fields: [script.clone(), agent_field("new_name", "string", "The new name.", true)] }
+        AgentTool { name: "delete_scripts", destructive: true, about: "Deletes scripts with all their versions. This cannot be undone.", fields: [agent_field("ids", "integers", "The IDs of the scripts.", true)] }
+        AgentTool { name: "run_script", destructive: true, about: "Runs a script in its tab and returns the first rows. It can change data. Also runs a comparison again.", fields: [
+            script.clone(), agent_field("line", "integer", "Only runs the statement at this line. The first line is 1."), limit.clone(), wait.clone() ] }
+        AgentTool { name: "cancel", about: "Stops the query in a tab.", fields: [tab.clone()] }
+        AgentTool { name: "save_version", about: "Saves the current text of a script as a version with a name.", fields: [
+            script.clone(), agent_field("name", "string", "The name of the version.", true), agent_field("description", "string", "What changed.") ] }
+        AgentTool { name: "restore_version", about: "Replaces the text of a script by a saved version. The current text becomes a version too.", fields: [
+            script.clone(), agent_field("version", "integer", "The number of the version. The first one is 1.", true) ] }
+
+        AgentTool { name: "open_tab", about: "Shows a script or a table.", fields: [
+            agent_field("id", "integer", "The ID of a script or tab."), agent_field("table", "string", "The full name of a table, instead of an ID.") ] }
+        AgentTool { name: "close_tabs", about: "Closes tabs. Scripts stay in the list of scripts.", fields: [agent_field("ids", "integers", "The IDs of the tabs.", true)] }
+        AgentTool { name: "move_tab", about: "Moves a tab to another position.", fields: [
+            agent_field("id", "integer", "The ID of the tab.", true), agent_field("position", "integer", "The new position. The first one is 1.", true) ] }
+
+        AgentTool { name: "arrange_result", about: "Sorts and filters the table of a tab, without running the script again.", fields: [
+            tab.clone(), agent_field("sort", "strings", "Column names in order of importance. A minus in front sorts descending. An empty list removes the order."),
+            agent_field("filter", "string", "Only rows that contain this text. Empty for all rows."), limit.clone(), wait.clone() ] }
+        AgentTool { name: "show_chart", about: "Shows a chart of the result in a tab, or the table again.", fields: [
+            tab.clone(), agent_field("kind", "string", "The kind of chart.", true, "bar horizontal stacked line area scatter pie table"),
+            agent_field("x", "string", "The column for the X axis."), agent_field("y", "string", "The column with numbers."),
+            agent_field("group_by", "string", "A column that splits the values into series."),
+            agent_field("aggregation", "string", "How to combine rows with the same X, sum without it. Series need one, as none leaves every row a point of its own, without lines.", false, "sum average count min max none"),
+            agent_field("order", "string", "The order of the values.", false, "default x_ascending x_descending y_ascending y_descending"),
+            agent_field("title", "string", "The title of the chart.") ] }
+        AgentTool { name: "export_result", destructive: true, about: "Writes the whole result of a tab to a file.", fields: [
+            tab.clone(), agent_field("path", "string", "The absolute path of the file.", true),
+            agent_field("format", "string", "Without it, the ending of the path decides.", false, "csv tsv xlsx sql xml md parquet"),
+            agent_field("header", "boolean", "Whether the first line has the column names. True without it."),
+            agent_field("overwrite", "boolean", "Replaces an existing file.") ] }
+
+        AgentTool { name: "add_data", about: "Links files and folders. Also imports .sql, .prql and .zip files as scripts.", fields: [agent_field("paths", "strings", "Absolute paths.", true)] }
+        AgentTool { name: "rename_data", about: "Gives a linked file another name for queries.", fields: [
+            agent_field("name", "string", "The current name, from get_workspace.", true), agent_field("new_name", "string", "The new name.", true) ] }
+        AgentTool { name: "remove_data", about: "Removes linked files or folders from PondPilot. The files on the disk stay.", fields: [agent_field("names", "strings", "Names of files, or paths of folders, from get_workspace.", true)] }
+        AgentTool { name: "refresh_data", about: "Looks for changes in linked files, folders and databases." }
+        AgentTool { name: "drop_table", destructive: true, about: "Deletes a table or view from the database of PondPilot, with its data.", fields: [agent_field("table", "string", "The full name from list_tables.", true)] }
+
+        AgentTool { name: "compare_tables", about: "Opens a comparison of two tables and runs it: added, removed and changed rows.", fields: [
+            agent_field("left", "string", "The full name of the first table.", true), agent_field("right", "string", "The full name of the second table.", true),
+            agent_field("keys", "strings", "The columns that identify a row. Without them, PondPilot suggests some."), wait.clone() ] }
+        AgentTool { name: "show_schema", about: "Opens a diagram of tables and their relations.", fields: [agent_field("tables", "strings", "Full names of tables. Without them, all tables.")] }
+        AgentTool { name: "export_scripts", destructive: true, about: "Writes scripts to a .zip file, or a single one to a .sql or .prql file.", fields: [
+            agent_field("path", "string", "The absolute path of the file.", true), agent_field("ids", "integers", "The IDs of the scripts. Without them, all scripts."),
+            agent_field("overwrite", "boolean", "Replaces an existing file.") ] }
+        AgentTool { name: "set_preferences", about: "Changes how PondPilot looks and works. Only what is given changes.", fields: [
+            agent_field("theme", "string", "The colors.", false, "light dark system"), agent_field("font_size", "integer", "The size of the editor text, from 10 to 24."),
+            agent_field("wrap", "boolean", "Wraps long lines."), agent_field("minimap", "boolean", "Shows the minimap."),
+            agent_field("format_on_run", "boolean", "Formats SQL before it runs."), agent_field("live", "boolean", "Lets the result of PRQL follow the cursor.") ] }
+    ]
+}
+
+// What the tools return. The names are the documentation for the agent.
+@derive(std.Json)
+priv struct AgentTab { id: u64, name: str, kind: str, active: bool, running: bool, chart: bool }
+
+@derive(std.Json)
+priv struct AgentScript { id: u64, name: str, kind: str, language: str, open: bool, versions: u64 }
+
+@derive(std.Json)
+priv struct AgentSource { name: str, path: str, sheet: str, folder: str, problem: str }
+
+@derive(std.Json)
+priv struct AgentLink { name: str, kind: str, connected: bool }
+
+@derive(std.Json)
+priv struct AgentWorkspace {
+    tabs: Vec<AgentTab>
+    scripts: Vec<AgentScript>
+    files: Vec<AgentSource>
+    folders: Vec<str>
+    connections: Vec<AgentLink>
+    tables: u64
+    loading: bool
+    dialog: str
+    message: str
+}
+
+@derive(std.Json)
+priv struct AgentTable { name: str, kind: str, columns: u64, path: str }
+
+@derive(std.Json)
+priv struct AgentTables { tables: Vec<AgentTable>, total: u64, next_offset: Option<u64> }
+
+@derive(std.Json)
+priv struct AgentColumn { name: str, r#type: str, primary_key: bool, not_null: bool, unique: bool, references: str }
+
+@derive(std.Json)
+priv struct AgentDescription { name: str, kind: str, path: str, columns: Vec<AgentColumn> }
+
+@derive(std.Json)
+priv struct AgentProblem { line: u64, severity: str, message: str }
+
+@derive(std.Json)
+priv struct AgentVersion { version: u64, name: str, description: str, saved: str }
+
+@derive(std.Json)
+priv struct AgentText { id: u64, name: str, language: str, text: str, problems: Vec<AgentProblem>, versions: Vec<AgentVersion> }
+
+@derive(std.Json)
+priv struct AgentRows {
+    id: u64
+    running: bool
+    columns: Vec<str>
+    types: Vec<str>
+    rows: Vec<Vec<Option<str>>>
+    offset: u64
+    total_rows: u64
+    next_offset: Option<u64>
+    sorted_or_filtered: bool
+    note: str
+}
+
+@derive(std.Json)
+priv struct AgentDone { id: u64, name: str, message: str }
+
+@derive(std.Json)
+priv struct AgentChart { id: u64, kind: ChartType, x: str, y: str, group_by: str, aggregation: ChartAggregation, points: u64 }
+
+@derive(std.Json)
+priv struct AgentComparison { id: u64, added: u64, removed: u64, modified: u64, unchanged: Option<u64>, partial: bool, message: str }
+
+priv fn agent_done(id: u64, name: str, message: str) -> AgentStep {
+    .Done { text: std.json.encode(AgentDone { id, name: name.clone(), message: message.clone() }) }
+}
+
+priv fn agent_failed(error: str) -> AgentStep { .Failed { error: error.clone() } }
+
+priv fn agent_find_tab(s: State, id: u64) -> Option<u64> {
+    if id == 0 { return .Some(s.active) }
+    for i in 0..s.tabs.len() { if s.tabs[i].meta.info.id == id { return .Some(i) } }
+    .None
+}
+
+priv fn agent_find_table(s: State, name: str) -> Option<u64> {
+    if table_index(s, name) is .Some(i) { return .Some(i) }
+    let found: Option<u64> = .None
+    for i in 0..s.tables.len() {
+        let t = s.tables[i]
+        if !same_name(t.name, name) && !same_name("${t.schema}.${t.name}", name) && !same_name("${t.catalog}.${t.schema}.${t.name}", name) { continue }
+        if found.is_some() { return .None }
+        found = .Some(i)
+    }
+    found
+}
+
+priv const AGENT_NO_TABLE: str = "There is no table with exactly this name. Use the full name from list_tables."
+priv const AGENT_NO_SCRIPT: str = "There is no script with this ID. Use an ID from get_workspace."
+priv const AGENT_NO_TAB: str = "There is no open tab with this ID. Use an ID from get_workspace."
+
+priv fn agent_workspace(s: State) -> str {
+    let tabs: Vec<AgentTab> = []
+    let scripts: Vec<AgentScript> = []
+    for i in 0..s.tabs.len() {
+        let info = s.tabs[i].meta.info
+        let busy = if i == s.active { s.grid.busy } else { s.tabs[i].meta.parked.busy }
+        tabs.push(AgentTab { id: info.id, name: info.name.clone(), kind: info.kind.clone(), active: i == s.active, running: busy, chart: info.chart_mode })
+        if info.kind is "script" | "comparison" { scripts.push(agent_script(info, true)) }
+    }
+    for item in s.closed { if item.info.kind is "script" | "comparison" { scripts.push(agent_script(item.info, false)) } }
+    let files = s.sources.map { source => AgentSource { name: source.alias.clone(), path: source.path.clone(), sheet: if worksheet(source) { source.sheet.clone() } else { "" },
+        folder: source.folder.clone(), problem: s.catalog.errors.get(source.alias) ?? "" } }
+    let connections = s.remotes.map { link => AgentLink { name: link.alias.clone(), kind: link.kind.clone(), connected: remote_connected(s.remote, link.alias) } }
+    std.json.encode(AgentWorkspace { tabs, scripts, files, folders: s.folders.clone(), connections, tables: s.tables.len(), loading: catalog_loading(s),
+        dialog: s.dialog.kind.clone(), message: s.status.clone() })
+}
+
+priv fn agent_script(info: TabInfo, open: bool) -> AgentScript {
+    AgentScript { id: info.id, name: info.name.clone(), kind: info.kind.clone(), open, versions: info.versions.len(),
+        language: if info.kind != "script" { "" } else if info.language == PRQL { "prql" } else { "sql" } }
+}
+
+priv fn agent_list_tables(s: State, args: AgentArgs) -> str {
+    let needle = std.text.lower(args.filter.trim())
+    let tables: Vec<AgentTable> = []
+    let total: u64 = 0
+    for t in s.tables {
+        if !std.text.lower(t.qualified).contains(needle) { continue }
+        total += 1
+        if total <= args.offset || tables.len() >= AGENT_PAGE { continue }
+        tables.push(AgentTable { name: t.qualified.clone(), kind: t.kind.clone(), columns: t.columns.len(), path: t.path.clone() })
+    }
+    let next = args.offset + tables.len()
+    std.json.encode(AgentTables { tables, total, next_offset: if next < total && next > args.offset { .Some(next) } else { .None } })
+}
+
+priv fn agent_describe(s: State, name: str) -> AgentStep {
+    let .Some(i) = agent_find_table(s, name) else { return agent_failed(AGENT_NO_TABLE) }
+    let t = s.tables[i]
+    let columns = t.columns.map { c => AgentColumn { name: c.name.clone(), r#type: c.data_type.clone() ?? "", primary_key: c.is_primary_key ?? false,
+        not_null: t.not_null.contains(c.name), unique: t.unique.contains(c.name),
+        references: if c.foreign_key is .Some(key) { "${key.table}.${key.column}" } else { "" } } }
+    .Done { text: std.json.encode(AgentDescription { name: t.qualified.clone(), kind: t.kind.clone(), path: t.path.clone(), columns }) }
+}
+
+priv fn agent_versions(info: TabInfo) -> Vec<AgentVersion> {
+    let list: Vec<AgentVersion> = []
+    for i in 0..info.versions.len() {
+        let v = info.versions[i]
+        list.push(AgentVersion { version: i + 1, name: v.name.clone(), description: v.description.clone(), saved: version_label(v) })
+    }
+    move list
+}
+
+priv fn agent_read_script(s: State, args: AgentArgs) -> AgentStep {
+    let info = TabInfo {}
+    let text = ""
+    let problems: Vec<AgentProblem> = []
+    if args.id != 0 && agent_find_tab(s, args.id) is .Some(i) {
+        let t = s.tabs[i]
+        info = t.meta.info.clone()
+        text = t.doc.to_str()
+        for issue in t.issues {
+            let line = if issue.span is .Some(span) { line_at(t, span.start) + 1 } else { 0 }
+            problems.push(AgentProblem { line, severity: issue.severity.clone(), message: issue.message.clone() })
+        }
+    } else {
+        for item in s.closed { if item.info.id == args.id { info = item.info.clone(); text = item.sql.clone() } }
+    }
+    if info.kind != "script" || info.id == 0 { return agent_failed(AGENT_NO_SCRIPT) }
+    if args.version != 0 {
+        if args.version > info.versions.len() { return agent_failed("This script has ${info.versions.len()} versions.") }
+        text = info.versions[args.version - 1].content.clone()
+        problems.clear()
+    }
+    .Done { text: std.json.encode(AgentText { id: info.id, name: info.name.clone(), language: if info.language == PRQL { "prql" } else { "sql" }, text, problems,
+        versions: agent_versions(info) }) }
+}
+
+// Rows that are loaded. The table on screen keeps its page.
+priv fn agent_rows(g: Grid, id: u64, offset: u64, limit: u64, note: str) -> AgentStep {
+    if !g.busy && !g.error.is_empty() { return agent_failed(g.error) }
+    let rows: Vec<Vec<Option<str>>> = []
+    if !g.busy && offset >= g.offset {
+        let from = offset - g.offset
+        for n in from..std.num.min(g.rows.len(), from + limit) { rows.push(g.rows[n].clone()) }
+    }
+    let next = offset + rows.len()
+    .Done { text: std.json.encode(AgentRows { id, running: g.busy, columns: g.headers.clone(), types: g.types.clone(), offset, total_rows: g.total,
+        next_offset: if !g.busy && next < g.total { .Some(next) } else { .None }, sorted_or_filtered: !g.order.is_empty() || !g.applied.is_empty(), note: note.clone(), rows }) }
+}
+
+priv fn agent_limit(args: AgentArgs) -> u64 { if args.limit == 0 { 50 } else { std.num.min(args.limit, AGENT_PAGE) } }
+
+priv fn agent_wait(kind: str, tab: u64, args: AgentArgs) -> AgentStep needs { std.sys.Clock } {
+    let seconds = std.num.clamp(args.wait_seconds, 1, 120)
+    .Wait { wait: AgentWait { kind: kind.clone(), tab, offset: args.offset, limit: agent_limit(args), until: std.sys.Clock.now() + seconds * 1000000000 } }
+}
+
+priv fn agent_loaded(g: Grid, offset: u64) -> bool { g.total == 0 || offset >= g.total || (offset >= g.offset && offset < g.offset + g.rows.len()) }
+
+priv fn agent_load_page(mut g: Grid, offset: u64) needs { Duck, std.sys.Clock } {
+    g.offset = offset
+    g.top = offset
+    g.job = "page"
+    request(mut g, "", "")
+}
+
+priv fn agent_read_result(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
+    let .Some(i) = agent_find_tab(s, args.id) else { return agent_failed(AGENT_NO_TAB) }
+    let id = s.tabs[i].meta.info.id
+    let limit = agent_limit(args)
+    let active = i == s.active
+    let (busy, stale, empty, loaded) = {
+        let g = if active { s.grid } else { s.tabs[i].meta.parked }
+        (g.busy, g.stale, g.headers.is_empty() && g.error.is_empty(), agent_loaded(g, args.offset))
+    }
+    if !busy && empty { return agent_failed("This tab has no result yet. Use run_script.") }
+    if busy || loaded { return if active { agent_rows(s.grid, id, args.offset, limit, "") } else { agent_rows(s.tabs[i].meta.parked, id, args.offset, limit, "") } }
+    if stale { return agent_failed("Only the first rows are left from an earlier session. Run the script again for the others.") }
+    if s.chart.busy || s.tabs[i].meta.parked_chart.busy { return agent_failed("The chart of this tab is still loading. Try again in a moment.") }
+    if active { agent_load_page(mut s.grid, args.offset) } else { agent_load_page(mut s.tabs[i].meta.parked, args.offset) }
+    agent_wait("rows", id, args)
+}
+
+priv fn agent_query(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
+    if database_unavailable(s) { return agent_failed("The database of PondPilot is not ready yet. Try again in a moment.") }
+    if s.agent.grid.busy { return agent_failed("Another read-only query is still running. Try again in a moment.") }
+    if s.agent.grid.id == 0 { s.agent.grid.id = Duck.session(s.db) }
+    let id = s.agent.grid.id
+    if id == 0 || !prql_reads(id, args.sql) {
+        return agent_failed("This tool only runs one SELECT that reads data. For everything else, use create_script and run_script. Check the SQL if this is a SELECT.")
+    }
+    Duck.follow(id)
+    run_query(mut s.agent.grid, "alias:", args.sql, false)
+    agent_wait("query", 0, args)
+}
+
+// The tools below act like the user, on the tab that is open. They must not
+// pull a dialog away that waits for an answer.
+priv fn agent_prepare(mut s: State) -> str needs { ui.WindowHost } {
+    if s.block { return "Another window uses this workspace." }
+    if !s.picker.kind.is_empty() || s.remote.open || s.exporting.open || s.exporting.job != 0 { return "PondPilot shows a form or writes a file. Wait until the user is done." }
+    if s.settings.open { settings_leave(mut s, true) }
+    if menu_kind(s.dialog.kind) || s.dialog.kind is "onboarding" | "spotlight" | "wizard" { close_dialog(mut s) }
+    if !s.dialog.kind.is_empty() { return "PondPilot shows a dialog that waits for the user." }
+    s.chart.fullscreen = false
+    ""
+}
+
+priv fn agent_document(info: TabInfo, comparison: bool) -> bool { info.kind == "script" || (comparison && info.kind == "comparison") }
+
+// Opens a script, also a closed one. Its text and its result need the tab.
+priv fn agent_visit(mut s: State, id: u64, comparison: bool = false) -> bool needs { Duck, std.sys.Clock } {
+    if id == 0 { return false }
+    let known = (s.tabs.any { t => t.meta.info.id == id && agent_document(t.meta.info, comparison) }) || (s.closed.any { item => item.info.id == id && agent_document(item.info, comparison) })
+    if known { visit_script(mut s, id) }
+    known && s.tabs[s.active].meta.info.id == id
+}
+
+// The dialogs check a name. Reports what they would show.
+priv fn agent_dialog_error(mut s: State) -> str {
+    let error = std.mem.replace(mut s.dialog.error, "")
+    close_dialog(mut s)
+    error
+}
+
+priv fn agent_create(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock, ui.WindowHost } {
+    if args.text.contains("\0") { return agent_failed("A script cannot contain NUL characters.") }
+    new_script(mut s, "", args.text, if args.language == "prql" { PRQL } else { "" })
+    let i = s.active
+    let id = s.tabs[i].meta.info.id
+    if args.language == "prql" { s.tabs[i].meta.follow.ready = true }
+    script_changed(mut s, i)
+    if !args.name.is_empty() {
+        let error = agent_rename(mut s, args.name)
+        if !error.is_empty() { return agent_done(id, s.tabs[i].meta.info.name, "Created with another name. $error") }
+    }
+    agent_done(id, s.tabs[i].meta.info.name, "Created.")
+}
+
+priv fn agent_rename(mut s: State, name: str) -> str needs { Duck, std.sys.Clock, ui.WindowHost } {
+    show_dialog(mut s, "rename")
+    s.dialog.value = name.clone()
+    library_confirm(mut s)
+    agent_dialog_error(mut s)
+}
+
+priv fn agent_edit(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
+    if args.text.contains("\0") { return agent_failed("A script cannot contain NUL characters.") }
+    if !agent_visit(mut s, args.id) { return agent_failed(AGENT_NO_SCRIPT) }
+    let i = s.active
+    s.history = History {}
+    let span = flowscope.Span { start: 0, end: s.tabs[i].doc.len() }
+    if !args.old_text.is_empty() {
+        let whole = s.tabs[i].doc.to_str()
+        let start = std.text.find(whole, args.old_text) catch { std.NotFound {} => return agent_failed("The script does not contain old_text. Read it again with read_script.") }
+        if whole[start + 1..].contains(args.old_text) { return agent_failed("old_text occurs more than once. Give a longer part.") }
+        span = flowscope.Span { start, end: start + args.old_text.len() }
+    }
+    user_version(mut s.tabs[i], "before edit")
+    editor_replace(mut s.tabs[i], span, args.text)
+    script_changed(mut s, i)
+    agent_done(args.id, s.tabs[i].meta.info.name, "Changed.")
+}
+
+priv fn agent_run(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if database_unavailable(s) { return agent_failed("The database of PondPilot is not ready yet. Try again in a moment.") }
+    if !agent_visit(mut s, args.id, true) { return agent_failed(AGENT_NO_SCRIPT) }
+    let i = s.active
+    if s.grid.busy || s.chart.busy { return agent_failed("This tab is still working. Wait for it, or use cancel.") }
+    s.history = History {}
+    if args.line != 0 {
+        if args.line > s.tabs[i].starts.len() { return agent_failed("This script has ${s.tabs[i].starts.len()} lines.") }
+        let at = s.tabs[i].starts[args.line - 1]
+        place(mut s.tabs[i], at, false)
+    }
+    s.status = ""
+    s.grid.error = ""
+    run_editor(mut s, args.line != 0)
+    if s.tabs[i].meta.info.kind == "comparison" { agent_confirm_comparison(mut s) }
+    // The user gave the agent this tool, which is the permission for local files.
+    if s.dialog.kind == "attach" { finish_attachment_review(mut s, true) }
+    if s.grid.busy { return agent_wait(if s.tabs[i].meta.info.kind == "comparison" { "compare" } else { "run" }, args.id, args) }
+    if !s.grid.error.is_empty() { return agent_failed(s.grid.error) }
+    agent_failed(if s.status.is_empty() { "PondPilot asks the user something before it can run this." } else { s.status.clone() })
+}
+
+priv fn agent_arrange(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
+    let .Some(i) = agent_find_tab(s, args.id) else { return agent_failed(AGENT_NO_TAB) }
+    switch_to(mut s, i)
+    if s.grid.busy || s.chart.busy { return agent_failed("This tab is still working. Wait for it, or use cancel.") }
+    if s.grid.stale || s.grid.headers.is_empty() || !s.grid.error.is_empty() { return agent_failed("This tab has no result yet. Use run_script.") }
+    let order: Vec<i64> = []
+    for key in args.sort {
+        let down = key.starts_with("-") && !s.grid.headers.contains(key)
+        let name = if down { key[1..].clone() } else { key.clone() }
+        let found: i64 = 0
+        for n in 0..s.grid.headers.len() { if found == 0 && s.grid.headers[n] == name { found = n.to_i64() + 1 } }
+        if found == 0 { return agent_failed("The result has no column $name.") }
+        order.push(if down { -found } else { found })
+    }
+    s.grid.order = move order
+    s.grid.sort = 0
+    s.grid.filter = args.filter.clone()
+    refresh(mut s.grid)
+    agent_wait("rows", s.tabs[i].meta.info.id, args)
+}
+
+priv fn agent_chart(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
+    let .Some(i) = agent_find_tab(s, args.id) else { return agent_failed(AGENT_NO_TAB) }
+    switch_to(mut s, i)
+    let id = s.tabs[i].meta.info.id
+    if args.kind == "table" { chart_stop(mut s, true); return agent_done(id, s.tabs[i].meta.info.name, "Shows the table.") }
+    let error = chart_result_error(s.grid)
+    if !error.is_empty() { return agent_failed(error) }
+    if s.chart.busy { return agent_failed("This chart is still loading. Try again in a moment.") }
+    for name in [args.x.clone(), args.y.clone(), args.group_by.clone()] {
+        if !name.is_empty() && !s.grid.headers.contains(name) { return agent_failed("The result has no column $name.") }
+    }
+    let c = s.tabs[i].meta.info.chart.clone()
+    c.kind = match args.kind { "bar" => .Bar, "horizontal" => .Horizontal, "stacked" => .Stacked, "line" => .Line, "area" => .Area, "scatter" => .Scatter, "pie" => .Pie, _ => return agent_failed("PondPilot has no chart of the kind ${args.kind}.") }
+    if !args.x.is_empty() { c.x = args.x.clone() }
+    if !args.y.is_empty() { c.y = args.y.clone(); c.additional_y.clear() }
+    c.group_by = args.group_by.clone()
+    c.aggregation = match args.aggregation { "" => c.aggregation, "sum" => .Sum, "average" => .Average, "count" => .Count, "min" => .Min, "max" => .Max, "none" => .None, _ => return agent_failed("Choose another aggregation.") }
+    c.sort = match args.order { "" => c.sort, "default" => .Default, "x_ascending" => .XAsc, "x_descending" => .XDesc, "y_ascending" => .YAsc, "y_descending" => .YDesc, _ => return agent_failed("Choose another order.") }
+    if c.aggregation == .None && !c.group_by.is_empty() && c.kind != .Scatter { return agent_failed("With group_by, choose an aggregation such as sum. With none, the rows of a series are not connected.") }
+    if !args.title.is_empty() { c.title = chart_label(args.title) }
+    // With both columns given, PondPilot does not choose any by itself.
+    if !c.x.is_empty() && !c.y.is_empty() { c.configured = true }
+    s.tabs[i].meta.info.chart = move c
+    s.dirty = true
+    chart_open(mut s)
+    agent_wait("chart", id, args)
+}
+
+priv fn agent_export(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock, std.sys.Fs, Exporter } {
+    let .Some(i) = agent_find_tab(s, args.id) else { return agent_failed(AGENT_NO_TAB) }
+    let path = picker_path(args.path)
+    if !std.path.is_abs_in(std.path.host_flavor(), path) { return agent_failed("Give an absolute path.") }
+    let format = if args.format.is_empty() { extension(path) } else { args.format.clone() }
+    if !(format is "csv" | "tsv" | "xlsx" | "sql" | "xml" | "md" | "parquet") { return agent_failed("Give a format: csv, tsv, xlsx, sql, xml, md or parquet.") }
+    switch_to(mut s, i)
+    if s.grid.busy || s.grid.stale || s.grid.id == 0 || s.grid.headers.is_empty() || !s.grid.error.is_empty() { return agent_failed("This tab has no complete result. Use run_script first.") }
+    let existing = (try std.sys.Fs.lstat(path)).ok()
+    if existing.is_some() && !args.overwrite { return agent_failed("This file exists already. Use overwrite to replace it.") }
+    s.exporting = export_dialog(s, format)
+    s.exporting.path = path.clone()
+    s.exporting.header = args.header
+    s.exporting.approved = existing
+    export_save(mut s, false)
+    if s.exporting.job == 0 {
+        let error = if s.exporting.error.is_empty() { "Could not start the export." } else { s.exporting.error.clone() }
+        s.exporting = ExportState {}
+        return agent_failed(error)
+    }
+    s.exporting.open = false
+    agent_wait("export", s.tabs[i].meta.info.id, AgentArgs { wait_seconds: 120 })
+}
+
+priv fn agent_add(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock, std.sys.Fs } {
+    let notes: Vec<str> = []
+    for path in args.paths {
+        if !std.path.is_abs_in(std.path.host_flavor(), path) { notes.push("$path: not an absolute path"); continue }
+        s.status = ""
+        import_path(mut s, path, false)
+        if !s.status.is_empty() { notes.push("$path: ${s.status}") }
+    }
+    let .Wait { wait } = agent_wait("catalog", 0, AgentArgs { wait_seconds: 120 }) else { return agent_failed("") }
+    let pending = move wait
+    pending.note = std.text.join(notes, "\n")
+    .Wait { wait: pending }
+}
+
+priv fn agent_rename_data(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock, std.sys.Fs } {
+    if source_index(s, args.name).is_none() && workbook_index(s, args.name).is_none() { return agent_failed("There is no linked file named ${args.name}.") }
+    source_dialog(mut s, "alias", args.name)
+    s.dialog.value = args.new_name.clone()
+    file_confirm(mut s)
+    let error = agent_dialog_error(mut s)
+    if !error.is_empty() { return agent_failed(error) }
+    agent_wait("catalog", 0, args)
+}
+
+priv fn agent_remove_data(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock, std.sys.Fs } {
+    for name in args.names {
+        if s.folders.contains(name) || removable_source(s, name) { continue }
+        // A sheet goes with its workbook, and a file in a folder with that.
+        let hint = if source_index(s, name) is .Some(n) { if s.sources[n].folder.is_empty() { "Remove its workbook: ${s.sources[n].path}" } else { "Remove its folder: ${s.sources[n].folder}" } }
+            else { "Use a name from get_workspace." }
+        return agent_failed("Cannot remove $name. $hint Nothing was removed.")
+    }
+    for name in args.names {
+        if s.folders.contains(name) { source_dialog(mut s, "forget", name); file_confirm(mut s) }
+        else { remove_selected_source(mut s, name) }
+    }
+    s.dirty = true
+    agent_wait("catalog", 0, args)
+}
+
+priv fn agent_drop(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
+    let .Some(i) = agent_find_table(s, args.table) else { return agent_failed(AGENT_NO_TABLE) }
+    let name = s.tables[i].qualified.clone()
+    request_drop(mut s, name)
+    if s.dialog.kind != "drop-object" || !confirm_drop(mut s, name) { return agent_failed(agent_dialog_error(mut s)) }
+    close_dialog(mut s)
+    agent_wait("catalog", 0, args)
+}
+
+// PondPilot asks before a comparison whose size it does not know. The call of
+// the tool is the answer.
+priv fn agent_confirm_comparison(mut s: State) needs { Duck, std.sys.Clock } {
+    if !s.grid.busy && s.tabs[s.active].meta.compare.confirm is "run" | "refresh" { comparison_update(mut s, .Confirm) }
+}
+
+priv fn agent_compare(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
+    let .Some(a) = agent_find_table(s, args.left) else { return agent_failed("left: $AGENT_NO_TABLE") }
+    let .Some(b) = agent_find_table(s, args.right) else { return agent_failed("right: $AGENT_NO_TABLE") }
+    let t = document_tab(mut s, "", "", "Comparison")
+    t.meta.info.kind = "comparison"
+    t.meta.info.comparison.left = s.tables[a].qualified.clone()
+    t.meta.info.comparison.right = s.tables[b].qualified.clone()
+    if !args.keys.is_empty() {
+        t.meta.info.comparison.keys = args.keys.clone()
+        t.meta.info.comparison.manual_keys = true
+    }
+    comparison_defaults(mut t.meta.info.comparison, s.tables)
+    navigate_tab(mut s, move t)
+    let i = s.active
+    let id = s.tabs[i].meta.info.id
+    comparison_update(mut s, .Run)
+    agent_confirm_comparison(mut s)
+    if s.grid.busy { return agent_wait("compare", id, args) }
+    let error = s.tabs[i].meta.compare.error
+    agent_failed(if !error.is_empty() { error.clone() } else { "PondPilot opened the comparison, but it needs key columns. Give them with keys." })
+}
+
+priv fn agent_export_scripts(mut s: State, args: AgentArgs) -> AgentStep needs { std.sys.Fs } {
+    let path = picker_path(args.path)
+    if !std.path.is_abs_in(std.path.host_flavor(), path) { return agent_failed("Give an absolute path.") }
+    if !args.overwrite && (std.sys.Fs.exists(path) ?? true) { return agent_failed("This file exists already. Use overwrite to replace it.") }
+    for id in args.ids { if query_name(s, id).is_empty() { return agent_failed(AGENT_NO_SCRIPT) } }
+    let selected = std.mem.replace(mut s.tree.scripts, args.ids.clone())
+    let scripts = all_scripts(s, !args.ids.is_empty())
+    s.tree.scripts = move selected
+    if scripts.is_empty() { return agent_failed("There are no scripts to export.") }
+    for script in scripts { if remote_sensitive_sql(script.content) { return agent_failed("The script ${script.name} has connection secrets. Nothing was written.") } }
+    let bytes = if extension(path) == "zip" { scripts_zip(scripts) ?? [] } else if scripts.len() == 1 { std.bytes.of_str(scripts[0].content) } else { return agent_failed("Use a path that ends in .zip for several scripts.") }
+    std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => return agent_failed("Could not write this file. Check the folder and its permissions.") }
+    agent_done(0, filename(path), "Wrote ${scripts.len()} scripts.")
+}
+
+priv fn agent_preferences(mut s: State, args: AgentArgs) -> AgentStep {
+    if args.font_size != 0 && (args.font_size < 10 || args.font_size > 24) { return agent_failed("Use a font size from 10 to 24.") }
+    match args.theme {
+        "" => ()
+        "system" => s.system_theme = true
+        "light" | "dark" => { s.system_theme = false; s.light = args.theme == "light" }
+        _ => return agent_failed("Choose the theme light, dark or system.")
+    }
+    if args.font_size != 0 { s.prefs.font_size = args.font_size }
+    if args.wrap is .Some(value) { s.prefs.wrap = value }
+    if args.minimap is .Some(value) { s.prefs.minimap = value }
+    if args.format_on_run is .Some(value) { s.prefs.format_on_run = value }
+    if args.live is .Some(value) { s.prefs.live = value }
+    editor_refresh(mut s)
+    s.dirty = true
+    agent_done(0, "", "Changed.")
+}
+
+priv fn agent_call(mut s: State, tool: str, arguments: str) -> AgentStep
+    needs { ui.WindowHost, Duck, Exporter, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let problem = agent_arguments(tool, arguments)
+    if !problem.is_empty() { return agent_failed(problem) }
+    let args = std.json.decode<AgentArgs>(arguments) catch { std.json.Bad { .. } => return agent_failed("The arguments do not fit this tool. Check their types.") }
+    match tool {
+        "get_workspace" => return .Done { text: agent_workspace(s) }
+        "list_tables" => return .Done { text: agent_list_tables(s, args) }
+        "describe_table" => return agent_describe(s, args.table)
+        "read_script" => return agent_read_script(s, args)
+        "read_result" => return agent_read_result(mut s, args)
+        "query" => return agent_query(mut s, args)
+        _ => ()
+    }
+    let blocked = agent_prepare(mut s)
+    if !blocked.is_empty() { return agent_failed(blocked) }
+    match tool {
+        "create_script" => agent_create(mut s, args)
+        "edit_script" => agent_edit(mut s, args)
+        "rename_script" => {
+            if !agent_visit(mut s, args.id, true) { return agent_failed(AGENT_NO_SCRIPT) }
+            let error = agent_rename(mut s, args.new_name)
+            if error.is_empty() { agent_done(args.id, args.new_name, "Renamed.") } else { agent_failed(error) }
+        }
+        "delete_scripts" => {
+            for id in args.ids { if query_name(s, id).is_empty() { return agent_failed("$AGENT_NO_SCRIPT Nothing was deleted.") } }
+            s.tree.scripts = args.ids.clone()
+            delete_selected(mut s)
+            agent_done(0, "", "Deleted ${args.ids.len()} scripts.")
+        }
+        "run_script" => agent_run(mut s, args)
+        "cancel" => {
+            let .Some(i) = agent_find_tab(s, args.id) else { return agent_failed(AGENT_NO_TAB) }
+            let grid = if i == s.active { s.grid.id } else { s.tabs[i].meta.parked.id }
+            if grid != 0 { prql_stop_waiting(mut s.tabs[i]); Duck.cancel(grid) }
+            agent_done(s.tabs[i].meta.info.id, s.tabs[i].meta.info.name, "Asked the query to stop.")
+        }
+        "save_version" => {
+            if !agent_visit(mut s, args.id) { return agent_failed(AGENT_NO_SCRIPT) }
+            version_form(mut s, true)
+            if s.dialog.kind != "version-name" { return agent_failed(s.status) }
+            s.dialog.value = args.name.clone()
+            s.dialog.detail = args.description.clone()
+            let saved = save_version_name(mut s)
+            let error = agent_dialog_error(mut s)
+            s.dirty = true
+            if saved { agent_done(args.id, query_name(s, args.id), "Saved version ${s.tabs[s.active].meta.info.versions.len()}.") } else { agent_failed(error) }
+        }
+        "restore_version" => {
+            if !agent_visit(mut s, args.id) { return agent_failed(AGENT_NO_SCRIPT) }
+            if args.version == 0 || args.version > s.tabs[s.active].meta.info.versions.len() { return agent_failed("This script has ${s.tabs[s.active].meta.info.versions.len()} versions.") }
+            history_at(mut s, args.version - 1)
+            replace_by_version(mut s)
+            s.history = History {}
+            agent_done(args.id, query_name(s, args.id), s.status)
+        }
+        "open_tab" => {
+            if !args.table.is_empty() {
+                let .Some(n) = agent_find_table(s, args.table) else { return agent_failed(AGENT_NO_TABLE) }
+                let name = s.tables[n].qualified.clone()
+                open_object(mut s, name, true)
+                if s.grid.busy || s.tabs[s.active].meta.pending_preview { return agent_wait("rows", s.tabs[s.active].meta.info.id, args) }
+            } else if args.id != 0 && agent_find_tab(s, args.id) is .Some(i) { switch_to(mut s, i) }
+            else if !agent_visit(mut s, args.id, true) { return agent_failed(AGENT_NO_SCRIPT) }
+            agent_done(s.tabs[s.active].meta.info.id, s.tabs[s.active].meta.info.name, "Shown.")
+        }
+        "close_tabs" => {
+            for id in args.ids { if id == 0 || agent_find_tab(s, id).is_none() { return agent_failed("$AGENT_NO_TAB Nothing was closed.") } }
+            for id in args.ids { if agent_find_tab(s, id) is .Some(i) { close_at(mut s, i) } }
+            agent_done(0, "", "Closed ${args.ids.len()} tabs.")
+        }
+        "move_tab" => {
+            let .Some(i) = agent_find_tab(s, args.id) else { return agent_failed(AGENT_NO_TAB) }
+            if args.position == 0 || args.position > s.tabs.len() { return agent_failed("There are ${s.tabs.len()} tabs.") }
+            reorder(mut s, i, args.position - 1)
+            agent_done(args.id, "", "Moved.")
+        }
+        "arrange_result" => agent_arrange(mut s, args)
+        "show_chart" => agent_chart(mut s, args)
+        "export_result" => agent_export(mut s, args)
+        "add_data" => agent_add(mut s, args)
+        "rename_data" => agent_rename_data(mut s, args)
+        "remove_data" => agent_remove_data(mut s, args)
+        "refresh_data" => { file_update(mut s, .Refresh); agent_wait("catalog", 0, args) }
+        "drop_table" => agent_drop(mut s, args)
+        "compare_tables" => agent_compare(mut s, args)
+        "show_schema" => {
+            let objects: Vec<str> = []
+            for name in args.tables {
+                let .Some(n) = agent_find_table(s, name) else { return agent_failed("$name: $AGENT_NO_TABLE") }
+                objects.push(s.tables[n].qualified.clone())
+            }
+            open_diagram(mut s, "", objects)
+            agent_done(s.tabs[s.active].meta.info.id, s.tabs[s.active].meta.info.name, "Shown.")
+        }
+        "export_scripts" => agent_export_scripts(mut s, args)
+        "set_preferences" => agent_preferences(mut s, args)
+        _ => agent_failed("There is no tool named $tool.")
+    }
+}
+
+// Names of arguments that are wrong or missing. Agents guess them.
+priv fn agent_arguments(name: str, arguments: str) -> str {
+    let given: Vec<str> = []
+    let cursor = std.json.Cursor.new(arguments)
+    let valid = try {
+        while cursor.next_field()? is .Some(field) { given.push(field.key_str()?) }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if !valid { return "The arguments are not a JSON object." }
+    for tool in agent_tools() {
+        if tool.name != name { continue }
+        for key in given { if !(tool.fields.any { field => field.name == key }) { return "$name has no argument $key. It has: ${std.text.join(tool.fields.map { field => field.name.clone() }, ", ")}." } }
+        for field in tool.fields { if field.required && !given.contains(field.name) { return "$name needs the argument ${field.name}." } }
+    }
+    ""
+}
+
+priv fn agent_waiting(s: State, wait: AgentWait) -> bool {
+    match wait.kind {
+        "query" => s.agent.grid.busy
+        "export" => s.exporting.job != 0
+        "catalog" => catalog_loading(s) || s.refresh_catalog
+        _ => {
+            if wait.tab == 0 { return false }
+            for i in 0..s.tabs.len() {
+                if s.tabs[i].meta.info.id != wait.tab { continue }
+                let active = i == s.active
+                if wait.kind == "chart" { return if active { s.chart.busy } else { s.tabs[i].meta.parked_chart.busy } }
+                // A table loads after the catalog is up to date.
+                if active && s.tabs[i].meta.pending_preview && catalog_busy(s) { return true }
+                if if active { s.grid.busy } else { s.tabs[i].meta.parked.busy } { return true }
+                return wait.kind == "compare" && !(s.tabs[i].meta.compare.phase is .Idle | .Paused)
+            }
+            false
+        }
+    }
+}
+
+priv fn agent_ready(mut s: State, wait: AgentWait) -> AgentStep needs { Duck } {
+    let late = agent_waiting(s, wait)
+    match wait.kind {
+        "query" => {
+            if late { Duck.cancel(s.agent.grid.id); return agent_failed("The query took too long and was stopped. Use a longer wait_seconds, or run_script.") }
+            return agent_rows(s.agent.grid, 0, 0, wait.limit, "")
+        }
+        "export" => {
+            if late { return agent_failed("PondPilot is still writing this file.") }
+            let error = std.mem.replace(mut s.exporting.error, "")
+            let open = s.exporting.open
+            if open { s.exporting = ExportState {} }
+            return if open && !error.is_empty() { agent_failed(error) } else { agent_done(wait.tab, "", s.status) }
+        }
+        "catalog" => {
+            let problems: Vec<str> = []
+            if !wait.note.is_empty() { problems.push(wait.note.clone()) }
+            if late { problems.push("PondPilot is still loading data.") }
+            if !s.catalog.failure.is_empty() { problems.push(s.catalog.failure.clone()) }
+            for source in s.sources { if s.catalog.errors.lookup(source.alias) is .Some(error) { problems.push("${source.alias}: $error") } }
+            let message = if problems.is_empty() { "Done. There are ${s.tables.len()} tables." } else { std.text.join(problems, "\n") }
+            return agent_done(0, "", message)
+        }
+        _ => ()
+    }
+    let .Some(i) = agent_find_tab(s, wait.tab) else { return agent_failed("The tab was closed.") }
+    let active = i == s.active
+    if wait.kind == "chart" {
+        if late { return agent_failed("The chart is still loading.") }
+        let error = if active { s.chart.error.clone() } else { s.tabs[i].meta.parked_chart.error.clone() }
+        if !error.is_empty() { return agent_failed(error) }
+        let c = s.tabs[i].meta.info.chart
+        let points = if active { s.chart.data.count } else { s.tabs[i].meta.parked_chart.data.count }
+        return .Done { text: std.json.encode(AgentChart { id: wait.tab, kind: c.kind, x: c.x.clone(), y: c.y.clone(), group_by: c.group_by.clone(), aggregation: c.aggregation, points }) }
+    }
+    if wait.kind == "compare" {
+        let info = s.tabs[i].meta.info.comparison.summary
+        let error = s.tabs[i].meta.compare.error
+        if !late && !error.is_empty() { return agent_failed(error) }
+        let message = if late { "The comparison is still running. Call read_result later." } else if !info.available { "The comparison has no result. Look at it in PondPilot." } else { "Done. read_result returns the differences." }
+        return .Done { text: std.json.encode(AgentComparison { id: wait.tab, added: info.added, removed: info.removed, modified: info.modified, partial: info.partial, message,
+            // Only counted if the comparison also lists equal rows.
+            unchanged: if s.tabs[i].meta.info.comparison.differences { .None } else { .Some(info.unchanged) } }) }
+    }
+    let note = if late { "Still running. Call read_result later, or cancel." } else { "" }
+    if active { agent_rows(s.grid, wait.tab, wait.offset, wait.limit, note) } else { agent_rows(s.tabs[i].meta.parked, wait.tab, wait.offset, wait.limit, note) }
+}
