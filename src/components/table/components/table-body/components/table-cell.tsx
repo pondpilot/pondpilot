@@ -55,6 +55,8 @@ export const TableRegularCell = memo(
       <Box
         data-truncated={isTruncated || undefined}
         tabIndex={isTruncated ? 0 : undefined}
+        data-column-id={cell.column.id}
+        data-row-index={cell.row.index}
         data-testid={setDataTestId(`data-table-cell-container-${cell.column.id}-${cell.row.index}`)}
         className={cn(
           'whitespace-nowrap overflow-hidden border-transparent select-none',
@@ -141,6 +143,8 @@ export const TableIndexCell = memo(
 
     return (
       <Box
+        data-column-id={cell.column.id}
+        data-row-index={cell.row.index}
         data-testid={setDataTestId(`data-table-cell-container-${cell.column.id}-${cell.row.index}`)}
         className={cn(
           'whitespace-nowrap overflow-hidden border-transparent select-none',

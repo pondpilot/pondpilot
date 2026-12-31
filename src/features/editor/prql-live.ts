@@ -1,5 +1,6 @@
 import type { TabId } from '@models/tab';
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { getPrqlCompletionContext, PrqlColumn } from '@utils/prql/completion';
 import {
   explainCompilerError,
   findPrqlWarnings,
@@ -13,6 +14,13 @@ import {
   PrqlStepPosition,
 } from '@utils/prql/pipeline';
 import { getCountedSteps, getRowCountLabel } from '@utils/prql/row-counts';
+import {
+  addPrqlStep,
+  applyEdits,
+  getNameChoices,
+  PrqlNameChoice,
+  PrqlStepRequest,
+} from '@utils/prql/steps';
 
 import { monaco } from './monaco-setup';
 import { PrqlDatabase } from './prql-database';
@@ -41,10 +49,15 @@ export type PrqlLiveStep = {
  */
 export type PrqlLiveStatus = 'on' | 'error' | 'remote' | 'unsafe' | 'foreign';
 
+/** What came of a step from a click. An `unchecked` one waits for the user to run it. */
+export type PrqlStepOutcome = 'shown' | 'needs-run' | 'unchecked' | 'refused';
+
 export type PrqlLiveOptions = {
   isEnabled: boolean;
   remoteCatalogs: Set<string>;
   currentCatalog?: string | null;
+  /** The SQL of the result in the table, also after a reload. */
+  getShownSql: () => string | null;
   isTrusted: boolean;
   onStep: (step: PrqlLiveStep) => void;
   onStatus: (status: PrqlLiveStatus) => void;
@@ -64,12 +77,15 @@ export class PrqlLive {
   private stepRequest = 0;
   private editTimer: number | undefined;
   private cursorTimer: number | undefined;
+  /** Until the user does something here, the query could be anybody's. */
   private isTouched = false;
   private runs = 0;
   private isOutdated = false;
   /** Live was paused, so nobody knows any more which step the table shows. */
   private wasPaused = false;
   private shownSql: string | null = null;
+  /** Moves with the text, to know behind which step a new one goes. */
+  private readonly shownEnd: monaco.editor.IEditorDecorationsCollection;
   private problems: PrqlProblem[] = [];
   /** The version of the text that the positions of the problems belong to. */
   private problemsVersion = 0;
@@ -81,6 +97,7 @@ export class PrqlLive {
   ) {
     this.model = editor.getModel()!;
     this.counts = editor.createDecorationsCollection();
+    this.shownEnd = editor.createDecorationsCollection();
     this.editor = editor;
 
     const touch = () => {
@@ -146,7 +163,8 @@ export class PrqlLive {
    * The user runs the query. The table keeps that result until they go on.
    * Returns what to call when the run has ended.
    */
-  startRun(): () => void {
+  startRun(end: number): () => void {
+    this.markShownEnd(end);
     this.runs += 1;
     this.forgetStep();
     this.analysis.abort();
@@ -170,6 +188,7 @@ export class PrqlLive {
     window.clearTimeout(this.cursorTimer);
     this.stepRequest += 1;
     this.counts.clear();
+    this.shownEnd.clear();
     this.disposables.forEach((disposable) => disposable.dispose());
   }
 
@@ -319,6 +338,7 @@ export class PrqlLive {
     onStatus('on');
     const isReload = sql === this.shownSql && this.isOutdated;
     this.shownSql = sql;
+    this.markShownEnd(position.pipeline.steps[position.index].end);
     this.isOutdated = false;
     this.wasPaused = false;
     onStep({
@@ -327,6 +347,138 @@ export class PrqlLive {
       isWholeQuery: this.isLastStep(source, position),
       isReload,
     });
+  }
+
+  private markShownEnd(end: number): void {
+    // The last character of the step, without the steps that somebody types behind it.
+    this.shownEnd.set([
+      {
+        range: this.toRange(Math.max(0, end - 1), end),
+        options: {
+          stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+        },
+      },
+    ]);
+  }
+
+  /** The step that the table shows. After a reload, only its SQL is known. */
+  private async findShownStep(source: string): Promise<PrqlStepPosition | null> {
+    const [shown] = this.shownEnd.getRanges();
+    if (shown) return findPrqlStep(source, this.model.getOffsetAt(shown.getEndPosition()) - 1);
+
+    const shownSql = this.getOptions().getShownSql()?.trim();
+    for (const pipeline of parsePrqlPipelines(source).reverse()) {
+      for (let index = pipeline.steps.length - 1; index >= 0; index -= 1) {
+        const query = await this.database?.getQuery(getPrqlUpToStep(source, { pipeline, index }));
+        if (query && query.sql === shownSql) return { pipeline, index };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Adds a step behind the one that the table shows, and goes there. This is
+   * refused if the result does not belong to the query any more.
+   */
+  async addStep(request: PrqlStepRequest): Promise<PrqlStepOutcome> {
+    this.isTouched = true;
+    const source = this.model.getValue();
+    const position = await this.findShownStep(source);
+    if (!position || this.runs > 0) return 'refused';
+
+    const { signal } = new AbortController();
+    const part = getPrqlUpToStep(source, position);
+    // Somebody changed that step, and it does not compile now.
+    if (this.database && !(await this.database.getQuery(part))) return 'refused';
+    const choices = await this.getNameChoices(source, part);
+    let edit = addPrqlStep(source, position, request, choices[0]);
+    let isImpossible = true;
+    for (const write of choices) {
+      const candidate = addPrqlStep(source, position, request, write);
+      const text = applyEdits(source, candidate);
+      const step = findPrqlStep(text, candidate.cursor);
+      const description =
+        step && (await this.database?.describe(getPrqlUpToStep(text, step), signal, true));
+      // Without an answer, as for a query that must not run by itself, try it.
+      if (!description) isImpossible = false;
+      if (description && 'columns' in description) {
+        isImpossible = false;
+        edit = candidate;
+        if (request.type === 'filter' && request.operator === '!=' && request.literal !== 'null') {
+          const empty = addPrqlStep(
+            part,
+            findPrqlStep(part, part.length)!,
+            {
+              ...request,
+              operator: '==',
+              literal: 'null',
+            },
+            write,
+          );
+          if (await this.countWithin(applyEdits(part, empty), MAX_COUNT_MS, signal)) {
+            edit = addPrqlStep(source, position, { ...request, keepsNull: true }, write);
+          }
+        }
+        break;
+      }
+    }
+    // Somebody typed in the meantime.
+    if (isImpossible || this.model.isDisposed() || this.model.getValue() !== source) {
+      return 'refused';
+    }
+
+    this.editor.pushUndoStop();
+    this.editor.executeEdits(
+      'prql-step',
+      edit.edits.map(({ start, end, text }) => ({
+        range: this.toRange(start, end),
+        text,
+        forceMoveMarkers: true,
+      })),
+    );
+    this.editor.pushUndoStop();
+    const cursor = this.model.getPositionAt(edit.cursor);
+    this.editor.setPosition(cursor);
+    this.editor.revealPositionInCenterIfOutsideViewport(cursor);
+    this.editor.focus();
+
+    const text = this.model.getValue();
+    const query = await this.database?.getQuery(
+      getPrqlUpToStep(text, findPrqlStep(text, edit.cursor)!),
+    );
+    // The step can hold a value from the data, so it must not run what it hides.
+    if (!query?.isSafe || query.reach === 'computed') return 'unchecked';
+    return this.getOptions().isEnabled && query.reach === 'local' ? 'shown' : 'needs-run';
+  }
+
+  private async getNameChoices(source: string, part: string): Promise<PrqlNameChoice[]> {
+    const { relations } = getPrqlCompletionContext(`${part}\n`, part.length + 1);
+    const columns = new Map<string, string[]>();
+    if (relations.length > 1) {
+      for (const { alias, source: table } of relations) {
+        columns.set(
+          alias,
+          (await this.describeTable(source, table)).map(({ name }) => name),
+        );
+      }
+    }
+    return getNameChoices(
+      relations.map(({ alias }) => alias),
+      columns,
+    );
+  }
+
+  /** The columns of a table, a file, or a name that `let` defines. */
+  async describeTable(source: string, table: string): Promise<PrqlColumn[]> {
+    const main = parsePrqlPipelines(source).find(({ declaration }) => !declaration);
+    const declarations = source.slice(0, main?.steps[0].start ?? 0);
+    const { signal } = new AbortController();
+    const description = await this.database?.describe(
+      `${declarations}from ${table}`,
+      signal,
+      this.isTouched,
+    );
+    return description && 'columns' in description ? description.columns : [];
   }
 
   private isLastStep(source: string, { pipeline, index }: PrqlStepPosition): boolean {

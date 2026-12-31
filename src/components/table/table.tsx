@@ -1,4 +1,4 @@
-import { ColumnMeta, GetRowClassName } from '@components/table/model';
+import { ColumnMeta, GetRowClassName, TableContextMenuTarget } from '@components/table/model';
 import { Text } from '@mantine/core';
 import { useDidUpdate, useHotkeys } from '@mantine/hooks';
 import { DataTableSlice } from '@models/data-adapter';
@@ -35,6 +35,8 @@ interface TableProps {
   onColumnSelectChange: (column: DBColumn | null) => void;
   onColumnResizeChange?: (columnSizes: ColumnSizeCache) => void;
   getRowClassName?: GetRowClassName<DataRow>;
+  /** Replaces the menu of the browser on cells and column headers. */
+  onContextMenu?: (target: TableContextMenuTarget) => void;
 }
 
 export const Table = memo(
@@ -53,6 +55,7 @@ export const Table = memo(
     onRowSelectChange,
     onColumnResizeChange,
     getRowClassName,
+    onContextMenu,
   }: TableProps) => {
     const hasRows = dataSlice.data.length > 0;
 
@@ -210,8 +213,27 @@ export const Table = memo(
       ['Escape', clearSelection],
     ]);
 
+    // One handler for the whole table, as a page has thousands of cells.
+    const handleContextMenu = (event: React.MouseEvent) => {
+      const element = (event.target as HTMLElement).closest<HTMLElement>('[data-column-id]');
+      const column = schema.find(({ id }) => id === element?.dataset.columnId);
+      if (!onContextMenu || !element || !column) return;
+
+      event.preventDefault();
+      const { rowIndex } = element.dataset;
+      onContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        column,
+        selectedColumns: schema.filter(({ id }) => selectedCols[id]),
+        cell: rowIndex ? { value: dataSlice.data[Number(rowIndex)]?.[column.id] } : undefined,
+      });
+    };
+
     return (
+      // eslint-disable-next-line jsx-a11y/no-static-element-interactions
       <div
+        onContextMenu={onContextMenu && handleContextMenu}
         style={{
           ...columnSizeVars,
           width: table.getTotalSize(),

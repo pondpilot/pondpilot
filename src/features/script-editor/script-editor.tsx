@@ -41,10 +41,21 @@ import { KEY_BINDING } from '@utils/hotkey/key-matcher';
 import { describeCompilerError } from '@utils/prql/fixes';
 import { findPrqlStep, getPrqlUpToStep } from '@utils/prql/pipeline';
 import { getRemoteCatalogs } from '@utils/prql/remote';
+import type { PrqlStepRequest } from '@utils/prql/steps';
 import { getScriptLanguage } from '@utils/script-language';
 import { getScriptMetadata } from '@utils/script-version';
 import { setDataTestId } from '@utils/test-id';
-import { Ref, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  Ref,
+  RefObject,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 
 import { ScriptEditorDataStatePane } from './components';
 import { showGeneratedSql } from './components/generated-sql-modal';
@@ -107,6 +118,8 @@ interface ScriptEditorProps {
   runScriptQuery: (query: string, isWholeScript: boolean) => Promise<void>;
   /** Shows the data of a query that is known to work and only reads. */
   showLiveQuery?: (sql: string, isReload: boolean) => void;
+  /** Gets a function that adds a step to a PRQL query. */
+  addStepRef?: RefObject<((request: PrqlStepRequest) => void) | null>;
 }
 
 export const ScriptEditor = ({
@@ -116,6 +129,7 @@ export const ScriptEditor = ({
   databaseReady = true,
   runScriptQuery,
   showLiveQuery,
+  addStepRef,
   scriptState,
 }: ScriptEditorProps) => {
   /**
@@ -356,6 +370,7 @@ export const ScriptEditor = ({
     const fullQuery = model.getValue();
     let queryToRun = mode === 'selection' ? selectedText || statementText || fullQuery : fullQuery;
     let lastLine: number | null = null;
+    let shownEnd = fullQuery.length;
 
     // A part of a PRQL query only makes sense together with the steps before it.
     if (language === 'prql') {
@@ -363,13 +378,14 @@ export const ScriptEditor = ({
       const step = mode === 'selection' ? findPrqlStep(fullQuery, cursorOffset) : null;
       if (step) {
         queryToRun = getPrqlUpToStep(fullQuery, step);
-        lastLine = model.getPositionAt(queryToRun.length).lineNumber;
+        shownEnd = step.pipeline.steps[step.index].end;
+        lastLine = model.getPositionAt(shownEnd).lineNumber;
       }
     }
     setRanUpToLine(lastLine);
     setLiveStep(null);
     // The table belongs to this run until it has ended.
-    const endRun = editorHandle?.live?.startRun();
+    const endRun = editorHandle?.live?.startRun(shownEnd);
     try {
       await run(queryToRun, fullQuery);
     } finally {
@@ -677,6 +693,26 @@ export const ScriptEditor = ({
     });
   };
 
+  useImperativeHandle(addStepRef, () => async (request: PrqlStepRequest) => {
+    const outcome = await editorRef.current?.live?.addStep(request);
+    if (outcome === 'needs-run') runSelectionFromEditor();
+    if (outcome === 'unchecked') {
+      showAlert({
+        title: 'Step added',
+        message: 'Press Run to see its result.',
+        autoClose: ALERT_TIMING.LONG,
+      });
+    }
+    if (outcome === 'refused') {
+      showAlert({
+        title: 'No step added',
+        message: 'The query has changed since this result. Run it again first.',
+        color: 'yellow',
+        autoClose: ALERT_TIMING.LONG,
+      });
+    }
+  });
+
   const handleEditorKeyDown = (e: monaco.IKeyboardEvent) => {
     if (KEY_BINDING.save.match(e)) {
       handleQuerySave().catch((error) => {
@@ -779,6 +815,10 @@ export const ScriptEditor = ({
                   isLive={preferences.prqlLive && !!showLiveQuery}
                   isTrusted={!sqlScript?.isForeign}
                   remoteCatalogs={remoteCatalogs}
+                  getShownSql={() => {
+                    const tab = useAppStore.getState().tabs.get(tabId);
+                    return tab?.type === 'script' ? tab.lastExecutedQuery : null;
+                  }}
                   onLiveStatus={(status) => {
                     setLiveStatus(status);
                     // The table still has the data of an older query then.

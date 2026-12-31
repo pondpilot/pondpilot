@@ -7,6 +7,7 @@ import type { SchemaMetadata } from '@pondpilot/flowscope-core';
 import {
   getPrqlCompletionContext,
   getPrqlCompletions,
+  getRelationColumns,
   PrqlColumn,
   PrqlCompletionKind,
 } from '@utils/prql/completion';
@@ -49,6 +50,8 @@ interface PrqlEditorProps {
   onBlur: () => void;
   onRun: () => void;
   onRunToCursor: () => void;
+  /** The SQL of the result in the table. */
+  getShownSql: () => string | null;
   onLiveStep: (step: PrqlLiveStep) => void;
   onLiveStatus: (status: PrqlLiveStatus) => void;
   onKeyDown: (event: monaco.IKeyboardEvent) => void;
@@ -131,6 +134,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
         isTrusted: latestRef.current.isTrusted,
         remoteCatalogs: latestRef.current.remoteCatalogs,
         currentCatalog: currentSchema?.defaultCatalog,
+        getShownSql: latestRef.current.getShownSql,
         onStep: onLiveStep,
         onStatus: onLiveStatus,
       };
@@ -239,7 +243,23 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
             position.lineNumber,
             word.endColumn,
           );
-          const completions = getPrqlCompletions(context, columns, latestRef.current.schema);
+          // The schema has no files and no names from `let`.
+          const relationColumns = new Map<string, PrqlColumn[]>();
+          if (context.relations.length > 1 || context.qualifier) {
+            for (const { source: table } of context.relations) {
+              if (!getRelationColumns(table, latestRef.current.schema).length) {
+                relationColumns.set(table, await live.describeTable(target.getValue(), table));
+              }
+            }
+          }
+          if (target.isDisposed()) return { suggestions: [] };
+
+          const completions = getPrqlCompletions(
+            context,
+            columns,
+            latestRef.current.schema,
+            relationColumns,
+          );
           return {
             suggestions: completions.map((item, index) => ({
               label: item.label,
@@ -280,6 +300,8 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
           automaticLayout: true,
           linkedEditing: false,
           codeLens: false,
+          // Behind a word that is complete, Enter starts the next step.
+          acceptSuggestionOnEnter: 'smart',
         }}
       />
     </div>

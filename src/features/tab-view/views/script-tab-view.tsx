@@ -17,6 +17,7 @@ import { checkIsRead } from '@features/editor/prql-safety';
 import { ScriptEditor } from '@features/script-editor';
 import { showGeneratedSql } from '@features/script-editor/components/generated-sql-modal';
 import { useEditorPreferences } from '@hooks/use-editor-preferences';
+import { Stack } from '@mantine/core';
 import { ChartConfig, DEFAULT_CHART_CONFIG, DEFAULT_VIEW_MODE, ViewMode } from '@models/chart';
 import { ScriptExecutionState } from '@models/sql-script';
 import { ScriptTab, TabId } from '@models/tab';
@@ -52,6 +53,7 @@ import {
 } from '@utils/editor/sql';
 import { isNotReadableError, getErrorMessage } from '@utils/error-classification';
 import { describeCompilerError, describeProblem } from '@utils/prql/fixes';
+import type { PrqlStepRequest } from '@utils/prql/steps';
 import { pooledConnectionQueryWithCorsRetry } from '@utils/query-with-cors-retry';
 import { formatSQLSafe } from '@utils/sql-formatter';
 import { Allotment } from 'allotment';
@@ -678,6 +680,9 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
     ],
   );
 
+  const addStepRef = useRef<((request: PrqlStepRequest) => void) | null>(null);
+  const addStep = useCallback((request: PrqlStepRequest) => addStepRef.current?.(request), []);
+
   const showLiveQuery = useCallback(
     (sql: string, isReload: boolean) => {
       setScriptExecutionState('idle');
@@ -721,40 +726,45 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             active={active}
             runScriptQuery={runScriptQuery}
             showLiveQuery={showLiveQuery}
+            addStepRef={addStepRef}
             scriptState={scriptExecutionState}
           />
         </Allotment.Pane>
 
         <Allotment.Pane preferredSize={tab.dataViewPaneHeight} minSize={120}>
-          <DataViewInfoPane
-            dataAdapter={dataAdapter}
-            tabType={tab.type}
-            tabId={tab.id}
-            viewMode={viewMode}
-            chartConfig={chartConfig}
-            onViewModeChange={handleViewModeChange}
-            onChartConfigChange={handleChartConfigChange}
-            chartRef={chartRef}
-            xAxisCandidates={chartDataResult.xAxisCandidates}
-            yAxisCandidates={chartDataResult.yAxisCandidates}
-            groupByCandidates={chartDataResult.groupByCandidates}
-            chartData={chartDataResult.chartData}
-            pieChartData={chartDataResult.pieChartData}
-            multiplesData={smallMultiplesResult.multiplesData}
-          />
-          <DataView
-            active={active}
-            dataAdapter={dataAdapter}
-            tabId={tab.id}
-            tabType={tab.type}
-            viewMode={viewMode}
-            chartConfig={chartConfig}
-            onChartConfigChange={handleChartConfigChange}
-            onViewModeChange={handleViewModeChange}
-            chartRef={chartRef}
-            chartDataResult={chartDataResult}
-            smallMultiplesResult={smallMultiplesResult}
-          />
+          {/* Shares the height between both. The data view alone would take all of it. */}
+          <Stack className="gap-0 h-full">
+            <DataViewInfoPane
+              dataAdapter={dataAdapter}
+              tabType={tab.type}
+              tabId={tab.id}
+              viewMode={viewMode}
+              chartConfig={chartConfig}
+              onViewModeChange={handleViewModeChange}
+              onChartConfigChange={handleChartConfigChange}
+              chartRef={chartRef}
+              xAxisCandidates={chartDataResult.xAxisCandidates}
+              yAxisCandidates={chartDataResult.yAxisCandidates}
+              groupByCandidates={chartDataResult.groupByCandidates}
+              chartData={chartDataResult.chartData}
+              pieChartData={chartDataResult.pieChartData}
+              multiplesData={smallMultiplesResult.multiplesData}
+            />
+            <DataView
+              onAddStep={isPrql ? addStep : undefined}
+              active={active}
+              dataAdapter={dataAdapter}
+              tabId={tab.id}
+              tabType={tab.type}
+              viewMode={viewMode}
+              chartConfig={chartConfig}
+              onChartConfigChange={handleChartConfigChange}
+              onViewModeChange={handleViewModeChange}
+              chartRef={chartRef}
+              chartDataResult={chartDataResult}
+              smallMultiplesResult={smallMultiplesResult}
+            />
+          </Stack>
         </Allotment.Pane>
       </Allotment>
     </div>
