@@ -168,7 +168,7 @@ test "PRQL queries keep their language in links, files and archives" {
 test "the first PRQL query asks for its compiler" {
     provide { Duck, std.sys.Host, RemoteDriver } {
         let s = State {}
-        s.plugin.next = .Query { current: true }
+        s.plugin.next = .Query { task: PrqlTask { kind: "step" } }
         s.plugin.needed = 4577838
         show_dialog(mut s, "plugin")
         plugin_update(mut s, .Accept)
@@ -179,4 +179,103 @@ test "the first PRQL query asks for its compiler" {
         assert s.dialog.kind == "plugin" && s.dialog.error == "Download cancelled." && s.plugin.next is .Query { .. }
         assert plugin_location(PRQL, 0).starts_with("https://github.com/PRQL/prql/releases/download/0.13.14/")
     }
+}
+
+priv fn prql_test_state(setup: str) -> State needs { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+    let s = restore("", "")
+    s.db = open_database("")
+    new_script(mut s, "setup", setup)
+    prql_test_run(mut s)
+    assert s.grid.error == ""
+    move s
+}
+
+priv fn prql_test_run(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    run_editor(mut s, false)
+    if s.grid.busy { Duck.wait(s.grid.id) }
+    poll_tabs(mut s)
+}
+
+test "after the download, only the query that asked for it goes on" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE SEQUENCE ticks")
+        defer release_grids(mut s)
+        new_script(mut s, "mine", "from s\"SELECT 7 AS n\"", PRQL)
+        let t = s.tabs[s.active]
+        let task = PrqlTask { tab: t.meta.info.id, rev: t.doc.rev() }
+        s.plugin.next = .Query { task: task.clone() }
+        plugin_finish(mut s)
+        assert s.grid.busy
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some("7")
+        // The query of a link opens while the download goes on.
+        import_script(mut s, SharedScript { name: "link", content: "from s\"SELECT 8 AS n\"", language: PRQL })
+        s.plugin.next = .Query { task: task.clone() }
+        plugin_finish(mut s)
+        assert !s.grid.busy && s.grid.id == 0
+        // The same tab, but another text.
+        let mine = s.tabs.len() - 2
+        activate(mut s, mine)
+        editor_replace(mut s.tabs[mine], flowscope.Span { start: 0, end: 0 }, "# new\n")
+        s.plugin.next = .Query { task }
+        plugin_finish(mut s)
+        assert !s.grid.busy
+    }
+}
+
+test "every PRQL command asks for the compiler, not for something else" {
+    provide { Duck, std.sys.Host, RemoteDriver } {
+        for kind in ["run", "step", "sql", "format"] {
+            let s = State {}
+            let t = document_tab(mut s, "", "from a", "q")
+            set_language(mut t, PRQL)
+            push_tab(mut s, move t)
+            prql_ask(mut s, kind, 4577838)
+            assert s.dialog.kind == "plugin"
+            plugin_update(mut s, .Accept)
+            assert s.plugin.name == PRQL && s.plugin.next is .Query { task } && task.kind == kind
+        }
+        // Another download goes on, and keeps what it was for.
+        let s = State {}
+        let t = document_tab(mut s, "", "from a", "q")
+        push_tab(mut s, move t)
+        plugin_queue(mut s, SQLITE_PLUGIN, 10, .Files)
+        prql_ask(mut s, "run", 4577838)
+        assert s.plugin.name == SQLITE_PLUGIN && s.plugin.next is .Files && !s.status.is_empty()
+    }
+}
+
+test "a PRQL query calls no functions that change data" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE t AS SELECT 1 AS nextval; CREATE SEQUENCE ticks")
+        defer release_grids(mut s)
+        for sql in ["SELECT nextval('ticks')", "SELECT \"NextVal\" ('ticks')", "SELECT * FROM ducklake_expire_snapshots('lake')",
+            "SELECT * FROM postgres_execute('db', 'DROP TABLE a')", "SELECT 1; SELECT 2", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"] {
+            assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql false"
+        }
+        for sql in ["SELECT nextval FROM t", "SELECT * FROM ducklake_snapshots('lake')", "SELECT 'nextval(1)', count(*) FROM t"] {
+            assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql true"
+        }
+    }
+}
+
+test "a duplicate of a PRQL query is one too" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("SELECT 1")
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        library_update(mut s, .Duplicate)
+        assert is_prql(s.tabs[s.active]) && s.tabs[s.active].doc.text() == "from orders"
+    }
+}
+
+test "a name that PRQL cannot write is not suggested" {
+    let schema: Vec<flowscope.SchemaTable> = [flowscope.SchemaTable { name: "odd", columns: [flowscope.ColumnSchema { name: "a`b" }, flowscope.ColumnSchema { name: "a c" }] }]
+    let t = tab("", "from odd\nselect a", PRQL)
+    place(mut t, 17, false)
+    prql_complete(mut t, schema, false)
+    let labels: Vec<str> = []
+    for item in t.suggestions { if item.kind == "column" { labels.push(item.label.clone()) } }
+    assert labels == ["a c"]
 }
