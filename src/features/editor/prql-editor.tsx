@@ -58,6 +58,7 @@ interface PrqlEditorProps {
   getShownSql: () => string | null;
   onLiveStep: (step: PrqlLiveStep) => void;
   onLiveStatus: (status: PrqlLiveStatus) => void;
+  onLiveProblem: (problem: string | null) => void;
   onKeyDown: (event: monaco.IKeyboardEvent) => void;
 }
 
@@ -133,7 +134,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     monaco.editor.setTheme(themeName);
 
     const live = new PrqlLive(editor, latestRef.current.tabId, () => {
-      const { onLiveStep, onLiveStatus, schema: currentSchema } = latestRef.current;
+      const { onLiveStep, onLiveStatus, onLiveProblem, schema: currentSchema } = latestRef.current;
       return {
         isEnabled: latestRef.current.isLive,
         isTrusted: latestRef.current.isTrusted,
@@ -142,6 +143,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
         getShownSql: latestRef.current.getShownSql,
         onStep: onLiveStep,
         onStatus: onLiveStatus,
+        onProblem: onLiveProblem,
       };
     });
     liveRef.current = live;

@@ -163,6 +163,7 @@ export const ScriptEditor = ({
   const { preferences, updatePreference } = useEditorPreferences();
   const [liveStep, setLiveStep] = useState<PrqlLiveStep | null>(null);
   const [liveStatus, setLiveStatus] = useState<PrqlLiveStatus>('on');
+  const [liveProblem, setLiveProblem] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [lastExecutedContent, setLastExecutedContent] = useState('');
   const [shouldShowVersionHistory, setShouldShowVersionHistory] = useState(false);
@@ -771,6 +772,7 @@ export const ScriptEditor = ({
               ? {
                   isEnabled: preferences.prqlLive,
                   status: liveStatus,
+                  problem: liveProblem,
                   onToggle: () => {
                     setLiveStep(null);
                     if (sqlScript.isForeign) {
@@ -823,6 +825,7 @@ export const ScriptEditor = ({
                     const tab = useAppStore.getState().tabs.get(tabId);
                     return tab?.type === 'script' ? tab.lastExecutedQuery : null;
                   }}
+                  onLiveProblem={setLiveProblem}
                   onLiveStatus={(status) => {
                     setLiveStatus(status);
                     // The table still has the data of an older query then.

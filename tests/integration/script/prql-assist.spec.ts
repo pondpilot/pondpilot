@@ -224,7 +224,9 @@ test('says when the table shows an older result', async ({
   await fillScript('from orders\ntake 2');
   await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
   await page.keyboard.type('\nfilter amount >');
-  await expect(activeScriptEditor.getByText('Live: the last result')).toBeVisible();
+  await expect(
+    activeScriptEditor.getByText(/^Last result\. Line 3: Something is missing/),
+  ).toBeVisible();
   await page.keyboard.type(' 5');
   await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
 });
