@@ -70,6 +70,13 @@ describe('SQL to PRQL', () => {
     expect(() => convert(sampled, columns, false)).toThrow(UnsupportedSqlError);
   });
 
+  it('refuses a name with a backtick instead of reading another column', () => {
+    const { tree, columns } = find('AS ');
+    const text = JSON.stringify(tree).replace(/"alias":"[^"]+"/, '"alias":"a`b"');
+    expect(text).toContain('a`b');
+    expect(() => convert(JSON.parse(text), columns, false)).toThrow(/the name a`b/);
+  });
+
   it('keeps comments, but no text that looks like one', () => {
     expect(
       getSqlComments('-- first\nSELECT \'-- no\', "/* no */" /* one\n * two */ FROM t --last'),

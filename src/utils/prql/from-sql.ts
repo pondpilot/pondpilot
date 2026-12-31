@@ -7,7 +7,12 @@
  * Those parts come back as placeholders, as only DuckDB can write them, see
  * `SqlConversion.rawParts`.
  */
-import { isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
+import {
+  canWritePrqlName,
+  isPrqlLibraryName,
+  quotePrqlColumn as quoteColumn,
+  quotePrqlName as quoteName,
+} from './names';
 import { toPrqlLiteral } from './steps';
 
 /** A node of the tree. Its fields depend on `class` and `type`. */
@@ -20,6 +25,13 @@ export class UnsupportedSqlError extends Error {
     this.name = 'UnsupportedSqlError';
   }
 }
+
+const checkName = (name: string): string => {
+  if (!canWritePrqlName(name)) throw new UnsupportedSqlError(`the name ${name}`);
+  return name;
+};
+const quotePrqlName = (name: string) => quoteName(checkName(name));
+const quotePrqlColumn = (name: string) => quoteColumn(checkName(name));
 
 export type SqlConversionOptions = {
   /** Names of functions that turn many rows into one. */
