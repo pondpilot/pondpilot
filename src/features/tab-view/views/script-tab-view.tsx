@@ -166,7 +166,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
   const language = useAppStore((state) => state.sqlScripts.get(tab.sqlScriptId)?.language);
   const isPrql = language === 'prql';
 
-  const runScriptQuery = useCallback(
+  const executeScript = useCallback(
     async (query: string, isWholeScript: boolean) => {
       setScriptExecutionState('running');
 
@@ -355,17 +355,19 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         };
 
         const commitTransactionIfActive = async () => {
-          if (transactionActive) {
-            await conn.query('COMMIT');
-            transactionActive = false;
-          }
+          if (!transactionActive) return;
+          // DuckDB ends a transaction that it cannot commit.
+          transactionActive = false;
+          await conn.query('COMMIT');
         };
 
         const rollbackTransactionIfActive = async () => {
-          if (transactionActive) {
-            await conn.query('ROLLBACK');
-            transactionActive = false;
-          }
+          if (!transactionActive) return;
+          transactionActive = false;
+          // The error that led here says more than that of the rollback.
+          await conn.query('ROLLBACK').catch((error) => {
+            console.error('Could not roll back a script:', error);
+          });
         };
 
         const runQueryWithFileSyncAndRetry = async (statement: ClassifiedSQLStatement) => {
@@ -662,6 +664,21 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       tab.sqlScriptId,
       formatStatementError,
     ],
+  );
+
+  const runScriptQuery = useCallback(
+    async (query: string, isWholeScript: boolean) => {
+      try {
+        await executeScript(query, isWholeScript);
+      } catch (error) {
+        // Without this, the tab would say "Processing Query..." for ever.
+        const message = getErrorMessage(error);
+        console.error('Error running a script:', error);
+        setScriptExecutionState('error');
+        showError({ title: 'Could not run the query', message });
+      }
+    },
+    [executeScript],
   );
 
   const setPanelSize = ([editor, table]: number[]) => {
