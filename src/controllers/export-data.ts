@@ -1,3 +1,4 @@
+import { getScriptFileName } from '@utils/script-language';
 import JSZip from 'jszip';
 
 import { useAppStore } from '../store/app-store';
@@ -11,7 +12,7 @@ export async function exportSQLScripts(): Promise<Blob | null> {
   const zip = new JSZip();
 
   for (const sqlScript of sqlScripts.values()) {
-    zip.file(`${sqlScript.name}.sql`, sqlScript.content);
+    zip.file(getScriptFileName(sqlScript), sqlScript.content);
   }
 
   try {

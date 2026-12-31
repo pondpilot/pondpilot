@@ -2,6 +2,8 @@
 
 Run from `native/` with the locked web dependencies installed at the repository root, Node 24 or newer, Git, uv, Python 3.11 or newer and a disk-backed `TMPDIR`. The complete `just parity` recipe also uses the native setup for the script exchange checks.
 
+`bash native/tests/verifiers.sh` runs the verifier tests as CI does, against the web revision in `native/tests/web-revision`. A new web feature does not affect them. Move the revision when the desktop app and its procedures have caught up.
+
 ## Inventory and drift
 
 ```sh

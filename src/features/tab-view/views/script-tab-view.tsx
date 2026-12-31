@@ -13,6 +13,7 @@ import {
 import { useChartData, useSmallMultiplesData } from '@features/chart-view';
 import { useInitializedDuckDBConnectionPool } from '@features/duckdb-context/duckdb-context';
 import { ScriptEditor } from '@features/script-editor';
+import { showGeneratedSql } from '@features/script-editor/components/generated-sql-modal';
 import { useEditorPreferences } from '@hooks/use-editor-preferences';
 import { ChartConfig, DEFAULT_CHART_CONFIG, DEFAULT_VIEW_MODE, ViewMode } from '@models/chart';
 import { ScriptExecutionState } from '@models/sql-script';
@@ -47,11 +48,13 @@ import {
   ClassifiedSQLStatement,
 } from '@utils/editor/sql';
 import { isNotReadableError, getErrorMessage } from '@utils/error-classification';
+import { describePrqlError } from '@utils/prql/compiler';
 import { pooledConnectionQueryWithCorsRetry } from '@utils/query-with-cors-retry';
 import { formatSQLSafe } from '@utils/sql-formatter';
 import { Allotment } from 'allotment';
 import { memo, useCallback, useRef, useState } from 'react';
 
+import { compilePrql } from '../../../workers/prql-client';
 import { DataView, DataViewInfoPane } from '../components';
 import { useDataAdapter } from '../hooks/use-data-adapter';
 
@@ -159,14 +162,35 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
     [],
   );
 
+  const language = useAppStore((state) => state.sqlScripts.get(tab.sqlScriptId)?.language);
+  const isPrql = language === 'prql';
+
   const runScriptQuery = useCallback(
     async (query: string, isWholeScript: boolean) => {
       setScriptExecutionState('running');
 
+      let queryToExecute = query;
+      if (isPrql) {
+        const failed = (message: string) => {
+          setScriptExecutionState('error');
+          showError({ title: 'Error in PRQL query', message });
+        };
+        try {
+          const compiled = await compilePrql(query);
+          if (!compiled.ok) {
+            failed(describePrqlError(query, compiled.errors[0]));
+            return;
+          }
+          queryToExecute = compiled.output;
+        } catch (error) {
+          failed(getErrorMessage(error));
+          return;
+        }
+      }
+
       // Format query if preference is enabled. The result replaces the script,
       // so this must not happen when only a part of it runs.
-      let queryToExecute = query;
-      if (preferences.formatOnRun && isWholeScript) {
+      if (preferences.formatOnRun && isWholeScript && !isPrql) {
         const formatResult = formatSQLSafe(query);
         if (formatResult.success) {
           queryToExecute = formatResult.result;
@@ -189,6 +213,20 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
 
       // Classify statements
       const classifiedStatements = classifySQLStatements(statements);
+
+      // PRQL only reads data. Raw SQL inside of it must not get around that.
+      if (
+        isPrql &&
+        (classifiedStatements.length !== 1 ||
+          !SelectableStatements.includes(classifiedStatements[0].type))
+      ) {
+        setScriptExecutionState('error');
+        showError({
+          title: 'Error in PRQL query',
+          message: 'A PRQL query can only read data. Use a SQL query for other statements.',
+        });
+        return;
+      }
 
       // Check if the statements are valid
       const errors = validateStatements(classifiedStatements, protectedViews);
@@ -437,6 +475,19 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
               statementIndex: lastStatement.statementIndex,
               statementCode: lastStatement.code.substring(0, 200),
             });
+            if (isPrql) {
+              // The message is about the generated SQL, which the user has not seen.
+              const { name } = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
+              showErrorWithAction({
+                title: 'Error executing PRQL query',
+                message,
+                action: {
+                  label: 'Show SQL',
+                  onClick: () => showGeneratedSql(name, queryToExecute),
+                },
+              });
+              return;
+            }
             showErrorWithAction({
               title: 'Error executing SQL statement',
               message: formatStatementError(lastStatement, message),
@@ -609,6 +660,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       tabId,
       incrementScriptVersion,
       preferences,
+      isPrql,
       tab.id,
       tab.sqlScriptId,
       formatStatementError,

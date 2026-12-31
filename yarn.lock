@@ -10918,6 +10918,7 @@ __metadata:
     postcss-simple-vars: "npm:7.0.1"
     prettier: "npm:3.9.5"
     prop-types: "npm:15.8.1"
+    prqlc: "npm:0.13.14"
     react: "npm:19.2.7"
     react-dom: "npm:19.2.7"
     react-error-boundary: "npm:6.1.2"
@@ -11182,6 +11183,13 @@ __metadata:
   version: 7.0.0
   resolution: "property-information@npm:7.0.0"
   checksum: 10c0/bf443e3bbdfc154da8f4ff4c85ed97c3d21f5e5f77cce84d2fd653c6dfb974a75ad61eafbccb2b8d2285942be35d763eaa99d51e29dccc28b40917d3f018107e
+  languageName: node
+  linkType: hard
+
+"prqlc@npm:0.13.14":
+  version: 0.13.14
+  resolution: "prqlc@npm:0.13.14"
+  checksum: 10c0/60460d8a147f99247cdb79f1fd77cee94753f37a0717ab3179a6febdd690a40b0e4f679f42278216bbb21289adb0986b4dfe6c4c32712b49d9218178d5f80e73
   languageName: node
   linkType: hard
 

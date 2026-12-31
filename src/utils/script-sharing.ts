@@ -2,7 +2,7 @@
  * Utilities for encoding and decoding shared SQL scripts via URLs
  */
 
-import { SQLScript } from '@models/sql-script';
+import { ScriptLanguage, SQLScript } from '@models/sql-script';
 import { makeSQLScriptId } from '@utils/sql-script';
 import { gunzipSync, gzipSync, strFromU8, strToU8 } from 'fflate';
 
@@ -41,12 +41,15 @@ function base64UrlEncode(bytes: Uint8Array): string {
 export interface SharedScript {
   name: string;
   content: string;
+  /** Absent for SQL. */
+  language?: ScriptLanguage;
 }
 
 export function encodeScriptToBase64(script: SQLScript | SharedScript): string {
   const shareableScript: SharedScript = {
     name: script.name,
     content: script.content,
+    ...(script.language === 'prql' && { language: script.language }),
   };
 
   const jsonString = JSON.stringify(shareableScript);
@@ -113,6 +116,11 @@ export function decodeBase64ToScript(base64String: string): SharedScript | null 
       return null;
     }
 
+    if (script.language !== undefined && !['sql', 'prql'].includes(script.language)) {
+      console.error('Invalid script format: unknown language');
+      return null;
+    }
+
     return script;
   } catch (error) {
     console.error('Error decoding shared script:', error);
@@ -131,5 +139,6 @@ export function sharedScriptToSQLScript(sharedScript: SharedScript): SQLScript {
     id: makeSQLScriptId(),
     name: sharedScript.name,
     content: sharedScript.content,
+    ...(sharedScript.language === 'prql' && { language: sharedScript.language }),
   };
 }

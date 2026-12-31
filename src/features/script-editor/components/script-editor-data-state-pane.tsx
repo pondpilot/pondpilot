@@ -3,11 +3,12 @@ import { ActionIcon, Button, Group, Text, Tooltip } from '@mantine/core';
 import { useDidUpdate, useOs } from '@mantine/hooks';
 import { modals } from '@mantine/modals';
 import { ScriptVersion } from '@models/script-version';
-import { ScriptExecutionState } from '@models/sql-script';
+import { ScriptExecutionState, ScriptLanguage } from '@models/sql-script';
 import {
   IconArrowLeft,
   IconCopy,
   IconFileSad,
+  IconFileTypeSql,
   IconHistory,
   IconPencil,
   IconRestore,
@@ -25,9 +26,13 @@ interface ScriptEditorDataStatePaneProps {
   selectedVersion?: ScriptVersion | null;
   sessionSelector?: ReactNode;
   runDisabled?: boolean;
+  language: ScriptLanguage;
+  /** Set after running a PRQL query only up to this line. */
+  ranUpToLine?: number | null;
 
   handleRunQuery: (mode?: 'all' | 'selection') => Promise<void>;
   onAIAssistantClick: () => void;
+  onShowSqlClick: () => void;
   onEnterHistoryMode?: () => void;
   onExitHistoryMode?: () => void;
   onRestoreVersion?: (version: ScriptVersion) => void;
@@ -41,8 +46,11 @@ export const ScriptEditorDataStatePane = ({
   selectedVersion,
   sessionSelector,
   runDisabled = false,
+  language,
+  ranUpToLine,
   handleRunQuery,
   onAIAssistantClick,
+  onShowSqlClick,
   onEnterHistoryMode,
   onExitHistoryMode,
   onRestoreVersion,
@@ -203,7 +211,7 @@ export const ScriptEditorDataStatePane = ({
         )}
         {!dirty && executedSuccess && !running && (
           <Text c="text-success" className="text-sm font-medium">
-            Query ran successfully
+            {ranUpToLine ? `Showing the data after line ${ranUpToLine}` : 'Query ran successfully'}
           </Text>
         )}
       </Group>
@@ -223,17 +231,34 @@ export const ScriptEditorDataStatePane = ({
               </ActionIcon>
             </Tooltip>
           )}
-          <Tooltip label={`AI Assistant (${isMacOS ? '⌘' : 'Ctrl'}+I)`} position="bottom">
-            <ActionIcon
-              c="background-accent"
-              aria-label="AI Assistant"
-              onClick={onAIAssistantClick}
-            >
-              <IconSparkles size={24} stroke={1.8} />
-            </ActionIcon>
-          </Tooltip>
+          {language === 'prql' ? (
+            <Tooltip label="Show Generated SQL" position="bottom">
+              <ActionIcon
+                c="background-accent"
+                aria-label="Show Generated SQL"
+                onClick={onShowSqlClick}
+                data-testid={setDataTestId('show-sql-button')}
+              >
+                <IconFileTypeSql size={22} stroke={1.8} />
+              </ActionIcon>
+            </Tooltip>
+          ) : (
+            <Tooltip label={`AI Assistant (${isMacOS ? '⌘' : 'Ctrl'}+I)`} position="bottom">
+              <ActionIcon
+                c="background-accent"
+                aria-label="AI Assistant"
+                onClick={onAIAssistantClick}
+              >
+                <IconSparkles size={24} stroke={1.8} />
+              </ActionIcon>
+            </Tooltip>
+          )}
         </Group>
-        <RunQueryButton disabled={running || runDisabled} onRunClick={handleRunQuery} />
+        <RunQueryButton
+          disabled={running || runDisabled}
+          language={language}
+          onRunClick={handleRunQuery}
+        />
       </Group>
     </Group>
   );
