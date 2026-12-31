@@ -5,7 +5,13 @@
  * is also the only thing that a crash of the compiler takes down, see
  * prql-client.ts.
  */
-import { compilePrqlSource, PrqlBindings, PrqlCrashError, PrqlResult } from '@utils/prql/compiler';
+import {
+  compilePrqlSource,
+  PRQL_COMPILE_OPTIONS,
+  PrqlBindings,
+  PrqlCrashError,
+  PrqlResult,
+} from '@utils/prql/compiler';
 import { formatPrqlWithComments } from '@utils/prql/format';
 import init, {
   compile,
@@ -23,12 +29,7 @@ export type PrqlResponse =
   | { id: number; status: 'failed'; error: string };
 
 const bindings: PrqlBindings = {
-  compile: (source) => {
-    const options = new CompileOptions();
-    options.target = 'sql.duckdb';
-    options.signature_comment = false;
-    return compile(source, options);
-  },
+  compile: (source) => compile(source, Object.assign(new CompileOptions(), PRQL_COMPILE_OPTIONS)),
   parse: parseTree,
   print: printTree,
 };
