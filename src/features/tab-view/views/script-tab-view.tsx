@@ -220,9 +220,19 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       // Parse query into statements
       // DuckDB said that PRQL is one statement. Another parser could disagree and
       // find a second one inside of a string, which would run by itself then.
-      const statements = isPrql
-        ? [{ code: queryToExecute, lineNumber: 1, start: 0, end: queryToExecute.length }]
-        : await splitSQLByStats(queryToExecute);
+      let statements = [
+        { code: queryToExecute, lineNumber: 1, start: 0, end: queryToExecute.length },
+      ];
+      if (!isPrql) {
+        try {
+          statements = await splitSQLByStats(queryToExecute);
+        } catch (error) {
+          console.error('Could not read the statements of a script:', error);
+          setScriptExecutionState('error');
+          showError({ title: 'Could not run the query', message: getErrorMessage(error) });
+          return;
+        }
+      }
 
       // Classify statements
       const classifiedStatements = classifySQLStatements(statements);
