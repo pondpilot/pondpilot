@@ -31,7 +31,6 @@ import { useAppTheme } from '@hooks/use-app-theme';
 import { useEditorPreferences } from '@hooks/use-editor-preferences';
 import { Group } from '@mantine/core';
 import { useDebouncedCallback, useDidUpdate } from '@mantine/hooks';
-import { Spotlight } from '@mantine/spotlight';
 import { ScriptVersion } from '@models/script-version';
 import { RunScriptMode, ScriptExecutionState, SQLScriptId } from '@models/sql-script';
 import { TabId } from '@models/tab';
@@ -738,9 +737,6 @@ export const ScriptEditor = ({
       });
       e.preventDefault();
       e.stopPropagation();
-    } else if (KEY_BINDING.kmenu.match(e)) {
-      e.preventDefault();
-      Spotlight.open();
     } else if (KEY_BINDING.openNewScript.match(e)) {
       e.preventDefault();
       e.stopPropagation();
