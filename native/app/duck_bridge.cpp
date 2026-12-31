@@ -745,9 +745,30 @@ PondStatement pond_statement(duckdb_extracted_statements extracted, uint64_t ind
     }
 }
 
+// Functions that change something, although a SELECT calls them.
+static bool changes_data(const string &word) {
+    static const char *const reads[] = {"ducklake_snapshots", "ducklake_current_snapshot", "ducklake_last_committed_snapshot",
+        "ducklake_table_info", "ducklake_table_insertions", "ducklake_table_deletions", "ducklake_table_changes",
+        "ducklake_list_files", "ducklake_options", "ducklake_settings"};
+    const auto name = StringUtil::Lower(word);
+    if (name == "nextval" || name == "setval") return true;
+    if (StringUtil::EndsWith(name, "_execute") || StringUtil::EndsWith(name, "_attach")) return true;
+    return StringUtil::StartsWith(name, "ducklake_") &&
+           std::none_of(std::begin(reads), std::end(reads), [&](const char *known) { return name == known; });
+}
+
 // One statement that only reads. A WITH can hold a DELETE, but only at the top.
 bool pond_statement_reads(duckdb_connection conn, const char *sql) {
     try {
+        const string text(sql);
+        for (const auto &token : Parser::Tokenize(text)) {
+            using T = SimplifiedTokenType;
+            if (token.type != T::SIMPLIFIED_TOKEN_IDENTIFIER && token.type != T::SIMPLIFIED_TOKEN_KEYWORD) continue;
+            const auto start = token.start + (text.at(token.start) == '"' ? 1 : 0);
+            const auto end = text.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", start);
+            const auto next = end == string::npos ? end : text.find_first_not_of("\" \t\r\n", end);
+            if (next != string::npos && text[next] == '(' && changes_data(text.substr(start, end - start))) return false;
+        }
         const auto statements = reinterpret_cast<Connection *>(conn)->ExtractStatements(sql);
         if (statements.size() != 1 || statements[0]->type != StatementType::SELECT_STATEMENT) return false;
         for (const auto &part : statements[0]->Cast<SelectStatement>().node->cte_map.map) {
@@ -1285,7 +1306,7 @@ static bool follows(ClientContext &ctx, LogicalOperator &op) {
 }
 
 bool pond_statement_follows(duckdb_connection conn, const char *sql, char *error, size_t size) {
-    const char *refused = "This step cannot follow the cursor. Run it to see its data.";
+    const char *refused = POND_NOT_FOLLOWED;
     try {
         auto &connection = *reinterpret_cast<Connection *>(conn);
         auto &ctx = *connection.context;

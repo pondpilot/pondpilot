@@ -361,16 +361,23 @@ priv fn prql_reads(id: u64, sql: str) -> bool needs { Duck } {
 
 priv fn prql_program() -> str needs { Duck } { plugin_location(PRQL, 2) }
 
-// Asks before the first download. The query runs as soon as it is there.
-priv fn prql_wanted(mut s: State) -> str needs { Duck } {
+// Asks before the first download. The task goes on as soon as it is there.
+priv fn prql_wanted(mut s: State, kind: str) -> str needs { Duck } {
     let program = prql_program()
     if !program.is_empty() { return move program }
     let bytes = plugin_bytes(PRQL)
     if bytes == 0 { s.status = "PRQL is not available on this computer."; return "" }
+    prql_ask(mut s, kind, bytes)
+    ""
+}
+
+priv fn prql_ask(mut s: State, kind: str, bytes: u64) {
+    if plugin_running(s) && s.plugin.name != PRQL { s.status = "Wait for the other download first."; return }
     if !plugin_running(s) { s.plugin = PluginState {} }
+    let t = s.tabs[s.active]
+    s.plugin.next = .Query { task: PrqlTask { kind: kind.clone(), tab: t.meta.info.id, rev: t.doc.rev() } }
     show_dialog(mut s, "plugin")
     s.plugin.needed = bytes
-    ""
 }
 
 priv fn prql_issue(result: PrqlResult) -> flowscope.Issue {
@@ -398,8 +405,8 @@ priv fn run_prql(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.s
         source = range.text.clone()
         line = line_at(s.tabs[i], range.step.end) + 1
     }
-    let program = prql_wanted(mut s)
-    if program.is_empty() { s.plugin.next = .Query { current }; return }
+    let program = prql_wanted(mut s, if current { "step" } else { "run" })
+    if program.is_empty() { return }
     s.tabs[i].suggestions.clear()
     editor_hide_tip(mut s.tabs[i])
     s.tabs[i].quick = false
@@ -415,10 +422,10 @@ priv fn run_prql(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.s
     // From now on the user has seen what it does. The result stays until the
     // cursor goes to another step.
     let labels = std.mem.replace(mut s.tabs[i].meta.follow.labels, [])
-    s.tabs[i].meta.follow = PrqlFollow { ready: true, caret: s.tabs[i].selection.caret, rev: s.tabs[i].doc.rev() + 1, labels: move labels }
+    s.tabs[i].meta.follow = PrqlFollow { ready: true, good: result.sql.clone(), caret: s.tabs[i].selection.caret, rev: s.tabs[i].doc.rev() + 1, labels: move labels }
     s.tabs[i].dirty = true
     s.counter.known.clear()
-    s.followed = .None
+    s.tabs[i].meta.kept = .None
     run_from_editor(mut s, result.sql, RunOrigin {})
     if line != 0 && s.grid.busy { s.status = "Showing the data after line $line" }
 }
@@ -427,7 +434,7 @@ priv fn run_prql(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.s
 priv fn show_prql_sql(mut s: State) needs { Duck, std.sys.Clock, std.sys.Process } {
     let i = s.active
     if !is_prql(s.tabs[i]) { return }
-    let program = prql_wanted(mut s)
+    let program = prql_wanted(mut s, "sql")
     if program.is_empty() { return }
     let result = prql_compile(program, s.tabs[i].doc.text())
     if !result.error.is_empty() { prql_failed(mut s, result); return }
@@ -443,7 +450,7 @@ priv fn format_prql(mut s: State) needs { Duck, std.sys.Process } {
         s.tabs[i].message = "Formatting would remove your comments."
         return
     }
-    let program = prql_wanted(mut s)
+    let program = prql_wanted(mut s, "format")
     if program.is_empty() { return }
     let source = s.tabs[i].doc.to_str()
     let before = prql_compile(program, source)
@@ -491,6 +498,10 @@ priv fn prql_name(name: str) -> str {
     for i in 0..name.len() { if !prql_letter(name.byte(i)) && !script_digit(name.byte(i)) { plain = false } }
     if plain { name.clone() } else { "`${name.replace("`", "")}`" }
 }
+
+// PRQL has no way to write a backtick in a name. Without it, the name could be
+// that of another column.
+priv fn prql_writable(name: str) -> bool { !name.contains("`") }
 
 priv fn prql_unquoted(token: flowscope.Token) -> str { token.text.replace("`", "") }
 
@@ -603,10 +614,10 @@ priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.Schema
         let (_, tables) = prql_columns(t, at, schema)
         for table in tables {
             if !same_name(table.alias, qualifier) { continue }
-            for column in table.columns { items.push(prql_item(column.name, prql_name(column.name), column.data_type, "column")) }
+            for column in table.columns { if prql_writable(column.name) { items.push(prql_item(column.name, prql_name(column.name), column.data_type, "column")) } }
         }
         for table in schema {
-            if table.schema is .Some(name) && same_name(name, qualifier) { items.push(prql_item(table.name, prql_name(table.name), .None, "schemaTable")) }
+            if table.schema is .Some(name) && same_name(name, qualifier) && prql_writable(table.name) { items.push(prql_item(table.name, prql_name(table.name), .None, "schemaTable")) }
         }
         for (name, about) in PRQL_FUNCTIONS {
             if name.starts_with("$qualifier.") { let short = name[qualifier.len() + 1..name.len()].clone(); items.push(prql_item(short, short, .Some(about.clone()), "function")) }
@@ -623,6 +634,7 @@ priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.Schema
         if automatic && typed.is_empty() && !argument { return [] }
         if argument {
             for table in schema {
+                if !prql_writable(table.name) || !prql_writable(table.schema ?? "") { continue }
                 let outside = !((table.schema ?? "main") == "main")
                 let name = if outside { "${prql_name(table.schema ?? "")}.${prql_name(table.name)}" } else { prql_name(table.name) }
                 items.push(prql_item(if outside { name.clone() } else { table.name.clone() }, name, .Some("${table.columns.len()} columns"), "schemaTable"))
@@ -631,12 +643,13 @@ priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.Schema
             let (columns, tables) = prql_columns(t, head[first].start, schema)
             if tables.len() > 1 {
                 for table in tables { for column in table.columns {
+                    if !prql_writable(column.name) { continue }
                     let name = "${prql_name(table.alias)}.${prql_name(column.name)}"
                     items.push(prql_item(name, name, column.data_type, "column"))
                 } }
                 columns.retain { column => !(tables.any { table => table.columns.any { other => same_name(other.name, column.name) } }) }
             }
-            for column in columns { items.push(prql_item(column.name, prql_name(column.name), column.data_type, "column")) }
+            for column in columns { if prql_writable(column.name) { items.push(prql_item(column.name, prql_name(column.name), column.data_type, "column")) } }
             for (name, about) in PRQL_FUNCTIONS { items.push(prql_item(name, "$name ", .Some(about.clone()), "function")) }
         }
     }
@@ -767,6 +780,17 @@ priv struct PrqlFollow {
     part: str = ""
     sql: str = ""
     shown: str = ""
+    // The steps that run now, the SQL behind the rows on screen, and whether the
+    // session still has them. A step that fails halfway takes them away.
+    run: str = ""
+    run_sql: str = ""
+    good: str = ""
+    lost: bool = false
+    restoring: bool = false
+    // Another step or a run is waiting, so nobody stopped this one on purpose.
+    superseded: bool = false
+    // Pressed while a step was running: a step or the whole query.
+    later: Option<bool> = .None
     line: u64 = 0
     whole: bool = false
     problem: str = ""
@@ -790,6 +814,7 @@ priv struct PrqlCounter {
     tab: u64 = 0
     sql: str = ""
     until: u64 = 0
+    defaults: SessionDefaults = SessionDefaults {}
     known: Map<str, u64> = Map.new()
     writes: u64 = 0
 }
@@ -841,12 +866,18 @@ priv fn prql_count_due(s: State) -> bool {
     f.next < f.counted.len()
 }
 
+// The same steps can mean another table in another tab.
+priv fn prql_count_key(t: Tab, sql: str) -> str {
+    let d = t.meta.info.defaults
+    "${d.catalog}\n${d.schema}\n${d.search_path}\n${binding(t)}\n$sql"
+}
+
 priv fn prql_count_poll(mut s: State) needs { Duck, std.sys.Clock } {
     let i = s.active
     let now = std.sys.Clock.now()
     if s.counter.busy {
         let wanted = s.tabs[i].meta.info.id == s.counter.tab && s.tabs[i].meta.follow.next < s.tabs[i].meta.follow.counted.len() &&
-            s.tabs[i].meta.follow.counted[s.tabs[i].meta.follow.next].sql == s.counter.sql
+            prql_count_key(s.tabs[i], s.tabs[i].meta.follow.counted[s.tabs[i].meta.follow.next].sql) == s.counter.sql
         if !Duck.ready(s.counter.id) {
             if !wanted || now >= s.counter.until { Duck.cancel(s.counter.id) }
             return
@@ -863,22 +894,25 @@ priv fn prql_count_poll(mut s: State) needs { Duck, std.sys.Clock } {
     loop {
         if !prql_count_due(s) { return }
         let step = s.tabs[i].meta.follow.counted[s.tabs[i].meta.follow.next]
-        let known = s.counter.known.lookup(step.sql)
-        if step.sql.is_empty() { prql_counted(mut s.tabs[i], .None); continue }
+        let known = s.counter.known.lookup(prql_count_key(s.tabs[i], step.sql))
+        // A temporary table only exists in the session of the tab.
+        if step.sql.is_empty() || s.tabs[i].meta.info.used_session_state { prql_counted(mut s.tabs[i], .None); continue }
         if known is .Some(n) { let rows = n; prql_counted(mut s.tabs[i], .Some(rows)); continue }
         break
     }
     if s.db == 0 || catalog_busy(s) { return }
-    if s.counter.id == 0 { s.counter.id = Duck.session(s.db) }
+    let defaults = s.tabs[i].meta.info.defaults.clone()
+    let same = s.counter.defaults.catalog == defaults.catalog && s.counter.defaults.schema == defaults.schema && s.counter.defaults.search_path == defaults.search_path
+    if s.counter.id != 0 && !same { Duck.close(s.counter.id); s.counter.id = 0 }
+    if s.counter.id == 0 { s.counter.id = Duck.session(s.db); s.counter.defaults = defaults.clone() }
     if s.counter.id == 0 { return }
     let step = s.tabs[i].meta.follow.counted[s.tabs[i].meta.follow.next].sql.clone()
-    let defaults = s.tabs[i].meta.info.defaults
     if !defaults.catalog.is_empty() && !(restore_session(s.counter.id, defaults) ?? false) { prql_counted(mut s.tabs[i], .None); return }
     let path = binding(s.tabs[i])
     Duck.follow(s.counter.id)
     s.counter.busy = prql_count_start(s.counter.id, if path.is_empty() { "alias:" } else { path }, "SELECT count(*) FROM ($step\n)") ?? false
     s.counter.tab = s.tabs[i].meta.info.id
-    s.counter.sql = move step
+    s.counter.sql = prql_count_key(s.tabs[i], step)
     s.counter.until = now + PRQL_COUNT_NS
     if !s.counter.busy { prql_counted(mut s.tabs[i], .None) }
 }
@@ -925,7 +959,7 @@ priv fn prql_follow_due(s: State) -> bool {
     if !prql_follows(s, s.active) { return false }
     let t = s.tabs[s.active]
     let f = t.meta.follow
-    f.caret != t.selection.caret || f.rev != t.doc.rev() + 1 || f.wanted != f.shown
+    f.lost || f.later.is_some() || f.caret != t.selection.caret || f.rev != t.doc.rev() + 1 || f.wanted != f.shown
 }
 
 // Looks which step the cursor is in, and has it compiled if it is another one.
@@ -954,8 +988,10 @@ priv fn prql_last_step(t: Tab) -> u64 {
 
 priv fn prql_follow_run(mut s: State) needs { Duck, std.sys.Clock } {
     let i = s.active
-    if !prql_follows(s, i) || s.history.open { return }
+    if !prql_follows(s, i) || s.history.open || s.exporting.open { return }
     let f = s.tabs[i].meta.follow.clone()
+    if f.later.is_some() { return }
+    if f.lost && f.wanted == f.shown { prql_restore(mut s); return }
     if f.wanted == f.shown || f.part != f.wanted || s.tabs[i].ticket != 0 || s.tabs[i].dirty { return }
     if f.sql.is_empty() {
         // The editor marks what is wrong with it. The rows are from before.
@@ -965,35 +1001,90 @@ priv fn prql_follow_run(mut s: State) needs { Duck, std.sys.Clock } {
     }
     if s.grid.busy {
         // A step that nobody looks at any more. A run by the user goes on.
-        if s.followed.is_some() { Duck.cancel(s.grid.id) }
+        if s.tabs[i].meta.kept.is_some() { s.tabs[i].meta.follow.superseded = true; Duck.cancel(s.grid.id) }
         return
     }
     if s.chart.busy || database_unavailable(s) || !acquire(mut s) { return }
     s.tabs[i].meta.follow.shown = f.wanted.clone()
     s.tabs[i].meta.sensitive = remote_sensitive_sql(f.sql)
+    s.tabs[i].meta.follow.run = f.wanted.clone()
+    prql_follow_start(mut s, f.sql)
+}
+
+priv fn prql_follow_start(mut s: State, sql: str) needs { Duck, std.sys.Clock } {
+    let i = s.active
     let before = Grid { id: s.grid.id, headers: s.grid.headers.clone(), types: s.grid.types.clone(), widths: s.grid.widths.clone(),
         rows: s.grid.rows.clone(), columns: s.grid.columns.clone(), total: s.grid.total, offset: s.grid.offset, top: s.grid.top,
         left: s.grid.left, elapsed: s.grid.elapsed, stale: s.grid.stale, order: s.grid.order.clone(), filter: s.grid.filter.clone(),
         applied: s.grid.applied.clone(), error: s.grid.error.clone(), job: "query" }
     let path = binding(s.tabs[i])
+    s.tabs[i].meta.follow.run_sql = sql.clone()
+    s.tabs[i].meta.follow.superseded = false
     Duck.follow(s.grid.id)
-    run_query(mut s.grid, if path.is_empty() { "alias:" } else { path }, f.sql)
-    if s.grid.busy { s.followed = .Some(move before) }
+    run_query(mut s.grid, if path.is_empty() { "alias:" } else { path }, sql)
+    if s.grid.busy { s.tabs[i].meta.kept = .Some(move before) }
+}
+
+// Reads the rows on screen again, after a failed step took them from the
+// session. Without them, the table could not sort, scroll or show a long value.
+priv fn prql_restore(mut s: State) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    if s.grid.busy || s.chart.busy || database_unavailable(s) || !acquire(mut s) { return }
+    s.tabs[i].meta.follow.lost = false
+    let sql = s.tabs[i].meta.follow.good.clone()
+    if sql.is_empty() || s.grid.id == 0 { return }
+    s.tabs[i].meta.follow.restoring = true
+    // The run keeps the order, the search and the place in the table.
+    s.grid.stale = false
+    prql_follow_start(mut s, sql)
+    if !s.grid.busy { s.tabs[i].meta.follow.restoring = false; s.grid.stale = true }
 }
 
 // Returns true if the step has no data, and the table has its old rows again.
-priv fn prql_followed(mut s: State) -> bool {
-    let .Some(before) = std.mem.replace(mut s.followed, .None) else { return false }
-    let i = s.active
-    if s.grid.error.is_empty() { s.tabs[i].meta.follow.problem = ""; return false }
-    let error = s.grid.error.clone()
+priv fn prql_followed(mut t: Tab, mut g: Grid) -> bool needs { Duck } {
+    let .Some(before) = std.mem.replace(mut t.meta.kept, .None) else { return false }
+    let restoring = std.mem.replace(mut t.meta.follow.restoring, false)
+    let current = t.meta.follow.wanted == t.meta.follow.run
+    if g.error.is_empty() {
+        t.meta.follow.good = t.meta.follow.run_sql.clone()
+        t.meta.follow.lost = false
+        if !restoring && current { t.meta.follow.problem = "" }
+        return false
+    }
+    let error = g.error.clone()
     let cancelled = flowscope.lower(error).contains("cancel") || flowscope.lower(error).contains("interrupt")
-    s.grid = move before
-    if cancelled { s.tabs[i].meta.follow.shown = ""; return true }
+    let had_rows = before.error.is_empty() && !before.headers.is_empty() && (!before.stale || t.meta.follow.lost)
+    g = move before
+    if had_rows && Duck.count(g.id, 25) == 0 {
+        g.stale = true
+        // Only once: the same query fails again.
+        t.meta.follow.lost = !restoring
+    }
+    if cancelled && t.meta.follow.superseded { t.meta.follow.shown = ""; return true }
+    if restoring || !current { return true }
+    if cancelled { t.meta.follow.problem = "Live: stopped, the last result"; return true }
     let paused = error.starts_with("This step cannot follow")
-    s.tabs[i].meta.follow.problem = if paused { "Live is paused, as this step reads remote data or has effects" } else { "Live: the last result, as this step has an error" }
-    if !paused && s.tabs[i].issues.is_empty() { prql_blame(mut s.tabs[i], error) }
+    t.meta.follow.problem = if paused { "Live is paused, as this step reads remote data or has effects" } else { "Live: the last result, as this step has an error" }
+    if !paused && t.issues.is_empty() { prql_blame(mut t, error) }
     true
+}
+
+// Run was pressed while a step was running for the cursor. It stops that one.
+priv fn prql_run_later(mut s: State, current: bool) -> bool needs { Duck } {
+    let i = s.active
+    if !s.grid.busy || s.tabs[i].meta.kept.is_none() { return false }
+    s.tabs[i].meta.follow.later = .Some(current)
+    s.tabs[i].meta.follow.superseded = true
+    Duck.cancel(s.grid.id)
+    true
+}
+
+priv fn prql_run_waiting(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let i = s.active
+    let .Some(current) = s.tabs[i].meta.follow.later else { return }
+    if s.grid.busy || s.chart.busy { return }
+    s.tabs[i].meta.follow.later = .None
+    run_editor(mut s, current)
 }
 
 // DuckDB speaks about the generated SQL. Mark the name that it does not know, or

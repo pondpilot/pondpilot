@@ -109,6 +109,8 @@ priv struct TabMeta {
     pending_preview: bool = false
     pending_restore: bool = false
     follow: PrqlFollow = PrqlFollow {}
+    // The table from before a step that runs now. It comes back if that fails.
+    kept: Option<Grid> = .None
 }
 
 priv struct CatalogTable {
@@ -198,7 +200,6 @@ priv struct State {
     cancel_key: bool = false
     leaving: Option<Grid> = .None
     // The result from before a step that follows the cursor, until that one is there.
-    followed: Option<Grid> = .None
     counter: PrqlCounter = PrqlCounter {}
     focused: bool = false
     editor_cursor_pending: bool = false
