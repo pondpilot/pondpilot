@@ -228,6 +228,8 @@ interface SqlEditorProps {
   onCursorChange?: (pos: number, lineNumber: number, columnNumber: number) => void;
   onRun?: () => void;
   onRunSelection?: () => void;
+  /** Gets the selection, or the statement at the cursor. */
+  onConvertToPrql?: (sql: string) => void;
   onBlur: () => void;
   functionTooltips: FunctionTooltip;
   path?: string;
@@ -314,6 +316,10 @@ function getMarkerSeverity(severity: string): monaco.MarkerSeverity {
 
 // Context menu ordering: place lint actions at the bottom of the navigation group
 const LINT_CONTEXT_MENU_ORDER = 99;
+
+/** Whole lines of comments at the end of the text, so directly above what follows. */
+const LEADING_COMMENTS =
+  /(?<=^|\n)(?:[^\S\n]*(?:--[^\n]*|\/\*(?:(?!\*\/)[\s\S])*\*\/)[^\S\n]*\n)+$/;
 
 const createCompletionRange = (
   model: monaco.editor.ITextModel,
@@ -444,6 +450,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       onCursorChange,
       onRun,
       onRunSelection,
+      onConvertToPrql,
       readOnly,
       onBlur,
       functionTooltips,
@@ -1052,6 +1059,10 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       }
     }, [scheduleFullAnalysis]);
 
+    // Monaco keeps the function from the first render.
+    const onConvertToPrqlRef = useRef(onConvertToPrql);
+    onConvertToPrqlRef.current = onConvertToPrql;
+
     const getStatementRangeAtOffset = useCallback(
       (offset: number) => {
         const model = editorRef.current?.getModel();
@@ -1270,6 +1281,24 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       });
 
       disposablesRef.current.push(
+        editor.addAction({
+          id: 'pondpilot.convertToPrql',
+          label: 'Convert to PRQL',
+          contextMenuGroupId: 'navigation',
+          contextMenuOrder: LINT_CONTEXT_MENU_ORDER - 1,
+          run: (ed) => {
+            const model = ed.getModel();
+            const selection = ed.getSelection();
+            if (!model || !selection) return;
+            const range = getStatementRangeAtOffset(model.getOffsetAt(selection.getPosition()));
+            const text = model.getValue();
+            const comments = range && LEADING_COMMENTS.exec(text.slice(0, range.start))?.[0];
+            const statement = range && `${comments ?? ''}${text.slice(range.start, range.end)}`;
+            onConvertToPrqlRef.current?.(
+              model.getValueInRange(selection).trim() || statement?.trim() || text,
+            );
+          },
+        }),
         editor.addAction({
           id: 'pondpilot.disableLintRule',
           label: 'Disable Lint Rule',

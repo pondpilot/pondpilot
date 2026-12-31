@@ -58,7 +58,7 @@ PondPilot is a blazing-fast, lightweight, 100% client-side AI-enabled data explo
 ### 🧰 Analysis Tools
 
 - **Interactive SQL Editor**: Write and execute SQL with syntax highlighting, auto-completion, and error detection powered by Monaco Editor and FlowScope
-- **PRQL Queries**: Write queries in [PRQL](https://prql-lang.org), with a table that follows your cursor from step to step, row counts for each step, new steps from a right-click in the results, explanations for every column, and one-click corrections
+- **PRQL Queries**: Write queries in [PRQL](https://prql-lang.org), with a table that follows your cursor from step to step, row counts for each step, new steps from a right-click in the results, explanations for every column, one-click corrections, and conversion of existing SQL queries
 - **Charts**: Visualize query results with bar, line, area, scatter, pie, stacked bar, and horizontal bar charts — with aggregation, grouping, color presets, and fullscreen support
 - **Data Comparison**: Compare two data sources side-by-side with automatic join key detection, schema diffing, and multiple join strategies (auto, full outer, left, right, inner)
 - **Schema Browser**: Explore database schemas with an interactive relationship diagram, directional layout, and mini-map navigation

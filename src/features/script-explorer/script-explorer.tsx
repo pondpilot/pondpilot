@@ -2,6 +2,7 @@ import { ExplorerTree } from '@components/explorer-tree/explorer-tree';
 import { useExplorerContext } from '@components/explorer-tree/hooks';
 import { TreeNodeMenuType, TreeNodeData } from '@components/explorer-tree/model';
 import { deleteComparisons, renameComparison } from '@controllers/comparison';
+import { convertToPrql } from '@controllers/convert-to-prql';
 import { deleteSqlScripts, renameSQLScript } from '@controllers/sql-script';
 import {
   deleteTabByScriptId,
@@ -248,10 +249,19 @@ export const ScriptExplorer = memo(() => {
             label: 'Export script',
             onClick: handleExportScript,
           },
+          {
+            label: 'Convert to PRQL',
+            isHidden: (node) =>
+              isScriptNode(node) &&
+              useAppStore.getState().sqlScripts.get(node.value)?.language === 'prql',
+            onClick: (node) => {
+              if (pool && isScriptNode(node)) convertToPrql(pool, node.value);
+            },
+          },
         ],
       },
     ],
-    [],
+    [pool],
   );
 
   const handleNodeDelete = useCallback(
