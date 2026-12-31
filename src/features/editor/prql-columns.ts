@@ -1,9 +1,8 @@
 import type { TabId } from '@models/tab';
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
-import { classifySQLStatement, SQLStatement } from '@utils/editor/sql';
 import type { PrqlColumn } from '@utils/prql/completion';
 
-import { getCompletionClient } from '../../workers/flowscope-client';
+import { inspectSql } from './prql-safety';
 import { compilePrql } from '../../workers/prql-client';
 
 /**
@@ -18,13 +17,10 @@ export async function describePrqlColumns(
   const compiled = await compilePrql(source);
   if (!compiled.ok) return [];
 
-  // PRQL can contain any SQL. While somebody types, nothing but the one query
-  // may reach the database, and `DESCRIBE a; b` would run `b`.
-  const { statements } = await getCompletionClient().split(compiled.output);
-  const { type } = classifySQLStatement(compiled.output);
-  if (statements.length !== 1 || (type !== SQLStatement.SELECT && type !== SQLStatement.WITH)) {
-    return [];
-  }
+  // PRQL can contain any SQL, and WASM runs every statement of a text. While
+  // somebody types, nothing but one query that reads may reach the database.
+  const { isSafe } = await inspectSql(pool, compiled.output);
+  if (!isSafe) return [];
 
   // The connection of the tab knows its current database, but may be busy.
   const conn = (await pool.tryPinForTabDataOperation(tabId)) ?? (await pool.getPooledConnection());
