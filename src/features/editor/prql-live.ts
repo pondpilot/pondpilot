@@ -334,6 +334,10 @@ export class PrqlLive {
     const position = findPrqlStep(source, this.model.getOffsetAt(selection.getPosition()));
     if (!position) return;
 
+    // `select {}` is only on its way to be a step. It has a column without a name and data.
+    const { start, end } = position.pipeline.steps[position.index];
+    if (/^(?:select|aggregate)\s*\{\s*\}$/.test(source.slice(start, end))) return;
+
     const part = getPrqlUpToStep(source, position);
     const query = await this.database.getQuery(part);
     if (request !== this.stepRequest) return;
