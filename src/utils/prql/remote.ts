@@ -31,22 +31,70 @@ export function getRemoteCatalogs(
   return names;
 }
 
-/**
- * Whether a query may read over the network, which can be slow and cost money.
- * It rather says yes once too often: a column with the name of a catalog counts.
- */
-export function mayReadRemoteData(
-  sql: string,
+const REMOTE_URL = /\b(?:https?|s3[an]?|gc?s|r2|azure|az|abfss?|hf|md|quack):/i;
+
+/** Whether the text of a view names something remote. It says yes once too often. */
+function mentionsRemoteData(sql: string, catalogs: Set<string>, views: Set<string>): boolean {
+  if (REMOTE_URL.test(sql)) return true;
+  const text = sql.toLowerCase();
+  const isMentioned = (name: string, suffix: string) => {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}${suffix}`, 'u').test(text);
+  };
+  return (
+    [...catalogs].some((name) => isMentioned(name, '"?\\.')) ||
+    [...views].some((name) => isMentioned(name, '(?![\\p{L}\\p{N}_])'))
+  );
+}
+
+/** The names of local views that read something remote, also through other views. */
+export function getRemoteViews(
+  views: { name: string; sql: string }[],
   remoteCatalogs: Set<string>,
+): Set<string> {
+  const remote = new Set<string>();
+  let size = -1;
+  while (size !== remote.size) {
+    size = remote.size;
+    for (const { name, sql } of views) {
+      const body = sql.replace(/^[\s\S]*?\sAS\s/i, '');
+      if (mentionsRemoteData(body, remoteCatalogs, remote)) remote.add(name.toLowerCase());
+    }
+  }
+  return remote;
+}
+
+/**
+ * Whether a query reads over the network, which can be slow and cost money.
+ * `tree` is what `json_serialize_sql` returned for it.
+ */
+export function readsRemoteData(
+  tree: unknown,
+  remoteCatalogs: Set<string>,
+  remoteViews: Set<string>,
   currentCatalog?: string | null,
 ): boolean {
   if (currentCatalog && remoteCatalogs.has(currentCatalog.toLowerCase())) return true;
-  if (/\b(?:https?|s3|gcs?|r2|azure|az|abfss?|hf|md):/i.test(sql)) return true;
-  const text = sql.toLowerCase();
-  for (const name of remoteCatalogs) {
-    if (text.includes(`"${name}".`)) return true;
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`(?<![\\w"])${escaped}\\.`).test(text)) return true;
-  }
-  return false;
+
+  const isRemote = (value: unknown): boolean => {
+    if (!value || typeof value !== 'object') return false;
+    if (Array.isArray(value)) return value.some(isRemote);
+    const node = value as Record<string, unknown>;
+    if (node.type === 'BASE_TABLE') {
+      const table = String(node.table_name);
+      return (
+        REMOTE_URL.test(table) ||
+        remoteViews.has(table.toLowerCase()) ||
+        // With two parts, the first one can be a catalog or a schema.
+        [node.catalog_name, node.schema_name].some((name) =>
+          remoteCatalogs.has(String(name).toLowerCase()),
+        )
+      );
+    }
+    if (node.type === 'TABLE_FUNCTION' && REMOTE_URL.test(JSON.stringify(node.function))) {
+      return true;
+    }
+    return Object.values(node).some(isRemote);
+  };
+  return isRemote(tree);
 }

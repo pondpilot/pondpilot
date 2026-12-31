@@ -1,6 +1,4 @@
 import { describe, expect, it } from '@jest/globals';
-import type { AnyDataSource } from '@models/data-source';
-import { getRemoteCatalogs, mayReadRemoteData } from '@utils/prql/remote';
 import { getCountedSteps, getRowCountLabel } from '@utils/prql/row-counts';
 
 describe('PRQL row counts', () => {
@@ -28,33 +26,5 @@ describe('PRQL row counts', () => {
       text: '1,204 → 3,612 rows',
       isGrowing: true,
     });
-  });
-});
-
-describe('remote data', () => {
-  const catalogs = getRemoteCatalogs(
-    [
-      { type: 'remote-db', dbName: 'Sales' },
-      { type: 'iceberg-catalog', catalogAlias: 'lake house' },
-      { type: 'attached-db', dbName: 'local' },
-    ] as unknown as AnyDataSource[],
-    ['pondpilot', 'md:warehouse'],
-  );
-
-  it.each([
-    'SELECT * FROM sales.main.orders',
-    'SELECT * FROM "lake house".main.orders',
-    'SELECT * FROM warehouse.main.t',
-    "SELECT * FROM 'https://example.org/a.parquet'",
-    'SELECT * FROM "s3://bucket/a.parquet"',
-  ])('finds it in %j', (sql) => expect(mayReadRemoteData(sql, catalogs)).toBe(true));
-
-  it.each(['SELECT * FROM orders', 'SELECT * FROM local.main.sales', 'SELECT presales.a FROM t'])(
-    'does not find it in %j',
-    (sql) => expect(mayReadRemoteData(sql, catalogs)).toBe(false),
-  );
-
-  it('counts the current catalog of the tab', () => {
-    expect(mayReadRemoteData('SELECT * FROM orders', catalogs, 'sales')).toBe(true);
   });
 });

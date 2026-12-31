@@ -7,6 +7,7 @@ import {
   explainDatabaseError,
   findPrqlWarnings,
   findSimilar,
+  getExcludedColumns,
   PrqlFix,
 } from '@utils/prql/fixes';
 import { parsePrqlPipelines } from '@utils/prql/pipeline';
@@ -43,6 +44,10 @@ describe('PRQL corrections', () => {
     ['from a\nselect b, c', ',', 'from a\nselect {b, c}'],
     ['from a\nsort b desc', 'desc', 'from a\nsort {-b}'],
     ['from a\nsort {b desc, c}', 'desc', 'from a\nsort {-b, c}'],
+    ['from a\nsort `my col` desc', 'desc', 'from a\nsort {-`my col`}'],
+    ['from a\nsort {`a, desc` asc, b desc}', 'asc', 'from a\nsort {`a, desc`, -b}'],
+    ['from a\nselect `x, y`, c', ',', 'from a\nselect {`x, y`, c}'],
+    ['from a\nfilter b = r"C:\\" and c == "or"', '=', 'from a\nfilter b == r"C:\\" && c == "or"'],
     ['from a\njoin b on id', 'on id', 'from a\njoin b (==id)'],
     ['from a\njoin b (id)', 'id', 'from a\njoin b (==id)'],
     ['select b\nfrom a\ntake 5', 'select', 'from a\nselect b\ntake 5'],
@@ -64,6 +69,20 @@ describe('PRQL corrections', () => {
     expect(problem.text).toBe('amount');
     const corrected = problem.fixes.map((fix) => apply(source, fix).split('\n')[2]);
     expect(corrected.sort()).toEqual(['filter c.amount > 1', 'filter o.amount > 1']);
+  });
+
+  it('only offers tables, and no other advice of the compiler', () => {
+    const { fixes } = explain('from o=orders\njoin c=customers (==id)\nselect amount');
+    expect(fixes.map(({ title }) => title).sort()).toEqual([
+      'Replace with c.amount',
+      'Replace with o.amount',
+    ]);
+  });
+
+  it('never deletes a comment', () => {
+    const { message, fixes } = explain('from a\nsort { # newest first\n  b desc\n}');
+    expect(message).toContain('minus');
+    expect(fixes).toEqual([]);
   });
 
   it('lists the columns if none is similar', () => {
@@ -169,8 +188,42 @@ describe('PRQL warnings', () => {
     const [warning, ...others] = findPrqlWarnings(source);
     expect(others).toEqual([]);
     const repaired = apply(source, warning.fixes[0]);
-    expect(repaired).toBe('from a\nselect !{b, c}\nsort d\ntake 5');
+    expect(repaired).toBe('from a\nsort d\nselect !{b, c}\ntake 5');
     expect(sql(repaired)).toContain('EXCLUDE (b, c)');
+  });
+
+  const count = (source: string) => findPrqlWarnings(source).length;
+
+  it('is silent if the columns are known', () => {
+    for (const known of [
+      'select {b, c, d}',
+      'aggregate {b = min x, c = max x, d = count this}',
+      'group d (aggregate {b = min x, c = max x})',
+    ]) {
+      const source = `from a\n${known}\nselect !{b}\nselect !{c}`;
+      expect(count(source)).toBe(0);
+      expect(sql(source)).not.toContain('EXCLUDE');
+    }
+    // A group without a new set of columns does not help.
+    expect(count('from a\ngroup b (take 1)\nselect !{b}\nselect !{c}')).toBe(1);
+  });
+
+  it('is silent if the column was defined again', () => {
+    expect(count('from a\nselect !{b}\nderive {b = d}\nselect !{c}')).toBe(0);
+  });
+
+  it('keeps a comment', () => {
+    const [{ fixes }] = findPrqlWarnings('from a\nselect !{b} # secret\nselect !{c}');
+    expect(fixes.map((fix) => apply('from a\nselect !{b} # secret\nselect !{c}', fix))).toEqual([
+      'from a # secret\nselect !{b, c}',
+    ]);
+    const [{ fixes: none }] = findPrqlWarnings('from a\nselect !{\n  b # secret\n}\nselect !{c}');
+    expect(none).toEqual([]);
+  });
+
+  it('reads names with commas', () => {
+    expect(getExcludedColumns('select !{`a, b`, o.c}')).toEqual(['`a, b`', 'o.c']);
+    expect(getExcludedColumns('select {`a, b`}')).toBeNull();
   });
 
   it('is silent if the columns are known in between', () => {

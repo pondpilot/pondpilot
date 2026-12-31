@@ -1,17 +1,22 @@
 import type { TabId } from '@models/tab';
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
-import { explainCompilerError, findPrqlWarnings, PrqlProblem } from '@utils/prql/fixes';
+import {
+  explainCompilerError,
+  findPrqlWarnings,
+  PrqlProblem,
+  PrqlWarning,
+} from '@utils/prql/fixes';
 import {
   findPrqlStep,
   getPrqlUpToStep,
   parsePrqlPipelines,
   PrqlStepPosition,
 } from '@utils/prql/pipeline';
-import { mayReadRemoteData } from '@utils/prql/remote';
+import { readsRemoteData } from '@utils/prql/remote';
 import { getCountedSteps, getRowCountLabel } from '@utils/prql/row-counts';
 
 import { monaco } from './monaco-setup';
-import { PrqlDatabase } from './prql-database';
+import { PrqlDatabase, PrqlQuery } from './prql-database';
 import { compilePrql } from '../../workers/prql-client';
 
 const EDIT_DELAY_MS = 300;
@@ -27,9 +32,15 @@ export type PrqlLiveStep = {
   line: number;
   /** The step is the end of the query. */
   isWholeQuery: boolean;
+  /** The query is not new, but its data may be. */
+  isReload: boolean;
 };
 
-export type PrqlLiveStatus = 'on' | 'remote';
+/**
+ * `error`: the step at the cursor does not work, so the table shows an older one.
+ * With `remote` and `unsafe`, nothing runs until the user asks for it.
+ */
+export type PrqlLiveStatus = 'on' | 'error' | 'remote' | 'unsafe';
 
 export type PrqlLiveOptions = {
   isEnabled: boolean;
@@ -44,8 +55,6 @@ export type PrqlLiveOptions = {
  * each step, and reports the step at the cursor to show its data.
  */
 export class PrqlLive {
-  problems: PrqlProblem[] = [];
-
   private readonly model: monaco.editor.ITextModel;
   private readonly counts: monaco.editor.IEditorDecorationsCollection;
   private readonly disposables: monaco.IDisposable[] = [];
@@ -56,7 +65,14 @@ export class PrqlLive {
   private editTimer: number | undefined;
   private cursorTimer: number | undefined;
   private isTouched = false;
+  private isRunning = false;
+  private isOutdated = false;
+  /** Live was paused, so nobody knows any more which step the table shows. */
+  private wasPaused = false;
   private shownSql: string | null = null;
+  private problems: PrqlProblem[] = [];
+  /** The version of the text that the positions of the problems belong to. */
+  private problemsVersion = 0;
 
   constructor(
     editor: monaco.editor.IStandaloneCodeEditor,
@@ -79,7 +95,11 @@ export class PrqlLive {
       }),
       editor.onDidChangeCursorPosition(() => {
         window.clearTimeout(this.cursorTimer);
-        this.cursorTimer = window.setTimeout(() => this.showStep(), CURSOR_DELAY_MS);
+        this.cursorTimer = window.setTimeout(() => {
+          this.showStep().catch((error) => {
+            console.warn('Could not show the data of a PRQL step:', error);
+          });
+        }, CURSOR_DELAY_MS);
       }),
     );
   }
@@ -97,24 +117,45 @@ export class PrqlLive {
     return this.database;
   }
 
-  /** The data or the tables may be different now. */
+  /** The problems of the text as it is now. While somebody types, there are none. */
+  getProblems(): PrqlProblem[] {
+    return this.model.getVersionId() === this.problemsVersion ? this.problems : [];
+  }
+
+  /** The data, the tables or the current schema may be different now. */
   refresh(): void {
     this.database?.reset();
-    this.schedule(EDIT_DELAY_MS, false);
+    // A table that follows the cursor has to follow the data as well.
+    this.isOutdated = this.shownSql !== null;
+    this.schedule(EDIT_DELAY_MS, this.isOutdated);
   }
 
   /** Live was turned on or off. */
   toggle(): void {
-    this.shownSql = null;
+    this.forgetStep();
     this.schedule(0);
   }
 
-  /** The user ran the query. The table keeps that result until they go on. */
-  handleRun(): void {
+  /**
+   * The user runs the query. The table keeps that result until they go on.
+   * Returns what to call when the run has ended.
+   */
+  startRun(): () => void {
+    this.isRunning = true;
+    this.forgetStep();
+    this.analysis.abort();
+    window.clearTimeout(this.editTimer);
+    return () => {
+      this.isRunning = false;
+      this.schedule(0, false);
+    };
+  }
+
+  private forgetStep(): void {
     this.shownSql = null;
-    window.clearTimeout(this.cursorTimer);
+    this.isOutdated = false;
     this.stepRequest += 1;
-    this.refresh();
+    window.clearTimeout(this.cursorTimer);
   }
 
   dispose(): void {
@@ -139,9 +180,11 @@ export class PrqlLive {
 
   private async analyze(signal: AbortSignal, showsStep: boolean): Promise<void> {
     const source = this.model.getValue();
+    const { onStatus, isEnabled } = this.getOptions();
     if (!source.trim()) {
       this.setProblems([]);
       this.counts.clear();
+      onStatus('on');
       return;
     }
 
@@ -153,36 +196,65 @@ export class PrqlLive {
     }
     if (!result.ok) {
       this.setProblems([explainCompilerError(source, result.errors[0])]);
+      onStatus('on');
       if (showsStep) await this.showStep();
       return;
     }
 
-    const isRemote = this.isRemote(result.output);
-    this.getOptions().onStatus(isRemote ? 'remote' : 'on');
     const warnings = findPrqlWarnings(source);
-    if (isRemote || !this.database) {
+    const query = await this.database?.getQuery(source);
+    if (signal.aborted) return;
+    const isRemote = !!query && (await this.isRemote(query));
+    if (signal.aborted) return;
+    if (!query?.isSafe || isRemote) {
+      onStatus(isRemote ? 'remote' : query ? 'unsafe' : 'on');
+      this.wasPaused = true;
       this.setProblems(warnings);
       this.counts.clear();
       return;
     }
 
-    const problem = await this.database.findProblem(source, signal);
+    const problem = await this.database!.findProblem(source, signal);
     if (signal.aborted) return;
-    this.setProblems(problem ? [problem, ...warnings] : warnings);
+    const confirmed = problem ? [] : await this.confirmWarnings(source, warnings, signal);
+    if (signal.aborted) return;
+    onStatus('on');
+    this.setProblems(problem ? [problem, ...warnings] : confirmed);
 
     if (showsStep) await this.showStep();
-    if (this.getOptions().isEnabled) await this.countRows(source, signal);
+    if (isEnabled) await this.countRows(source, signal);
     else this.counts.clear();
   }
 
-  private isRemote(sql: string): boolean {
+  /** Drops the warnings about columns that are not there after all. */
+  private async confirmWarnings(
+    source: string,
+    warnings: PrqlWarning[],
+    signal: AbortSignal,
+  ): Promise<PrqlWarning[]> {
+    const confirmed: PrqlWarning[] = [];
+    for (const warning of warnings) {
+      const { position, columns } = warning.returning;
+      const description = await this.database!.describe(getPrqlUpToStep(source, position), signal);
+      const names =
+        description && 'columns' in description
+          ? new Set(description.columns.map(({ name }) => name.toLowerCase()))
+          : null;
+      if (!names || columns.some((name) => names.has(name.toLowerCase()))) confirmed.push(warning);
+    }
+    return confirmed;
+  }
+
+  private async isRemote({ tree }: PrqlQuery): Promise<boolean> {
     const { remoteCatalogs, currentCatalog } = this.getOptions();
-    return mayReadRemoteData(sql, remoteCatalogs, currentCatalog);
+    const views = await this.database!.getRemoteViews(remoteCatalogs);
+    return readsRemoteData(tree, remoteCatalogs, views, currentCatalog);
   }
 
   private setProblems(problems: PrqlProblem[]): void {
-    this.problems = problems;
     if (this.model.isDisposed()) return;
+    this.problems = problems;
+    this.problemsVersion = this.model.getVersionId();
     monaco.editor.setModelMarkers(
       this.model,
       MARKER_OWNER,
@@ -202,9 +274,10 @@ export class PrqlLive {
 
   /** Reports the step at the cursor, unless the table shows it already. */
   private async showStep(): Promise<void> {
-    const { isEnabled, onStep } = this.getOptions();
+    const { isEnabled, onStep, onStatus } = this.getOptions();
     const selection = this.editor.getSelection();
-    if (!isEnabled || !this.isTouched || !this.database || !selection?.isEmpty()) return;
+    if (!isEnabled || this.isRunning || !this.isTouched || !this.database || !selection?.isEmpty())
+      return;
 
     this.stepRequest += 1;
     const request = this.stepRequest;
@@ -213,18 +286,35 @@ export class PrqlLive {
     if (!position) return;
 
     const part = getPrqlUpToStep(source, position);
-    const sql = await this.database.getSql(part);
-    if (request !== this.stepRequest || !sql || sql === this.shownSql || this.isRemote(sql)) return;
+    const query = await this.database.getQuery(part);
+    if (request !== this.stepRequest) return;
+    if (!query) onStatus('error');
+    if (!query?.isSafe) return;
+    const { sql } = query;
+    if (sql === this.shownSql && !this.isOutdated && !this.wasPaused) {
+      onStatus('on');
+      return;
+    }
+    if ((await this.isRemote(query)) || request !== this.stepRequest) return;
 
     // The table would only show the error that the editor marks already.
     const description = await this.database.describe(part, new AbortController().signal);
-    if (request !== this.stepRequest || (description && 'error' in description)) return;
+    if (request !== this.stepRequest) return;
+    if (description && 'error' in description) {
+      onStatus('error');
+      return;
+    }
 
+    onStatus('on');
+    const isReload = sql === this.shownSql && this.isOutdated;
     this.shownSql = sql;
+    this.isOutdated = false;
+    this.wasPaused = false;
     onStep({
       sql,
       line: this.model.getPositionAt(position.pipeline.steps[position.index].end).lineNumber,
       isWholeQuery: this.isLastStep(source, position),
+      isReload,
     });
   }
 

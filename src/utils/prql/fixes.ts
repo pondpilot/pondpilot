@@ -3,7 +3,16 @@
  * PRQL are SQL habits, and the compiler reports them in terms of its own types.
  */
 import type { PrqlError } from './compiler';
-import { findPrqlStep, parsePrqlPipelines, PRQL_TRANSFORMS, PrqlStep } from './pipeline';
+import {
+  findPrqlStep,
+  getPrqlComments,
+  hasPrqlComments,
+  parsePrqlPipelines,
+  PRQL_OPAQUE_TEXT,
+  PRQL_TRANSFORMS,
+  PrqlStep,
+  PrqlStepPosition,
+} from './pipeline';
 
 export type PrqlFix = {
   title: string;
@@ -18,13 +27,11 @@ export type PrqlProblem = {
   isWarning?: boolean;
 };
 
-/** A string, a quoted name, or a comment, which no rule below may look into. */
-const OPAQUE =
-  /#[^\n]*|[a-z]?"""[\s\S]*?(?:"""|$)|[a-z]?"(?:\\.|[^"\\\n])*"?|[a-z]?'(?:\\.|[^'\\\n])*'?|`[^`\n]*`?/g;
-
 /** The text with the same length, but nothing left in strings, names and comments. */
 export const maskPrqlText = (text: string): string =>
-  text.replace(OPAQUE, (part) => part.replace(/[^\n]/g, part[0] === '#' ? ' ' : 'x'));
+  text.replace(PRQL_OPAQUE_TEXT, (part) =>
+    part.replace(/[^\n]/g, part.startsWith('#') ? ' ' : 'x'),
+  );
 
 export function editDistance(left: string, right: string): number {
   // Swapped neighbors count as one mistake, as in `fliter`.
@@ -113,6 +120,13 @@ const WORD_RULES: Rule[] = [
   },
 ];
 
+/** Without the corrections that would delete a comment together with the old text. */
+function keepComments(source: string, problem: PrqlProblem): PrqlProblem {
+  const deletesComment = ({ start, end, text }: PrqlFix['edits'][number]) =>
+    getPrqlComments(source.slice(start, end)).length > getPrqlComments(text).length;
+  return { ...problem, fixes: problem.fixes.filter((fix) => !fix.edits.some(deletesComment)) };
+}
+
 function applyRules(step: PrqlStep, source: string, rules: Rule[]): PrqlProblem | null {
   const masked = maskPrqlText(source.slice(step.start, step.end));
   let problem: PrqlProblem | null = null;
@@ -150,6 +164,20 @@ const FILTER_RULES: Rule[] = [
   ...WORD_RULES,
 ];
 
+/** The items of a list as they are written, without the commas inside of names. */
+function splitAtCommas(text: string, masked: string, start: number, end: number): string[] {
+  const items: string[] = [];
+  let from = start;
+  for (let index = start; index <= end; index += 1) {
+    if (index === end || masked[index] === ',') {
+      const item = text.slice(from, index).trim();
+      if (item) items.push(item);
+      from = index + 1;
+    }
+  }
+  return items;
+}
+
 function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   const text = source.slice(step.start, step.end);
   const nameSpan = { start: step.start, end: step.start + step.name.length };
@@ -175,49 +203,50 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   if (step.name === 'filter') return applyRules(step, source, FILTER_RULES);
 
   if (step.name === 'sort') {
-    const direction =
-      /^(sort\s+)\{?\s*([^\s{},]+(?:\s+(?:asc|desc))?(?:\s*,\s*[^\s{},]+(?:\s+(?:asc|desc))?)*)\s*\}?$/i.exec(
-        masked,
-      );
-    if (direction && /\b(?:asc|desc)\b/i.test(direction[2])) {
-      const start = text.indexOf(direction[2][0], direction[1].length);
-      const columns = text
-        .slice(start, start + direction[2].length)
-        .split(',')
-        .map((column) => {
-          const [, name, order] = /^\s*(.+?)(?:\s+(asc|desc))?\s*$/i.exec(column)!;
-          return order?.toLowerCase() === 'desc' ? `-${name}` : name;
-        });
-      const word = /\b(?:asc|desc)\b/i.exec(masked)!;
+    const word = /\b(?:asc|desc)\b/i.exec(masked);
+    const list = /^sort\s+(\{?)([\s\S]*?)(\}?)$/.exec(masked);
+    if (word && list && !/[({[]/.test(list[2])) {
+      const start = masked.length - list[2].length - list[3].length;
+      const columns = splitAtCommas(text, masked, start, start + list[2].length).map((column) => {
+        const [, name, order] = /^(.+?)(?:\s+(asc|desc))?$/is.exec(column)!;
+        return order?.toLowerCase() === 'desc' ? `-${name}` : name;
+      });
       return {
         message: 'PRQL sorts in descending order with a minus: sort {-column}.',
         span: {
           start: step.start + word.index,
           end: step.start + word.index + word[0].length,
         },
-        fixes: [
-          {
-            title: `Replace with sort {${columns.join(', ')}}`,
-            edits: [{ start: step.start, end: step.end, text: `sort {${columns.join(', ')}}` }],
-          },
-        ],
+        // Between the columns, a comment would end up behind a minus.
+        fixes: hasPrqlComments(text)
+          ? []
+          : [
+              {
+                title: `Replace with sort {${columns.join(', ')}}`,
+                edits: [{ start: step.start, end: step.end, text: `sort {${columns.join(', ')}}` }],
+              },
+            ],
       };
     }
   }
 
   if (step.name === 'join') {
-    const on = /^(join\s+(?:side:\w+\s+)?\S+)\s+on\s+(\w+)(?:\s*==?\s*(\w+))?$/i.exec(masked);
-    if (on && (!on[3] || on[3] === on[2])) {
-      return {
-        message: 'PRQL writes the join condition in parentheses.',
-        span: { start: step.start + on[1].length + 1, end: step.end },
-        fixes: [
-          {
-            title: `Replace with (==${on[2]})`,
-            edits: [{ start: step.start + on[1].length, end: step.end, text: ` (==${on[2]})` }],
-          },
-        ],
-      };
+    const on = /^(join\s+(?:side:\w+\s+)?\S+)\s+on\s+([\w`]+)(?:\s*==?\s*([\w`]+))?$/i.exec(masked);
+    if (on) {
+      const words = text.slice(on[1].length).match(/`[^`]*`|[^\s=]+/g)!;
+      const [, left, right = left] = words;
+      if (left === right) {
+        return {
+          message: 'PRQL writes the join condition in parentheses.',
+          span: { start: step.start + on[1].length + 1, end: step.end },
+          fixes: [
+            {
+              title: `Replace with (==${left})`,
+              edits: [{ start: step.start + on[1].length, end: step.end, text: ` (==${left})` }],
+            },
+          ],
+        };
+      }
     }
     const bare = /^(join\s+(?:side:\w+\s+)?\S+\s+\()(\w+)\)$/i.exec(masked);
     if (bare) {
@@ -225,7 +254,7 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
       return {
         message: 'The two tables have to be compared: (==column).',
         span: { start, end: start + bare[2].length },
-        fixes: [{ title: `Replace with ==${bare[2]}`, edits: [{ start, end: start, text: '==' }] }],
+        fixes: [{ title: 'Compare it in both tables', edits: [{ start, end: start, text: '==' }] }],
       };
     }
   }
@@ -265,8 +294,7 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
 
 const unquote = (name: string) => name.replaceAll('`', '');
 
-/** Turns an error of the compiler into a problem at the right place. */
-export function explainCompilerError(source: string, error: PrqlError): PrqlProblem {
+function explainError(source: string, error: PrqlError): PrqlProblem {
   const original: PrqlProblem = {
     message: [error.message, ...error.hints]
       .map((part) => part.trim().replace(/\.$/, ''))
@@ -310,7 +338,11 @@ export function explainCompilerError(source: string, error: PrqlError): PrqlProb
 
   // `Ambiguous name` lists what it could be. `this` is the query so far.
   if (error.span && /^ambiguous name/i.test(error.message)) {
-    const options = /could be any of:\s*(.+)$/.exec(error.hints.join(' '))?.[1].split(/,\s*/) ?? [];
+    const hint = error.hints.find((text) => text.startsWith('could be any of:')) ?? '';
+    const options = hint
+      .replace(/^could be any of:\s*/, '')
+      .split(/,\s*/)
+      .filter(Boolean);
     const { span } = error;
     return {
       message: `Several tables have this column. Say which one: ${options.join(' or ')}.`,
@@ -347,14 +379,19 @@ export function explainCompilerError(source: string, error: PrqlError): PrqlProb
   return original;
 }
 
+/** Turns an error of the compiler into a problem at the right place. */
+export const explainCompilerError = (source: string, error: PrqlError): PrqlProblem =>
+  keepComments(source, explainError(source, error));
+
 const DUCKDB_TYPES = /\b(INTEGER|DECIMAL|STRING|NULL)_LITERAL\b/g;
 
 /** Where a name occurs in a step, outside of strings and comments. */
 function findName(source: string, step: PrqlStep, name: string): PrqlProblem['span'] {
   const text = source.slice(step.start, step.end);
-  const quoted = text.indexOf(`\`${name}\``);
-  if (quoted >= 0) {
-    return { start: step.start + quoted, end: step.start + quoted + name.length + 2 };
+  for (const { 0: part, index } of text.matchAll(PRQL_OPAQUE_TEXT)) {
+    if (part === `\`${name}\``) {
+      return { start: step.start + index, end: step.start + index + part.length };
+    }
   }
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'u').exec(
@@ -458,53 +495,92 @@ export function explainDatabaseError(source: string, step: PrqlStep, error: stri
 const EXCLUSION = /^select\s*!\s*\{([\s\S]*)\}$/;
 
 /** The columns of `select !{...}`, or null for any other step. */
-export const getExcludedColumns = (text: string): string[] | null =>
-  EXCLUSION.exec(text)?.[1]
-    .split(',')
-    .map((column) => column.trim())
-    .filter(Boolean) ?? null;
+export function getExcludedColumns(text: string): string[] | null {
+  const masked = maskPrqlText(text);
+  const match = EXCLUSION.exec(masked);
+  if (!match) return null;
+  const end = text.length - 1;
+  return splitAtCommas(text, masked, end - match[1].length, end);
+}
+
+const getShortName = (column: string) => unquote(column.split('.').at(-1)!);
+
+export type PrqlWarning = PrqlProblem & {
+  /**
+   * The warning is wrong if none of these columns are left after the step. Only
+   * the database knows that for sure.
+   */
+  returning: { position: PrqlStepPosition; columns: string[] };
+};
+
+/** Steps that can stand between two exclusions without changing which columns exist. */
+const SIMPLE_STEPS = new Set(['derive', 'filter', 'sort', 'take']);
 
 /**
  * prqlc 0.13 forgets the first of two `select !{...}` in a query unless the
  * columns are known, and the excluded columns come back without an error.
  */
-export function findPrqlWarnings(source: string): PrqlProblem[] {
-  const problems: PrqlProblem[] = [];
-  for (const { steps } of parsePrqlPipelines(source)) {
-    let first: { step: PrqlStep; columns: string[] } | null = null;
-    for (const step of steps) {
-      const columns = getExcludedColumns(source.slice(step.start, step.end));
-      if (columns && first) {
-        const all: string[] = [...new Set([...first.columns, ...columns])];
-        // Remove the second step together with what separates it.
-        const before = steps[steps.indexOf(step) - 1].end;
-        problems.push({
-          isWarning: true,
-          message: `PRQL forgets the earlier select !{${first.columns.join(', ')}}, so those columns come back. Exclude all columns in one step.`,
-          span: { start: step.start, end: step.end },
-          fixes: [
-            {
-              title: 'Combine both steps',
-              edits: [
-                {
-                  start: first.step.start,
-                  end: first.step.end,
-                  text: `select !{${all.join(', ')}}`,
-                },
-                { start: before, end: step.end, text: '' },
-              ],
-            },
-          ],
-        });
-        first = { step, columns: all };
+export function findPrqlWarnings(source: string): PrqlWarning[] {
+  const warnings: PrqlWarning[] = [];
+
+  for (const pipeline of parsePrqlPipelines(source)) {
+    const { steps } = pipeline;
+    let first: { index: number; columns: string[] } | null = null;
+    let areColumnsKnown = false;
+
+    for (const [index, step] of steps.entries()) {
+      const text = source.slice(step.start, step.end);
+      const columns = getExcludedColumns(text);
+      if (columns && first && !areColumnsKnown) {
+        const between = steps.slice(first.index + 1, index);
+        // An excluded column can only be mentioned again if a step defines it.
+        const returning = first.columns.filter(
+          (column) => !between.some((other) => findName(source, other, getShortName(column))),
+        );
+        if (returning.length > 0) {
+          const old = steps[first.index];
+          const all = [...new Set([...first.columns, ...columns])].join(', ');
+          const canCombine =
+            returning.length === first.columns.length &&
+            between.every(({ name }) => SIMPLE_STEPS.has(name));
+          const warning: PrqlProblem = {
+            isWarning: true,
+            message: `PRQL forgets the earlier select !{${first.columns.join(', ')}}, so those columns come back. Exclude all columns in one step.`,
+            span: { start: step.start, end: step.end },
+            // The steps in between may need what the second one excludes.
+            fixes: canCombine
+              ? [
+                  {
+                    title: 'Combine both steps',
+                    edits: [
+                      { start: steps[first.index - 1]?.end ?? old.start, end: old.end, text: '' },
+                      { start: step.start, end: step.end, text: `select !{${all}}` },
+                    ],
+                  },
+                ]
+              : [],
+          };
+          warnings.push({
+            ...keepComments(source, warning),
+            returning: { position: { pipeline, index }, columns: returning.map(getShortName) },
+          });
+        }
+        first = { index, columns };
       } else if (columns) {
-        first = { step, columns };
-      } else if (['select', 'aggregate', 'group'].includes(step.name)) {
+        first = { index, columns };
+      } else if (
+        step.name === 'select' ||
+        step.name === 'aggregate' ||
+        (step.name === 'group' && /\baggregate\b/.test(maskPrqlText(text)))
+      ) {
         first = null;
+        areColumnsKnown = true;
+      } else if (step.name === 'join' || step.name === 'append') {
+        areColumnsKnown = false;
       }
     }
   }
-  return problems;
+  return warnings;
 }
 
 /** The message with the line it is about, for places outside of the editor. */

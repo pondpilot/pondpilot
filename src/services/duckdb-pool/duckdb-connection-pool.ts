@@ -1390,6 +1390,11 @@ export class AsyncDuckDBConnectionPool {
     if (signal.aborted) return { value: undefined, aborted: true };
 
     const { conn, index } = await this._getConnection('background');
+    // Getting a connection can take a while, and nobody listened until now.
+    if (signal.aborted) {
+      await this._releaseConnection(index, { readOnly: true });
+      return { value: undefined, aborted: true };
+    }
     let restore: string | null = null;
 
     const read = async () => {

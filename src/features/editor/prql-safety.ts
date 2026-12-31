@@ -29,9 +29,16 @@ function loadSafeFunctions(
     ),
   );
   functionsByPool.set(pool, loading);
-  loading.catch(() => functionsByPool.delete(pool));
+  loading.catch(() => {
+    if (functionsByPool.get(pool) === loading) functionsByPool.delete(pool);
+  });
   return loading;
 }
+
+/** Macros and extensions may be different now. */
+export const forgetSafeFunctions = (pool: AsyncDuckDBConnectionPool): void => {
+  functionsByPool.delete(pool);
+};
 
 const serialize = async (pool: AsyncDuckDBConnectionPool, sql: string): Promise<string> => {
   const result = await pool.query(
@@ -64,11 +71,12 @@ export async function checkIsRead(
 export async function checkMayRunByItself(
   pool: AsyncDuckDBConnectionPool,
   sql: string,
-): Promise<PrqlSafety> {
+): Promise<{ safety: PrqlSafety; tree: unknown }> {
   const json = await serialize(pool, sql);
-  const safety = checkSqlSafety(json, await loadSafeFunctions(pool));
+  let safety = checkSqlSafety(json, await loadSafeFunctions(pool));
   // An extension or a script can have added the function in the meantime.
-  return safety.isSafe || !safety.functionName
-    ? safety
-    : checkSqlSafety(json, await loadSafeFunctions(pool, true));
+  if (!safety.isSafe && safety.functionName) {
+    safety = checkSqlSafety(json, await loadSafeFunctions(pool, true));
+  }
+  return { safety, tree: safety.isSafe ? JSON.parse(json) : null };
 }
