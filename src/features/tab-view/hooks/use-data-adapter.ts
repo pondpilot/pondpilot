@@ -1311,6 +1311,9 @@ export const useDataAdapter = ({ tab, sourceVersion }: UseDataAdapterProps): Dat
       ? (tempFileName, compression) =>
           runWithMainReaderPaused(() => queries.copyToParquet!(tempFileName, compression))
       : null,
+    runInSourceSession: queries.runInSourceSession
+      ? (operation) => runWithMainReaderPaused(() => queries.runInSourceSession!(operation))
+      : null,
     reset: resetApi,
     getDataTableSlice,
     getAllTableData,

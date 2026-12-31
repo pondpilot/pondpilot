@@ -34,15 +34,32 @@ export function getRemoteCatalogs(
   return names;
 }
 
+/** Any scheme but the ones for files in the browser, and the short ones of extensions. */
+const REMOTE_URL = /\b(?!(?:opfs|file|blob):)[a-z][a-z0-9+.-]*:\/\/|\b(?:md|motherduck|quack):/i;
+
+/** What DuckDB has attached now. */
+export const DATABASES_QUERY =
+  'SELECT database_name AS name, type, path FROM duckdb_databases() WHERE NOT internal';
+
+export type AttachedDatabase = { name: string; type: string; path: string | null };
+
+/**
+ * The same from DuckDB itself. MotherDuck attaches shared databases on its own, and
+ * a script can attach anything, so the app does not know them all.
+ */
+export const findRemoteDatabases = (databases: AttachedDatabase[]): Set<string> =>
+  new Set(
+    databases
+      .filter(({ type, path }) => type !== 'duckdb' || REMOTE_URL.test(path ?? ''))
+      .map(({ name }) => name.toLowerCase()),
+  );
+
 /**
  * How far a query goes. `computed` means that nobody can tell from the text
  * where it goes, or what it sends there: a file name comes from a calculation,
  * or an address has settings for DuckDB.
  */
 export type SqlReach = 'local' | 'remote' | 'computed';
-
-/** Any scheme but the ones for files in the browser, and the short ones of extensions. */
-const REMOTE_URL = /\b(?!(?:opfs|file|blob):)[a-z][a-z0-9+.-]*:\/\/|\b(?:md|motherduck|quack):/i;
 
 /** Table functions that make rows up, or take them from values. */
 const LOCAL_FUNCTIONS = /^(?:range|generate_series|unnest|repeat|repeat_row|json_each|json_tree)$/i;

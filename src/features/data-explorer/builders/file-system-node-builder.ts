@@ -475,6 +475,7 @@ export function buildFileNode(
     csv: 'csv',
     tsv: 'tsv',
     parquet: 'parquet',
+    json: 'json',
     'xlsx-sheet': 'xlsx',
   };
   const sourceFormat: ExportFormat | null = sourceFormatMap[relatedSource.type] ?? null;

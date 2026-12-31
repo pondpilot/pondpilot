@@ -1,5 +1,6 @@
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { getDataVersion } from '@utils/data-version';
+import { AttachedDatabase, DATABASES_QUERY, findRemoteDatabases } from '@utils/prql/remote';
 import {
   findSqlNames,
   findUnsafeCall,
@@ -37,6 +38,8 @@ export type SqlInspection = {
   isSafe: boolean;
   /** The query, and every macro, view and calculated column that it uses. */
   trees: unknown[];
+  /** All databases that are not on this computer, also those that the query does not use. */
+  remoteDatabases: Set<string>;
 };
 
 type Definition = { name: string; kind: string; tree: string | null };
@@ -77,7 +80,9 @@ export class SqlInspector {
       this.version = getDataVersion();
     }
     const tree = parseSqlTree(await serialize(this.pool, sql));
-    if (!tree) return { isSafe: false, trees: [] };
+    if (!tree) return { isSafe: false, trees: [], remoteDatabases: new Set() };
+    const databases: AttachedDatabase[] = (await this.pool.query(DATABASES_QUERY)).toArray();
+    const remoteDatabases = findRemoteDatabases(databases);
 
     const trees: unknown[] = [tree];
     const macros = new Set<string>();
@@ -90,18 +95,20 @@ export class SqlInspector {
       );
       for (const row of rows.filter(({ kind }) => kind !== 'builtin')) {
         // With the same name, nobody knows which of the two a call means.
-        if (row.kind === 'macro' && builtins.has(row.name)) return { isSafe: false, trees };
+        if (row.kind === 'macro' && builtins.has(row.name))
+          return { isSafe: false, trees, remoteDatabases };
         if (row.kind === 'macro') macros.add(row.name);
         if (!seen.has(row.tree)) {
           seen.add(row.tree);
           const definition = parseSqlTree(String(row.tree));
           // DuckDB cannot write down every query, for example no PIVOT.
-          if (!definition) return { isSafe: false, trees };
+          if (!definition) return { isSafe: false, trees, remoteDatabases };
           trees.push(definition);
         }
       }
     }
-    return { isSafe: trees.every((part) => findUnsafeCall(part, macros) === null), trees };
+    const isSafe = trees.every((part) => findUnsafeCall(part, macros) === null);
+    return { isSafe, trees, remoteDatabases };
   }
 }
 
