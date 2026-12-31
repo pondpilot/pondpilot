@@ -588,3 +588,43 @@ test "PRQL says when its compiler would change a query" {
         }
     }
 }
+
+test "PRQL explains SQL habits in its own words" {
+    provide { Duck, std.sys.Host } {
+        let program = prql_test_program()
+        let cases = [("filter", "written as: filter condition"), ("join customers", "join side:inner table (condition)"), ("group {a}", "group {columns} (steps)"),
+            ("filter a >", "missing at the end"), ("derive {x = (a + )}", "missing in front of it"), ("left join c (==id)", "join side:left"),
+            ("join c on a.id = c.id", "condition in parentheses"), ("union b", "with append"), ("select distinct a", "group this (take 1)"),
+            ("select *", "all columns without a select"), ("take 5 offset 5", "take 11..20"), ("group by a", "groups with braces"),
+            ("derive x = case when a then 1 end", "case [condition"), ("filter a like \"x%\"", "text.contains"), ("filter a between 1 and 2", "in 10..20"),
+            ("filter a in (1, 2)", "in is a function"), ("filter not a > 1", "\"not\" as !"), ("select {a as b}", "new name first"),
+            ("aggregate {n = count(*)}", "count this"), ("derive x = coalesce(a, 0)", "s\"coalesce("), ("derive x = a::int", "as int"),
+            ("aggregate {n = avg a}", "average"), ("derive {x = lower a}", "text.lower"), ("aggregate x = sum a", "needs braces around it")]
+        for (step, message) in cases {
+            let r = prql_compile(program, "from orders\n$step")
+            assert "$step: ${r.error} ${r.error.contains(message)}" == "$step: ${r.error} true"
+        }
+        // The word in a text or a comment is no habit.
+        assert prql_test_error(program, "from a\nselect {x}\nfilter yy == \"like in between\" # not as").contains("There is no column \"yy\"")
+    }
+}
+
+test "PRQL suggestions open where something can follow" {
+    let schema: Vec<flowscope.SchemaTable> = [
+        flowscope.SchemaTable { name: "orders", columns: [flowscope.ColumnSchema { name: "region" }, flowscope.ColumnSchema { name: "customer_id" }] },
+        flowscope.SchemaTable { name: "customers", columns: [flowscope.ColumnSchema { name: "region" }, flowscope.ColumnSchema { name: "customer_id" }] },
+        flowscope.SchemaTable { name: "other", columns: [flowscope.ColumnSchema { name: "x" }] }]
+    for (source, first) in [("from ", "orders"), ("from orders\njoin ", "customers (==customer_id)"), ("from orders\nfilter ", "region"),
+        ("from orders\ntake ", ""), ("from orders\nfilter region ", ""), ("from orders ", "")] {
+        let t = tab("", source, PRQL)
+        place(mut t, source.len(), false)
+        prql_complete(mut t, schema, true)
+        let label = if t.suggestions.is_empty() { "" } else { t.suggestions[0].label.clone() }
+        assert "$source: $label" == "$source: $first"
+    }
+    let t = tab("", "from orders\nselect ", PRQL)
+    place(mut t, 19, false)
+    editor_type(mut t, "{", 1)
+    editor_newline(mut t)
+    assert t.doc.text() == "from orders\nselect {\n    \n}" && t.selection.caret == 25
+}

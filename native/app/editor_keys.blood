@@ -127,8 +127,8 @@ priv fn editor_newline(mut t: Tab) {
     let line = line_at(t, pos)
     let chars = t.doc.text()[t.starts[line]..pos]
     let padding = chars[0..indentation(chars)].clone()
-    let inner = chars.ends_with("(")
-    let close = inner && pos < t.doc.len() && t.doc.text().byte(pos) == ')'
+    let inner = chars.ends_with("(") || chars.ends_with("{") || chars.ends_with("[")
+    let close = inner && pos < t.doc.len() && t.doc.text().byte(pos) == editor_pair(chars[chars.len() - 1..chars.len()]).byte(0)
     let content = if inner { "\n$padding    " } else { "\n$padding" }
     let value = if close { "$content\n$padding" } else { content.clone() }
     insert(mut t, value)
@@ -192,7 +192,7 @@ priv fn editor_type(mut t: Tab, text: str, time_ns: u64) {
         let last = t.undo.len() - 1
         t.undo[last].count += 1
     }
-    t.quick = text.len() == 1 && text != " " && text != "\n" && !composing
+    t.quick = text.len() == 1 && (text != " " || is_prql(t)) && text != "\n" && !composing
     if t.quick { t.last_key = time_ns }
 }
 
@@ -373,7 +373,7 @@ priv fn edit_key(mut t: Tab, key: ui.KeyIn, mods: ui.Mods, host: u64) needs { ui
     }
     match key {
         .Enter => editor_newline(mut t)
-        .Space => insert(mut t, " ")
+        .Space => { insert(mut t, " "); if is_prql(t) { t.quick = true } }
         .Tab => if mods.shift || t.selection.caret != t.selection.anchor {
             change_indent(mut t, mods.shift, false)
         } else { insert(mut t, "    ") }

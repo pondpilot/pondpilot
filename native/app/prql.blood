@@ -297,7 +297,21 @@ priv fn prql_problem(report: str, source: str) -> PrqlResult {
     }
     if message.is_empty() { message = "The query has an error." }
     let (start, end) = prql_place(source, line, column, width)
-    PrqlResult { error: prql_explain(message, help, source[start..end]), start, end }
+    let habit = ""
+    let t = tab("", source, PRQL)
+    // It marks the whole query if a step has too few parts.
+    let whole = "$message $help"
+    if whole.contains("Argument might be missing") {
+        for pipeline in prql_pipelines(t.tokens.view_of()) { for span in pipeline.steps {
+            let name = t.tokens[editor_token_from(t, span.start)].text.clone()
+            if whole.contains("function std.$name?") { start = span.start; end = span.end }
+        } }
+    }
+    if prql_step_at(t, start) is .Some(step) {
+        let last = editor_token_from(t, step.end)
+        habit = prql_habit(t.tokens.view_of()[editor_token_from(t, step.start)..last], whole)
+    }
+    PrqlResult { error: if habit.is_empty() { prql_explain(message, help, source[start..end]) } else { habit }, start, end }
 }
 
 priv fn prql_place(source: str, line: u64, column: u64, width: u64) -> (u64, u64) {
@@ -326,6 +340,61 @@ priv fn prql_sentence(text: str) -> str {
     if value.ends_with(".") { move value } else { "$value." }
 }
 
+priv const PRQL_FORMS: [(str, str); 12] = [
+    ("from", "from table"), ("select", "select {columns}"), ("derive", "derive {name = value}"), ("filter", "filter condition"),
+    ("sort", "sort {columns}"), ("take", "take rows"), ("group", "group {columns} (steps)"), ("aggregate", "aggregate {name = function column}"),
+    ("join", "join side:inner table (condition)"), ("window", "window rolling:rows (steps)"), ("append", "append table"), ("loop", "loop (steps)")
+]
+
+// What SQL looks like in a step that the compiler refused, and how PRQL says
+// it. Empty if there is no such habit in it.
+priv fn prql_habit(tokens: [flowscope.Token], message: str) -> str {
+    if tokens.is_empty() { return "" }
+    let words: Vec<str> = []
+    for token in tokens { words.push(if token.kind == "word" { flowscope.lower(token.text) } else if token.kind is "string" | "quoted" { "" } else { token.text.clone() }) }
+    let first = words[0]
+    let unfinished = words.len() == 1 || (message.contains("Argument might be missing") && first is "join" | "group" | "window" | "loop")
+    for (name, form) in PRQL_FORMS { if unfinished && name == first { return "The step is not complete. It is written as: $form." } }
+    if first is "left" | "right" | "full" | "inner" && words.contains("join") { return "PRQL names the kind of a join behind it: join side:left customers (==id)." }
+    if first == "join" && (words.contains("on") || words.contains("using")) { return "PRQL writes the join condition in parentheses: join customers (==id)." }
+    if first == "union" { return "PRQL adds the rows of another table with append. It keeps duplicates." }
+    if words.contains("distinct") && !words.contains("count") { return "PRQL keeps different rows with group this (take 1)." }
+    if words.contains("offset") { return "PRQL takes a range of rows: take 11..20." }
+    if first == "group" && words[1] == "by" { return "PRQL groups with braces, and the steps for each group follow in parentheses: group {region} (aggregate {rows = count this})." }
+    if first == "select" && (words[1] == "*" || (words.len() > 2 && words[2] == "*")) { return "A PRQL query has all columns without a select. Add more of them with derive." }
+    for i in 1..words.len() {
+        let word = words[i]
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        let piped = words[i - 1] == "|"
+        if word == "case" && next == "when" { return "PRQL writes case [condition => value, true => other]." }
+        if word is "like" | "ilike" { return "PRQL has functions for this: (region | text.contains \"or\"), text.starts_with and text.ends_with." }
+        if word == "between" { return "PRQL checks a range with in: (amount | in 10..20)." }
+        if word == "in" && !piped { return "In PRQL, in is a function: (region | in [\"north\", \"south\"])." }
+        if word == "not" && next != "null" && words[i - 1] != "is" { return "PRQL writes \"not\" as !." }
+        if word == "as" && !piped { return "PRQL puts the new name first: net = amount * 0.8." }
+        if word == "::" || (word == ":" && next == ":") || word == "cast" { return "PRQL changes a type with as: (amount | as int)." }
+        if word == "count" && next == "(" { return "In PRQL, this is count this." }
+        // `sum(a)` is fine, but no other call with commas or another name.
+        if next == "(" && tokens[i].kind == "word" && tokens[i].end == tokens[i + 1].start && !(prql_step_name(word)) {
+            return "PRQL writes a function without parentheses: average amount. An s-string can hold any SQL: s\"$word({amount})\"."
+        }
+        if word == "avg" { return "PRQL calls this function average." }
+        if word is "lower" | "upper" | "trim" | "length" && words[i - 1] != "." { return "PRQL calls this function text.$word." }
+    }
+    // `derive x = sum a` takes `a` for an argument of derive.
+    if first is "derive" | "aggregate" | "select" && words.len() > 4 && words[2] == "=" && tokens[3].kind == "word" && tokens[4].kind is "word" | "number" && words[3] != "case" {
+        return "A function needs braces around it here: $first {total = sum amount}."
+    }
+    ""
+}
+
+// The step at a place, or the last one in front of it.
+priv fn prql_step_at(t: Tab, at: u64) -> Option<flowscope.Span> {
+    let found: Option<flowscope.Span> = .None
+    for pipeline in prql_pipelines(t.tokens.view_of()) { for span in pipeline.steps { if span.start <= at { found = .Some(span) } } }
+    found
+}
+
 // Most mistakes are SQL habits, and the compiler explains them in its own terms.
 priv fn prql_explain(message: str, help: str, place: str) -> str {
     let word = flowscope.lower(place)
@@ -348,6 +417,12 @@ priv fn prql_explain(message: str, help: str, place: str) -> str {
     }
     if message.contains("expected type `bool`, but found type") && !message.contains("`bool`, but found type `bool`") {
         return "This is no condition. PRQL compares with ==, and a single = gives something a name."
+    }
+    let lower = flowscope.lower(message)
+    if lower.starts_with("expected one of") {
+        if lower.contains("didn't find anything") { return "Something is missing at the end of this step." }
+        let what = message.split("but found ")
+        return if what.len() == 2 { "Unexpected ${what[1].trim()}. Something is missing in front of it, or it does not belong here." } else { "Something is missing here." }
     }
     let text = prql_sentence(message)
     if help.is_empty() { move text } else { "$text ${prql_sentence(help)}" }
@@ -651,6 +726,18 @@ priv fn prql_columns(t: Tab, before: u64, schema: Vec<flowscope.SchemaTable>) ->
     (move columns, move tables)
 }
 
+// The column that two tables share, one that looks like a key first.
+priv fn prql_shared(left: Vec<flowscope.ColumnSchema>, right: Vec<flowscope.ColumnSchema>) -> Option<str> {
+    let found: Option<str> = .None
+    for column in left {
+        if !prql_writable(column.name) || !(right.any { other => same_name(other.name, column.name) }) { continue }
+        let name = flowscope.lower(column.name)
+        if name == "id" || name.ends_with("_id") || name.ends_with("_key") || name.ends_with("_code") { return .Some(column.name.clone()) }
+        if found.is_none() { found = .Some(column.name.clone()) }
+    }
+    found
+}
+
 priv fn prql_item(label: str, text: str, detail: Option<str>, kind: str) -> flowscope.CompletionItem {
     flowscope.CompletionItem { label: label.clone(), insert_text: text.clone(), kind: kind.clone(), category: kind.clone(), score: 0,
         detail: detail.clone() }
@@ -696,8 +783,20 @@ priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.Schema
     } else {
         let step = head[first].text.clone()
         let argument = step is "from" | "join" | "append" && (count == first + 1 || head[count - 1].text == "=")
-        if automatic && typed.is_empty() && !argument { return [] }
+        let opens = count == first + 1 && step is "filter" | "sort" | "select" | "group"
+        if automatic && typed.is_empty() && !argument && !opens { return [] }
         if argument {
+            if step == "join" {
+                // A join needs a condition as well, and a shared column is most likely it.
+                let (columns, tables) = prql_columns(t, head[first].start, schema)
+                for table in schema {
+                    if !prql_writable(table.name) || !((table.schema ?? "main") == "main") || tables.any({ other => same_name(other.name, table.name) }) { continue }
+                    if prql_shared(columns, table.columns) is .Some(name) {
+                        let text = "${prql_name(table.name)} (==${prql_name(name)})"
+                        items.push(prql_item("${table.name} (==$name)", text, .None, "schemaTable"))
+                    }
+                }
+            }
             for table in schema {
                 if !prql_writable(table.name) || !prql_writable(table.schema ?? "") { continue }
                 let outside = !((table.schema ?? "main") == "main")
