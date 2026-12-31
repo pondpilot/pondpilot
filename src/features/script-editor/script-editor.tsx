@@ -41,10 +41,21 @@ import { KEY_BINDING } from '@utils/hotkey/key-matcher';
 import { describeCompilerError } from '@utils/prql/fixes';
 import { findPrqlStep, getPrqlUpToStep } from '@utils/prql/pipeline';
 import { getRemoteCatalogs } from '@utils/prql/remote';
+import type { PrqlStepRequest } from '@utils/prql/steps';
 import { getScriptLanguage } from '@utils/script-language';
 import { getScriptMetadata } from '@utils/script-version';
 import { setDataTestId } from '@utils/test-id';
-import { Ref, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  Ref,
+  RefObject,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 
 import { ScriptEditorDataStatePane } from './components';
 import { showGeneratedSql } from './components/generated-sql-modal';
@@ -107,6 +118,8 @@ interface ScriptEditorProps {
   runScriptQuery: (query: string, isWholeScript: boolean) => Promise<void>;
   /** Shows the data of a query that is known to work and only reads. */
   showLiveQuery?: (sql: string) => void;
+  /** Gets a function that adds a step to a PRQL query. */
+  addStepRef?: RefObject<((request: PrqlStepRequest) => void) | null>;
 }
 
 export const ScriptEditor = ({
@@ -116,6 +129,7 @@ export const ScriptEditor = ({
   databaseReady = true,
   runScriptQuery,
   showLiveQuery,
+  addStepRef,
   scriptState,
 }: ScriptEditorProps) => {
   /**
@@ -350,6 +364,7 @@ export const ScriptEditor = ({
     const fullQuery = model.getValue();
     let queryToRun = mode === 'selection' ? selectedText || statementText || fullQuery : fullQuery;
     let lastLine: number | null = null;
+    let shownEnd = fullQuery.length;
 
     // A part of a PRQL query only makes sense together with the steps before it.
     if (language === 'prql') {
@@ -357,12 +372,13 @@ export const ScriptEditor = ({
       const step = mode === 'selection' ? findPrqlStep(fullQuery, cursorOffset) : null;
       if (step) {
         queryToRun = getPrqlUpToStep(fullQuery, step);
-        lastLine = model.getPositionAt(queryToRun.length).lineNumber;
+        shownEnd = step.pipeline.steps[step.index].end;
+        lastLine = model.getPositionAt(shownEnd).lineNumber;
       }
     }
     setRanUpToLine(lastLine);
     setLiveStep(null);
-    editorHandle?.live?.handleRun();
+    editorHandle?.live?.handleRun(shownEnd);
 
     // Save what was just typed. Otherwise the delayed save would later undo the
     // formatting of "Format on run".
@@ -661,6 +677,11 @@ export const ScriptEditor = ({
       console.warn('Run selection failed:', error);
     });
   };
+
+  useImperativeHandle(addStepRef, () => async (request: PrqlStepRequest) => {
+    const isFollowing = await editorRef.current?.live?.addStep(request);
+    if (isFollowing === false) runSelectionFromEditor();
+  });
 
   const handleEditorKeyDown = (e: monaco.IKeyboardEvent) => {
     if (KEY_BINDING.save.match(e)) {

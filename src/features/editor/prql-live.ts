@@ -1,5 +1,6 @@
 import type { TabId } from '@models/tab';
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { getPrqlCompletionContext, PrqlColumn } from '@utils/prql/completion';
 import { explainCompilerError, findPrqlWarnings, PrqlProblem } from '@utils/prql/fixes';
 import {
   findPrqlStep,
@@ -9,6 +10,13 @@ import {
 } from '@utils/prql/pipeline';
 import { mayReadRemoteData } from '@utils/prql/remote';
 import { getCountedSteps, getRowCountLabel } from '@utils/prql/row-counts';
+import {
+  addPrqlStep,
+  applyEdits,
+  getNameChoices,
+  PrqlNameChoice,
+  PrqlStepRequest,
+} from '@utils/prql/steps';
 
 import { monaco } from './monaco-setup';
 import { PrqlDatabase } from './prql-database';
@@ -57,6 +65,8 @@ export class PrqlLive {
   private cursorTimer: number | undefined;
   private isTouched = false;
   private shownSql: string | null = null;
+  /** Moves with the text, to know behind which step a new one goes. */
+  private readonly shownEnd: monaco.editor.IEditorDecorationsCollection;
 
   constructor(
     editor: monaco.editor.IStandaloneCodeEditor,
@@ -65,6 +75,7 @@ export class PrqlLive {
   ) {
     this.model = editor.getModel()!;
     this.counts = editor.createDecorationsCollection();
+    this.shownEnd = editor.createDecorationsCollection();
     this.editor = editor;
 
     const touch = () => {
@@ -110,7 +121,8 @@ export class PrqlLive {
   }
 
   /** The user ran the query. The table keeps that result until they go on. */
-  handleRun(): void {
+  handleRun(end: number): void {
+    this.markShownEnd(end);
     this.shownSql = null;
     window.clearTimeout(this.cursorTimer);
     this.stepRequest += 1;
@@ -123,6 +135,7 @@ export class PrqlLive {
     window.clearTimeout(this.cursorTimer);
     this.stepRequest += 1;
     this.counts.clear();
+    this.shownEnd.clear();
     this.disposables.forEach((disposable) => disposable.dispose());
   }
 
@@ -221,11 +234,111 @@ export class PrqlLive {
     if (request !== this.stepRequest || (description && 'error' in description)) return;
 
     this.shownSql = sql;
+    this.markShownEnd(position.pipeline.steps[position.index].end);
     onStep({
       sql,
       line: this.model.getPositionAt(position.pipeline.steps[position.index].end).lineNumber,
       isWholeQuery: this.isLastStep(source, position),
     });
+  }
+
+  private markShownEnd(end: number): void {
+    // A range of one character. An empty one would grow with text typed behind it.
+    this.shownEnd.set([{ range: this.toRange(Math.max(0, end - 1), end), options: {} }]);
+  }
+
+  /**
+   * Adds a step behind the one that the table shows, and goes there. Returns
+   * false if the table will not follow by itself.
+   */
+  async addStep(request: PrqlStepRequest): Promise<boolean> {
+    const source = this.model.getValue();
+    const [shown] = this.shownEnd.getRanges();
+    const position = findPrqlStep(
+      source,
+      shown ? this.model.getOffsetAt(shown.getEndPosition()) - 1 : source.length,
+    );
+    if (!position) return false;
+
+    const { signal } = new AbortController();
+    const part = getPrqlUpToStep(source, position);
+    const choices = await this.getNameChoices(source, part);
+    let edit = addPrqlStep(source, position, request, choices[0]);
+    for (const write of choices) {
+      const candidate = addPrqlStep(source, position, request, write);
+      const text = applyEdits(source, candidate);
+      const step = findPrqlStep(text, candidate.cursor);
+      const description =
+        step && (await this.database?.describe(getPrqlUpToStep(text, step), signal));
+      if (description && 'columns' in description) {
+        edit = candidate;
+        if (request.type === 'filter' && request.operator === '!=' && request.literal !== 'null') {
+          const empty = addPrqlStep(
+            part,
+            findPrqlStep(part, part.length)!,
+            {
+              ...request,
+              operator: '==',
+              literal: 'null',
+            },
+            write,
+          );
+          if (await this.countWithin(applyEdits(part, empty), MAX_COUNT_MS, signal)) {
+            edit = addPrqlStep(source, position, { ...request, keepsNull: true }, write);
+          }
+        }
+        break;
+      }
+    }
+    // Somebody typed in the meantime.
+    if (this.model.isDisposed() || this.model.getValue() !== source) return true;
+
+    this.isTouched = true;
+    this.editor.pushUndoStop();
+    this.editor.executeEdits(
+      'prql-step',
+      edit.edits.map(({ start, end, text }) => ({
+        range: this.toRange(start, end),
+        text,
+        forceMoveMarkers: true,
+      })),
+    );
+    this.editor.pushUndoStop();
+    const cursor = this.model.getPositionAt(edit.cursor);
+    this.editor.setPosition(cursor);
+    this.editor.revealPositionInCenterIfOutsideViewport(cursor);
+    this.editor.focus();
+
+    const sql = await this.database?.getSql(
+      getPrqlUpToStep(this.model.getValue(), findPrqlStep(this.model.getValue(), edit.cursor)!),
+    );
+    return this.getOptions().isEnabled && !!sql && !this.isRemote(sql);
+  }
+
+  private async getNameChoices(source: string, part: string): Promise<PrqlNameChoice[]> {
+    const { relations } = getPrqlCompletionContext(`${part}\n`, part.length + 1);
+    const columns = new Map<string, string[]>();
+    if (relations.length > 1) {
+      for (const { alias, source: table } of relations) {
+        columns.set(
+          alias,
+          (await this.describeTable(source, table)).map(({ name }) => name),
+        );
+      }
+    }
+    return getNameChoices(
+      relations.map(({ alias }) => alias),
+      columns,
+    );
+  }
+
+  /** The columns of a table, a file, or a name that `let` defines. */
+  async describeTable(source: string, table: string): Promise<PrqlColumn[]> {
+    const main = parsePrqlPipelines(source).find(({ declaration }) => !declaration);
+    const declarations = source.slice(0, main?.steps[0].start ?? 0);
+    const { signal } = new AbortController();
+    const description = await this.database?.describe(`${declarations}from ${table}`, signal);
+    return description && 'columns' in description ? description.columns : [];
   }
 
   private isLastStep(source: string, { pipeline, index }: PrqlStepPosition): boolean {

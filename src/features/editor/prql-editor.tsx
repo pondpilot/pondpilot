@@ -7,6 +7,7 @@ import type { SchemaMetadata } from '@pondpilot/flowscope-core';
 import {
   getPrqlCompletionContext,
   getPrqlCompletions,
+  getRelationColumns,
   PrqlColumn,
   PrqlCompletionKind,
 } from '@utils/prql/completion';
@@ -227,7 +228,23 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
             position.lineNumber,
             word.endColumn,
           );
-          const completions = getPrqlCompletions(context, columns, latestRef.current.schema);
+          // The schema has no files and no names from `let`.
+          const relationColumns = new Map<string, PrqlColumn[]>();
+          if (context.relations.length > 1 || context.qualifier) {
+            for (const { source: table } of context.relations) {
+              if (!getRelationColumns(table, latestRef.current.schema).length) {
+                relationColumns.set(table, await live.describeTable(target.getValue(), table));
+              }
+            }
+          }
+          if (target.isDisposed()) return { suggestions: [] };
+
+          const completions = getPrqlCompletions(
+            context,
+            columns,
+            latestRef.current.schema,
+            relationColumns,
+          );
           return {
             suggestions: completions.map((item, index) => ({
               label: item.label,

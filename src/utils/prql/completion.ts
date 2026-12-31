@@ -160,7 +160,11 @@ export function getPrqlCompletions(
   context: PrqlCompletionContext,
   columns: PrqlColumn[],
   schema?: SchemaMetadata,
+  /** Columns of tables that the schema does not know, by their name in the query. */
+  otherColumns: Map<string, PrqlColumn[]> = new Map(),
 ): PrqlCompletion[] {
+  const getColumns = (source: string) =>
+    otherColumns.get(source) ?? getRelationColumns(source, schema);
   const toColumn = (column: PrqlColumn, prefix = ''): PrqlCompletion => ({
     label: `${prefix}${column.name}`,
     insertText: `${prefix}${quotePrqlName(column.name)}`,
@@ -194,7 +198,7 @@ export function getPrqlCompletions(
   if (context.qualifier) {
     const relation = context.relations.find(({ alias }) => alias === context.qualifier);
     if (relation) {
-      return getRelationColumns(relation.source, schema).map((column) => toColumn(column));
+      return getColumns(relation.source).map((column) => toColumn(column));
     }
     const { qualifier } = context;
     if (qualifier !== 'this') {
@@ -210,7 +214,7 @@ export function getPrqlCompletions(
   const known = new Set<string>();
   const qualified = joined
     ? context.relations.flatMap(({ alias, source }) =>
-        getRelationColumns(source, schema).map((column) => {
+        getColumns(source).map((column) => {
           known.add(column.name);
           return toColumn(column, `${alias}.`);
         }),
