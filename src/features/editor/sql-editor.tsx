@@ -30,6 +30,7 @@ import {
 } from 'react';
 
 import { registerAIAssistant, showAIAssistant, hideAIAssistant } from './ai-assistant-tooltip';
+import { addEditorCommand } from './editor-commands';
 import {
   createSqlEditorOptions,
   FontWeight,
@@ -1214,7 +1215,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         );
       }
 
-      editor.addCommand(monacoInstance.KeyCode.Tab, () => {
+      addEditorCommand(editor, monacoInstance.KeyCode.Tab, () => {
         const controller = editor.getContribution('editor.contrib.suggestController') as {
           model?: { state?: number };
         };
@@ -1225,32 +1226,34 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         }
       });
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Space, () => {
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Space, () => {
         editor.trigger('keyboard', 'editor.action.triggerSuggest', {});
       });
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Enter, () => {
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Enter, () => {
         onRun?.();
       });
 
-      editor.addCommand(
+      addEditorCommand(
+        editor,
         monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyMod.Shift | monacoInstance.KeyCode.Enter,
         () => {
           onRunSelection?.();
         },
       );
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Equal, () => {
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Equal, () => {
         const newFontSize = Math.min(2, preferences.fontSize + 0.1);
         updatePreference('fontSize', newFontSize);
       });
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Minus, () => {
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Minus, () => {
         const newFontSize = Math.max(0.4, preferences.fontSize - 0.1);
         updatePreference('fontSize', newFontSize);
       });
 
-      editor.addCommand(
+      addEditorCommand(
+        editor,
         monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyMod.Shift | monacoInstance.KeyCode.KeyF,
         () => {
           if (editorRef.current) {
@@ -1259,7 +1262,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         },
       );
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyI, () => {
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyI, () => {
         if (editorRef.current) {
           if (assistantVisible || structuredResponseVisible) {
             hideAIAssistant(editorRef.current);
