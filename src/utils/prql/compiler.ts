@@ -21,6 +21,17 @@ export interface PrqlBindings {
 }
 
 /**
+ * How to compile for DuckDB. The formatter of the compiler takes a backslash for
+ * an escape, and then changes texts: after 'C:\\' it turned 'a,b  c' into ' a,
+ * b c '. So the SQL that runs must never be formatted.
+ */
+export const PRQL_COMPILE_OPTIONS = {
+  target: 'sql.duckdb',
+  signature_comment: false,
+  format: false,
+};
+
+/**
  * The compiler panicked. A WASM module does not survive that: every later call
  * fails as well, so the caller has to load it again.
  */

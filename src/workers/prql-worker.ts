@@ -8,6 +8,7 @@
 import {
   compilePrqlSource,
   formatPrqlSource,
+  PRQL_COMPILE_OPTIONS,
   PrqlBindings,
   PrqlCrashError,
   PrqlResult,
@@ -28,12 +29,7 @@ export type PrqlResponse =
   | { id: number; status: 'failed'; error: string };
 
 const bindings: PrqlBindings = {
-  compile: (source) => {
-    const options = new CompileOptions();
-    options.target = 'sql.duckdb';
-    options.signature_comment = false;
-    return compile(source, options);
-  },
+  compile: (source) => compile(source, Object.assign(new CompileOptions(), PRQL_COMPILE_OPTIONS)),
   parse: parseTree,
   print: printTree,
 };
