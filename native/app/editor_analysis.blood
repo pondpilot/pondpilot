@@ -113,7 +113,7 @@ priv fn analyze_sql(move job: EditorJob) -> EditorReport {
 
 priv fn analyze_prql(job: EditorJob) -> EditorReport needs { std.sys.Process } {
     let result = prql_compile(job.program, job.sql)
-    EditorReport { ticket: job.ticket, issues: if result.error.is_empty() { [] } else { [prql_issue(result)] } }
+    EditorReport { ticket: job.ticket, issues: if result.error.is_empty() { prql_warnings(job.sql) } else { [prql_issue(result)] } }
 }
 
 priv fn analyze_jobs(move worker: Worker<EditorJob, EditorReport>) needs { std.sys.Process } {

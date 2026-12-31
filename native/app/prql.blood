@@ -385,6 +385,71 @@ priv fn prql_issue(result: PrqlResult) -> flowscope.Issue {
         span: .Some(flowscope.Span { start: result.start, end: result.end }) }
 }
 
+// What a text stands for, or nothing for an escape that is not known here.
+priv fn prql_text_value(token: str) -> Option<str> {
+    let start: u64 = if token.byte(0) is '"' | '\'' { 0 } else { 1 }
+    let quote = token.byte(start)
+    let marks: u64 = if token.len() >= start + 6 && token.byte(start + 1) == quote && token.byte(start + 2) == quote { 3 } else { 1 }
+    if token.len() < start + 2 * marks || token.byte(token.len() - 1) != quote { return .None }
+    let body = token[start + marks..token.len() - marks].clone()
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < body.len() {
+        if body.byte(i) != '\\' { i += 1; continue }
+        out.push(body[from..i])
+        if i + 1 == body.len() { return .None }
+        match body.byte(i + 1) {
+            'n' => out.push("\n")
+            'r' => out.push("\r")
+            't' => out.push("\t")
+            '\\' => out.push("\\")
+            '"' => out.push("\"")
+            '\'' => out.push("'")
+            _ => return .None
+        }
+        i += 2
+        from = i
+    }
+    out.push(body[from..body.len()])
+    .Some(move out)
+}
+
+// The text as raw SQL inside of PRQL, which the compiler leaves as it is.
+priv fn prql_text_sql(value: str) -> str {
+    let sql = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("'", "''").replace("{", "{{").replace("}", "}}")
+    "s\"'${sql.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}'\""
+}
+
+priv fn prql_warning(message: str, span: flowscope.Span) -> flowscope.Issue {
+    flowscope.Issue { severity: "warning", code: "PRQL", message: message.clone(), span: .Some(span) }
+}
+
+// Two things that the compiler changes without an error. It takes two quotes in
+// a row for one that is escaped, and it forgets the first of two exclusions.
+priv fn prql_warnings(source: str) -> Vec<flowscope.Issue> {
+    let issues: Vec<flowscope.Issue> = []
+    let t = tab("", source, PRQL)
+    for token in t.tokens {
+        if token.kind != "string" || token.text.byte(0) is 's' | 'r' | 'f' { continue }
+        if prql_text_value(token.text) is .Some(value) && (value.contains("''") || value.contains("\\'")) {
+            issues.push(prql_warning("PRQL changes the single quotes in this text. Write it in SQL: ${prql_text_sql(value)}", token.span()))
+        }
+    }
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        let excluded = false
+        for span in pipeline.steps {
+            let first = editor_token_from(t, span.start)
+            let name = t.tokens[first].text.clone()
+            let excludes = name == "select" && first + 1 < t.tokens.len() && t.tokens[first + 1].text.starts_with("!")
+            if excludes && excluded { issues.push(prql_warning("PRQL forgets the earlier select !{...}, so those columns come back. Exclude all columns in one step.", span)) }
+            if excludes { excluded = true }
+            else if name is "select" | "aggregate" || (name == "group" && source[span.start..span.end].contains("aggregate")) { break }
+        }
+    }
+    move issues
+}
+
 priv fn prql_failed(mut s: State, result: PrqlResult) {
     let i = s.active
     s.tabs[i].issues = [prql_issue(result)]
