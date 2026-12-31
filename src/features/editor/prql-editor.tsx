@@ -13,7 +13,7 @@ import {
   PrqlCompletionKind,
 } from '@utils/prql/completion';
 import { toPrqlLiteral } from '@utils/prql/steps';
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 
 import { addEditorCommand } from './editor-commands';
 import {
@@ -28,7 +28,6 @@ import { monaco } from './monaco-setup';
 import { registerPrqlExplanations } from './prql-explanations';
 import { PRQL_LANGUAGE_ID } from './prql-language';
 import { PrqlLive, PrqlLiveStatus, PrqlLiveStep } from './prql-live';
-import { PrqlStart } from './prql-start';
 import { useDuckDBConnectionPool } from '../duckdb-context/duckdb-context';
 import './prql-editor.css';
 
@@ -70,7 +69,7 @@ const COMPLETION_KINDS: Record<PrqlCompletionKind, monaco.languages.CompletionIt
 };
 
 export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, ref) => {
-  const { colorSchemeDark, value, path, schema, onChange } = props;
+  const { colorSchemeDark, value, path, onChange } = props;
   const { themeName, themeData } = useEditorTheme(colorSchemeDark);
   const { preferences, updatePreference } = useEditorPreferences();
   const pool = useDuckDBConnectionPool();
@@ -82,7 +81,6 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
   latestRef.current = { ...props, pool, preferences, updatePreference };
 
   const liveRef = useRef<PrqlLive | null>(null);
-  const [isEmpty, setIsEmpty] = useState(!value.trim());
 
   useImperativeHandle(ref, () => ({
     get editor() {
@@ -363,19 +361,8 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     monaco.editor.setTheme(themeName);
   }, [themeName, themeData]);
 
-  const startWith = (table: string) => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    const text = `from ${table}\n`;
-    editor.executeEdits('prql-start', [{ range: new monaco.Range(1, 1, 1, 1), text }]);
-    editor.setPosition({ lineNumber: 2, column: 1 });
-    editor.focus();
-    liveRef.current?.start();
-  };
-
   return (
     <div className="relative w-full h-full">
-      {isEmpty && <PrqlStart schema={schema} onPick={startWith} />}
       <MonacoEditor
         value={value}
         defaultLanguage={PRQL_LANGUAGE_ID}
@@ -383,7 +370,6 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
         path={path}
         onMount={handleMount}
         onChange={(newValue) => {
-          setIsEmpty(!newValue?.trim());
           if (typeof newValue === 'string') onChange(newValue);
         }}
         options={{
