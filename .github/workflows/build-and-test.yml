@@ -5,6 +5,10 @@ on:
   # called on main from cloudflare pages deploy
   workflow_call:
   pull_request:
+    # The desktop app has its own workflow and shares no code with the web app.
+    paths-ignore:
+      - 'native/**'
+      - '.github/workflows/native*.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}-${{ github.event.pull_request.number || github.sha }}
@@ -125,9 +129,13 @@ jobs:
         run: yarn playwright install --with-deps chromium
 
       - name: Install DuckDB
+        # Keep in lockstep with the DuckDB-WASM engine version: integration fixtures are created with
+        # this CLI and must stay readable by the browser engine.
+        env:
+          DUCKDB_VERSION: 1.5.2
         run: |
           curl https://install.duckdb.org | sh
-          sudo ln -s /home/runner/.duckdb/cli/latest/duckdb /usr/local/bin/duckdb
+          sudo ln -s "/home/runner/.duckdb/cli/${DUCKDB_VERSION}/duckdb" /usr/local/bin/duckdb
           duckdb --version
 
       - name: Cache deterministic test modules
@@ -215,9 +223,13 @@ jobs:
         run: yarn playwright install --with-deps chromium
 
       - name: Install DuckDB
+        # Keep in lockstep with the DuckDB-WASM engine version: integration fixtures are created with
+        # this CLI and must stay readable by the browser engine.
+        env:
+          DUCKDB_VERSION: 1.5.2
         run: |
           curl https://install.duckdb.org | sh
-          sudo ln -s /home/runner/.duckdb/cli/latest/duckdb /usr/local/bin/duckdb
+          sudo ln -s "/home/runner/.duckdb/cli/${DUCKDB_VERSION}/duckdb" /usr/local/bin/duckdb
           duckdb --version
 
       - name: Cache deterministic test modules

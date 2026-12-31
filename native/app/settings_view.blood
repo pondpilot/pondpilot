@@ -1,0 +1,130 @@
+namespace pond
+
+priv fn settings_search_id() -> ui.Id {
+    ui.key("root").child("settings").child("top").child("search")
+}
+
+priv fn settings_description_id() -> ui.Id {
+    ui.key("root").child("feedback").child("body").child("form").child("description")
+}
+
+priv fn settings_controls_id(section: SettingsSection) -> ui.Id {
+    ui.key("root").child("settings").child("panes").child(settings_name(section)).child("controls")
+}
+
+priv fn settings_resume(dialog: str, mut cmds: ui.Cmds<Msg>) {
+    let saved = settings_controls_id(.Storage).child("saved")
+    match dialog {
+        "clear-app" => cmds.focus(saved.child("clearAll"))
+        "clear-db" => cmds.focus(saved.child("management").child("clear"))
+        "recover-wal" => cmds.focus(saved.child("retry").child("recover"))
+        _ => cmds.focus(settings_search_id())
+    }
+}
+
+priv fn settings_dialog_edge(s: State, last: bool) -> ui.Id {
+    let report = s.settings.page == .Report
+    let dialog = ui.key("root").child(if report { "feedback" } else { "releases" })
+    if !last { return dialog.child("heading").child("close") }
+    let form = s.settings.report
+    let key = if !report { "done" }
+        else if settings_submitting(s) { "hide" }
+        else if form.review.is_none() { "review" }
+        else if form.endpoint.is_empty() || !form.consent || settings_pending(s) { "copy" }
+        else { "submit" }
+    dialog.child("actions").child(key)
+}
+
+// The persistent workspace header precedes both full-page dialogs.
+// Leave all intermediate Tab stops to the native focus traversal.
+priv fn settings_dialog_tab(mut v: ui.View<Msg>, reverse: bool) {
+    v.on_key(.Tab, ui.Mods { shift: reverse }, settings_message(.DialogEdge { last: reverse }))
+}
+
+priv fn settings_focus(s: State, action: SettingsAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .DialogEdge { last } => cmds.focus(settings_dialog_edge(s, last))
+        .Open | .Find => cmds.focus(settings_search_id())
+        .Search { text } => if text.is_empty() { cmds.focus(settings_search_id()) }
+        .Report | .SidebarReport => cmds.focus(settings_description_id())
+        .WhatsNew => cmds.focus(ui.key("root").child("releases").child("panes").child("versions").child("v0"))
+        .Release { index } => cmds.focus(ui.key("root").child("releases").child("panes").child("versions").child("v$index"))
+        .Feedback { action: .Review } => {
+            if settings_report_error(s.settings.report.description.doc.text(), s.settings.report.email).is_empty() {
+                cmds.focus(ui.key("root").child("feedback").child("actions").child("edit"))
+            }
+        }
+        .Feedback { action: .Submit } => {
+            // The Submit button unmounts while waiting for a reply. Keep
+            // focus on the control shared by pending and rejected reports.
+            if s.settings.report.consent && !settings_pending(s) { cmds.focus(settings_dialog_edge(s, false)) }
+        }
+        .Back => {
+            if s.settings.report.review.is_some() && !settings_submitting(s) { cmds.focus(settings_description_id()) }
+            else if s.settings.return_to_settings && s.settings.section == .Help {
+                let help = settings_controls_id(.Help).child("help")
+                if s.settings.page == .Report { cmds.focus(help.child("feedback").child("report")) }
+                else { cmds.focus(help.child("about").child("notes")) }
+            } else if s.settings.return_to_settings { cmds.focus(settings_search_id()) }
+        }
+        _ => ()
+    }
+}
+
+priv fn settings_keys(s: State, mut v: ui.View<Msg>) {
+    if !s.settings.open { return }
+    let ctrl = ui.Mods { cmd: true }
+    let searching = s.settings.page == .Preferences && !s.settings.search.is_empty()
+    if s.settings.report.description.preedit.is_empty() {
+        v.key(.Escape, ui.Mods {}, settings_message(if searching { .Search { text: "" } } else { .Back }))
+    }
+    v.key(.Char { ch: 'w' }, ctrl, settings_message(.Close))
+    if s.settings.page == .Preferences {
+        v.key(.Char { ch: 'f' }, ctrl, settings_message(.Find))
+    }
+    if s.settings.page == .WhatsNew {
+        let i = s.settings.release
+        v.key(.Up, ui.Mods {}, settings_message(.Release { index: std.num.max(1, i) - 1 }))
+        v.key(.Down, ui.Mods {}, settings_message(.Release { index: std.num.min(settings_release_count(s) - 1, i + 1) }))
+    }
+}
+
+priv fn settings_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    match s.settings.page {
+        .Preferences => settings_preferences(s, p, mut v)
+        .WhatsNew => settings_versions(s, p, mut v)
+        .Report => settings_report_view(s, p, mut v)
+    }
+}
+
+priv fn settings_title(key: str, title: str, size: f32, p: Palette, mut v: ui.View<Msg>) {
+    v.text(key, title, v.style(ink(p.ink, size, ui.FACE_SEMIBOLD)))
+    v.describe_heading()
+}
+
+priv fn settings_hint(key: str, text: str, p: Palette, mut v: ui.View<Msg>) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ink(p.muted, 13.0, ui.FACE_REGULAR)))
+}
+
+priv fn settings_field(p: Palette, width: ui.Sizing, mut v: ui.View<Msg>) -> ui.FieldSpec {
+    ui.FieldSpec { w: width, style: v.style(input_style(p)) }
+}
+
+priv fn settings_action(key: str, label: str, active: bool, move action: SettingsAction, p: Palette, mut v: ui.View<Msg>) {
+    v.button_styled(key, label, v.style(button(p, active)), settings_message(move action))
+}
+
+priv fn settings_disabled(key: str, label: str, move msg: Msg, p: Palette, mut v: ui.View<Msg>) {
+    disabled_button(mut v, p, key, label, button(p, false), move msg)
+}
+
+priv fn settings_toggle_button(key: str, label: str, enabled: bool, move action: SettingsAction, p: Palette, mut v: ui.View<Msg>) {
+    toggle_button(mut v, p, key, label, enabled, settings_message(move action))
+}
+
+priv fn settings_primary(key: str, label: str, move action: SettingsAction, p: Palette, mut v: ui.View<Msg>) {
+    v.button_styled(key, label, v.style(ui.Style { bg: .Some(p.accent), color: .Some(p.surface),
+        hover_bg: .Some(p.accent), pressed_bg: .Some(p.accent), border_w: 1.5,
+        border: .Some(ui.Color.clear()), pressed_border: .Some(p.surface), hover_opacity: .Some(0.92),
+        ..button(p, false) }), settings_message(move action))
+}

@@ -1,0 +1,286 @@
+namespace pond
+
+// Only preferences belong to Session. Drafts, validation errors and consent
+// are discarded together when leaving the settings surface.
+@derive(Eq, Copy)
+priv enum SettingsPage { Preferences, WhatsNew, Report }
+
+@derive(Eq, Copy)
+priv enum SettingsSection { Appearance, Editor, Lint, Remote, Storage, Help }
+
+@derive(Eq, Copy)
+priv enum SettingsToggle { Wrap, Minimap, HighContrast, Format, RunCurrent, Lint, ProxyManual }
+
+priv struct SettingsState {
+    open: bool = false
+    page: SettingsPage = .Preferences
+    return_to_settings: bool = false
+    sidebar_report: bool = false
+    section: SettingsSection = .Appearance
+    search: str = ""
+    proxy: str = ""
+    proxy_status: str = ""
+    proxy_ok: bool = false
+    database_size: Option<u64> = .None
+    release: u64 = 0
+    feed: SettingsFeed = SettingsFeed {}
+    report: SettingsReport = SettingsReport {}
+    notice: str = ""
+    plugins: Vec<u64> = []
+    transfer: SettingsTransfer = SettingsTransfer {}
+}
+
+priv enum SettingsAction {
+    Open, Close, Back, Find, Report, SidebarReport, WhatsNew, DismissRelease
+    GitHub, Docs, Issues, Releases, ViewRelease
+    Section { section: SettingsSection }
+    Search { text: str }
+    Theme { system: bool, light: bool }
+    FontSize { value: u64 }
+    FontWeight { value: u64 }
+    Lines { value: u64 }
+    Toggle { setting: SettingsToggle, enabled: bool }
+    Severity { level: u64 }
+    EnableRule { rule: str }
+    Proxy { text: str }
+    SaveProxy, TestProxy, RefreshStorage, ResetEditor, LoadReleases, CancelReleases
+    Release { index: u64 }
+    DialogEdge { last: bool }
+    Feedback { action: FeedbackAction }
+}
+
+priv fn settings_message(move action: SettingsAction) -> Msg { .Settings { action: move action } }
+
+priv fn settings_name(section: SettingsSection) -> str {
+    match section {
+        .Appearance => "Appearance"
+        .Editor => "SQL Editor"
+        .Lint => "SQL Linting"
+        .Remote => "Remote Databases"
+        .Storage => "Saved Data"
+        .Help => "Help & Support"
+    }
+}
+
+priv fn settings_matches(section: SettingsSection, query: str, disabled: [str]) -> bool {
+    let q = std.text.lower(query.trim())
+    if q.is_empty() { return true }
+    let keywords = match section {
+        .Appearance => "theme light dark system color scheme"
+        .Editor => "appearance font size weight text style light regular semibold bold high contrast format on run sql formatting wrap minimap lines height query selection current statement reset editor preferences"
+        .Lint => "appearance lint rules disabled re-enable severity filter errors warnings all suggestions diagnostics"
+        .Remote => "cors proxy test connection url manual automatic mode anonymous network cloud motherduck extensions sqlite iceberg ducklake quack download"
+        .Storage => "export all queries zip archive clear app data reset delete database storage size persistent checkpoint"
+        .Help => "documentation docs github issues support feedback report a bug request a feature release notes what's new privacy"
+    }
+    let index = "${std.text.lower(settings_name(section))} $keywords"
+    if section == .Lint {
+        for code in disabled { index.push(" ${std.text.lower(code)}") }
+    }
+    for word in q.split(" ") {
+        if !word.is_empty() && !index.contains(word) { return false }
+    }
+    true
+}
+
+priv fn settings_sections() -> Vec<SettingsSection> { [.Appearance, .Editor, .Lint, .Remote, .Storage, .Help] }
+
+priv fn settings_filter(mut s: State, move text: str) {
+    s.settings.search = move text
+    for section in settings_sections() {
+        if settings_matches(section, s.settings.search, s.prefs.disabled) {
+            s.settings.section = section
+            return
+        }
+    }
+}
+
+priv fn settings_storage(folder: str) -> Option<u64> needs { std.sys.Fs } {
+    if folder.is_empty() { return .None }
+    let stat = std.sys.Fs.stat("$folder/pondpilot.db") catch { std.sys.IoError { .. } => return .None }
+    if !(stat.kind is .File) { return .None }
+    .Some(stat.len)
+}
+
+priv fn settings_size(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+    let size: u64 = 1024
+    let unit: u64 = 0
+    while bytes / size >= 1024 && unit + 1 < units.len() {
+        size *= 1024
+        unit += 1
+    }
+    "${bytes / size}.${(bytes % size) * 10 / size} ${units[unit]}"
+}
+
+priv fn settings_proxy(mut s: State, test_connection: bool) needs { std.sys.Clock } {
+    if test_connection && settings_pending(s) { return }
+    let draft = s.settings.proxy.trim()
+    s.settings.proxy_ok = false
+    if !remote_proxy_valid(draft) {
+        s.settings.proxy_status = "Use a trusted HTTPS URL without credentials, a query or a fragment. HTTP is limited to loopback."
+        return
+    }
+    let base = remote_without_slash(draft)
+    if test_connection {
+        if base.is_empty() {
+            s.settings.proxy_status = "Enter a proxy URL before testing."
+            return
+        }
+        s.settings.proxy_status = "Testing proxy connection…"
+        settings_queue(mut s, .Test { base: move base })
+    } else {
+        s.proxy_url = base.clone()
+        s.settings.proxy = move base
+        s.settings.proxy_ok = true
+        s.settings.proxy_status = if s.proxy_url.is_empty() { "Proxy removed. Connections go directly to the source." } else { "Proxy URL saved" }
+    }
+}
+
+priv fn settings_toggle(mut s: State, setting: SettingsToggle, enabled: bool) {
+    match setting {
+        .Wrap => s.prefs.wrap = enabled
+        .Minimap => s.prefs.minimap = enabled
+        .HighContrast => s.prefs.high_contrast = enabled
+        .Format => s.prefs.format_on_run = enabled
+        .RunCurrent => s.prefs.run_current = enabled
+        .Lint => s.prefs.lint = enabled
+        .ProxyManual => s.proxy_manual = enabled
+    }
+}
+
+priv fn settings_reset(mut s: State) {
+    settings_detach(mut s)
+    let transfer = std.mem.replace(mut s.settings.transfer, SettingsTransfer {})
+    s.settings = SettingsState { transfer: move transfer }
+}
+
+priv fn settings_leave(mut s: State, close_all: bool) needs { ui.WindowHost } {
+    if s.settings.report.description.focused { report_blur(mut s.settings.report.description, s.host) }
+    settings_exit(mut s, close_all)
+}
+
+priv fn settings_exit(mut s: State, close_all: bool) {
+    if settings_submitting(s) { s.status = "Sending your report…" }
+    if s.settings.page == .WhatsNew {
+        if settings_loading_releases(s) { settings_detach(mut s) }
+        else if !s.settings.feed.failed { settings_mark_read(mut s) }
+        s.settings.feed = SettingsFeed {}
+    }
+    if !close_all && s.settings.return_to_settings {
+        if settings_submitting(s) { settings_detach(mut s) }
+        s.settings.page = .Preferences
+        s.settings.return_to_settings = false
+        s.settings.report = SettingsReport {}
+        s.settings.notice = ""
+    } else {
+        settings_reset(mut s)
+    }
+}
+
+priv fn settings_update(mut s: State, move action: SettingsAction)
+    needs { Duck, ui.WindowHost, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    if s.settings.report.description.focused && action is .Open | .WhatsNew | .Report | .SidebarReport {
+        report_blur(mut s.settings.report.description, s.host)
+    }
+    let is_report = action is .Report | .SidebarReport
+    let from_sidebar = action is .SidebarReport
+    match move action {
+        .Open => {
+            settings_reset(mut s)
+            s.settings.open = true
+            s.settings.proxy = s.proxy_url.clone()
+            s.settings.database_size = settings_storage(s.folder)
+            s.settings.plugins = plugin_sizes()
+        }
+        .Close => settings_leave(mut s, true)
+        .Back => {
+            if s.settings.page == .Report && s.settings.report.review.is_some() && !settings_submitting(s) {
+                s.settings.report.review = .None
+                s.settings.report.description.focused = true
+                s.settings.report.consent = false
+                s.settings.report.error = ""
+            } else { settings_leave(mut s, false) }
+        }
+        .Find | .DialogEdge { .. } => ()
+        .Section { section } => {
+            s.settings.section = section
+            s.settings.notice = ""
+            if section == .Storage { s.settings.database_size = settings_storage(s.folder) }
+            // Up and Down keep the caret in the filter. Announce which
+            // section changed even though keyboard focus has not moved.
+            if s.host != 0 { let _ = ui.WindowHost.a11y_announce(s.host, settings_name(section), 1) }
+        }
+        .Search { text } => settings_filter(mut s, move text)
+        .Theme { system, light } => {
+            s.system_theme = system
+            s.light = if system { follows_light_theme() } else { light }
+        }
+        .FontSize { value } => s.prefs.font_size = std.num.clamp(value, 8, 40)
+        .FontWeight { value } => {
+            if value == 300 || value == 400 || value == 600 || value == 700 { s.prefs.font_weight = value }
+        }
+        .Lines { value } => s.prefs.lines = std.num.clamp(value, 2, 120)
+        .ResetEditor => {
+            s.prefs = EditorPrefs {}
+            s.settings.notice = "Editor and SQL linting preferences restored."
+        }
+        .Severity { level } => if level <= 2 { s.prefs.severity = level }
+        .Toggle { setting, enabled } => settings_toggle(mut s, setting, enabled)
+        .EnableRule { rule } => s.prefs.disabled = s.prefs.disabled.filter { code => code != rule }
+        .Proxy { text } => {
+            if !s.settings.transfer.submitting { settings_detach(mut s) }
+            s.settings.proxy = move text
+            s.settings.proxy_status = ""
+            s.settings.proxy_ok = false
+        }
+        .SaveProxy => settings_proxy(mut s, false)
+        .TestProxy => settings_proxy(mut s, true)
+        .RefreshStorage => s.settings.database_size = settings_storage(s.folder)
+        .WhatsNew | .Report | .SidebarReport => {
+            if settings_submitting(s) || settings_loading_releases(s) { settings_detach(mut s) }
+            let back = s.settings.open && (s.settings.page == .Preferences || s.settings.return_to_settings)
+            s.settings.return_to_settings = back
+            s.settings.sidebar_report = from_sidebar
+            s.settings.open = true
+            s.settings.notice = ""
+            s.settings.release = 0
+            s.settings.feed = SettingsFeed {}
+            s.settings.report = SettingsReport {}
+            if is_report {
+                if s.status == SETTINGS_REPORT_SENT { s.status = "" }
+                s.settings.page = .Report
+                // Cmds.focus is applied on mount. The input route sends Focus
+                // with the measured IME rectangle on its next input event.
+                s.settings.report.description.focused = true
+                s.settings.report.endpoint = settings_report_endpoint()
+            } else {
+                s.settings.page = .WhatsNew
+                s.settings.feed.base = settings_feed_base(std.sys.Env.var("POND_RELEASES_API") ?? "https://api.github.com")
+            }
+        }
+        .DismissRelease => settings_mark_read(mut s)
+        .Release { index } => if index < settings_release_count(s) { s.settings.release = index }
+        .LoadReleases => if s.settings.open && s.settings.page == .WhatsNew && !settings_pending(s) && !s.settings.feed.base.is_empty() {
+            s.settings.notice = "Loading release notes…"
+            settings_queue(mut s, .Releases { base: s.settings.feed.base.clone() })
+        }
+        .CancelReleases => if settings_loading_releases(s) {
+            settings_detach(mut s)
+            s.settings.feed.failed = true
+            s.settings.notice = "Loading canceled. The previous release notes are still available."
+        }
+        .Feedback { action: feedback } => if s.settings.open && s.settings.page == .Report {
+            settings_feedback(mut s, move feedback)
+        }
+        .GitHub => settings_link(mut s, "")
+        .Docs => settings_link(mut s, "/blob/main/README.md")
+        .Issues => settings_link(mut s, "/issues")
+        .Releases => settings_link(mut s, "/releases?q=desktop&expanded=true")
+        .ViewRelease => {
+            let tag = settings_entry(s, s.settings.release).tag
+            settings_link(mut s, "/releases/tag/$SETTINGS_TAG$tag")
+        }
+    }
+}

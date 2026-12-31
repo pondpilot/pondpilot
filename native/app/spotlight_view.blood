@@ -1,0 +1,200 @@
+namespace pond
+
+priv const SPOTLIGHT_WIDTH: f32 = 460.0
+priv const SPOTLIGHT_INNER: f32 = SPOTLIGHT_WIDTH - 32.0
+
+priv fn spotlight_breadcrumbs(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let page = s.dialog.spotlight.page
+    let term = s.dialog.value.trim()
+    let mode = if term.ends_with("?") { "?  Modes" } else if term.starts_with("/") { "/  Files" }
+        else if term.starts_with("&") { "&  Queries" } else { "" }
+    v.row("path", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }) { mut v =>
+        let title = v.style(ink(p.ink, 12.0, ui.FACE_SEMIBOLD))
+        if page == .Home && mode.is_empty() {
+            v.text("home", "HOME", title)
+            v.describe_heading()
+        } else {
+            v.row("home", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center,
+                pad: ui.Insets.xy(7.0, 0.0), style: v.style(compact(p, false)) }) { mut v =>
+                v.text("label", "‹  Home", v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM)))
+                v.decorative()
+            }
+            v.on_click(spotlight_nav(.Page { page: .Home }))
+            v.describe(0, "Back to Spotlight home")
+            v.text("separator", "›", v.style(ink(p.muted, 14.0, ui.FACE_REGULAR)))
+            let name = match page {
+                .Queries => "QUERIES"
+                .Sources => "DATA SOURCES"
+                .Shortcuts => "KEYBOARD SHORTCUTS"
+                .Home => mode.clone()
+            }
+            v.text("page", name, title)
+            v.describe_heading()
+            if page != .Home && !mode.is_empty() { v.text("mode", mode, v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM))) }
+        }
+        stretch(mut v)
+        if s.dialog.spotlight.compare_right is .Some(right) {
+            v.text("target", if right { "Choose Source B" } else { "Choose Source A" }, v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM)))
+        }
+        icon_button(mut v, p, "close", .Close, .Dismiss, ui.Style { color: .Some(p.muted), ..compact(p, false) })
+        v.describe(0, "Close Spotlight")
+    }
+}
+
+priv fn spotlight_input(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let placeholder = match s.dialog.spotlight.page {
+        .Home => "Search or go to…"
+        .Queries => "Search queries"
+        .Sources => "Search data sources"
+        .Shortcuts => "Search keyboard shortcuts"
+    }
+    let face = text_face(s.fonts, s.dialog.value, ui.FACE_REGULAR)
+    let spec = ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: v.style(ui.Style {
+        font: ui.Font.sized(14.0, face), radius: 7.0, pad: ui.Insets.xy(11.0, 6.0), ..input_style(p) }) }
+    v.field("value", placeholder, s.dialog.value, spec) { move text => .DialogText { text: move text, detail: false } }
+    v.on_key(.Enter, ui.Mods {}, .Confirm)
+    v.on_key(.Down, ui.Mods {}, spotlight_step(1))
+    v.on_key(.Up, ui.Mods {}, spotlight_step(-1))
+    if spotlight_help(s) {
+        v.row("tip", ui.Box { h: .Fixed { pt: 20.0 }, gap: 4.0, align: .Center }) { mut v =>
+            help_line(mut v, p, "type", "Type")
+            v.button_box("modes", "?", .Fixed { pt: 24.0 }, .Fixed { pt: 20.0 },
+                v.style(ui.Style { bg: .Some(p.panel), radius: 10.0, pad: ui.Insets.all(0.0),
+                    text_align: .Some(.Center), ..compact(p, false) }),
+                spotlight_nav(.Mode { prefix: "?" }))
+            v.describe(0, "Show search modes")
+            help_line(mut v, p, "tips", "for help and tips")
+        }
+    }
+}
+
+priv fn spotlight_row(item: Command, index: u64, selected: bool, fonts: EditorFonts, p: Palette, mut v: ui.View<Msg>) {
+    let label = spotlight_title(item)
+    let name_font = grid_font(fonts, label, 14.0, ui.FACE_REGULAR)
+    let hint_font = grid_font(fonts, item.hint, 12.0, if item.shortcut { ui.FACE_MONO } else { ui.FACE_REGULAR })
+    let padding = if item.shortcut { 14.0 } else { 0.0 }
+    let hint_width = std.num.min(178.0, v.measure_text(item.hint, hint_font) + padding + 2.0)
+    let reserved = if item.hint.is_empty() { 0.0 } else { hint_width + 8.0 }
+    let label_width = SPOTLIGHT_INNER - 10.0 - 16.0 - 20.0 - 8.0 - reserved
+    let shown = grid_fit(label, label_width - 2.0, name_font, mut v)
+    let style = v.style(ui.Style { bg: .Some(if selected { p.active } else { ui.Color.clear() }),
+        radius: 12.0, hover_bg: .Some(if selected { p.active } else { p.panel }),
+        pressed_bg: .Some(p.active), clip_children: true, ..control_edge(p, selected) })
+    v.row("action", ui.Box { h: .Fixed { pt: SPOTLIGHT_ROW }, align: .Center, gap: 8.0,
+        pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
+        let fg = if selected { p.accent } else { p.muted }
+        sized_icon(mut v, "icon", item.icon, fg, 20.0, 1.7)
+        v.text_box("name", shown, .Fill, .Fixed { pt: 20.0 },
+            v.style(ui.Style { color: .Some(p.ink), font: name_font, text_trim: .Cap, skip_text_measure: true }))
+        if !item.hint.is_empty() {
+            let hint = grid_fit(item.hint, hint_width - padding, hint_font, mut v)
+            let chip = ui.Style { radius: 6.0,
+                bg: if item.shortcut { .Some(if selected { p.surface } else { p.panel }) } else { .None } }
+            v.row("hint", ui.Box { w: .Fixed { pt: hint_width }, h: .Fixed { pt: 22.0 }, align: .Center,
+                justify: if item.shortcut { .Center } else { .End }, style: v.style(chip) }) { mut v =>
+                v.text("text", hint, v.style(ui.Style { color: .Some(if selected { p.ink } else { p.muted }),
+                    font: hint_font, text_trim: .Cap }))
+            }
+        }
+    }
+    v.on_click(.Spotlight { index })
+    v.on_key(.Enter, ui.Mods {}, .Spotlight { index })
+    let description = if item.hint.is_empty() { label.clone() } else { "$label, ${item.hint}" }
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, description)
+}
+
+priv fn spotlight_scrollbar(list: ui.VList, p: Palette, mut v: ui.View<Msg>) {
+    let view = ui.engine.points(list.view)
+    let total = ui.engine.points(list.rows.total())
+    if total <= view { v.spacer("gutter", .Fixed { pt: 10.0 }, .Fill); return }
+    let size = std.num.max(26.0, view * view / total)
+    let track = view - size
+    let y = ui.engine.points(list.offset()) / (total - view) * track
+    v.col("scrollbar", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fill, pad: ui.Insets { top: y, left: 5.0 },
+        style: v.style(ui.Style { hover_bg: .Some(p.border), pressed_bg: .Some(p.accent) }) }) { mut v =>
+        v.rect("thumb", ui.Box { h: .Fixed { pt: size }, style: v.style(ui.Style { bg: .Some(p.muted), radius: 2.5 }) })
+    }
+    v.on_drag { e =>
+        if e.kind is .Cancel { return .Some(spotlight_nav(.Focus)) }
+        let at = e.y - e.rect.y - size * 0.5
+        .Some(spotlight_nav(.Scroll { ratio: std.num.clamp(at / track, 0.0, 1.0) }))
+    }
+    v.describe(0, "Scroll Spotlight results")
+}
+
+priv fn spotlight_results(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let state = s.dialog.spotlight
+    if state.entries.is_empty() {
+        v.row("empty", ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center }) { mut v =>
+            help_line(mut v, p, "none", "Nothing found…")
+        }
+        return
+    }
+    let at = state.list.shown()
+    let height = ui.engine.points(state.list.view)
+    v.row("results", ui.Box { h: .Fixed { pt: height }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.list("list", ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end {
+                let header = spotlight_heading(state.entries, i)
+                let item = state.entries[i]
+                let row_h = if header { SPOTLIGHT_ROW + SPOTLIGHT_HEADING } else { SPOTLIGHT_ROW }
+                v.col_ix(i, ui.Box { h: .Fixed { pt: row_h } }) { mut v =>
+                    if header {
+                        v.row("heading", ui.Box { h: .Fixed { pt: SPOTLIGHT_HEADING }, align: .Center }) { mut v =>
+                            v.text("title", item.group, v.style(ink(p.muted, 12.0, ui.FACE_SEMIBOLD)))
+                            v.describe_heading()
+                        }
+                    }
+                    spotlight_row(item, i, s.dialog.choice == i, s.fonts, p, mut v)
+                }
+            }
+        }
+        spotlight_scrollbar(state.list, p, mut v)
+    }
+    v.on_input { move e => match e.kind {
+        .Wheel { dy, .. } => .Send(spotlight_nav(.Wheel { delta: dy }))
+        _ => .Pass
+    } }
+}
+
+priv fn spotlight_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.col("dialog", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v => spotlight_panel(s, p, mut v) }
+}
+
+priv fn spotlight_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let count = s.dialog.spotlight.entries.len()
+    let results = if count == 0 { 60.0 } else { ui.engine.points(s.dialog.spotlight.list.view) }
+    let panel = (if spotlight_help(s) { 177.0 } else { 149.0 }) + results
+    let top = 66.0
+    let style = v.style(scrim(s, p))
+    v.row("center", ui.Box { h: .Fixed { pt: v.height() }, pad: ui.Insets { top }, justify: .Center, style }) { mut v =>
+        app_keys(s, mut v)
+        v.col("panel", ui.Box { w: .Fixed { pt: SPOTLIGHT_WIDTH }, h: .Fixed { pt: panel }, pad: ui.Insets.all(16.0), gap: 8.0,
+            style: v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 14.0 }) }) { mut v =>
+            v.describe_dialog()
+            spotlight_breadcrumbs(s, p, mut v)
+            spotlight_input(s, p, mut v)
+            rule(mut v, "divider", p)
+            spotlight_results(s, p, mut v)
+            v.row("footer", ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v =>
+                if !s.dialog.error.is_empty() {
+                    v.text("error", s.dialog.error, v.style(ink(p.red, 12.0, ui.FACE_MEDIUM)))
+                } else {
+                    let subtle = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
+                    let escape = if s.dialog.spotlight.page == .Home { "Close" } else { "Back" }
+                    v.text("keys", "↑ ↓  Navigate      Enter  Open      Esc  $escape", subtle)
+                    stretch(mut v)
+                    v.text("count", if count == 1 { "1 result" } else { "$count results" }, subtle)
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        if e.kind is .Down { button: .Left, .. } &&
+            (e.y < top || e.y > panel + top || std.f32.abs(e.x - e.rect.w / 2.0) > SPOTLIGHT_WIDTH / 2.0) {
+            return .Send(.Dismiss)
+        }
+        .Pass
+    }
+}
+

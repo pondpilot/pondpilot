@@ -46,6 +46,8 @@ categories:
       - 'documentation'
 
 exclude-labels:
+  # The desktop app has its own versions and release notes.
+  - 'desktop'
   - 'skip-changelog'
   - 'chore'
   - 'infra'

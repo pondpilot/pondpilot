@@ -1,0 +1,323 @@
+namespace pond
+
+// Only inputs and descriptive metadata survive restart. In particular no temp
+// identifiers, executable work or bucket cursors come from the workspace file.
+@derive(std.Json, Eq)
+priv struct ComparisonConfig {
+    left: str = ""
+    right: str = ""
+    query_a: bool = false
+    query_b: bool = false
+    alias_a: str = "Query A"
+    alias_b: str = "Query B"
+    // Script tabs can bind their own file to the local relation named data.
+    data_a: str = ""
+    data_b: str = ""
+    columns_a: Vec<flowscope.ColumnSchema> = []
+    columns_b: Vec<flowscope.ColumnSchema> = []
+    keys: Vec<str> = []
+    manual_keys: bool = false
+    mappings: Vec<ComparisonMapping> = []
+    excluded: Vec<str> = []
+    separate: bool = false
+    common_filter: str = ""
+    filter_a: str = ""
+    filter_b: str = ""
+    differences: bool = true
+    coerce: bool = false
+    algorithm: str = "auto"
+    count_a: Option<u64> = .None
+    count_b: Option<u64> = .None
+    summary: ComparisonSummary = ComparisonSummary {}
+}
+
+@derive(std.Json, Eq)
+priv struct ComparisonMapping {
+    a: str = ""
+    b: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ComparisonSummary {
+    available: bool = false
+    algorithm: str = ""
+    at: str = ""
+    elapsed_ms: u64 = 0
+    added: u64 = 0
+    removed: u64 = 0
+    modified: u64 = 0
+    unchanged: u64 = 0
+    changes: Vec<u64> = []
+    sample: u64 = 0
+    buckets: u64 = 0
+    completed: u64 = 0
+    partial: bool = false
+    display: ComparisonDisplay = ComparisonDisplay {}
+}
+
+priv struct ComparisonPair {
+    a: str, b: str, type_a: str, type_b: str
+}
+
+priv struct ComparisonFields {
+    keys: Vec<ComparisonPair> = []
+    values: Vec<ComparisonPair> = []
+    targets: Vec<Option<u64>> = []
+    only_a: Vec<str> = []
+    only_b: Vec<str> = []
+    common: u64 = 0
+    mismatched: u64 = 0
+    problem: str = ""
+}
+
+priv enum ComparisonAction {
+    Pick { right: bool }
+    OpenSource { right: bool }
+    Source { right: bool, qualified: str }
+    Query { right: bool }
+    Script { right: bool, index: u64 }
+    Page { index: u64 }
+    Stop
+    Input { field: str, text: str }
+    Search { text: str }
+    Back, Inspect, SchemaDetails, ErrorDetails, Validate, Detect
+    Key { name: str }
+    Exclude { name: str }
+    MapColumn { name: str }
+    Target { name: str }
+    ResetMappings
+    Separate, Differences, Coerce
+    Method { name: str }
+    Run, Confirm, Dismiss, Refresh, Clear, Configure, Return, FinishEarly
+    Status { index: u64 }
+    Columns, Table, Apply, Reset
+    Visible { index: u64 }
+    AllVisible { show: bool }
+    Filter { index: u64, text: str }
+    QuickFilter { index: u64, text: str }
+    RemoveFilter { index: u64 }
+    DiscardFilters
+}
+
+@derive(Copy)
+priv enum ComparisonPhase {
+    Idle, Schema, Count, Validate, Histogram, Bucket, Paused, Sample, Summarize, Display, Cleanup
+}
+
+@derive(Copy)
+priv struct ComparisonBucket {
+    modulus: u64 = 1
+    bucket: u64 = 0
+    a: u64 = 0
+    b: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct ComparisonDisplay {
+    statuses: Vec<bool> = [true, true, true, false]
+    hidden: Vec<u64> = []
+    filters: Vec<str> = []
+    raw: bool = false
+}
+
+priv struct ComparisonPosition {
+    order: ReloadOrder = ReloadOrder {}
+    widths: Vec<u64> = []
+    left: u64 = 0
+}
+
+// A filter being validated must not relabel or discard an existing result.
+// Keep both modes here until a successful run publishes the new settings.
+priv struct ComparisonWhere {
+    active: bool = false
+    separate: bool = false
+    common: str = ""
+    a: str = ""
+    b: str = ""
+}
+
+priv struct ComparisonState {
+    edits: ComparisonWhere = ComparisonWhere {}
+    checking_b: bool = false
+    pane: str = ""
+    page: u64 = 0
+    search: str = ""
+    mapping: str = ""
+    confirm: str = ""
+    notice: str = ""
+    error: str = ""
+    details: bool = false
+    live: u64 = 0
+    saved: ViewCache = ViewCache {}
+    draft: ComparisonDisplay = ComparisonDisplay {}
+    filtering: bool = false
+    schema_from_results: bool = false
+    // The two projections have different columns and independent sort orders.
+    formatted_view: ComparisonPosition = ComparisonPosition {}
+    raw_view: ComparisonPosition = ComparisonPosition {}
+    phase: ComparisonPhase = .Idle
+    running: bool = false
+    started: u64 = 0
+    run_id: u64 = 0
+    pending: ComparisonSummary = ComparisonSummary {}
+    work: ComparisonConfig = ComparisonConfig {}
+    histogram: Vec<ComparisonBucket> = []
+    buckets: Vec<ComparisonBucket> = []
+    processed: u64 = 0
+    found: u64 = 0
+    finish: bool = false
+    cancelled: bool = false
+}
+
+// Malformed persisted display options must never index past the status flags.
+priv fn cmp_selected(display: ComparisonDisplay, index: u64) -> bool {
+    if display.statuses.len() == 4 && index < 4 { display.statuses[index] } else { index < 3 }
+}
+
+priv fn comparison_method(method: str) -> str {
+    match method {
+        "hash-bucket" => "Hash diff"
+        "join" => "Full outer join"
+        "sampling" => "Random sampling"
+        _ => "Auto"
+    }
+}
+
+priv fn comparison_label(c: ComparisonConfig, right: bool) -> str {
+    if right && c.query_b { return c.alias_b.clone() }
+    if !right && c.query_a { return c.alias_a.clone() }
+    let name = if right { c.right } else { c.left }
+    if name.is_empty() { return "Select a file or table" }
+    if name.len() >= 2 && name.starts_with("\"") && name.ends_with("\"") {
+        return name[1..name.len() - 1].clone().replace("\".\"", ".").replace("\"\"", "\"")
+    }
+    name.clone()
+}
+
+priv fn comparison_column(columns: Vec<flowscope.ColumnSchema>, name: str) -> Option<view flowscope.ColumnSchema> {
+    for i in 0..columns.len() {
+        if columns[i].name == name { return columns.get_view(i) }
+    }
+    .None
+}
+
+priv fn cmp_column_index(columns: Vec<flowscope.ColumnSchema>) -> Map<str, u64> {
+    let index = Map.new<str, u64>()
+    for i in 0..columns.len() { index.insert(columns[i].name.clone(), i) }
+    move index
+}
+
+priv fn comparison_suggestions(c: ComparisonConfig) -> Vec<str> {
+    let pk: Vec<str> = []
+    let likely: Vec<str> = []
+    let other = cmp_column_index(c.columns_b)
+    for a in c.columns_a {
+        let .Some(j) = other.lookup(a.name) else { continue }
+        let b = c.columns_b[j]
+        if !c.query_a && !c.query_b && (a.is_primary_key ?? false) && (b.is_primary_key ?? false) {
+            pk.push(a.name.clone())
+        }
+        let name = std.text.ascii_lower_str(a.name)
+        if name == "id" || name == "key" || name.ends_with("_id") || name.starts_with("id_") || name.ends_with("_key") {
+            likely.push(a.name.clone())
+        }
+    }
+    if pk.is_empty() { move likely } else { move pk }
+}
+
+priv fn comparison_catalog(tables: Vec<CatalogTable>, qualified: str) -> Option<view CatalogTable> {
+    for i in 0..tables.len() {
+        if tables[i].qualified == qualified { return tables.get_view(i) }
+    }
+    .None
+}
+
+// A tab opened from two selected files already has a schema in the catalog.
+// Derive its initial selections without issuing SQL from draw or restore.
+priv fn comparison_defaults(mut c: ComparisonConfig, tables: Vec<CatalogTable>) {
+    if !c.query_a && c.columns_a.is_empty() && comparison_catalog(tables, c.left) is .Some(a) {
+        c.columns_a = a.columns.clone()
+    }
+    if !c.query_b && c.columns_b.is_empty() && comparison_catalog(tables, c.right) is .Some(b) {
+        c.columns_b = b.columns.clone()
+    }
+    if !c.manual_keys && c.keys.is_empty() { c.keys = comparison_suggestions(c) }
+}
+
+priv fn comparison_target(c: ComparisonConfig, name: str) -> str {
+    for pair in c.mappings {
+        if pair.a == name { return pair.b.clone() }
+    }
+    // An explicit mapping takes precedence over an implicit same-name pair.
+    for pair in c.mappings {
+        if pair.b == name && !c.excluded.contains(pair.a) { return "" }
+    }
+    if comparison_column(c.columns_b, name).is_some() { name.clone() } else { "" }
+}
+
+priv fn comparison_fields(c: ComparisonConfig) -> ComparisonFields {
+    let f = ComparisonFields {}
+    let left = cmp_column_index(c.columns_a)
+    let right = cmp_column_index(c.columns_b)
+    let mapped = Map.new<str, u64>()
+    let seen_b = Set.new<str>()
+    let reserved = Set.new<str>()
+    let keys = Set.new<str>()
+    let key_pairs = Map.new<str, ComparisonPair>()
+    let excluded = Set.new<str>()
+    for key in c.keys { let _ = keys.insert(key.clone()) }
+    for name in c.excluded { let _ = excluded.insert(name.clone()) }
+    for m in c.mappings {
+        let dest = right.lookup(m.b)
+        if mapped.lookup(m.a).is_some() || !seen_b.insert(m.b.clone()) ||
+            left.lookup(m.a).is_none() || dest.is_none() {
+            f.problem = "Check the column mappings. Each column must exist and be paired once."
+            continue
+        }
+        mapped.insert(m.a.clone(), dest ?? 0)
+        if !excluded.contains(m.a) || keys.contains(m.a) { let _ = reserved.insert(m.b.clone()) }
+    }
+    for a in c.columns_a {
+        let natural = right.lookup(a.name)
+        if natural is .Some(i) {
+            f.common += 1
+            if a.data_type != c.columns_b[i].data_type { f.mismatched += 1 }
+        } else { f.only_a.push(a.name.clone()) }
+        let target: Option<u64> = if mapped.lookup(a.name) is .Some(mapped_index) { .Some(mapped_index) }
+            else if reserved.contains(a.name) { .None } else { natural }
+        f.targets.push(target)
+        let key = keys.contains(a.name)
+        if !key && excluded.contains(a.name) { continue }
+        let .Some(j) = target else { continue }
+        let b = c.columns_b[j]
+        let pair = ComparisonPair { a: a.name.clone(), b: b.name.clone(),
+            type_a: a.data_type.clone().unwrap_or(""), type_b: b.data_type.clone().unwrap_or("") }
+        if key { key_pairs.insert(a.name.clone(), move pair) } else { f.values.push(move pair) }
+    }
+    // Key order controls projection, sort order and saved per-key filter indices.
+    // Removing each pair also rejects duplicate entries in a restored key list.
+    for name in c.keys {
+        if key_pairs.remove(name) is .Some(pair) { f.keys.push(move pair) }
+    }
+    for b in c.columns_b {
+        if left.lookup(b.name).is_none() { f.only_b.push(b.name.clone()) }
+    }
+    if c.keys.is_empty() { f.problem = "Select at least one join key." }
+    else if f.keys.len() != c.keys.len() { f.problem = "Map every selected key to an available column in B." }
+    move f
+}
+
+priv fn comparison_total(summary: ComparisonSummary) -> u64 {
+    summary.added.saturating_add(summary.removed).saturating_add(summary.modified).saturating_add(summary.unchanged)
+}
+
+priv fn comparison_algorithm(c: ComparisonConfig) -> str {
+    // The web app splits large inputs into buckets to stay within its memory.
+    // Here DuckDB spills one join to disk, with less space and usually faster.
+    if c.algorithm == "auto" { "join" } else { c.algorithm.clone() }
+}
+
+priv fn comparison_sample_size(c: ComparisonConfig) -> u64 {
+    if c.count_a.is_none() && c.count_b.is_none() { return 100000 }
+    std.num.clamp(std.num.max(c.count_a ?? 0, c.count_b ?? 0) / 100, 1000, 100000)
+}

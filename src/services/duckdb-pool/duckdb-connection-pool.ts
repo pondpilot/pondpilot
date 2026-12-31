@@ -886,7 +886,7 @@ export class AsyncDuckDBConnectionPool {
    * with care, either after "one-off" actions, or after cleaning
    * up the connection (cancelling pending queries/statments).
    */
-  async _releaseConnection(index: number) {
+  async _releaseConnection(index: number, { readOnly = false }: { readOnly?: boolean } = {}) {
     try {
       const conn = this._connections[index];
 
@@ -895,7 +895,9 @@ export class AsyncDuckDBConnectionPool {
       // releases its own connection) must not count as new changes — that
       // would re-arm the deferred checkpoint timer after every checkpoint
       // and run them in an endless loop.
-      if (this._updateStateCallback && !this._checkpointInProgress) {
+      // Nor does a connection that only read. Checking a query while somebody
+      // types would run checkpoints all the time.
+      if (this._updateStateCallback && !this._checkpointInProgress && !readOnly) {
         // Increment the changes counter
         this._changesSinceLastCheckpoint += 1;
 
@@ -1365,6 +1367,79 @@ export class AsyncDuckDBConnectionPool {
       onFinalize: async () => {
         await readPromise.catch(() => {});
         await this._releaseConnection(index);
+      },
+    });
+  }
+
+  /**
+   * Runs a query that only reads on a background connection, with the catalog
+   * and schema of a tab. The connection of the tab itself usually holds the
+   * open result that the user looks at, which this leaves alone.
+   *
+   * It does not see temp tables or variables of the tab.
+   */
+  public async queryAbortableWithTabSession<
+    T extends {
+      [key: string]: arrow.DataType;
+    } = any,
+  >(
+    tabId: TabId,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<{ value: arrow.Table<T>; aborted: false } | { value: void; aborted: true }> {
+    if (signal.aborted) return { value: undefined, aborted: true };
+
+    const { conn, index } = await this._getConnection('background');
+    // Getting a connection can take a while, and nobody listened until now.
+    if (signal.aborted) {
+      await this._releaseConnection(index, { readOnly: true });
+      return { value: undefined, aborted: true };
+    }
+    let restore: string | null = null;
+
+    const read = async () => {
+      const current = await conn.query(
+        'SELECT current_database() AS db, current_schema() AS schema',
+      );
+      const [row] = current.toArray() as { db: string; schema?: string }[];
+      restore = `USE ${[row.db, row.schema]
+        .filter((part): part is string => !!part)
+        .map(toDuckDBIdentifier)
+        .join('.')};`;
+      await this._onBeforeTabConnectionUse?.(tabId, conn);
+
+      const batches = [] as arrow.RecordBatch[];
+      if (!signal.aborted) {
+        for await (const batch of await conn.send<T>(text, true)) {
+          batches.push(batch);
+          if (signal.aborted) break;
+        }
+      }
+      return new arrow.Table<T>(signal.aborted ? [] : batches);
+    };
+
+    const readPromise = read();
+    return toAbortablePromise({
+      promise: readPromise,
+      signal,
+      onAbort: async () => {
+        await conn.cancelSent();
+      },
+      // Other background queries expect the catalog that they left. A connection
+      // that does not go back to it must not serve them.
+      onFinalize: async () => {
+        await readPromise.catch(() => {});
+        try {
+          if (restore) await conn.query(restore);
+        } catch (error) {
+          console.warn('Failed to restore a background connection, replacing it:', error);
+          try {
+            await this._replaceConnection(index);
+          } catch {
+            await this._removeConnection(index);
+          }
+        }
+        await this._releaseConnection(index, { readOnly: true });
       },
     });
   }

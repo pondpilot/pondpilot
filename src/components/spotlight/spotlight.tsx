@@ -1,5 +1,6 @@
 import { showError, showWarning } from '@components/app-notifications';
 import { NamedIcon } from '@components/named-icon';
+import { formatAndApplyPrqlScript } from '@controllers/prql-formatter';
 import { formatAndApplySQLScript } from '@controllers/sql-formatter';
 import { createSQLScript } from '@controllers/sql-script';
 import {
@@ -52,6 +53,7 @@ import {
 import { fileSystemService } from '@utils/file-system-adapter';
 import { importSQLFiles } from '@utils/import-script-file';
 import { getFlatFileDataSourceName } from '@utils/navigation';
+import { getScriptFileName, getScriptLanguage } from '@utils/script-language';
 import {
   getDataSourceAccessTime,
   getScriptAccessTime,
@@ -80,6 +82,8 @@ import {
   sortActionsByLRU,
 } from './utils';
 
+const CREATE_NAMED_SCRIPT_ID = 'script-create-new';
+
 /**
  * Filter list of script actions by search value and
  * ensures that the list is never empty, by adding a
@@ -97,7 +101,7 @@ const getFilteredScriptActions = (
     const name = getSearchTermFromValue(searchValue);
     return [
       {
-        id: 'script-create-new',
+        id: CREATE_NAMED_SCRIPT_ID,
         label: `Create ${name ? `"${name}"` : 'new'} ${SCRIPT_DISPLAY_NAME.toLowerCase()}`,
         icon: <IconPlus size={20} className={ICON_CLASSES} />,
         handler: () => {
@@ -154,6 +158,9 @@ export const SpotlightMenu = () => {
     useAppStore.setState({ spotlightView: view });
   }, []);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // If the menu opened another tab, the focus belongs there and not where it came from.
+  const activeTabId = useAppStore.use.activeTabId();
+  const [tabIdBefore, setTabIdBefore] = useState(activeTabId);
 
   const resetSpotlight = () => {
     setSpotlightView('home');
@@ -409,7 +416,7 @@ export const SpotlightMenu = () => {
   const sortedScriptActions = useMemo(() => {
     const scriptActions = Array.from(sqlScripts.values()).map((script) => ({
       id: `open-script-${script.id}`,
-      label: `${script.name}.sql`,
+      label: getScriptFileName(script),
       icon: <NamedIcon iconType="code-file" size={20} className={ICON_CLASSES} />,
       metadata: { lastUsed: getScriptAccessTime(script.id) },
       handler: () => {
@@ -489,6 +496,16 @@ export const SpotlightMenu = () => {
       },
     },
     {
+      id: 'create-new-prql-script',
+      label: `New PRQL ${SCRIPT_DISPLAY_NAME}`,
+      icon: <IconPlus size={20} className={ICON_CLASSES} />,
+      handler: () => {
+        getOrCreateTabFromScript(createSQLScript('query', '', 'prql'), true);
+        resetSpotlight();
+        ensureHome();
+      },
+    },
+    {
       id: 'create-new-comparison',
       label: 'New Comparison',
       icon: <IconScale size={20} className={ICON_CLASSES} />,
@@ -521,7 +538,7 @@ export const SpotlightMenu = () => {
     },
     {
       id: 'format-sql',
-      label: 'Format SQL',
+      label: 'Format Query',
       icon: <IconCode size={20} className={ICON_CLASSES} />,
       hotkey: [control, 'Shift', 'F'],
       handler: () => {
@@ -540,7 +557,7 @@ export const SpotlightMenu = () => {
         const activeTab = tabs.get(activeTabId);
         if (!activeTab || activeTab.type !== 'script') {
           showWarning({
-            title: 'Format SQL is only available in SQL script tabs',
+            title: 'Formatting is only available in query tabs',
             message: '',
             autoClose: 3000,
           });
@@ -559,7 +576,11 @@ export const SpotlightMenu = () => {
           return;
         }
 
-        formatAndApplySQLScript(sqlScript);
+        if (getScriptLanguage(sqlScript) === 'prql') {
+          formatAndApplyPrqlScript(sqlScript);
+        } else {
+          formatAndApplySQLScript(sqlScript);
+        }
         Spotlight.close();
       },
     },
@@ -682,12 +703,24 @@ export const SpotlightMenu = () => {
       : [];
     const filteredComparisons = searchValue ? filterActions(comparisonActions, searchValue) : [];
 
+    // Enter runs the first action. A command that somebody typed the name of comes before a new
+    // script with that name.
+    const isNewScript = filteredScripts[0]?.id === CREATE_NAMED_SCRIPT_ID;
+    const hasOtherActions = [
+      filteredQuickActions,
+      filteredNavigateActions,
+      filteredHelpActions,
+      filteredDataSources,
+      filteredComparisons,
+    ].some((actions) => actions.length > 0);
+    const scriptsGroup =
+      filteredScripts.length > 0 && renderActionsGroup(filteredScripts, SCRIPT_GROUP_DISPLAY_NAME);
+
     return (
       <>
         {searchValue && (
           <>
-            {filteredScripts.length > 0 &&
-              renderActionsGroup(filteredScripts, SCRIPT_GROUP_DISPLAY_NAME)}
+            {!(isNewScript && hasOtherActions) && scriptsGroup}
             {filteredComparisons.length > 0 &&
               renderActionsGroup(filteredComparisons, COMPARISON_GROUP_DISPLAY_NAME)}
             {filteredDataSources.length > 0 &&
@@ -699,6 +732,7 @@ export const SpotlightMenu = () => {
         {filteredNavigateActions.length > 0 &&
           renderActionsGroup(filteredNavigateActions, 'Navigate')}
         {filteredHelpActions.length > 0 && renderActionsGroup(filteredHelpActions, 'Help')}
+        {isNewScript && hasOtherActions && scriptsGroup}
       </>
     );
   };
@@ -787,7 +821,9 @@ export const SpotlightMenu = () => {
     <>
       <Spotlight.Root
         closeOnActionTrigger={false}
+        onSpotlightOpen={() => setTabIdBefore(useAppStore.getState().activeTabId)}
         onSpotlightClose={resetSpotlight}
+        returnFocus={activeTabId === tabIdBefore}
         onQueryChange={setSearchValue}
         query={searchValue}
         size={460}

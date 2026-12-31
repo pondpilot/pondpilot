@@ -35,6 +35,7 @@ import {
 import { localEntryFromHandle } from '@utils/file-system';
 import { findUniqueName } from '@utils/helpers';
 import { sanitizeErrorMessage } from '@utils/sanitize-error';
+import { getLanguageFromFileName } from '@utils/script-language';
 import { makeSQLScriptId } from '@utils/sql-script';
 import { getXlsxSheetNames } from '@utils/xlsx';
 
@@ -446,10 +447,13 @@ export const importSQLFilesAndCreateScripts = async (handles: FileSystemFileHand
     const fileContent = await handle.getFile().then((file) => file.text());
 
     const sqlScriptId = makeSQLScriptId();
+    const language = getLanguageFromFileName(fileName);
     const sqlScript: SQLScript = {
       id: sqlScriptId,
       name: nameWithoutExt,
       content: fileContent,
+      ...(language !== 'sql' && { language }),
+      isForeign: true,
     };
 
     newScripts.push([sqlScriptId, sqlScript]);

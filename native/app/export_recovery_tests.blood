@@ -1,0 +1,99 @@
+namespace pond
+
+test "managed export receipts survive a complete write and preserve the published file" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-export")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = dir.join("state")?
+        assert private_folder(folder)
+        let s = State { folder: folder.clone() }
+        let sql = "SELECT 42 AS answer"
+        s.tabs.push(tab("", sql))
+        defer Duck.close(s.grid.id)
+        defer export_finish(mut s.exporting)
+        run_query(mut s.grid, "", sql)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        for format in ["csv", "tsv", "xlsx", "sql", "xml", "md", "parquet"] {
+            let path = dir.join("data.$format")?
+            export_update(mut s, .Convert { format: format.clone() })
+            export_update(mut s, .Change { field: .Path, text: path.clone() })
+            export_update(mut s, .Save)
+            assert s.exporting.job != 0 && s.exporting.error.is_empty()
+            let note = std.json.decode<ExportReceipt>(std.sys.Fs.read_text("$folder/workspace.export")?)?
+            assert export_stage_path(note.stage) && std.sys.Fs.exists("${note.stage}/.owner")?
+            Exporter.wait(s.exporting.job)
+            assert Exporter.status(s.exporting.job) == 1
+            export_update(mut s, .Poll)
+            assert s.exporting.error.is_empty() && !s.exporting.open
+            assert !std.sys.Fs.exists("$folder/workspace.export")? && !std.sys.Fs.exists(note.stage)?
+            assert std.sys.Fs.stat(path)?.len > 0
+            if format == "csv" { assert std.sys.Fs.read_text(path)? == "answer\n42" }
+        }
+    }
+}
+
+test "export recovery refuses mismatched receipts, moved folders, changed files, unknown entries and links" {
+    provide { std.sys.Host } {
+        let root = std.r#test.TempDir.with_prefix("pond-export")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let folder = root.join("state")?
+        let journal = "$folder/workspace.export"
+        let leaf = if std.os.target() is .Windows { ".pondpilot-{0ABC12EF-1234-4038-9999-123456789ABC}" }
+            else { ".pondpilot-export-g8Yda0" }
+        assert export_stage_name(leaf) && !export_stage_name("$leaf-extra")
+        assert !export_stage_name(".pondpilot-export-.../..")
+        let stage = std.sys.Fs.resolve(root.join(leaf)?)?
+        let marker = "$stage/.owner"
+        let output = "$stage/result"
+        let original = root.join("original")?
+        let backup = root.join("backup")?
+        assert private_folder(folder) && private_folder(stage)
+        std.sys.write_text(output, "unfinished")?
+        std.sys.write_text(original, "user data")?
+        let note = ExportReceipt {
+            workspace: std.sys.Fs.resolve(folder)?, stage: stage.clone(), directory_id: export_identity(stage, true)
+            result_id: export_identity(output, false), nonce: 7
+        }
+        let bytes = std.json.encode(note)
+        assert durable_write(journal, bytes)
+        assert durable_write(marker, "other workspace")
+        assert recover_export(folder) == EXPORT_RECOVERY_FAILURE
+        assert durable_write(marker, bytes)
+        assert durable_write(journal, "broken")
+        assert recover_export(folder) == EXPORT_RECOVERY_FAILURE
+        assert durable_write(journal, bytes)
+        std.sys.Fs.rename(stage, backup)?
+        assert private_folder(stage)
+        assert durable_write(marker, bytes)
+        assert recover_export(folder) == EXPORT_RECOVERY_FAILURE
+        assert std.sys.Fs.exists(marker)?
+        std.sys.Fs.remove(marker)?
+        std.sys.Fs.remove(stage)?
+        if !(std.os.target() is .Windows) {
+            std.sys.Fs.symlink(backup, stage)?
+            assert recover_export(folder) == EXPORT_RECOVERY_FAILURE
+            std.sys.Fs.remove(stage)?
+        }
+        std.sys.Fs.rename(backup, stage)?
+        std.sys.Fs.rename(output, backup)?
+        std.sys.write_text(output, "keep")?
+        assert recover_export(folder) == EXPORT_RECOVERY_FAILURE
+        assert std.sys.Fs.read_text(output)? == "keep"
+        std.sys.Fs.remove(output)?
+        if !(std.os.target() is .Windows) {
+            std.sys.Fs.symlink(original, output)?
+            assert recover_export(folder) == EXPORT_RECOVERY_FAILURE
+            assert std.sys.Fs.read_link(output)? == original
+            std.sys.Fs.remove(output)?
+        }
+        std.sys.Fs.rename(backup, output)?
+        std.sys.write_text("$stage/notes", "mine")?
+        assert recover_export(folder) == EXPORT_RECOVERY_FAILURE
+        assert std.sys.Fs.read_text("$stage/notes")? == "mine" && std.sys.Fs.read_text(output)? == "unfinished"
+        std.sys.Fs.remove("$stage/notes")?
+        assert recover_export(folder).contains("interrupted")
+        assert !std.sys.Fs.exists(stage)? && !std.sys.Fs.exists(journal)?
+        assert std.sys.Fs.read_text(original)? == "user data" && recover_export(folder).is_empty()
+    }
+}

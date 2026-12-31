@@ -1,0 +1,100 @@
+namespace pond
+
+// Resolve the complete selection at activation. A missing folder or source
+// must not silently narrow the diagram, or turn an empty list into All.
+priv fn selected_diagram(mut s: State) needs { Duck, std.sys.Clock } {
+    let objects: Vec<str> = []
+    let seen = Set.new<str>()
+    for key in s.tree.selected {
+        if s.folders.contains(key) {
+            let matched = false
+            for table in s.tables {
+                if !schema_matches(table, key) { continue }
+                matched = true
+                if seen.insert(table.qualified.clone()) { objects.push(table.qualified.clone()) }
+            }
+            if !matched { s.dialog.error = "No available objects in ${filename(key)}. Refresh the folder and try again."; return }
+        } else {
+            let name = source_table(s, key)
+            if name.is_empty() || table_index(s, name).is_none() {
+                s.dialog.error = "A selected source is unavailable. Refresh the explorer and try again."
+                return
+            }
+            if seen.insert(name.clone()) { objects.push(move name) }
+        }
+    }
+    if objects.is_empty() { s.dialog.error = "Select available sources or folders."; return }
+    open_diagram(mut s, "", objects)
+}
+
+// Only user objects in the writable workspace have a destructive action.
+// Managed file views carry a source path. Comparison results live on their
+// own connection and must be cleared through the owning comparison.
+priv fn drop_type(s: State, qualified: str) -> str {
+    let .Some(i) = table_index(s, qualified) else { return "" }
+    let t = s.tables[i]
+    if t.catalog != "pondpilot" || !t.path.is_empty() || s.catalog.registered.contains(t.name) ||
+        source_index(s, qualified).is_some() || t.name.starts_with("__pondpilot_comparison_") { return "" }
+    match t.kind {
+        "VIEW" => "view"
+        "BASE TABLE" | "TABLE" => "table"
+        _ => ""
+    }
+}
+
+// A checkpoint only flushes the WAL. It cannot change which object the
+// user is reviewing, but the catalog worker must be free before DROP.
+priv fn only_auto_checkpoint(c: Catalog) -> bool {
+    if c.opening || !c.discovering.is_empty() || !c.next.kind.is_empty() { return false }
+    if c.current.kind.is_empty() { return c.queue.len() == 1 && c.queue[0].kind == "auto-checkpoint" }
+    c.current.kind == "auto-checkpoint" && c.queue.is_empty()
+}
+
+priv fn drop_busy(s: State, review: bool = false) -> bool {
+    if s.db == 0 || has_jobs(s) || s.refresh_catalog || s.remote.busy || s.exporting.job != 0 { return true }
+    catalog_busy(s) && !(review && only_auto_checkpoint(s.catalog))
+}
+
+priv fn request_drop(mut s: State, key: str) {
+    let kind = drop_type(s, key)
+    if kind.is_empty() { s.dialog.error = "This object cannot be dropped."; return }
+    if drop_busy(s, true) { s.dialog.error = "Wait for the active operation or cancel it first."; return }
+    source_dialog(mut s, "drop-object", key)
+    s.dialog.value = move kind
+}
+
+priv fn confirm_drop(mut s: State, key: str) -> bool needs { Duck } {
+    let kind = drop_type(s, key)
+    if kind.is_empty() || s.dialog.value != kind || drop_busy(s) {
+        s.dialog.error = "The catalog changed or is busy. Refresh the explorer and try again."
+        return false
+    }
+    let .Some(i) = table_index(s, key) else { return false }
+    let table = s.tables[i]
+    // Quote each live catalog component independently. Start immediately
+    // while the modal still owns the action, never after queued writes.
+    let target = "${sql_name(table.catalog)}.${sql_name(table.schema)}.${sql_name(table.name)}"
+    if target != key || !(catalog_query(s.db, "DROP ${std.text.upper(kind)} $target", 1) ?? false) {
+        s.dialog.error = "Could not start the drop. Refresh the explorer and try again."
+        return false
+    }
+    s.catalog.current = SourceJob { kind: "drop-object", old: key.clone() }
+    s.status = "Dropping $kind $target…"
+    true
+}
+
+priv fn finish_drop(mut s: State, qualified: str) needs { Duck } {
+    rebuild_catalog(mut s)
+    let i = s.tabs.len()
+    while i > 0 {
+        i -= 1
+        let info = s.tabs[i].meta.info
+        if info.kind == "file" && info.object == qualified { close_tab(mut s, i, true) }
+    }
+    s.tree.selected.retain { key => key != qualified }
+    s.tree.expanded.retain { key => key != qualified }
+    let _ = s.table_access.remove(qualified)
+    s.catalog.failure = ""
+    s.status = "Dropped $qualified"
+    s.dirty = true
+}

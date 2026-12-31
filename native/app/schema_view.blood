@@ -1,0 +1,263 @@
+namespace pond
+
+priv fn schema_button_style(p: Palette, active: bool, center: bool) -> ui.Style {
+    ui.Style { pad: ui.Insets.xy(4.0, 3.0), text_trim: .Cap, font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        text_align: .Some(if center { .Center } else { .Left }), ..button(p, active) }
+}
+
+priv fn schema_button(mut v: ui.View<Msg>, key: str, label: str, description: str, width: f32, active: bool, p: Palette, move msg: Msg) {
+    let size: ui.Sizing = if width > 0.0 { .Fixed { pt: width } } else { .Fill }
+    v.button_box(key, label, size, .Fixed { pt: 28.0 }, v.style(schema_button_style(p, active, width > 0.0)), move msg)
+    if active || !description.is_empty() { v.describe(if active { ui.SELECTED } else { 0 }, description) }
+}
+
+priv fn schema_bar(mut v: ui.View<Msg>, key: str, p: Palette, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0),
+        style: v.style(background(p.surface)), gap: 4.0 }, body)
+}
+
+priv fn schema_scope_title(c: SchemaConfig) -> str {
+    if c.objects.len() == 1 { return c.objects[0].clone() }
+    if !c.objects.is_empty() { return "${c.objects.len()} selected objects" }
+    if c.scope.is_empty() { return "All sources" }
+    c.scope.clone()
+}
+
+priv fn schema_count(g: SchemaGraph) -> str {
+    let n = g.nodes.len()
+    let tables = if n == 1 { "1 table" } else { "$n tables" }
+    let links = if g.edges.len() == 1 { "1 link" } else { "${g.edges.len()} links" }
+    "$tables   ·   $links"
+}
+
+priv fn schema_notice(g: SchemaGraph) -> str {
+    let messages: Vec<str> = []
+    if g.tables > 50 { messages.push("Large schema detected · ${g.tables} tables") }
+    if g.tables > SCHEMA_NODES {
+        messages.push("Showing ${g.page * SCHEMA_NODES + 1}–${g.page * SCHEMA_NODES + g.nodes.len()}")
+    }
+    if g.links > SCHEMA_LINKS { messages.push("${g.edges.len()} of ${g.links} links") }
+    if g.missing > 0 { messages.push("Incomplete metadata (${g.missing})") }
+    std.text.join(messages, "   ·   ")
+}
+
+// A missing local source is retained in the workspace after its objects
+// disappear from the live catalog. Resolve errors against the saved scope.
+priv fn schema_includes_source(source: LocalSource, c: SchemaConfig) -> bool {
+    let database = is_database(source.path)
+    let catalog = if database { schema_quote(source.alias) } else { "\"pondpilot\"" }
+    let file = "$catalog.\"main\".${schema_quote(source.alias)}"
+    if !c.objects.is_empty() {
+        return c.objects.any { id => if database { id.starts_with("$catalog.") } else { id == file } }
+    }
+    let scope = c.scope
+    if scope.is_empty() || scope == source.path || in_folder(source.path, scope) || scope == catalog { return true }
+    if database { scope == source.alias || scope.starts_with("$catalog.") }
+    else { scope == file || scope == "$catalog.\"main\"" }
+}
+
+priv fn schema_failure(s: State, c: SchemaConfig) -> str {
+    if !s.catalog.errors.is_empty() {
+        for source in s.sources {
+            if s.catalog.errors.lookup(source.alias) is .Some(error) && schema_includes_source(source, c) {
+                return "${source.alias} · $error"
+            }
+        }
+        return ""
+    }
+    s.catalog.failure.clone()
+}
+
+priv fn schema_warning(mut v: ui.View<Msg>, p: Palette, g: SchemaGraph, notice: str, retry: bool) {
+    v.row("warning", ui.Box { h: .Fixed { pt: 34.0 }, gap: 4.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0),
+        style: v.style(background(ui.Color.mix_srgb(p.surface, p.gold, 0.12))) }) { mut v =>
+        v.text_box("notice", notice, .Fill, .Fixed { pt: 23.0 }, v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)))
+        if retry {
+            schema_button(mut v, "retry", "Retry", "Retry schema refresh", 54.0, true, p, .RefreshCatalog)
+        }
+        if g.tables > SCHEMA_NODES {
+            let page = (g.page + 1) % (schema_last_page(g.tables, SCHEMA_NODES) + 1)
+            schema_button(mut v, "nextTables", "Tables ›", "Next table page", 65.0, false, p,
+                schema_msg(.Page { page, links: false }))
+        }
+        if g.links > SCHEMA_LINKS {
+            let page = (g.link_page + 1) % (schema_last_page(g.links, SCHEMA_LINKS) + 1)
+            schema_button(mut v, "nextLinks", "Links ›", "Next relationship page", 55.0, false, p,
+                schema_msg(.Page { page, links: true }))
+        }
+    }
+}
+
+priv fn schema_toolbar(mut v: ui.View<Msg>, g: SchemaGraph, c: SchemaConfig, p: Palette, w: f32, busy: bool) {
+    let wide = w >= 610.0
+    let compact = w < 425.0
+    schema_bar(mut v, "toolbar", p) { mut v =>
+        let title = schema_scope_title(c)
+        let budget: u64 = std.num.max(4.0, (w - if wide { 454.0 } else if compact { 217.0 } else { 330.0 }) / 8.0).to_u64()
+        let scope = if w < 350.0 { if title == "All sources" { "All ↓" } else { "Scope" } } else { "${short(title, budget)}  ↓" }
+        schema_button(mut v, "scope", scope, "Change schema scope, $title, ${schema_count(g)}", 0.0, false, p,
+            schema_msg(.Panel { panel: .Sources }))
+        schema_button(mut v, "tables", "Tables", "Find or select objects", 53.0, false, p, schema_msg(.Panel { panel: .Tables }))
+        if !compact {
+            schema_button(mut v, "links", "Links", "Browse relationships", 49.0, false, p, schema_msg(.Panel { panel: .Links }))
+        }
+        if wide {
+            let label = IconLabel { name: "↓  Vertical", text: "Vertical", icon: .Some(.Vertical), tint: if !c.horizontal { .Some(p.accent) } else { .None } }
+            icon_label(mut v, p, "vertical", label, .Fixed { pt: 88.0 }, 28.0, schema_button_style(p, !c.horizontal, true),
+                schema_msg(.Direction { horizontal: false })) { mut v => v.describe(if !c.horizontal { ui.SELECTED } else { 0 }, "Vertical layout") }
+        } else {
+            icon_button(mut v, p, "vertical", .Vertical, schema_msg(.Direction { horizontal: false }), schema_button_style(p, !c.horizontal, true))
+            v.describe(if !c.horizontal { ui.SELECTED } else { 0 }, "Vertical layout")
+        }
+        if wide {
+            let label = IconLabel { name: "→  Horizontal", text: "Horizontal", icon: .Some(.Horizontal), tint: if c.horizontal { .Some(p.accent) } else { .None } }
+            icon_label(mut v, p, "horizontal", label, .Fixed { pt: 106.0 }, 28.0, schema_button_style(p, c.horizontal, true),
+                schema_msg(.Direction { horizontal: true })) { mut v => v.describe(if c.horizontal { ui.SELECTED } else { 0 }, "Horizontal layout") }
+        } else {
+            icon_button(mut v, p, "horizontal", .Horizontal, schema_msg(.Direction { horizontal: true }), schema_button_style(p, c.horizontal, true))
+            v.describe(if c.horizontal { ui.SELECTED } else { 0 }, "Horizontal layout")
+        }
+        schema_button(mut v, "refresh", if busy { "Loading…" } else { "Refresh" }, "Refresh schema, F5", 64.0, false, p, .RefreshCatalog)
+        if busy { v.describe(ui.DISABLED, "Refreshing schema") }
+        schema_button(mut v, "keys", "?", "Keyboard shortcuts and legend", 25.0, false, p, schema_msg(.Panel { panel: .Keys }))
+    }
+}
+
+priv fn schema_summary(g: SchemaGraph, c: SchemaConfig, tables: Vec<CatalogTable>) -> str {
+    if g.edge is .Some(i) {
+        let e = g.edges[i]
+        return "${tables[g.nodes[e.source].table].name}.${c.selected.column} → ${tables[g.nodes[e.target].table].name}.${c.selected.referenced}"
+    }
+    if g.active is .Some(i) {
+        let t = g.nodes[i].table
+        if schema_column(tables[t], c.selected.column) is .Some(j) {
+            return schema_column_info(tables[t], j, g.foreign[i])
+        }
+        return "${tables[t].name}   ·   ${schema_column_count(tables[t])}"
+    }
+    schema_count(g)
+}
+
+priv fn schema_inspector(mut v: ui.View<Msg>, g: SchemaGraph, tables: Vec<CatalogTable>, c: SchemaConfig, p: Palette) {
+    let selected = g.active.is_some() || g.edge.is_some()
+    let summary = schema_summary(g, c, tables)
+    schema_button(mut v, "summary", "$summary   ›", if selected { "Inspect selection" } else { "Browse tables" }, 0.0, false, p,
+        schema_msg(.Panel { panel: if g.active.is_some() { .Details } else if g.edge.is_some() { .Links } else { .Tables } }))
+    if g.active is .Some(i) {
+        schema_button(mut v, "open", "Open", "Open ${c.selected.table}", 49.0, true, p,
+            .OpenTable { qualified: tables[g.nodes[i].table].qualified.clone() })
+    }
+}
+
+priv fn schema_lock(mut v: ui.View<Msg>, c: SchemaConfig, p: Palette) {
+    schema_button(mut v, "lock", "Lock", "Lock table positions", 44.0, c.locked, p, schema_msg(.ToggleLock))
+    v.describe_switch(c.locked)
+}
+
+priv fn schema_footer(mut v: ui.View<Msg>, g: SchemaGraph, tables: Vec<CatalogTable>, c: SchemaConfig, p: Palette, camera: SchemaCamera) {
+    let w = camera.frame.w
+    schema_bar(mut v, "controls", p) { mut v =>
+        schema_button(mut v, "out", "−", "Zoom out", 26.0, false, p, schema_msg(.Zoom { camera, amount: 0.8 }))
+        let percent = (camera.zoom * 100.0 + 0.5).to_u64()
+        schema_button(mut v, "zoom", "$percent%", "Return to 100 percent", 47.0, false, p, schema_msg(.Zoom { camera, amount: 1.0 / camera.zoom }))
+        schema_button(mut v, "in", "+", "Zoom in", 26.0, false, p, schema_msg(.Zoom { camera, amount: 1.25 }))
+        schema_button(mut v, "fit", "Fit", "Fit diagram to viewport", 33.0, false, p, schema_msg(.Fit))
+        schema_button(mut v, "reset", "Reset", "Restore automatic positions and fit", 49.0, false, p, schema_msg(.Reset))
+        schema_button(mut v, "map", "Map", "Show minimap", 41.0, c.minimap, p, schema_msg(.ToggleMap))
+        v.describe_switch(c.minimap)
+        if w >= 310.0 { schema_lock(mut v, c, p) }
+        if w >= 540.0 { schema_inspector(mut v, g, tables, c, p) }
+    }
+    if w < 540.0 {
+        schema_bar(mut v, "selection", p) { mut v =>
+            if w < 310.0 { schema_lock(mut v, c, p) }
+            schema_inspector(mut v, g, tables, c, p)
+        }
+    }
+}
+
+priv fn schema_reply(move event: ui.InputEvent, g: SchemaGraph, tables: Vec<CatalogTable>, relations: Vec<Relation>,
+    c: SchemaConfig, d: DiagramState) -> ui.Reply<Msg> {
+    match event.kind {
+        .Down { clicks, .. } => if clicks == 2 {
+            let camera = schema_camera(g, c, event.rect.w, event.rect.h)
+            if !c.minimap || !schema_minimap(camera, g.bounds).frame.contains(event.x, event.y) {
+                let hit = schema_hit(g, tables, relations, camera, event.x, event.y)
+                if !hit.table.is_empty() && hit.target.is_empty() { return .Send(.OpenTable { qualified: move hit.table }) }
+            }
+        }
+        .Move | .Up { .. } | .Cancel | .Blur => if d.drag is .None { return .Pass }
+        .Wheel { .. } => ()
+        .Key { key, .. } => match key {
+            .Left | .Right | .Up | .Down | .Home | .End | .PageUp | .PageDown | .Space | .Escape => ()
+            .Enter => {
+                if g.active is .Some(i) { return .Send(.OpenTable { qualified: tables[g.nodes[i].table].qualified.clone() }) }
+                if g.edge.is_some() { return .Send(schema_msg(.Panel { panel: .Links })) }
+                return .Pass
+            }
+            .Char { ch } if ch == '-' || ch == '+' || ch == '=' || ch == '0' || ch == 'f' => ()
+            _ => return .Pass
+        }
+        .Text { text } => {
+            if text == "?" { return .Send(schema_msg(.Panel { panel: .Keys })) }
+            if text != "-" && text != "+" && text != "=" && text != "0" && text != "f" { return .Pass }
+        }
+        _ => return .Pass
+    }
+    .Send(schema_msg(.Input { event: move event }))
+}
+
+priv fn schema_browser(tables: Vec<CatalogTable>, relations: Vec<Relation>, c: SchemaConfig, d: DiagramState,
+    w: f32, h: f32, p: Palette, mut v: ui.View<Msg>, folders: Vec<str>, busy: bool, failure: str) {
+    let g = schema_graph(tables, relations, c)
+    let retry = !busy && !failure.is_empty() && !g.nodes.is_empty()
+    let notice = if retry { "Incomplete metadata · $failure" } else { schema_notice(g) }
+    let canvas_height = std.num.max(1.0, h - (if w < 540.0 { 120.0 } else { 80.0 }) - (if notice.is_empty() { 0.0 } else { 34.0 }))
+    let camera = schema_camera(g, c, w, canvas_height)
+    if !busy { v.key(.F { n: 5 }, ui.Mods {}, .RefreshCatalog) }
+    v.col("schema", ui.Box { h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
+        if !(d.panel is .Diagram) {
+            schema_browser_panel(mut v, tables, relations, g, c, d, p, camera, folders)
+        } else {
+            schema_toolbar(mut v, g, c, p, w, busy)
+            if !notice.is_empty() { schema_warning(mut v, p, g, notice, retry) }
+            if g.nodes.is_empty() {
+                v.col("empty", ui.Box { h: .Fill, gap: 10.0, align: .Center, justify: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
+                    v.text("title", if busy { "Loading schema…" } else if !failure.is_empty() { "Could not load schema" }
+                        else if tables.is_empty() { "No tables available" } else { "No tables in this scope" },
+                        v.style(ink(p.ink, 16.0, ui.FACE_SEMIBOLD)))
+                    v.describe_heading()
+                    if !busy {
+                        let message = if !failure.is_empty() { failure.clone() }
+                            else if tables.is_empty() { "Add a source or create a table to explore its schema." }
+                            else { "Choose another scope or refresh after adding tables to this source." }
+                        v.text_box("message", message, .Fill, .Hug,
+                            v.style(ui.Style { text_align: .Some(.Center), ..ink(p.muted, 13.0, ui.FACE_REGULAR) }))
+                        schema_button(mut v, "retry", "Refresh schema", "", 132.0, true, p, .RefreshCatalog)
+                    }
+                    if !c.scope.is_empty() || !c.objects.is_empty() {
+                        schema_button(mut v, "all", "Show all sources", "", 132.0, false, p, schema_msg(.Scope { scope: "" }))
+                    }
+                }
+            } else {
+                v.stack("diagram", ui.Box { h: .Fill, style: v.style(ui.Style { border_w: 1.0, border: .Some(p.border),
+                    pressed_border: .Some(p.accent), ..background(p.panel) }) }) { mut v =>
+                    schema_draw_graph(mut v, camera, g, tables, relations, c, p)
+                }
+                v.on_input { move e => schema_reply(move e, g, tables, relations, c, d) }
+                let summary = schema_summary(g, c, tables)
+                v.describe(ui.SELECTABLE, "Schema diagram, $summary. Left and Right for tables, Up and Down for columns, Page Up and Page Down for links. Press ? for help.")
+            }
+            schema_footer(mut v, g, tables, c, p, camera)
+        }
+    }
+}
+
+priv fn schema_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.active >= s.tabs.len() { return }
+    let w = std.num.max(1.0, v.width() - if s.sidebar > 0.0 { s.sidebar + 4.0 } else { 0.0 })
+    let h = std.num.max(1.0, v.height() - 128.0)
+    let config = s.tabs[s.active].meta.info.schema_view
+    schema_browser(s.tables, s.relations, config,
+        s.tabs[s.active].meta.diagram, w, h, p, mut v, s.folders, catalog_loading(s) || s.refresh_catalog, schema_failure(s, config))
+}

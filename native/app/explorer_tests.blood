@@ -1,0 +1,716 @@
+namespace pond
+
+test "query menu reports the exact version count for the selected script" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = restore("", "")
+        new_script(mut s, "", "")
+        open_menu(mut s, .Query, MenuAnchor { x: 400.0, y: 200.0 })
+        let hint = menu_panel("main").child("history").child("hint")
+        let expected = ["0 versions", "1 version", "2 versions"]
+        for i in 0..expected.len() {
+            if i != 0 { assert remember(mut s.tabs[0].meta.info.versions, "manual", "SELECT $i", i.to_i64()) }
+            let scene = source_scene(mut s)
+            let .Some(node) = scene.a11y.node(hint) else { assert false; return }
+            let start = node.label_at.to_u64()
+            let bytes = scene.a11y.curr.name_bytes()
+            assert std.text.from_utf8_slice(bytes[start..start + node.label_len.to_u64()])? == expected[i]
+        }
+    }
+}
+
+test "query explorer clears the selection without closing the active tab and reselects on reopen" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        for i in 0..3 { new_script(mut s, "", "SELECT $i") }
+        let id = s.tabs[1].meta.info.id
+        let scene = source_scene(mut s)
+        let tree = ui.key("root").child("body").child("explorer").child("queries").child("list").child("nodes")
+        let title = tree.child("query$id").child("title")
+        scene_test_click(mut scene, mut s, title)
+        assert s.active == 1 && s.tree.scripts == [id]
+        scene_test_input(mut scene, mut s, .Focus { id: title })
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        assert s.tree.scripts.len() == 3 && selected(s.tabs[1]).is_empty()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.tree.scripts.is_empty() && s.active == 1
+        let .Some(cleared) = scene.a11y.node(title) else { assert false; return }
+        assert cleared.flags & ui.SELECTED == 0 && cleared.flags & ui.SELECTABLE != 0
+        let reopened = State {}
+        restore_saved(mut reopened, snapshot(s))
+        assert reopened.tree.scripts == [id] && reopened.tree.anchor == id
+        assert reopened.tabs[1].doc.text() == "SELECT 1" && reopened.tabs[1].meta.info.recent == s.tabs[1].meta.info.recent
+        let next = source_scene(mut reopened)
+        let .Some(current) = next.a11y.node(title) else { assert false; return }
+        assert current.flags & ui.SELECTED != 0 && !has_jobs(reopened)
+    }
+}
+
+test "explorer keeps the file title static and names unexecuted queries after the selected source" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "", "")
+        let file = "\"pondpilot\".\"main\".\"test_selection\""
+        s.sources = [LocalSource { path: "test_selection.csv", alias: "test_selection" }]
+        s.catalog.registered.insert("test_selection", file.clone())
+        s.tables = [CatalogTable { qualified: file.clone(), catalog: "pondpilot", schema: "main",
+            name: "test_selection", kind: "VIEW", path: "test_selection.csv" }]
+        let scene = source_scene(mut s)
+        let root = source_nodes()
+        let head = root.child("head_files")
+        let leaf = root.child("obj_test_selection")
+        assert scene.a11y.speak(head.child("text")).contains("Local Files")
+        scene_test_click(mut scene, mut s, head.child("text"))
+        assert scene.rect_of(leaf).is_some()
+        for title in ["test_selection_query", "test_selection_query_1"] {
+            s.tree.selected = ["test_selection"]
+            file_update(mut s, .Query { key: "test_selection" })
+            let tab = s.tabs[s.active]
+            assert tab.meta.info.name == title && tab.meta.info.binding == "test_selection"
+            assert tab.doc.text() == "SELECT *\nFROM $file" && tab.meta.info.versions.is_empty()
+            assert s.tree.selected.is_empty() && !has_jobs(s)
+        }
+    }
+}
+
+test "explorer Add to Comparison takes only the clicked file and side actions reuse the active comparison" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "Scratch", "SELECT 99")
+        let file = "\"pondpilot\".\"main\".\"sales\""
+        let left = "\"warehouse\".\"main\".\"orders\""
+        let right = "\"warehouse\".\"main\".\"history\""
+        s.sources = [LocalSource { path: "sales.csv", alias: "sales" }]
+        s.catalog.registered.insert("sales", file.clone())
+        s.tables = [
+            CatalogTable { qualified: file.clone(), catalog: "pondpilot", schema: "main", name: "sales", kind: "VIEW", path: "sales.csv" },
+            CatalogTable { qualified: left.clone(), catalog: "warehouse", schema: "main", name: "orders", kind: "BASE TABLE" },
+            CatalogTable { qualified: right.clone(), catalog: "warehouse", schema: "main", name: "history", kind: "BASE TABLE" }
+        ]
+        s.tree.selected = [right.clone(), left.clone()]
+        s.tree.expanded = ["catalog:warehouse"]
+        let scene = source_scene(mut s)
+        let tree = source_nodes()
+        let db = tree.child("catalog:warehouse")
+        let before = s.tabs.len()
+        scene_test_click(mut scene, mut s, tree.child("obj_sales").child("row").child("menu"))
+        scene_test_click(mut scene, mut s, menu_item("comparison"))
+        assert scene.rect_of(menu_subitem("b")).is_none()
+        scene_test_click(mut scene, mut s, menu_subitem("compare"))
+        let tab = s.active
+        assert s.tabs.len() == before + 1 && s.tabs[tab].meta.info.kind == "comparison"
+        assert s.tabs[tab].meta.info.comparison.left == file && s.tabs[tab].meta.info.comparison.right.is_empty()
+        scene_test_click(mut scene, mut s, db.child("obj_$right").child("row").child("menu"))
+        scene_test_click(mut scene, mut s, menu_item("comparison"))
+        assert scene.rect_of(menu_subitem("compare")).is_none() && scene.rect_of(menu_item("drop")).is_none()
+        scene_test_click(mut scene, mut s, menu_subitem("b"))
+        assert s.tabs[tab].meta.info.comparison.left == file && s.tabs[tab].meta.info.comparison.right == right
+        scene_test_click(mut scene, mut s, db.child("obj_$left").child("row").child("menu"))
+        scene_test_click(mut scene, mut s, menu_item("comparison"))
+        scene_test_click(mut scene, mut s, menu_subitem("a"))
+        assert s.tabs[tab].meta.info.comparison.left == left && s.tabs[tab].meta.info.comparison.right == right
+        assert s.tabs.len() == before + 1 && s.active == tab && !has_jobs(s)
+        assert !s.tabs[tab].meta.info.comparison.summary.available && s.tabs[tab].meta.compare.live == 0
+    }
+}
+
+test "explorer folder selections diagram exact descendants across schemas and reject missing groups" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "Scratch", "SELECT 99")
+        s.folders = ["/files/a", "/files/b", "/files/empty"]
+        s.tables = [
+            CatalogTable { qualified: "sales", catalog: "pondpilot", schema: "main", name: "sales", kind: "VIEW", path: "/files/a/2025/sales.csv" },
+            CatalogTable { qualified: "other", catalog: "pondpilot", schema: "main", name: "other", kind: "VIEW", path: "/files/another/other.csv" },
+            CatalogTable { qualified: "a.t", catalog: "ledger", schema: "a", name: "t", kind: "TABLE", path: "/files/b/ledger.duckdb" },
+            CatalogTable { qualified: "b.t", catalog: "ledger", schema: "b", name: "t", kind: "TABLE", path: "/files/b/ledger.duckdb" }
+        ]
+        for folder in ["/files/a", "/files/b"] {
+            file_update(mut s, .Select { key: folder.clone(), clicks: 1, mods: ui.Mods { cmd: true } })
+        }
+        let scene = source_scene(mut s)
+        scene_test_click(mut scene, mut s, source_nodes().child("selected"))
+        assert scene.rect_of(menu_item("compare")).is_none()
+        scene_test_click(mut scene, mut s, menu_item("schema"))
+        let index = s.active
+        assert s.tabs[index].meta.info.kind == "schema"
+        assert s.tabs[index].meta.info.schema_view.objects == ["sales", "a.t", "b.t"]
+        s.tree.selected = ["/files/a", "/files/empty"]
+        file_update(mut s, .SelectedSchema)
+        assert s.dialog.error.contains("empty") && s.active == index
+        assert s.tabs[index].meta.info.schema_view.objects == ["sales", "a.t", "b.t"]
+        s.tree.selected = ["sales", "a.t", "b.t", "/files/b"]
+        file_update(mut s, .SelectedSchema)
+        assert s.active != index && s.tabs[s.active].meta.info.schema_view.objects == ["sales", "a.t", "b.t"]
+    }
+}
+
+test "explorer drops only a confirmed writable object and preserves source, comparison and script state" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-catalog-menu")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let source = temp.join("orders.csv")?
+        std.sys.write_text(source, "id\n11\n")?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, source, false)
+        wait_sources(mut s)
+        new_script(mut s, "Keeper", "SELECT 99")
+        let script = s.tabs[s.active].meta.info.id
+        let scope = "\"pondpilot\".\"north.zone\""
+        let table = "$scope.\"lines\""
+        let view = "$scope.\"quote \"\"view\"\"\""
+        execute_sql(mut s, "CREATE SCHEMA $scope; CREATE TABLE $table AS SELECT 4 AS n; CREATE VIEW $view AS SELECT * FROM $table")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.catalog.failure.is_empty()
+        let file = "\"pondpilot\".\"main\".\"orders\""
+        assert drop_type(s, file).is_empty() && drop_type(s, view) == "view" && drop_type(s, table) == "table"
+        file_update(mut s, .Drop { key: file.clone() })
+        assert s.dialog.kind != "drop-object" && !s.dialog.error.is_empty()
+        close_dialog(mut s)
+        open_comparison(mut s)
+        let comparison = s.tabs[s.active].meta.info.id
+        visit_script(mut s, script)
+        s.tree.expanded = ["catalog:pondpilot", "managed-views", "managed-comparisons"]
+        s.tree.files = "db"
+        let scene = source_scene(mut s)
+        let root = source_nodes().child("catalog:pondpilot")
+        let panel = dialog_panel("dialog")
+        assert scene.a11y.speak(root.child("managed-views").child("toggle").child("button")).contains("File Views")
+        assert scene.a11y.speak(root.child("managed-comparisons").child("toggle").child("button")).contains("Comparisons")
+        scene_test_click(mut scene, mut s, root.child("obj_$file").child("row").child("menu"))
+        assert menu_beside(scene, root.child("obj_$file").child("row").child("menu"))
+        assert scene.rect_of(menu_item("drop")).is_none()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        let menu = root.child("obj_$view").child("row").child("menu")
+        scene_test_click(mut scene, mut s, menu)
+        scene_test_click(mut scene, mut s, menu_item("drop"))
+        assert s.dialog.kind == "drop-object" && s.dialog.value == "view" && s.dialog.key == view
+        assert scene.a11y.speak(panel.child("subject")).contains(view)
+        scene_test_click(mut scene, mut s, panel.child("actions").child("cancel"))
+        assert !catalog_busy(s) && table_index(s, view).is_some()
+        open_object(mut s, view, true)
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("4")
+        file_update(mut s, .Drop { key: view.clone() })
+        s.refresh_catalog = true
+        file_confirm(mut s)
+        assert !s.dialog.error.is_empty() && !catalog_busy(s)
+        close_dialog(mut s)
+        wait_sources(mut s)
+        file_update(mut s, .Drop { key: view.clone() })
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure.is_empty() && table_index(s, view).is_none() && table_index(s, table).is_some()
+        assert !(s.tabs.any { tab => tab.meta.info.object == view })
+        visit_script(mut s, comparison)
+        assert s.tabs[s.active].meta.info.kind == "comparison"
+        visit_script(mut s, script)
+        assert s.tabs[s.active].doc.text() == "SELECT 99"
+        execute_sql(mut s, "SELECT n, id FROM $table CROSS JOIN $file")
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("4") && s.grid.rows[0][1] == .Some("11")
+        file_update(mut s, .Drop { key: table.clone() })
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure.is_empty() && table_index(s, table).is_none()
+        assert protected_path(s.db, source) && std.sys.Fs.read_text(source)? == "id\n11\n"
+    }
+}
+
+test "an automatic checkpoint allows Drop review but never queues the destructive action" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-checkpoint-drop")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        new_script(mut s, "DDL", "")
+        execute_sql(mut s, "CREATE VIEW sample_view AS SELECT 1 AS n")
+        wait_sources(mut s)
+        let view = "\"pondpilot\".\"main\".\"sample_view\""
+        assert drop_type(s, view) == "view"
+        checkpoint_if_due(mut s, s.catalog.checkpoint_at)
+        assert s.catalog.queue.len() == 1 && s.catalog.queue[0].kind == "auto-checkpoint"
+        let actions = dialog_panel("dialog").child("actions")
+        for running in [false, true] {
+            if running {
+                step_catalog(mut s)
+                assert s.catalog.current.kind == "auto-checkpoint"
+            }
+            open_menu(mut s, .Source { key: view.clone() }, MenuAnchor {})
+            file_update(mut s, .Drop { key: view.clone() })
+            assert s.dialog.kind == "drop-object" && s.dialog.error.is_empty()
+            let scene = source_scene(mut s)
+            let .Some(node) = scene.a11y.node(actions.child("confirm")) else { assert false; return }
+            assert node.flags & ui.DISABLED != 0
+            if running {
+                assert !confirm_drop(mut s, view)
+                close_dialog(mut s)
+            } else {
+                scene_test_click(mut scene, mut s, actions.child("confirm"))
+                assert s.dialog.kind == "drop-object" && s.dialog.error.is_empty()
+                scene_test_click(mut scene, mut s, actions.child("cancel"))
+            }
+            assert s.dialog.kind.is_empty() && only_auto_checkpoint(s.catalog)
+        }
+        s.catalog.queue.push(SourceJob { kind: "describe" })
+        file_update(mut s, .Drop { key: view.clone() })
+        assert s.dialog.kind != "drop-object" && !s.dialog.error.is_empty()
+        close_dialog(mut s)
+        wait_sources(mut s)
+        assert !catalog_busy(s) && table_index(s, view).is_some()
+        file_update(mut s, .Drop { key: view.clone() })
+        let ready = source_scene(mut s)
+        let .Some(confirm) = ready.a11y.node(actions.child("confirm")) else { assert false; return }
+        assert confirm.flags & ui.DISABLED == 0
+        scene_test_click(mut ready, mut s, actions.child("confirm"))
+        wait_sources(mut s)
+        assert table_index(s, view).is_none()
+    }
+}
+
+test "explorer fuzzy filtering preserves nested owners and presents an empty result" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        assert explorer_match("Sales_by_Region", "slsbyr")
+        assert explorer_match("Sales_by_Region", "by")
+        assert !explorer_match("Sales_by_Region", "sl")
+        assert !explorer_match("Sales_by_Region", "salreg")
+        assert explorer_match("A東京BC", "abc")
+        assert !explorer_match("A東京界BC", "abc")
+        let s = restore("", "")
+        new_script(mut s, "Scratch", "SELECT 1")
+        s.folders = ["work"]
+        s.sources = [
+            LocalSource { path: "work/quarter/sales_by_region.csv", folder: "work", alias: "sales_by_region" },
+            LocalSource { path: "work/users.json", folder: "work", alias: "users" }
+        ]
+        let q = "\"store\".\"main\".\"sales_by_region_totals\""
+        s.tables = [CatalogTable { qualified: q.clone(), catalog: "store", schema: "main", name: "sales_by_region_totals", kind: "TABLE" }]
+        s.tree.collapsed = ["files", "databases"]
+        s.tree.filter = "SlSbYr"
+        let scene = source_scene(mut s)
+        let nodes = source_nodes()
+        let folder = nodes.child("folderwork")
+        assert scene.rect_of(folder.child("directory:work/quarter")).is_some()
+        assert scene.rect_of(folder.child("obj_sales_by_region")).is_some()
+        assert scene.rect_of(folder.child("obj_users")).is_none()
+        assert scene.rect_of(nodes.child("catalog:store").child("obj_$q")).is_some()
+        assert scene.rect_of(nodes.child("noMatches")).is_none()
+        s.tree.filter = "no_such_object"
+        let empty = source_scene(mut s)
+        assert empty.a11y.speak(nodes.child("noMatches")).contains("No matching data sources")
+        assert empty.rect_of(folder).is_none()
+        scene_test_click(mut empty, mut s, ui.key("root").child("body").child("explorer").child("data").child("filters").child("find"))
+        assert s.tree.filter.is_empty() && s.tree.expanded.is_empty()
+        assert s.tree.collapsed == ["files", "databases"] && s.sources.len() == 2
+        assert empty.rect_of(nodes.child("noMatches")).is_none() && empty.rect_of(folder).is_some()
+    }
+}
+
+test "explorer Select All and Shift ranges follow the visible file tree and release focus to the editor" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "Scratch", "SELECT 1")
+        s.folders = ["work"]
+        s.sources = [
+            LocalSource { path: "work/b/hidden.csv", folder: "work", alias: "hidden" },
+            LocalSource { path: "work/a/orders.csv", folder: "work", alias: "orders" },
+            LocalSource { path: "unrelated.csv", alias: "unrelated" },
+            LocalSource { path: "work/a/invoices.csv", folder: "work", alias: "invoices" },
+            LocalSource { path: "book.xlsx", alias: "book_sales", sheet: "sales" }
+        ]
+        s.tree.expanded = ["work", "directory:work/a"]
+        let scene = source_scene(mut s)
+        let label = source_nodes().child("folderwork").child("obj_orders").child("row").child("label")
+        scene_test_input(mut scene, mut s, .Focus { id: label })
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        assert s.tree.selected == ["invoices", "orders", "unrelated"]
+        assert removal_count(s) == 1
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.tree.selected.is_empty()
+        s.tree.selected = ["invoices"]
+        select_source(mut s, "unrelated", ui.Mods { shift: true }, false)
+        assert s.tree.selected == ["invoices", "orders", "unrelated"]
+        s.tree.filter = "sales"
+        assert visible_source_keys(s) == ["book_sales"]
+        s.tree.filter = "hidden"
+        assert visible_source_keys(s) == ["hidden"]
+        s.tree.filter = ""
+        assert s.tree.expanded == ["work", "directory:work/a"]
+        assert s.tabs[s.active].doc.text() == "SELECT 1"
+    }
+}
+
+test "file type picker keeps multiple selections, includes available types only, and closes on Escape" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State {}
+        let t = document_tab(mut s, "", "SELECT 1", "query")
+        s.tabs.push(move t)
+        s.sources = [
+            LocalSource { path: "test.CSV", alias: "test" },
+            LocalSource { path: "data.json", alias: "data" },
+            LocalSource { path: "test.duckdb", alias: "test_1" }
+        ]
+        let scene = ui.Scene.open<Msg>(2048, 1180.0, 768.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let tree = ui.key("root").child("body").child("explorer").child("data")
+        let filters = tree.child("filters")
+        let choices = menu_panel("main")
+        scene_test_click(mut scene, mut s, filters.child("filter_files"))
+        // The filter and the menu of file types open together. The menu stays open.
+        assert s.tree.files == "files" && s.dialog.kind == "types" && scene.rect_of(choices.child("type_parquet")).is_none()
+        scene_test_click(mut scene, mut s, choices.child("type_"))
+        assert !visible_source(s, s.sources[0], "") && !visible_source(s, s.sources[1], "")
+        scene_test_click(mut scene, mut s, choices.child("type_csv"))
+        assert visible_source(s, s.sources[0], "") && !visible_source(s, s.sources[1], "")
+        scene_test_click(mut scene, mut s, choices.child("type_json"))
+        assert visible_source(s, s.sources[0], "") && visible_source(s, s.sources[1], "")
+        scene_test_click(mut scene, mut s, choices.child("type_"))
+        assert !visible_source(s, s.sources[0], "") && !visible_source(s, s.sources[1], "")
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.dialog.kind.is_empty() && s.tree.files == "files" && s.tree.excluded_types.len() == 2
+        scene_test_click(mut scene, mut s, filters.child("filter_db"))
+        assert visible_source(s, s.sources[2], "") && !visible_source(s, s.sources[0], "")
+        scene_test_click(mut scene, mut s, filters.child("filter_"))
+        assert visible_source(s, s.sources[0], "") && visible_source(s, s.sources[1], "")
+        scene_test_click(mut scene, mut s, filters.child("filter_files"))
+        assert s.dialog.kind == "types" && s.tree.files == "files"
+        scene_test_click(mut scene, mut s, choices.child("type_"))
+        assert s.tree.excluded_types.is_empty()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert scene.rect_of(filters.child("filter_remote")).is_none()
+        file_update(mut s, .Filter { value: "remote" })
+        assert !visible_source(s, s.sources[2], "")
+    }
+}
+
+priv fn explorer_scene(mut s: State) -> ui.Scene<Msg> needs { ui.WindowHost } {
+    s.live_width = 850.0
+    s.live_height = 550.0
+    s.sidebar = explorer_width(s)
+    explorer_scene_at(mut s)
+}
+
+priv fn explorer_scene_at(mut s: State) -> ui.Scene<Msg> needs { ui.WindowHost } {
+    let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+    move scene
+}
+
+test "a narrow tiling window borrows the explorer width without changing the saved layout" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for collapsed in [true, false] {
+            let s = restore("", "")
+            new_script(mut s, "Viewport", "SELECT 1")
+            s.seen_release = SETTINGS_VERSION
+            if collapsed { toggle_explorer(mut s) }
+            let original = s.sidebar
+            s.live_width = 362.0
+            s.live_height = 600.0
+            fit_explorer(mut s)
+            let scene = tabs_scene(s)
+            let toggle = ui.key("root").child("header").child("explorer")
+            let body = ui.key("root").child("body")
+            assert s.sidebar == 0.0 && s.wide_sidebar == .Some(original)
+            assert (scene.rect_of(editor_id().child("code")) ?? ui.Rect.zero()).w >= 300.0
+            assert scene.rect_of(body.child("explorer")).is_none()
+            scene_test_click(mut scene, mut s, toggle)
+            assert s.sidebar == 362.0 && scene.rect_of(body.child("workspace")).is_none()
+            assert scene.rect_of(body.child("explorer")).is_some()
+            assert (snapshot(s).sidebar == 0) == collapsed
+            assert scene.rect_of(toggle).is_none() && scene.rect_of(ui.key("root").child("status")).is_some()
+            scene_test_click(mut scene, mut s, body.child("explorer").child("footer").child("collapse"))
+            assert s.sidebar == 0.0 && scene.rect_of(editor_id().child("code")).is_some()
+            assert (snapshot(s).sidebar == 0) == collapsed
+            s.live_width = 1280.0
+            fit_explorer(mut s)
+            assert s.sidebar == original && s.wide_sidebar.is_none()
+        }
+    }
+}
+
+test "the sidebar reaches the bottom of the window beside the status bar" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for kind in ["guide", "script", "history", "comparison", "schema"] {
+            let s = restore("", "")
+            s.seen_release = SETTINGS_VERSION
+            if kind != "guide" { new_script(mut s, "Totals", "SELECT 1") }
+            if kind == "history" { s.history.open = true }
+            if kind == "comparison" { open_comparison(mut s) }
+            if kind == "schema" { open_diagram(mut s, "", []) }
+            let scene = explorer_scene(mut s)
+            let body = ui.key("root").child("body")
+            for pane in ["explorer", "rail"] {
+                let .Some(side) = scene.rect_of(body.child(pane)) else { assert false; return }
+                let .Some(status) = scene.rect_of(body.child("workspace").child("status")) else { assert false; return }
+                assert side.y + side.h == s.live_height && status.y + status.h == s.live_height
+                assert status.x == s.sidebar + 4.0 && status.x + status.w == s.live_width
+                let row = body.child("workspace").child("status")
+                s.status = "Cannot add files   long.csv   CSV line exceeds the 20 MiB limit. Split the data into shorter records. Then try again."
+                scene = explorer_scene_at(mut s)
+                let .Some(notice) = scene.rect_of(row.child("notice")) else { assert false; return }
+                let .Some(saved) = scene.rect_of(row.child("saved")) else { assert false; return }
+                assert notice.x + notice.w <= saved.x && saved.x + saved.w <= s.live_width
+                assert scene.a11y.speak(row.child("notice")).starts_with(if pane == "rail" { "Cannot add files   long.csv   CSV line exceeds the 20 MiB" } else { "Cannot add files   long.csv" })
+                s.status = ""
+                if pane == "explorer" { scene_test_click(mut scene, mut s, body.child("explorer").child("footer").child("collapse")) }
+            }
+        }
+    }
+}
+
+test "explorer sections resize by pointer and arrows, persist and reopen without shrinking a short window" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.seen_release = SETTINGS_VERSION
+        new_script(mut s, "Taxes", "SELECT 42")
+        let scene = explorer_scene(mut s)
+        let root = ui.key("root").child("body")
+        let tree = root.child("explorer")
+        let split = tree.child("split")
+        let data = tree.child("data")
+        let queries = tree.child("queries")
+        let .Some(handle) = scene.rect_of(split) else { assert false; return }
+        assert s.sidebar == 265.0 && s.side_last == 280.0
+        assert (scene.rect_of(data) ?? ui.Rect.zero()).h == (scene.rect_of(queries) ?? ui.Rect.zero()).h
+        let x = handle.x + handle.w / 2.0
+        let y = handle.y + handle.h / 2.0
+        scene_test_input(mut scene, mut s, .Down { x, y })
+        scene_test_input(mut scene, mut s, .Move { x, y: y + 20.0 })
+        scene_test_input(mut scene, mut s, .Move { x, y: y + 40.0 })
+        scene_test_input(mut scene, mut s, .Up { x, y: y + 40.0 })
+        assert s.tree.layout.split == 266 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 266.0
+        scene_test_input(mut scene, mut s, .Focus { id: split })
+        scene_test_input(mut scene, mut s, .Key { key: .Up })
+        assert s.tree.layout.split == 256 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 256.0
+        scene_test_input(mut scene, mut s, .Key { key: .Down })
+        assert s.tree.layout.split == 266
+        scene_test_click(mut scene, mut s, tree.child("footer").child("collapse"))
+        assert s.sidebar == EXPLORER_RAIL && scene.rect_of(data).is_none()
+        let saved = std.json.decode<Session>(std.json.encode(snapshot(s)))?
+        assert saved.sidebar == 0 && saved.sidebar_width == 280
+        let next = State {}
+        restore_saved(mut next, move saved)
+        assert next.sidebar == EXPLORER_RAIL && next.tree.layout.split == 266
+        tab_update(mut next, .Sidebar)
+        assert next.sidebar == 280.0
+        scene_test_click(mut scene, mut s, root.child("rail").child("restore"))
+        assert s.sidebar == 265.0 && (scene.rect_of(data) ?? ui.Rect.zero()).h == 266.0
+        scene_test_click(mut scene, mut s, queries.child("head").child("toggle"))
+        assert scene.rect_of(split).is_none() && (scene.rect_of(data) ?? ui.Rect.zero()).h == 423.0
+        scene_test_click(mut scene, mut s, data.child("head").child("toggle"))
+        assert !s.tree.layout.data && !s.tree.layout.queries && scene.rect_of(data.child("filters")).is_none()
+        let folded = State {}
+        restore_saved(mut folded, snapshot(s))
+        assert !folded.tree.layout.data && !folded.tree.layout.queries
+        scene_test_click(mut scene, mut s, queries.child("head").child("tools").child("query"))
+        assert s.tree.layout.queries && !s.tree.layout.data && s.tabs.len() == 2
+        scene_test_click(mut scene, mut s, data.child("head").child("tools").child("add"))
+        assert s.tree.layout.data && s.tree.layout.split == 0 && s.dialog.kind == "wizard"
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert (scene.rect_of(data) ?? ui.Rect.zero()).h == (scene.rect_of(queries) ?? ui.Rect.zero()).h
+        s.tree.layout.split = 800
+        assert explorer_height(s, 550.0, 800.0) == 323.0
+        assert explorer_height(s, 1000.0, 800.0) == 773.0
+        assert s.tree.layout.split == 800
+        gallery_action(mut s, .Size { width: 1250.0, height: 900.0 })
+        assert s.sidebar == 280.0
+    }
+}
+
+test "the sidebar searches, names its icons and renames in place like the web app" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.sources = [LocalSource { alias: "sales", path: "sales.csv" }]
+        s.catalog.registered.insert("sales", "sales")
+        new_script(mut s, "Totals", "SELECT 1")
+        new_script(mut s, "Taxes", "SELECT 2")
+        let id = s.tabs[s.active].meta.info.id
+        let scene = explorer_scene(mut s)
+        let data = ui.key("root").child("body").child("explorer").child("data")
+        let filters = data.child("filters")
+        // Taking the focus from the editor must not count as another action.
+        scene_test_input(mut scene, mut s, .Focus { id: editor_id().child("code") })
+        assert scene.focused() == editor_id().child("code")
+        // An empty search closes as soon as anything else happens.
+        scene_test_click(mut scene, mut s, filters.child("find"))
+        assert s.tree.searching && scene.focused() == explorer_search_id() && scene.rect_of(filters.child("filter_")).is_none()
+        scene_test_click(mut scene, mut s, filters.child("find"))
+        assert !s.tree.searching && scene.rect_of(filters.child("filter_")).is_some()
+        scene_test_click(mut scene, mut s, filters.child("find"))
+        scene_test_input(mut scene, mut s, .Commit { text: "sal" })
+        scene_test_click(mut scene, mut s, filters.child("find"))
+        assert s.tree.searching && s.tree.filter.is_empty()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.tree.searching
+        // The name of an icon waits until the pointer rests.
+        let icon = filters.child("filter_")
+        let .Some(at) = scene.rect_of(icon) else { assert false; return }
+        scene_test_input(mut scene, mut s, .Move { x: at.x + 9.0, y: at.y + 9.0 })
+        assert s.tip == icon.child("button") && s.tip_at != 0 && !s.tip_shown
+        let cmds = scene_test_dispatch(mut s, .ShowTip, ui.Cmds.new<Msg>())
+        assert s.tip_shown && s.tip_at == 0
+        let _ = scene_test_dispatch(mut s, .Dismiss, move cmds)
+        assert !s.tip_shown
+        // Only the active query has a close button.
+
+        let list = ui.key("root").child("body").child("explorer").child("queries").child("list").child("nodes")
+        let row = list.child("query$id")
+        assert scene.rect_of(row.child("close")).is_some()
+        assert scene.rect_of(list.child("query${s.tabs[0].meta.info.id}").child("close")).is_none()
+        // A second click on a name edits it. Enter keeps it when it is allowed.
+        let .Some(title) = scene.rect_of(row.child("title")) else { assert false; return }
+        for _ in 0..2 {
+            scene_test_input(mut scene, mut s, .Down { x: title.x + 20.0, y: title.y + 8.0 })
+            scene_test_input(mut scene, mut s, .Up { x: title.x + 20.0, y: title.y + 8.0 })
+        }
+        assert s.tree.rename.is_some() && scene.focused() == row.child("rename")
+        // Typing replaces the whole name.
+        let .Some(selected) = scene.eph.selection else { assert false; return }
+        assert selected.field == row.child("rename") && selected.anchor == 0 && selected.head == 5 && !rename_unselected(s)
+        scene_test_input(mut scene, mut s, .Move { x: 600.0, y: 300.0 })
+        assert s.tree.rename.is_some()
+        for (text, ok) in [("Totals", false), ("Taxes 2024", true)] {
+            explorer_update(mut s, .RenameText { text: text.clone() }, mut ui.Cmds.new<Msg>())
+            explorer_update(mut s, .RenameDone, mut ui.Cmds.new<Msg>())
+            assert s.tree.rename.is_none() == ok && s.dialog.kind.is_empty()
+            assert s.tabs[s.active].meta.info.name == if ok { "Taxes 2024" } else { "Taxes" }
+        }
+        // Escape keeps the old name.
+        explorer_update(mut s, .Rename { key: "sales", script: 0, focus: ui.Id.none() }, mut ui.Cmds.new<Msg>())
+        explorer_update(mut s, .RenameText { text: "other" }, mut ui.Cmds.new<Msg>())
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        let _ = scene_test_dispatch(mut s, .Dismiss, ui.Cmds.new<Msg>())
+        assert s.tree.rename.is_none() && s.sources[0].alias == "sales"
+        // Leaving a field of the sidebar returns to the editor.
+        for key in [ui.KeyIn.Enter, .Escape] {
+            for _ in 0..2 {
+                scene_test_input(mut scene, mut s, .Down { x: title.x + 20.0, y: title.y + 8.0 })
+                scene_test_input(mut scene, mut s, .Up { x: title.x + 20.0, y: title.y + 8.0 })
+            }
+            assert scene.focused() == row.child("rename")
+            scene_test_input(mut scene, mut s, .Key { key })
+            assert s.tree.rename.is_none() && scene.focused() == editor_id().child("code")
+        }
+        scene_test_click(mut scene, mut s, ui.key("root").child("body").child("explorer").child("data").child("filters").child("find").child("button"))
+        assert s.tree.searching && scene.focused() == explorer_search_id()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.tree.searching && scene.focused() == editor_id().child("code")
+    }
+}
+
+test "explorer sections scroll and search independently and closing a query preserves its contents" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        for i in 0..25 {
+            s.sources.push(LocalSource { alias: "source$i", path: "source$i.csv" })
+            new_script(mut s, "Annual $i", "SELECT $i")
+        }
+        new_script(mut s, "Balance", "SELECT 99")
+        let id = s.tabs[s.active].meta.info.id
+        let scene = explorer_scene(mut s)
+        let tree = ui.key("root").child("body").child("explorer")
+        let data = tree.child("data")
+        let queries = tree.child("queries")
+        let files = data.child("tree")
+        let list = queries.child("list")
+        let .Some(area) = scene.rect_of(files) else { assert false; return }
+        let .Some(lower) = scene.rect_of(list) else { assert false; return }
+        scene_test_input(mut scene, mut s, .Wheel { x: 75.0, y: area.y + 15.0, dy: 90.0 })
+        let moved = scene.scroll_of(files)
+        assert moved > 0.0 && scene.scroll_of(list) == 0.0
+        scene_test_input(mut scene, mut s, .Wheel { x: 75.0, y: lower.y + 14.0, dy: 75.0 })
+        assert scene.scroll_of(files) == moved && scene.scroll_of(list) > 0.0
+        scene_test_click(mut scene, mut s, data.child("filters").child("filter_files"))
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        scene_test_click(mut scene, mut s, data.child("filters").child("find"))
+        assert scene.focused() == explorer_search_id()
+        scene_test_input(mut scene, mut s, .Commit { text: "source14" })
+        scene_test_click(mut scene, mut s, queries.child("head").child("tools").child("find"))
+        assert scene.focused() == queries.child("queryFilter")
+        scene_test_input(mut scene, mut s, .Commit { text: "balance" })
+        assert s.tree.files == "files" && s.tree.filter == "source14" && s.tree.query_filter == "balance"
+        assert script_items(s, s.tree.query_filter).len() == 1
+        let row = list.child("nodes").child("query$id")
+        assert (scene.rect_of(row.child("title")) ?? ui.Rect.zero()).y >= lower.y
+        scene_test_click(mut scene, mut s, row.child("close"))
+        assert s.tabs.len() == 25 && s.closed.len() == 1 && scene.rect_of(row.child("close")).is_none()
+        scene_test_click(mut scene, mut s, row.child("title"))
+        assert s.tabs[s.active].doc.text() == "SELECT 99" && s.closed.is_empty()
+        scene_test_click(mut scene, mut s, queries.child("queryFilter"))
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.tree.find_queries && s.tree.query_filter == "" && s.tree.filter == "source14"
+    }
+}
+test "explorer width and split preserve the preferred size across no-op grips, keyboard and drag cancellation" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.seen_release = SETTINGS_VERSION
+        let scene = explorer_scene(mut s)
+        let body = ui.key("root").child("body")
+        let divider = body.child("divider")
+        let split = body.child("explorer").child("split")
+        scene_test_click(mut scene, mut s, divider)
+        scene_test_click(mut scene, mut s, split)
+        assert s.sidebar == 265.0 && s.side_last == 280.0 && s.tree.layout.split == 0
+        let .Some(handle) = scene.rect_of(divider) else { assert false; return }
+        let x = handle.x + 2.0
+        let y = handle.y + 120.0
+        scene_test_input(mut scene, mut s, .Down { x, y })
+        scene_test_input(mut scene, mut s, .Move { x: x - 50.0, y })
+        assert s.sidebar == 215.0 && s.side_last == 280.0
+        scene_test_input(mut scene, mut s, .Cancel)
+        assert s.sidebar == 265.0 && s.side_last == 280.0
+        scene_test_input(mut scene, mut s, .Focus { id: divider })
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.sidebar == 265.0 && s.side_last == 280.0
+        scene_test_input(mut scene, mut s, .Key { key: .Left })
+        assert s.sidebar == 255.0 && s.side_last == 255.0 && snapshot(s).sidebar_width == 255
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.sidebar == 265.0 && s.side_last == 265.0
+        scene_test_click(mut scene, mut s, body.child("explorer").child("footer").child("collapse"))
+        let .Some(area) = scene.rect_of(body.child("workspace")) else { assert false; return }
+        assert area.x == EXPLORER_RAIL + 4.0 && area.w == s.live_width - area.x && scene.rect_of(divider).is_none()
+    }
+}
+
+test "a long tree scrolls as far as its rows go and draws the ones on screen" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let ends: Vec<f32> = []
+        let tree = ui.key("root").child("body").child("explorer").child("data").child("tree")
+        let counts: Vec<u64> = [250, 1250]
+        for count in counts {
+            let s = State { tabs: [tab("", "")] }
+            for i in 0..count {
+                s.tables.push(CatalogTable { qualified: "t$i", catalog: "shop", schema: "main", name: "table_$i", kind: "BASE TABLE",
+                    columns: [flowscope.ColumnSchema { name: "id", data_type: .Some("INTEGER") }, flowscope.ColumnSchema { name: "n", data_type: .Some("INTEGER") }] })
+            }
+            s.tree.expanded = ["catalog:shop", "t100"]
+            let scene = explorer_scene(mut s)
+            let rows = tree.child("nodes").child("catalog:shop")
+            let .Some(first) = scene.rect_of(rows.child("obj_t0")) else { assert false; return }
+            let .Some(second) = scene.rect_of(rows.child("obj_t1")) else { assert false; return }
+            assert second.y - first.y == 31.0
+            assert scene.rect_of(rows.child("obj_t${count - 1}")).is_none() == (count == 1250)
+            let .Some(area) = scene.rect_of(tree) else { assert false; return }
+            for turn in 0..80 {
+                scene_test_input(mut scene, mut s, .Wheel { x: 75.0, y: area.y + 15.0, dy: 700.0 })
+                if tree_moved(mut s, scene) { scene_test_input(mut scene, mut s, .Commit { text: "" }) }
+            }
+            ends.push(scene.scroll_of(tree))
+            let .Some(last) = scene.rect_of(rows.child("obj_t${count - 1}")) else { assert false; return }
+            assert last.y > area.y && last.y < area.y + area.h
+            assert scene.rect_of(rows.child("obj_t0")).is_none() == (count == 1250)
+            scene_test_input(mut scene, mut s, .Down { x: last.x + 40.0, y: last.y + 15.0 })
+            scene_test_input(mut scene, mut s, .Up { x: last.x + 40.0, y: last.y + 15.0 })
+            assert s.tree.expanded.contains("t${count - 1}")
+        }
+        assert ends[1] - ends[0] == 31000.0
+    }
+}

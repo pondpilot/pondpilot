@@ -1,0 +1,384 @@
+namespace pond
+
+// The gallery only compiles into tests. It renders the real desktop scene
+// against an isolated workspace. No debug switches ship in the application.
+@derive(std.Json)
+priv struct SceneNode {
+    id: str
+    parent: str
+    role: str
+    label: str
+    value: str
+    x: f32, y: f32, width: f32, height: f32
+    focused: bool, checked: bool, selected: bool, disabled: bool, expanded: bool
+    hit: bool
+}
+
+@derive(std.Json)
+priv struct SceneFinding {
+    rule: str
+    detail: str
+    node: str
+    x: f32, y: f32, width: f32, height: f32
+}
+
+@derive(std.Json)
+priv struct SceneRecord {
+    scene: str
+    width: u64
+    height: u64
+    theme: str
+    nodes: Vec<SceneNode> = []
+    findings: Vec<SceneFinding> = []
+    probes: Vec<SceneProbe> = []
+    states: u64 = 1
+    tiles: bool = false
+    evidence: SceneEvidence = SceneEvidence {}
+}
+
+priv fn scene_role(role: ui.engine.Role) -> str {
+    match role {
+        .Button => "button"
+        .Heading => "heading"
+        .Group => "group"
+        .Grid => "grid"
+        .ScrollView => "scroll"
+        .List => "list"
+        .ListItem => "listitem"
+        .Label => "text"
+        .TextField => "textbox"
+        .Switch => "switch"
+        .Dialog => "dialog"
+        .Embed => "embed"
+    }
+}
+
+// Transient lists can cover the centre of an editor or grid. Locate a real
+// reachable point on the underlying surface, including on narrow windows.
+@derive(Copy)
+priv struct ProbePoint { x: f32, y: f32 }
+
+priv fn scene_hit(scene: ui.Scene<Msg>, id: ui.Id, r: ui.Rect) -> Option<ProbePoint> {
+    let .Some(control) = scene.control(id) else { return .None }
+    for fy in [0.5f32, 0.15, 0.85] {
+        for fx in [0.5f32, 0.15, 0.85] {
+            let x = r.x + r.w * fx
+            let y = r.y + r.h * fy
+            if x < 0.0 || y < 0.0 || x >= scene.vp().w || y >= scene.vp().h { continue }
+            if scene.pick(.Control, x, y) == .Some(control) { return .Some(ProbePoint { x, y }) }
+        }
+    }
+    .None
+}
+
+priv fn scene_record(scene: ui.Scene<Msg>, sh: ui.Window, name: str, light: bool) -> SceneRecord {
+    let record = SceneRecord { scene: name.clone(), width: scene.vp().w.to_u64(), height: scene.vp().h.to_u64(),
+        theme: if light { "light" } else { "dark" } }
+    let text = scene.a11y.curr.name_bytes()
+    for id in scene.slab.v.decl.id {
+        let .Some(node) = scene.a11y.node(id) else { continue }
+        let l = node.label_at.to_u64()
+        let v = node.value_at.to_u64()
+        let label = std.text.from_utf8_slice(text[l..l + node.label_len.to_u64()]) ?? ""
+        let value = std.text.from_utf8_slice(text[v..v + node.value_len.to_u64()]) ?? ""
+        let r = scene.rect_of(node.id) ?? ui.Rect.zero()
+        let hit = scene_hit(scene, node.id, r).is_some()
+        record.nodes.push(SceneNode {
+            id: "${node.id.bits}", parent: "${node.parent.bits}", role: scene_role(node.role), label: move label, value: move value,
+            x: r.x, y: r.y, width: r.w, height: r.h, focused: scene.focused() == node.id, hit,
+            checked: (node.flags & ui.CHECKED) != 0, selected: (node.flags & ui.SELECTED) != 0,
+            disabled: (node.flags & ui.DISABLED) != 0, expanded: (node.flags & ui.EXPANDED) != 0
+        })
+    }
+    let theme: ui.tokens.Theme = if light { .Light } else { .Dark }
+    let issues = ui.lint_layout_frame(scene, sh.core.fb, ui.LayoutLintConfig { theme, check_text_below_6pt: true, flags: ui.LINT_FOCUS_IN_HIDDEN_FADE })
+    ui.lint_contrast(scene, ui.ContrastConfig { theme }, mut issues)
+    for issue in issues {
+        let i = issue.node.to_u64()
+        let id = if i < scene.node_count() { "${scene.slab.v.decl.id[i].bits}" } else { "" }
+        record.findings.push(SceneFinding { rule: issue.rule.slug(), detail: issue.detail.clone(), node: move id,
+            x: issue.rect.x, y: issue.rect.y, width: issue.rect.w, height: issue.rect.h })
+    }
+    move record
+}
+
+@derive(std.Json)
+priv struct SceneProbe {
+    id: str
+    x: f32, y: f32
+    hover: bool
+    press: bool
+    cancel: bool
+    focus: bool = false
+}
+
+@derive(std.Json)
+priv struct SceneEvidence {
+    dataOpen: bool = true
+    queriesOpen: bool = true
+    resized: bool = false
+    sql: str = ""
+    rows: u64 = 0
+    columns: u64 = 0
+    firstRegion: str = ""
+    secondRegion: str = ""
+    file: str = ""
+    versions: u64 = 0
+    query: str = ""
+    row: u64 = 0
+    missingTable: str = ""
+    format: str = ""
+    x: str = ""
+    y: str = ""
+    tables: u64 = 0
+    ready: bool = false
+    added: u64 = 0
+    removed: u64 = 0
+    modified: u64 = 0
+    name: str = ""
+    headers: bool = false
+    suggestion: str = ""
+    url: str = ""
+    readOnly: bool = false
+    before: str = ""
+    after: str = ""
+}
+
+priv fn comparison_revenue(grid: Grid, side: str) -> str {
+    if grid.total != 1 || grid.rows.is_empty() { return "" }
+    for i in 0..grid.headers.len() {
+        if grid.headers[i] == "$side · revenue" { return grid.rows[0][i].clone().unwrap_or("") }
+    }
+    ""
+}
+
+priv fn scene_evidence(s: State) -> SceneEvidence {
+    let info = s.tabs[s.active].meta.info
+    let count = info.comparison.summary
+    let first_region = if !s.grid.rows.is_empty() && s.grid.rows[0].len() > 1 { s.grid.rows[0][1].clone().unwrap_or("") } else { "" }
+    let t = s.tabs[s.active]
+    let suggestion = if t.choice < t.suggestions.len() { t.suggestions[t.choice].label.clone() } else { "" }
+    let source = s.remote.open && s.remote.draft.kind == "file"
+    SceneEvidence {
+        dataOpen: s.tree.layout.data, queriesOpen: s.tree.layout.queries
+        resized: s.tree.layout.split > 0 && s.tree.layout.data && s.tree.layout.queries
+        name: if source { s.remote.draft.alias.clone() } else { s.dialog.value.clone() }
+        headers: s.dialog.kind == "clipboard" && s.dialog.flag
+        suggestion: std.text.strip_prefix(suggestion, "main.") ?? suggestion.clone()
+        url: if source { s.remote.draft.url.clone() } else { "" }
+        readOnly: source && remote_plan(s.remote.draft, true, false).attach.contains("READ_ONLY")
+        before: comparison_revenue(s.grid, "A"), after: comparison_revenue(s.grid, "B")
+        sql: s.tabs[s.active].doc.text().to_owned()
+        rows: s.grid.total, columns: s.grid.headers.len(), firstRegion: move first_region
+        secondRegion: if s.grid.rows.len() > 1 && s.grid.rows[1].len() > 1 { s.grid.rows[1][1].clone().unwrap_or("") } else { "" }
+        file: if info.kind == "script" { "${info.name}.sql" } else { "" }, versions: info.versions.len()
+        row: if s.grid.selection.kind == "row" { s.grid.selection.row + 1 } else { 0 }
+        query: if s.dialog.kind == "spotlight" { s.dialog.value.clone() }
+            else if s.tree.find_queries { s.tree.query_filter.clone() } else { s.tree.filter.clone() }
+        missingTable: if s.grid.error.contains("missing_sales") { "missing_sales" } else { "" }
+        format: if s.exporting.open { std.text.upper(s.exporting.format) } else { "" }
+        x: info.chart.x.clone(), y: info.chart.y.clone(), tables: s.tables.len()
+        ready: !info.comparison.left.is_empty() && !info.comparison.right.is_empty()
+        added: count.added, removed: count.removed, modified: count.modified
+    }
+}
+
+priv struct Gallery {
+    out: str
+    select: str
+    mode: str
+    cases: u64 = 0
+    states: u64 = 0
+    sh: ui.Window
+}
+
+// Only probe the route. A press can be wired to Delete, a platform file
+// picker or an external URL. Cancel it before release. Workflow tests below
+// intentionally dispatch actions and verify the resulting state separately.
+priv fn scene_point(mut scene: ui.Scene<Msg>, mut sh: ui.Window, s: State, ev: ui.Input, paint: bool)
+    needs { ui.WindowHost } {
+    let unused: u64 = 0
+    scene.input_with(mut unused, ev, { _, mut v => draw(1, s, mut v) },
+        { mut _unused, move _msg, move cmds => move cmds })
+    if sh.is_open() {
+        let kind = scene.step_host_with(s, mut sh, scene_test_draw)
+        if paint { let _ = sh.present_offscreen(mut scene, kind, false) }
+    }
+    else { let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw) }
+}
+
+priv fn scene_stable(mut report: SceneRecord, scene: ui.Scene<Msg>, rects: [ui.RectSnapshot], target: ui.Id, phase: str) {
+    for before in rects {
+        if scene.rect_of(before.id) != .Some(before.rect) {
+            report.findings.push(SceneFinding { rule: "interaction_layout_shift", detail: "Geometry changed during $phase on ${target.bits}",
+                node: "${before.id.bits}", x: before.rect.x, y: before.rect.y, width: before.rect.w, height: before.rect.h })
+        }
+    }
+}
+
+priv fn scene_probe(mut report: SceneRecord, mut scene: ui.Scene<Msg>, mut sh: ui.Window, s: State, base: str)
+    needs { ui.WindowHost, std.sys.Fs } {
+    let ids: Vec<ui.Id> = []
+    let points: Vec<ProbePoint> = []
+    for id in scene.slab.v.decl.id {
+        let .Some(node) = scene.a11y.node(id) else { continue }
+        if (node.flags & ui.DISABLED) != 0 { continue }
+        let .Some(r) = scene.rect_of(id) else { continue }
+        if scene_hit(scene, id, r) is .Some(point) {
+            ids.push(id)
+            points.push(point)
+        }
+    }
+    let rects = ui.snapshot_rects(scene, ids)
+    assert rects.len() == points.len()
+    let pixels = probe_pixels(report, if report.tiles { points.len() } else { 0 })
+    read_frame(mut pixels, sh)
+    for i in 0..points.len() {
+        crop_probe(mut pixels, i, 0, points[i].x, points[i].y)
+    }
+    for i in 0..rects.len() {
+        let entry = rects[i]
+        let x = points[i].x
+        let y = points[i].y
+        scene_point(mut scene, mut sh, s, .Move { x, y }, report.tiles)
+        read_frame(mut pixels, sh)
+        crop_probe(mut pixels, i, 1, x, y)
+        scene_stable(mut report, scene, rects, entry.id, "hover")
+        let hover = scene.hovered() == entry.id
+        scene_point(mut scene, mut sh, s, .Down { x, y }, report.tiles)
+        read_frame(mut pixels, sh)
+        crop_probe(mut pixels, i, 2, x, y)
+        scene_stable(mut report, scene, rects, entry.id, "press")
+        let press = scene.pressed() == entry.id
+        scene_point(mut scene, mut sh, s, .Cancel, report.tiles)
+        let cancel = scene.pressed().is_none()
+        report.probes.push(SceneProbe { id: "${entry.id.bits}", x, y, hover, press, cancel })
+        if hover { report.states += 1 }
+        if press { report.states += 1 }
+        assert cancel && hover
+        scene_stable(mut report, scene, rects, entry.id, "cancel")
+    }
+    // Focus may legitimately scroll a container. Exercise it after pointer
+    // routing to keep the original pointer positions meaningful.
+    scene_point(mut scene, mut sh, s, .Move { x: -1.0, y: -1.0 }, report.tiles)
+    for i in 0..rects.len() {
+        let id = rects[i].id
+        scene_point(mut scene, mut sh, s, .Focus { id }, report.tiles)
+        if report.tiles {
+            let r = scene.rect_of(id) ?? rects[i].rect
+            read_frame(mut pixels, sh)
+            crop_probe(mut pixels, i, 3, points[i].x + (r.x - rects[i].rect.x), points[i].y + (r.y - rects[i].rect.y))
+        }
+        if scene.focused() == id {
+            report.probes[i].focus = true
+            report.states += 1
+        }
+    }
+    if report.tiles {
+        assert pixels.size > 0
+        assert durable_write("$base.bgra", std.buf.slice_u8(pixels.rows, 0, pixels.size))
+    }
+}
+
+priv fn capture(mut g: Gallery, s: State, name: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    if !g.select.is_empty() && !(",${g.select},").contains(",$name,") { return }
+    let scene = ui.Scene.open<Msg>(2048, s.live_width, s.live_height)
+    scene.prefer(.Instant)
+    let kind = if g.sh.is_open() { scene.step_host_with(s, mut g.sh, scene_test_draw) }
+        else { scene.step_with(s, mut g.sh, ui.OutlineText {}, scene_test_draw) }
+    let report = scene_record(scene, g.sh, name, s.light)
+    assert !report.nodes.is_empty()
+    report.evidence = scene_evidence(s)
+    let base = "${g.out}/$name-${report.width}-${report.theme}"
+    if !g.out.is_empty() && g.mode != "scan" {
+        let _ = g.sh.present_offscreen(mut scene, kind, false)
+        assert g.sh.screenshot("$base.png")
+    }
+    report.tiles = !g.out.is_empty() && g.mode == "inputs"
+    scene_probe(mut report, mut scene, mut g.sh, s, base)
+    if !g.out.is_empty() { assert durable_write("$base.json", std.json.encode(report)) }
+    for f in report.findings {
+        if f.rule is "duplicate_sibling_key" | "non_finite_draw" | "text_below_6pt" | "interaction_layout_shift" {
+            std.sys.Stdio.eprintln("$base ${f.rule} ${f.detail} ${f.node}")
+            assert false
+        }
+    }
+    g.cases += 1
+    g.states += report.states
+}
+
+priv fn gallery_viewport(w: u64, h: u64, light: bool)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs, ui.WindowHost, Duck, Exporter, RemoteDriver } fails { std.sys.IoError } {
+    let out = std.sys.Env.var("POND_GALLERY_OUT") ?? ""
+    let select = std.sys.Env.var("POND_GALLERY_SCENES") ?? ""
+    let mode = std.sys.Env.var("POND_GALLERY_MODE") ?? ""
+    let start = std.sys.Clock.now()
+    let theme: ui.tokens.Theme = if light { .Light } else { .Dark }
+    let label = if light { "light" } else { "dark" }
+    let width = w.to_f32()
+    let height = h.to_f32()
+    let sh = if out.is_empty() { ui.Window.headless(theme) }
+        else { ui.Window.open(width, height, "PondPilot states", theme, .Headless { scale: .Scale1x }) }
+    let g = Gallery { out: out.clone(), select: select.clone(), mode: mode.clone(), sh: move sh }
+    defer g.sh.close()
+    if !out.is_empty() { assert g.sh.is_open() }
+    let temp = std.r#test.TempDir.with_prefix("pondpilot-scene-$w-$label")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let folder = temp.path()
+    let s = restore(folder, "")
+    gallery_action(mut s, .Size { width, height })
+    s.light = light
+    s.host = g.sh.host_handle()
+    if s.host != 0 { s.fonts = editor_fonts(s.host) }
+    s.seen_release = SETTINGS_VERSION
+    start_catalog(mut s)
+    defer release_grids(mut s)
+    wait_sources(mut s)
+    assert s.db != 0
+    gallery_fixtures(mut g, mut s)
+    assert g.cases > 0 && g.states > g.cases
+    let elapsed = (std.sys.Clock.now() - start) / 1000000
+    if !out.is_empty() {
+        let run = GalleryRun { states: g.states, cases: g.cases, elapsed }
+        assert durable_write("$out/run-$w-$label.json", std.json.encode(run))
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct GalleryRun { states: u64, cases: u64, elapsed: u64 }
+
+test "PondPilot state gallery 850 light" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        gallery_viewport(850, 550, true)?
+    }
+}
+
+test "PondPilot state gallery 850 dark" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        gallery_viewport(850, 550, false)?
+    }
+}
+
+test "PondPilot state gallery 1180 light" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        gallery_viewport(1180, 768, true)?
+    }
+}
+
+test "PondPilot state gallery 1180 dark" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        gallery_viewport(1180, 768, false)?
+    }
+}
+
+test "PondPilot state gallery 1440 light" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        gallery_viewport(1440, 900, true)?
+    }
+}
+
+test "PondPilot state gallery 1440 dark" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        gallery_viewport(1440, 900, false)?
+    }
+}

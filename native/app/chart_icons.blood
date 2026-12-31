@@ -1,0 +1,37 @@
+namespace pond
+
+@derive(Copy, Eq)
+priv enum ChartIcon {
+    Kind { kind: ChartType }
+    More, Compare, Aggregate, Sort, Settings, Fullscreen, Restore, Copy, Series, Clear, Choose
+}
+
+priv fn chart_kind_icon(kind: ChartType) -> AppIcon {
+    match kind {
+        .Bar => .ChartBar
+        .Horizontal => .Rows
+        .Stacked => .ChartStacked
+        .Line => .ChartLine
+        .Area => .ChartArea
+        .Scatter => .ChartDots
+        .Pie => .ChartPie
+    }
+}
+
+priv fn chart_icon(mut ctx: ui.canvas.Ctx, icon: ChartIcon, color: ui.Color, size: f32 = 16.0) {
+    let shape: AppIcon = match icon {
+        .Kind { kind } => chart_kind_icon(kind)
+        .More => .Dots
+        .Compare => .Stack
+        .Aggregate => .Function
+        .Sort => .ArrowsSort
+        .Settings => .Settings
+        .Fullscreen => .ArrowsMaximize
+        .Restore => .ArrowsMinimize
+        .Copy => .Copy
+        .Series => .List
+        .Clear => .Close
+        .Choose => .Selector
+    }
+    draw_app_icon(mut ctx, shape, color, size)
+}

@@ -10918,13 +10918,14 @@ __metadata:
     postcss-simple-vars: "npm:7.0.1"
     prettier: "npm:3.9.5"
     prop-types: "npm:15.8.1"
+    prqlc: "npm:0.13.14"
     react: "npm:19.2.7"
     react-dom: "npm:19.2.7"
     react-error-boundary: "npm:6.1.2"
     react-icons: "npm:5.7.0"
     react-is: "npm:19.2.7"
     react-markdown: "npm:10.1.0"
-    react-router: "npm:7.18.2"
+    react-router: "npm:7.18.8"
     reactflow: "npm:11.11.4"
     recharts: "npm:3.9.2"
     sql-formatter: "npm:15.8.2"
@@ -11185,6 +11186,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"prqlc@npm:0.13.14":
+  version: 0.13.14
+  resolution: "prqlc@npm:0.13.14"
+  checksum: 10c0/60460d8a147f99247cdb79f1fd77cee94753f37a0717ab3179a6febdd690a40b0e4f679f42278216bbb21289adb0986b4dfe6c4c32712b49d9218178d5f80e73
+  languageName: node
+  linkType: hard
+
 "punycode@npm:^2.1.0, punycode@npm:^2.3.1":
   version: 2.3.1
   resolution: "punycode@npm:2.3.1"
@@ -11393,19 +11401,22 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-router@npm:7.18.2":
-  version: 7.18.2
-  resolution: "react-router@npm:7.18.2"
+"react-router@npm:7.18.8":
+  version: 7.18.8
+  resolution: "react-router@npm:7.18.8"
   dependencies:
     cookie: "npm:^1.0.1"
     set-cookie-parser: "npm:^2.6.0"
   peerDependencies:
+    "@types/react": ">=18"
     react: ">=18"
     react-dom: ">=18"
   peerDependenciesMeta:
+    "@types/react":
+      optional: true
     react-dom:
       optional: true
-  checksum: 10c0/513b04adf020fcf95124557418e003d16b175765045332858d5817b045e49dfe33b529c4871c57b0cddf24fa5432589ffc45d1a9a5b398b069f02adb755fab15
+  checksum: 10c0/1d376955beb462696f73caff9d248459b0176cbe9c8d47f391400d322450f2ef576885a7c289141294b38138430c23045d76ad193481641237101f688ee9da94
   languageName: node
   linkType: hard
 

@@ -1,0 +1,79 @@
+namespace pond
+
+// The original file catalog used memory.main. Only typed source references
+// that exactly match a saved file alias can be migrated. SQL, history and
+// user tables in memory.main are independent of that catalog.
+priv fn remap_view(mut name: str, names: Map<str, str>) {
+    if names.lookup(name) is .Some(target) { name = target.clone() }
+}
+
+priv fn remap_views(mut info: TabInfo, names: Map<str, str>) {
+    remap_view(mut info.object, names)
+    remap_view(mut info.schema_view.scope, names)
+    for name in mut info.schema_view.objects { remap_view(mut name, names) }
+    for position in mut info.schema_view.positions { remap_view(mut position.table, names) }
+    remap_view(mut info.schema_view.selected.table, names)
+    remap_view(mut info.schema_view.selected.target, names)
+    if !info.comparison.query_a { remap_view(mut info.comparison.left, names) }
+    if !info.comparison.query_b { remap_view(mut info.comparison.right, names) }
+    remap_view(mut info.comparison.data_a, names)
+    remap_view(mut info.comparison.data_b, names)
+}
+
+priv fn migrate_view_names(mut session: Session) {
+    if !session.managed_catalog.is_empty() || session.sources.is_empty() { return }
+    let names = Map.new<str, str>()
+    for source in session.sources {
+        if is_database(source.path) || source.alias.is_empty() { continue }
+        let suffix = sql_name(source.alias)
+        let old = "\"memory\".\"main\".$suffix"
+        let target = "\"pondpilot\".\"main\".$suffix"
+        if session.table_access.lookup(old) is .Some(stamp) {
+            let existing = session.table_access.get(target) ?? 0
+            session.table_access.insert(target.clone(), std.num.max(existing, stamp))
+            let _ = session.table_access.remove(old)
+        }
+        names.insert(move old, move target)
+    }
+    for item in mut session.tabs { remap_views(mut item.info, names) }
+    for item in mut session.closed { remap_views(mut item.info, names) }
+    session.managed_catalog = "pondpilot"
+}
+
+test "managed view migration follows qualified file references and never edits SQL" {
+    let old = "\"memory\".\"main\".\"a\"\"b\""
+    let target = "\"pondpilot\".\"main\".\"a\"\"b\""
+    let db = "\"memory\".\"main\".\"events\""
+    let unrelated = "\"memory\".\"main\".\"orders\""
+    let view = SchemaConfig { scope: old.clone(), objects: [old.clone(), unrelated.clone(), db.clone()],
+        positions: [SchemaPosition { table: old.clone(), x: 24.0, y: 46.0 }],
+        selected: SchemaSelection { table: old.clone(), target: unrelated.clone() } }
+    let cmp = ComparisonConfig {
+        left: old.clone(), right: old.clone(), query_b: true, data_b: old.clone(), common_filter: old.clone()
+    }
+    let tabs: Vec<Script> = [
+        Script { path: "sales.csv", sql: "", info: TabInfo { id: 1, kind: "file", object: old.clone() } },
+        Script { path: "", sql: "SELECT * FROM $old", info: TabInfo { id: 2 } },
+        Script { path: "", sql: "", info: TabInfo { id: 3, kind: "schema", schema_view: move view } }
+    ]
+    let saved = Session { tabs: move tabs, version: 1, sources: [
+        LocalSource { path: "sales.csv", alias: "a\"b" },
+        LocalSource { path: "events.duckdb", alias: "events" }],
+        closed: [Script { path: "", sql: "", info: TabInfo { id: 4, kind: "comparison", comparison: move cmp } }] }
+    saved.table_access.insert(old.clone(), 50)
+    saved.table_access.insert(target.clone(), 80)
+    let s = State {}
+    restore_saved(mut s, move saved)
+    assert s.tabs[0].meta.info.object == target && s.tabs[1].doc.text() == "SELECT * FROM $old"
+    let diagram = s.tabs[2].meta.info.schema_view
+    assert diagram.scope == target && diagram.positions[0].table == target
+    assert diagram.selected.table == target && diagram.selected.target == unrelated
+    assert diagram.objects[0] == target && diagram.objects[1] == unrelated && diagram.objects[2] == db
+    let comparison = s.closed[0].info.comparison
+    assert comparison.left == target && comparison.right == old && comparison.common_filter == old && comparison.data_b == target
+    assert !s.table_access.contains(old) && s.table_access.lookup(target) == .Some(80)
+    let restored = snapshot(s)
+    restored.tabs[0].info.object = old.clone()
+    migrate_view_names(mut restored)
+    assert restored.tabs[0].info.object == old
+}

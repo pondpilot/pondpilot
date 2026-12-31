@@ -1,0 +1,38 @@
+type	group	policy	sql	expected
+ANALYZE	UTL	allow	ANALYZE q	Completes without a result, both rows remain and query planning succeeds
+ALTER	DDL	transaction	ALTER TABLE q ADD COLUMN ok BOOLEAN DEFAULT true	Both existing rows gain a true value and the added column appears once in metadata
+ATTACH	UTL	transaction	ATTACH 'approved.duckdb' AS ext (READ_ONLY)	Explicitly approve the disposable database through the host, verify ext.main.probe reads 42 and writes to it fail
+DETACH	UTL	transaction	DETACH ext	With the approved ext attachment initially present, ext disappears and no other catalog is affected
+CALL	DML	result	CALL pragma_table_info('q')	The result describes id INTEGER followed by amount INTEGER, no schema changes
+CHECKPOINT	UTL	allow	CHECKPOINT pondpilot	Independent reopen sees both committed rows, combining CHECKPOINT with a pending mutation is rejected
+FORCE_CHECKPOINT	UTL	deny	FORCE CHECKPOINT pondpilot	Validation prevents a forced checkpoint and leaves the other running session untouched
+COMMENT_ON	DDL	allow	COMMENT ON TABLE q IS 'sample'	The table comment reads sample from duckdb_tables() and both rows remain
+COPY	UTL	deny	COPY q TO 'unapproved.csv'	Direct file output is refused before any file is created
+CREATE	DDL	transaction	CREATE TABLE other_q AS SELECT * FROM q	The managed catalog contains one other_q with (1,10) and (2,20)
+DROP	DDL	transaction	DROP TABLE q	Only the disposable user table disappears and protected source views remain usable
+DELETE	DML	transaction	DELETE FROM q WHERE id = 1	Only (2,20) remains after commit
+TRUNCATE	DML	transaction	TRUNCATE q	The table retains its two columns and contains zero rows
+DESCRIBE	DML	result	DESCRIBE q	The two columns are id INTEGER then amount INTEGER
+SHOW	DML	result	SHOW TABLES	The result contains q in the current managed schema
+EXPORT_DATABASE	UTL	deny	EXPORT DATABASE 'unapproved'	No output directory, schema or CSV file is created
+IMPORT_DATABASE	UTL	deny	IMPORT DATABASE 'unapproved'	No local files are read and no schema is loaded
+INSERT	DML	transaction	INSERT INTO q VALUES (3,30)	The count is 3 and the amount sum is 60 after one execution
+INSTALL	UTL	deny	INSTALL httpfs	No extension is fetched or installed by script execution
+LOAD	UTL	deny	LOAD httpfs	The script cannot initiate extension loading
+PIVOT	DML	result	PIVOT q ON id USING sum(amount)	One row has columns 1 and 2 with values 10 and 20
+UNPIVOT	DML	result	UNPIVOT q ON amount INTO NAME metric VALUE v	The two rows retain ids 1 and 2 with metric amount and values 10 and 20
+FROM	DML	result	FROM q SELECT amount ORDER BY id DESC	The ordered values are 20 then 10
+EXPLAIN	UTL	result	EXPLAIN SELECT * FROM q	A query plan referencing q appears without inserting or deleting rows
+SELECT	DML	result	SELECT id, amount FROM q ORDER BY id	Ordered pairs (1,10) and (2,20) are available for paging and as a subquery
+SET	UTL	allow	SET VARIABLE test_n = 7	The originating tab reads 7 through getvariable('test_n') and an independent tab does not
+RESET	UTL	allow	RESET VARIABLE test_n	After first setting test_n to 7, getvariable('test_n') returns NULL in that tab
+SUMMARIZE	DML	result	SUMMARIZE q	The amount summary reports count 2, min 10 and max 20
+BEGIN_TRANSACTION	TCL	deny	BEGIN TRANSACTION	No user transaction is opened and a following ordinary batch commits normally
+COMMIT	TCL	deny	COMMIT	The command cannot commit a partial batch and the original two rows remain
+ROLLBACK	TCL	deny	ROLLBACK	The command cannot alter an application-managed transaction or another tab
+ABORT	TCL	deny	ABORT	The rollback alias is refused without cancelling other tabs
+UPDATE	DML	transaction	UPDATE q SET amount = 21 WHERE id = 2	Ordered pairs (1,10) and (2,21) remain and the sum is 31
+WITH	UNKNOWN	result	WITH c AS (SELECT amount FROM q) SELECT sum(amount) AS total FROM c	One result cell total is 30, the input rows remain unchanged
+USE	UTL	allow	USE pondpilot.main	The picker and current_database(), current_schema() read pondpilot and main
+VACUUM	UTL	allow	VACUUM q	The maintenance statement completes and both source rows remain unchanged
+UNKNOWN	UNKNOWN	deny	UNRECOGNIZED q	A visible validation error identifies the unknown statement and no engine action runs

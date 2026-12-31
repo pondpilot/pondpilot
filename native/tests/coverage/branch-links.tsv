@@ -1,0 +1,25 @@
+source	cases
+.env	duck.thread-selection duck.quack-core duck.readstat
+.github/workflows/build-and-test.yml	release.web-gates
+.github/workflows/scheduled-compatibility.yml	release.web-gates duck.quack-cli
+docker-playwright.sh	release.web-gates
+eslint.config.mjs	release.web-gates
+package.json	release.web-gates duck.thread-selection
+public/duckdb-extensions/read_stat/THIRD_PARTY_NOTICES.txt	release.integrity library-probe.readstat
+public/duckdb-extensions/read_stat/read_stat.duckdb_extension.wasm	duck.readstat duck.readstat-unavailable
+public/duckdb-extensions/read_stat/wasm_threads/read_stat.duckdb_extension.wasm	duck.readstat duck.threads
+scripts/build-readstat-wasm.sh	library-probe.readstat duck.readstat
+scripts/cache-online-modules.mjs	release.web-gates duck.quack-core
+scripts/install-readstat-wasm.mjs	duck.readstat duck.readstat-unavailable
+scripts/module-cache.mjs	release.web-gates duck.quack-core
+src/utils/db.ts	duck.hugeint duck.zero-scale
+src/vite-env.d.ts	duck.thread-selection duck.threads
+tests/integration/datasource-wizard/datasource-wizard.spec.ts	027f976070c1039f
+tests/integration/datasource-wizard/quack-test-utils.ts	duck.quack-cli duck.quack-wizard
+tests/integration/file-import-export/readstat.spec.ts	duck.readstat file.zsav
+tests/integration/fixtures/base.ts	duck.thread-selection release.web-gates
+tests/integration/script/script-explorer.spec.ts	2461e07b3bd1c164
+tests/unit/controllers/db/data-source.test.ts	duck.file-view
+tests/unit/duckdb-connection-pool/pinning.test.ts	duck.pending duck.reader duck.session session.claim-failure
+tests/unit/features/data-explorer/builders/file-system-node-builder.test.ts	duck.copy-qualified
+yarn.lock	release.web-gates duck.thread-selection

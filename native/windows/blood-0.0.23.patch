@@ -1,0 +1,260 @@
+--- a/ui_win.h
++++ b/ui_win.h
+@@ -147,6 +147,7 @@
+ typedef struct UiGpu UiGpu;
+ 
+ UiGpu   *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
++UiGpu   *ui_gpu_try_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale, bool *missing_device);
+ void     ui_gpu_destroy(UiGpu *g);
+ bool     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
+ uint64_t ui_gpu_pending_fence(UiGpu *g, uint64_t token);
+--- a/d3d12_win.c
++++ b/d3d12_win.c
+@@ -534,21 +534,21 @@
+ 
+ static D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu(UiGpu *g, uint32_t slot) {
+     D3D12_CPU_DESCRIPTOR_HANDLE h;
+-    ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(g->srv_heap, &h);
++    g->srv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(g->srv_heap, &h);
+     h.ptr += (SIZE_T)slot * (SIZE_T)g->srv_inc;
+     return h;
+ }
+ 
+ static D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu(UiGpu *g, uint32_t slot) {
+     D3D12_GPU_DESCRIPTOR_HANDLE h;
+-    ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(g->srv_heap, &h);
++    g->srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(g->srv_heap, &h);
+     h.ptr += (UINT64)slot * (UINT64)g->srv_inc;
+     return h;
+ }
+ 
+ static D3D12_CPU_DESCRIPTOR_HANDLE rtv_cpu(UiGpu *g, uint32_t slot) {
+     D3D12_CPU_DESCRIPTOR_HANDLE h;
+-    ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(g->rtv_heap, &h);
++    g->rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(g->rtv_heap, &h);
+     h.ptr += (SIZE_T)slot * (SIZE_T)g->rtv_inc;
+     return h;
+ }
+@@ -1022,6 +1022,11 @@
+ }
+ 
+ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
++    return ui_gpu_try_create(surf, width_pt, height_pt, scale, NULL);
++}
++
++UiGpu *ui_gpu_try_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale, bool *missing_device) {
++    if (missing_device) *missing_device = false;
+     UiGpu *g = calloc(1, sizeof(UiGpu));
+     if (!g) return NULL;
+     if (surf) g->surf = *surf;
+@@ -1038,6 +1043,7 @@
+     g->imgs     = calloc(MAX_IMAGE_INSTS, sizeof(ImageInst));
+     g->text     = ui_text_create(g->scale);
+     g->shared   = shared_acquire(g->surf.prefer_warp);
++    if (missing_device && !g->shared) *missing_device = true;
+ 
+     if (!g->fence_ev || !g->quads || !g->tris || !g->glyphs || !g->clips || !g->imgs || !g->text || !g->shared) {
+         ui_gpu_destroy(g);
+--- a/shell_win.c
++++ b/shell_win.c
+@@ -41,6 +41,7 @@
+ #include "../ui_inbox.h"
+ #include "../ui_clips.h"
+ #include "ui_win.h"
++#include "pond_windows_desktop.h"
+ 
+ // -----------------------------------------------------------------------------
+ // Constants & fallback SDK definitions
+@@ -233,6 +234,7 @@
+     wc.style = CS_HREDRAW | CS_VREDRAW;
+     wc.lpfnWndProc = blood_win_wndproc;
+     wc.hInstance = hinst;
++    wc.hIcon = LoadIconW(hinst, MAKEINTRESOURCEW(101));
+     wc.hCursor = NULL; // Managed per-window in WM_SETCURSOR
+     wc.hbrBackground = NULL; // Avoid white GDI flash before first D3D12 frame
+     wc.lpszClassName = g_wndclass_name;
+@@ -1179,6 +1181,7 @@
+ }
+ 
+ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
++    if (msg == WM_DROPFILES) { pond_win_receive_drop((HDROP)wp); return 0; }
+     UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
+     if (msg == WM_NCCREATE) {
+         const CREATESTRUCTW *cs = (const CREATESTRUCTW *)lp;
+@@ -1913,7 +1916,7 @@
+     if (tn <= 0) wcscpy_s(wtitle, 256u, L"Blood UI");
+ 
+     DWORD style = s->is_panel ? (DWORD)WS_POPUP : (DWORD)WS_OVERLAPPEDWINDOW;
+-    DWORD ex_base = 0u;
++    DWORD ex_base = s->is_panel ? 0u : WS_EX_ACCEPTFILES;
+     if (s->no_key) ex_base |= WS_EX_NOACTIVATE;
+     if (s->ignores_mouse) ex_base |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
+     if (s->is_panel || s->is_overlay) ex_base |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+@@ -1922,7 +1925,11 @@
+     BloodDCompDevice *dcomp_dev = NULL;
+     bool try_dcomp = SUCCEEDED(DCompositionCreateDevice(NULL, &DCOMP_IID_Device, (void **)&dcomp_dev)) && dcomp_dev != NULL;
+ 
+-    for (int attempt = 0; attempt < 2; attempt++) {
++    // A different swap chain can repair a composition failure. It cannot
++    // restore a missing D3D12 device, and retrying a failed DXGI factory
++    // immediately crashes some implementations.
++    bool missing_device = false;
++    for (int attempt = try_dcomp ? 0 : 1; attempt < 2 && !missing_device; attempt++) {
+         bool use_dcomp = (attempt == 0) && try_dcomp;
+         DWORD ex_style = ex_base | (use_dcomp ? (DWORD)WS_EX_NOREDIRECTIONBITMAP : 0u);
+ 
+@@ -1985,7 +1992,7 @@
+                     .hwnd = hwnd,
+                     .prefer_warp = s->prefer_warp,
+                 };
+-                UiGpu *gpu = ui_gpu_create(&surf, s->w_pt, s->h_pt, effective_scale(s));
++                UiGpu *gpu = ui_gpu_try_create(&surf, s->w_pt, s->h_pt, effective_scale(s), &missing_device);
+                 if (gpu) {
+                     s->gpu = gpu;
+                     s->dcomp_dev = dcomp_dev;
+@@ -2018,7 +2025,7 @@
+                 .hwnd = hwnd,
+                 .prefer_warp = s->prefer_warp,
+             };
+-            UiGpu *gpu = ui_gpu_create(&surf, s->w_pt, s->h_pt, effective_scale(s));
++            UiGpu *gpu = ui_gpu_try_create(&surf, s->w_pt, s->h_pt, effective_scale(s), &missing_device);
+             if (gpu) {
+                 s->gpu = gpu;
+                 if (dcomp_dev) (void)dcomp_dev->lpVtbl->Release(dcomp_dev);
+@@ -2032,6 +2039,11 @@
+ 
+     if (dcomp_dev) (void)dcomp_dev->lpVtbl->Release(dcomp_dev);
+     if (!s->hwnd) win_wndclass_release();
++    if (missing_device && !s->is_panel) {
++        fprintf(stderr, "PondPilot could not initialize a Direct3D 12 device.\n");
++        MessageBoxW(NULL, L"PondPilot needs Direct3D 12. Check your display driver and try again.",
++                    L"PondPilot graphics unavailable", MB_OK | MB_ICONERROR);
++    }
+     return false;
+ }
+ 
+@@ -2085,6 +2097,7 @@
+ 
+     if (s->hwnd) {
+         DestroyWindow(s->hwnd);
++        if (!s->is_panel) pond_win_discard_drops();
+         s->hwnd = NULL;
+         win_wndclass_release();
+     }
+--- a/text_win.c
++++ b/text_win.c
+@@ -656,6 +656,43 @@
+     return true;
+ }
+ 
++// Slots after the internal icon face and before UI_FACE_USER are private
++// to this Windows host. The normal cache reset and teardown own this face.
++#define POND_SYMBOL_FACE (UI_FACE_ICON + 1u)
++_Static_assert(POND_SYMBOL_FACE < UI_FACE_USER, "No private symbol slot");
++
++static void pond_load_symbols(UiText *t) {
++    static const WCHAR suffix[] = L"share\\pondpilot\\fonts\\JuliaMono-Regular.ttf";
++    WCHAR path[32768];
++    DWORD n = GetModuleFileNameW(NULL, path, ARRAYSIZE(path));
++    if (!n || n >= ARRAYSIZE(path)) return;
++    WCHAR *file = wcsrchr(path, L'\\');
++    if (!file) return;
++    *file = 0;
++    WCHAR *bin = wcsrchr(path, L'\\');
++    if (!bin || (size_t)(bin + 1 - path) + ARRAYSIZE(suffix) > ARRAYSIZE(path)) return;
++    memcpy(bin + 1, suffix, sizeof(suffix));
++    resolve_font_file(t, path, DWRITE_FONT_WEIGHT_REGULAR, &t->slots[POND_SYMBOL_FACE]);
++}
++
++// DirectWrite can return .notdef even after MapCharacters, including on
++// stripped-down desktops. Keep every shaped glyph except missing, standalone
++// BMP symbols. Both measurement and painting use the replacement's advance.
++static void pond_symbol(const UiText *t, UINT32 cp, ShapedGlyph *glyph) {
++    const FaceSlot *slot = &t->slots[POND_SYMBOL_FACE];
++    if (cp < 0x2190u || cp > 0x27ffu || !slot->face || !slot->face_id || !slot->metrics.designUnitsPerEm) return;
++    UINT16 index = 0;
++    DWRITE_GLYPH_METRICS metrics;
++    IDWriteFontFace *face = slot->face;
++    if (FAILED(face->lpVtbl->GetGlyphIndices(face, &cp, 1u, &index)) || !index ||
++        FAILED(face->lpVtbl->GetDesignGlyphMetrics(face, &index, 1u, &metrics, FALSE))) return;
++    glyph->face = face;
++    glyph->face_id = slot->face_id;
++    glyph->gid = index;
++    glyph->adv = (float)metrics.advanceWidth * 0.25f * (float)glyph->em_q4 / slot->metrics.designUnitsPerEm;
++    glyph->dx = glyph->dy = 0.0f;
++}
++
+ static bool init_default_slot(UiText *t, uint32_t slot, const WCHAR *primary, const WCHAR *alt, DWRITE_FONT_WEIGHT weight) {
+     if (resolve_family_in_collection(t, t->sys_col, primary, weight, true, &t->slots[slot])) return true;
+     if (alt && resolve_family_in_collection(t, t->sys_col, alt, weight, true, &t->slots[slot])) return true;
+@@ -744,6 +781,7 @@
+         ui_text_destroy(t);
+         return NULL;
+     }
++    pond_load_symbols(t);
+     forget_glyphs(t);
+     return t;
+ }
+@@ -1099,7 +1137,12 @@
+                                     .dx = t->sh_offs[gi].advanceOffset,
+                                     .dy = t->sh_offs[gi].ascenderOffset,
+                                 };
+-                                total_w += t->sh_advs[gi];
++                                ShapedGlyph *glyph = &t->shaped[out_n - 1u];
++                                if (!glyph->gid && glyph_cl[gi] != UINT32_MAX &&
++                                    (cl + 1u == rstart + rlen || t->sh_cmap[cl + 1u - rstart] != gi)) {
++                                    pond_symbol(t, wstr[cl], glyph);
++                                }
++                                total_w += glyph->adv;
+                             }
+                         }
+                     }
+@@ -1254,6 +1297,8 @@
+     *line_px = fmaxf(*ascent_px + *descent_px + (gap > 0.0f ? gap : 0.0f), *ascent_px + *descent_px);
+ }
+ 
++static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf8, uint32_t utf8_len, float em_px, const TextRun *tr);
++
+ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf8, uint32_t utf8_len, float em_px, const TextRun *tr) {
+     const FaceSlot *slot = &t->slots[fslot];
+     float sc = t->scale;
+@@ -1261,6 +1306,15 @@
+     float tw = 0.0f;
+     const ShapedGlyph *glyphs = NULL;
+     uint32_t n = shape_cached(t, fslot, utf8, utf8_len, em_px, &glyphs, &tw);
++    float asc = 0.0f, desc = 0.0f, line = 0.0f;
++    face_metrics_px(&slot->metrics, em_px, &asc, &desc, &line);
++    // HostText allocates exactly two line heights to a short paragraph.
++    // With compact faces that can fall below the usual 2.2 em wrap cutoff.
++    if ((tr->align & UI_RUN_TRIM_CAP) == 0u && fabsf(tr->rect[3] * sc - line * 2.0f) < 0.01f &&
++        (tw > box_w || memchr(utf8, '\n', utf8_len))) {
++        emit_wrapped(t, em, fslot, utf8, utf8_len, em_px, tr);
++        return;
++    }
+     uint32_t keep = n;
+     UINT16 ell_gid = 0u;
+     float ell_adv = 0.0f;
+@@ -1283,8 +1337,6 @@
+     uint8_t al = tr->align & 0x03u;
+     if (al == 1u && tw < box_w) ox += (box_w - tw) * 0.5f;
+     else if (al == 2u && tw < box_w) ox += box_w - tw;
+-    float asc = 0.0f, desc = 0.0f, line = 0.0f;
+-    face_metrics_px(&slot->metrics, em_px, &asc, &desc, &line);
+     float base = tr->rect[1] * sc + (tr->rect[3] * sc + asc - desc) * 0.5f;
+     if ((tr->align & UI_RUN_TRIM_CAP) != 0u) {
+         float du = slot->metrics.designUnitsPerEm > 0u ? (float)slot->metrics.designUnitsPerEm : 2048.0f;
+--- a/uia_win.c
++++ b/uia_win.c
+@@ -1532,6 +1532,12 @@
+         UiWinA11yEntry *e = &a->entries[ix];
+         wchar_t *new_label = utf8_slice_to_wide(text_bytes, text_len, n->label_at, n->label_len);
+         wchar_t *new_value = utf8_slice_to_wide(text_bytes, text_len, n->value_at, n->value_len);
++        // Icon-only buttons supply their accessible names through describe().
++        // A button has no ValuePattern. Expose that name and its change events.
++        if (n->role == UI_A11Y_ROLE_BUTTON && !new_label && new_value) {
++            new_label = new_value;
++            new_value = NULL;
++        }
+         if (!is_new) {
+             uint8_t old_role = e->node.role;
+             uint8_t old_flags = e->node.flags;

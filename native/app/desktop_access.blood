@@ -1,0 +1,48 @@
+namespace pond
+
+// Blood 0.0.23 passes semantic flags through to UiA11yNode. Bit 6 is
+// app-owned and matches POND_A11Y_MULTILINE in the Linux desktop host.
+priv const DESKTOP_MULTILINE: u8 = 64u8
+
+/// Describe the open SQL editor as a single editable document. Its painted
+/// syntax spans are decorative. Input and selection still belong to the editor.
+priv fn desktop_editor<Msg>(mut v: ui.View<Msg>, sql: str) {
+    desktop_multiline(mut v, "SQL editor", sql)
+}
+
+priv fn desktop_multiline<Msg>(mut v: ui.View<Msg>, label: str, value: str) {
+    if v.is_probe || v.open.is_empty() { return }
+    let node = v.open[v.open.len() - 1]
+    let label_at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, label)
+    let value_at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, value)
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
+        node, multiline_field: true, field_label: .Some((label_at, label.len().to_u32()))
+        flags: DESKTOP_MULTILINE, value_at, value_len: value.len().to_u32()
+    })
+    v.memo_edit(node.to_u64())
+}
+
+test "SQL editor exposes its document once across painted spans" {
+    let scene = ui.Scene.new<u8>(400.0, 200.0)
+    let shell = ui.FakeShell {}
+    let sql = "SELECT '🦆'\nFROM data"
+    let _ = scene.step_with(sql, mut shell, ui.OutlineText {}, { text, mut v =>
+        v.stack("code", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            desktop_editor(mut v, text)
+            v.text("token", "SELECT", ui.StyleId.none())
+            v.decorative()
+        }
+        v.on_input { move _e => .Pass }
+    })
+    let .Some(node) = scene.a11y.node(ui.key("code")) else { assert false; return }
+    assert node.role is .TextField
+    assert (node.flags & DESKTOP_MULTILINE) != 0u8
+    let bytes = scene.a11y.curr.name_bytes()
+    let label = node.label_at.to_u64()
+    let value = node.value_at.to_u64()
+    assert std.text.from_utf8_slice(bytes[label..label + node.label_len.to_u64()])? == "SQL editor"
+    assert std.text.from_utf8_slice(bytes[value..value + node.value_len.to_u64()])? == sql
+    assert scene.a11y.node(ui.key("code").child("token")) is .None
+}

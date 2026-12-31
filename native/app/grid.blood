@@ -1,0 +1,446 @@
+namespace pond
+
+// The engine may prefetch more than one display page. Keep viewport scrolling
+// within a logical page separate from a request for another DuckDB chunk.
+priv const GRID_PAGE: u64 = 100
+priv const GRID_HEADER: f32 = 42.0
+priv const GRID_ROW: f32 = 28.0
+priv const GRID_BAR: f32 = 12.0
+
+priv enum GridAction {
+    Input { event: ui.InputEvent }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Filter { text: str }
+    GoTo { text: str }
+    Page { index: u64 }
+    DetailPage { next: bool }
+    Sort { col: u64, append: bool }
+    Apply, ResetFilter, Refresh, Jump, Copy, Clear, Inspect, Close
+}
+
+priv struct GridRows { headers: Vec<str>, widths: Vec<u64>, types: Vec<str>, rows: Vec<Vec<Option<str>>>, left: u64 }
+
+priv struct GridHeadings { headers: Vec<str>, widths: Vec<u64> }
+
+// Exchange what the table shows. Returns the rows from before.
+priv fn grid_swap_rows(mut g: Grid, move rows: GridRows) -> GridRows {
+    let old = GridRows { headers: std.mem.replace(mut g.headers, rows.headers), widths: std.mem.replace(mut g.widths, rows.widths),
+        types: std.mem.replace(mut g.types, rows.types), rows: std.mem.replace(mut g.rows, rows.rows), left: g.left }
+    g.left = rows.left
+    move old
+}
+
+@derive(Copy)
+priv struct RowPosition { offset: u64, top: u64 }
+
+// Most work ends before the next frames. Showing its progress would only flash.
+priv const GRID_PATIENCE: u64 = 350000000
+
+// A table opens over the one before it. Its first rows do not wait as long as
+// those of a repeated query: the old rows belong to another table.
+priv const GRID_OPENING: u64 = 100000000
+
+// The rows on screen are still those from before the work that is going on.
+priv fn grid_held(g: Grid) -> bool {
+    g.busy && (g.job == "summary" || (g.view.next.is_some() && (g.job != "query" || !g.view.long)))
+}
+
+priv fn grid_long(g: Grid) -> bool { g.busy && g.view.long }
+
+// Call after the request, which reads the new position.
+priv fn grid_hold(mut g: Grid, old: RowPosition) {
+    if !g.busy || g.rows.is_empty() { return }
+    g.view.next = .Some(RowPosition { offset: g.offset, top: g.top })
+    g.offset = old.offset
+    g.top = old.top
+}
+
+priv fn grid_arrive(mut g: Grid) {
+    let .Some(next) = std.mem.replace(mut g.view.next, .None) else { return }
+    g.offset = next.offset
+    g.top = next.top
+    if g.job != "query" { return }
+    g.order.clear()
+    g.selection = Selection {}
+    g.summary = ""
+    g.filter = ""
+    g.applied = ""
+    g.left = 0
+}
+
+priv const GRID_LEND_CELLS: u64 = 10000
+
+// What stays on screen while another table opens.
+priv fn grid_lend(g: Grid) -> Option<Grid> {
+    if (g.busy && !grid_held(g)) || g.view.detail || !g.error.is_empty() || g.rows.is_empty() { return .None }
+    if g.rows.len() * g.headers.len() > GRID_LEND_CELLS { return .None }
+    .Some(Grid { headers: g.headers.clone(), widths: g.widths.clone(), types: g.types.clone(), rows: g.rows.clone(),
+        order: g.order.clone(), filter: g.applied.clone(), applied: g.applied.clone(),
+        total: g.total, offset: g.offset, top: g.top, left: g.left, elapsed: g.elapsed })
+}
+
+// Call after the request. It must not read anything of the other table.
+priv fn grid_borrow(mut g: Grid, move old: Grid) {
+    if !g.busy || g.job != "query" || !g.rows.is_empty() || g.view.next.is_some() { return }
+    g.view.own = .Some(GridHeadings { headers: std.mem.replace(mut g.headers, std.mem.replace(mut old.headers, [])),
+        widths: std.mem.replace(mut g.widths, std.mem.replace(mut old.widths, [])) })
+    g.rows = std.mem.replace(mut old.rows, [])
+    g.types = std.mem.replace(mut old.types, [])
+    g.order = std.mem.replace(mut old.order, [])
+    g.filter = std.mem.replace(mut old.filter, "")
+    g.applied = std.mem.replace(mut old.applied, "")
+    g.total = old.total
+    g.left = old.left
+    g.elapsed = old.elapsed
+    grid_hold(mut g, RowPosition { offset: old.offset, top: old.top })
+}
+
+// New rows take over the widths of columns with the same names. Those of the
+// other table have nothing to do with them.
+priv fn grid_own_headings(mut g: Grid) {
+    let .Some(own) = g.view.own else { return }
+    g.headers = own.headers.clone()
+    g.widths = own.widths.clone()
+}
+
+// The first row on screen, or the one that will be there.
+priv fn grid_first(g: Grid) -> u64 { if g.view.next is .Some(next) { next.top } else { g.top } }
+
+priv fn grid_set_first(mut g: Grid, top: u64) {
+    if g.view.next is .Some(next) { g.view.next = .Some(RowPosition { offset: next.offset, top }) } else { g.top = top }
+}
+
+priv struct GridPosition {
+    offset: u64
+    top: u64
+    left: u64
+    order: Vec<i64>
+    filter: str
+}
+
+// Transient state travels with the grid when tabs are parked. The persisted
+// snapshot stores only widths, data and the user's position in the result.
+priv struct GridView {
+    drag: str = ""
+    start: f32 = 0.0
+    origin: f32 = 0.0
+    hover_kind: str = ""
+    hover_row: u64 = 0
+    hover_col: u64 = 0
+    summarize: bool = false
+    pending: Vec<GridAction> = []
+    previous: Option<GridPosition> = .None
+    // Where the requested rows belong. The current rows stay on screen at their
+    // own position until those are here.
+    next: Option<RowPosition> = .None
+    // The first rows of work that is not over. They wait here beside the old
+    // ones, and show when the work turns out to be long.
+    early: Option<GridRows> = .None
+    // The rows on screen belong to another table. These headings do not.
+    own: Option<GridHeadings> = .None
+    // The work takes long enough to show its progress.
+    long: bool = false
+    recovering: bool = false
+    notice: str = ""
+    detail: bool = false
+    text: str = ""
+    part: u64 = 0
+}
+
+priv fn grid_width(g: Grid, col: u64) -> f32 {
+    if col < g.widths.len() && g.widths[col] >= 100 { g.widths[col].to_f32() } else { 200.0 }
+}
+
+priv fn grid_resize(mut g: Grid, col: u64, width: f32) {
+    if col >= g.headers.len() { return }
+    while g.widths.len() < g.headers.len() { g.widths.push(0) }
+    g.widths[col] = if width == 0.0 { 0 } else { std.num.max(100.0, width + 0.5).to_u64() }
+}
+
+// Room for the last row number of this page. The total grows while rows
+// arrive, and a width that follows it would move every column.
+priv fn grid_index_width(g: Grid) -> f32 { std.num.max(52.0, 20.0 + "${g.offset + grid_size(g)}".len().to_f32() * 8.0) }
+
+// A sliver of the next column can be visible at the right edge. Give that
+// space to its label so a click on it cannot sort an unidentifiable field.
+priv fn grid_header_controls(width: f32) -> bool { width >= 80.0 }
+
+priv fn grid_heading_width(width: f32) -> f32 {
+    width - if grid_header_controls(width) { 52.0 } else { 12.0 }
+}
+
+priv fn grid_visible(height: f32) -> u64 {
+    std.num.clamp((height - GRID_HEADER - GRID_BAR) / GRID_ROW, 1.0, GRID_PAGE.to_f32()).to_u64()
+}
+
+priv fn grid_size(g: Grid) -> u64 {
+    if g.offset >= g.total { return 0 }
+    std.num.min(GRID_PAGE, std.num.min(g.total - g.offset, g.rows.len()))
+}
+
+priv fn grid_max_top(g: Grid, visible: u64) -> u64 {
+    let count = grid_size(g)
+    g.offset + if count > visible { count - visible } else { 0 }
+}
+
+priv fn grid_top(g: Grid, visible: u64) -> u64 {
+    std.num.clamp(g.top, g.offset, grid_max_top(g, visible))
+}
+
+priv fn grid_max_left(g: Grid, width: f32) -> u64 {
+    let available = width - grid_index_width(g) - GRID_BAR
+    let start = g.headers.len()
+    let sum: f32 = 0.0
+    while start > 0 {
+        let size = grid_width(g, start - 1)
+        if sum > 0.0 && sum + size > available { break }
+        start -= 1
+        sum += size
+    }
+    start
+}
+
+priv fn grid_offset(total: u64, index: u64) -> u64 {
+    if total <= GRID_PAGE { return 0 }
+    std.num.min(total - GRID_PAGE, std.num.min(index, (total - 1) / GRID_PAGE) * GRID_PAGE)
+}
+
+priv fn grid_page_number(g: Grid) -> u64 {
+    g.offset / GRID_PAGE + if g.offset % GRID_PAGE == 0 { 0 } else { 1 }
+}
+
+// An overlapping next page can already fit inside the bounded preview.
+// Larger live results still need the snapshot before they can supply it.
+priv fn grid_has_next(g: Grid) -> bool {
+    if g.stale || g.offset >= g.total { return false }
+    let remaining = g.total - g.offset
+    remaining > GRID_PAGE && (!g.streaming || remaining <= g.rows.len())
+}
+
+priv fn grid_count(g: Grid) -> str {
+    let plus = if g.streaming { "+" } else { "" }
+    let unit = if g.total == 1 { "row" } else { "rows" }
+    let count = grid_number("${g.total}")
+    let total = "$count$plus $unit"
+    if g.total <= GRID_PAGE && !g.stale { return total }
+    let shown = grid_size(g)
+    if shown == 0 { return total }
+    let first = grid_number("${g.offset + 1}")
+    let last = grid_number("${g.offset + shown}")
+    if shown == 1 { "$first out of $total" } else { "$first-$last out of $total" }
+}
+
+priv fn grid_sort(mut g: Grid, col: u64, append: bool) {
+    if col >= g.headers.len() { return }
+    let key = (col + 1).to_i64()
+    let order: Vec<i64> = []
+    let found = false
+    for n in g.order {
+        if n == key || n == -key {
+            found = true
+            if n > 0 { order.push(-key) }
+        } else if append { order.push(n) }
+    }
+    if !found { order.push(key) }
+    g.sort = 0
+    g.descending = false
+    g.order = move order
+}
+
+priv fn grid_hide_hint(mut g: Grid) {
+    g.view.hover_kind = ""
+    g.hover = ""
+}
+
+priv fn grid_clear(mut g: Grid) {
+    g.selection = Selection {}
+    g.summary = ""
+    g.view.summarize = true
+    g.view.pending.clear()
+    g.view.detail = false
+    g.view.text = ""
+    g.view.drag = ""
+    g.resizing = 0
+    grid_hide_hint(mut g)
+}
+
+priv fn grid_remember(mut g: Grid) {
+    g.view.previous = .Some(GridPosition { offset: g.offset, top: g.top, left: g.left,
+        order: g.order.clone(), filter: g.applied.clone() })
+}
+
+// Re-read the typed snapshot. Never replay the source statement, which may
+// have modified the database. A draft in the filter field is not yet active.
+priv fn grid_refresh(mut g: Grid, apply: bool) needs { Duck, std.sys.Clock } {
+    grid_clear(mut g)
+    g.view.notice = ""
+    if apply { refresh(mut g); return }
+    let draft = std.mem.replace(mut g.filter, g.applied.clone())
+    refresh(mut g)
+    g.filter = move draft
+}
+
+// A failed page request may have released its old C buffer. Re-read that
+// position once, using only the existing snapshot and the last applied filter.
+priv fn grid_recover(mut g: Grid) -> bool needs { Duck, std.sys.Clock } {
+    if g.busy || (g.job != "page" && g.job != "sort") { return false }
+    let saved = std.mem.replace(mut g.view.previous, .None)
+    let .Some(previous) = saved else { return false }
+    grid_clear(mut g)
+    g.view.notice = grid_failure(g.error)
+    g.offset = previous.offset
+    g.top = previous.top
+    g.left = previous.left
+    g.order = previous.order.clone()
+    g.applied = previous.filter.clone()
+    g.filter = previous.filter.clone()
+    g.job = "page"
+    g.view.recovering = true
+    request(mut g, "", "")
+    grid_hold(mut g, RowPosition { offset: g.offset, top: g.top })
+    g.busy
+}
+
+priv fn grid_failure(error: str) -> str {
+    let end = std.text.find(error, "\n") ?? error.len()
+    if end <= 140 { return error[..end].clone() }
+    short(error, 140)
+}
+
+// A missing file can fail both the next read and the attempt to reopen the
+// last page. Its bounded display values still belong to the previous range,
+// but the DuckDB handle can no longer supply full cells, summaries or exports.
+priv fn grid_keep_preview(mut g: Grid) -> bool {
+    if g.job == "query" {
+        let .Some(saved) = std.mem.replace(mut g.retry, .None) else { return false }
+        let id = g.id
+        let message = grid_failure(g.error)
+        g = cached_grid(saved)
+        // A retry retains the entire loaded page, including any rows
+        // above the user's viewport. A disk cache starts at its first row.
+        g.top = saved.top
+        g.id = id
+        g.view.notice = move message
+        g.view.recovering = true
+    }
+    if !g.view.recovering || g.rows.is_empty() { return false }
+    g.error = ""
+    g.stale = true
+    true
+}
+
+priv fn grid_page(mut g: Grid, index: u64) needs { Duck, std.sys.Clock } {
+    if g.busy || g.stale || g.headers.is_empty() || g.total == 0 { return }
+    let first = grid_offset(g.total, index)
+    let changed = g.offset != first
+    if changed { grid_remember(mut g) }
+    let old = RowPosition { offset: g.offset, top: g.top }
+    g.top = first
+    grid_hide_hint(mut g)
+    if !changed { return }
+    g.offset = first
+    g.job = "page"
+    request(mut g, "", "")
+    grid_hold(mut g, old)
+}
+
+priv fn grid_keys(s: State, mut v: ui.View<Msg>) {
+    if (!s.grid.active && !s.grid.view.detail) || s.focused || !s.dialog.kind.is_empty() ||
+        s.block || s.exporting.open || s.exporting.job != 0 || s.chart.open || s.chart.busy { return }
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Grid { action: .Copy })
+    if s.grid.view.detail { v.key(.Escape, ui.Mods {}, .Grid { action: .Close }) }
+    else if !s.grid.busy || s.grid.job == "summary" { v.key(.Escape, ui.Mods {}, .Grid { action: .Clear }) }
+}
+
+priv fn grid_ready(mut s: State) needs { Duck, std.sys.Clock, ui.WindowHost, Exporter, std.sys.Fs } {
+    if s.grid.busy || s.exporting.job != 0 || s.exporting.open || s.chart.open || s.chart.busy { return }
+    s.grid.view.previous = .None
+    if s.grid.stale || !s.grid.error.is_empty() { s.grid.view.pending.clear(); return }
+    while !s.grid.busy && s.exporting.job == 0 && !s.grid.view.pending.is_empty() {
+        let .Some(action) = s.grid.view.pending.try_remove(0) else { break }
+        grid_update(mut s, move action)
+    }
+    if s.exporting.job == 0 { grid_summarize(mut s.grid) }
+}
+
+priv fn grid_update(mut s: State, move action: GridAction)
+    needs { Duck, std.sys.Clock, ui.WindowHost, Exporter, std.sys.Fs } {
+    if s.exporting.job != 0 || s.exporting.open || s.chart.open || s.chart.busy { return }
+    let reset = action is .ResetFilter
+    let reload = action is .Refresh
+    match move action {
+        .Filter { text } => s.grid.filter = move text
+        .GoTo { text } => s.grid.page_input = move text
+        .DetailPage { next } => {
+            if next && (s.grid.view.part + 1) * CELL_BYTES < s.grid.view.text.len() { s.grid.view.part += 1 }
+            if !next && s.grid.view.part > 0 { s.grid.view.part -= 1 }
+        }
+        .Clear => {
+            if s.grid.busy && s.grid.job == "summary" { Duck.cancel(s.grid.id) }
+            grid_clear(mut s.grid)
+        }
+        .Inspect => grid_inspect(mut s)
+        .Close => { s.grid.view.detail = false; s.grid.view.text = "" }
+        .Copy => {
+            if s.focused || s.grid.selection.kind.is_empty() { return }
+            if !s.grid.busy { grid_copy(mut s) }
+            else if s.grid.job == "summary" || s.grid.job == "page" || s.grid.streaming {
+                s.grid.view.pending.push(.Copy)
+            }
+        }
+        .Sort { col, append } => {
+            if s.grid.stale || col >= s.grid.headers.len() { return }
+            if s.grid.busy {
+                if s.grid.job == "summary" { s.grid.view.pending.push(.Sort { col, append }); Duck.cancel(s.grid.id) }
+                return
+            }
+            grid_remember(mut s.grid)
+            grid_sort(mut s.grid, col, append)
+            grid_refresh(mut s.grid, false)
+            s.dirty = true
+        }
+        .Apply | .ResetFilter | .Refresh => {
+            if s.grid.stale { return }
+            if reset { s.grid.filter = "" }
+            if s.grid.busy {
+                if s.grid.job == "summary" {
+                    s.grid.view.pending.push(if reload { .Refresh } else { .Apply })
+                    Duck.cancel(s.grid.id)
+                }
+                return
+            }
+            grid_remember(mut s.grid)
+            grid_refresh(mut s.grid, !reload)
+            s.dirty = true
+        }
+        .Page { index } => {
+            if s.grid.busy {
+                // Lookahead proves there is another page. Its exact start
+                // depends on the final total when the last page overlaps.
+                if (s.grid.streaming && grid_has_next(s.grid)) || s.grid.job == "summary" || s.grid.job == "page" {
+                    if s.grid.streaming {
+                        for pending in s.grid.view.pending { if pending is .Page { .. } { return } }
+                        s.status = "Next page queued while DuckDB reads the result."
+                    }
+                    s.grid.view.pending.push(.Page { index })
+                }
+                return
+            }
+            grid_page(mut s.grid, index)
+            s.dirty = true
+        }
+        .Jump => {
+            if s.grid.stale || s.grid.busy { return }
+            let n = std.num.parse_u64(s.grid.page_input.trim()) ?? 0
+            if n == 0 || n > s.grid.total { s.status = "Enter a row between 1 and ${s.grid.total}."; return }
+            s.grid.page_input = ""
+            let target = n - 1
+            grid_page(mut s.grid, target / GRID_PAGE)
+            grid_set_first(mut s.grid, target)
+            s.dirty = true
+        }
+        .Key { key, mods } => grid_key(mut s, key, mods)
+        .Input { event } => grid_input(mut s, move event)
+    }
+    if s.exporting.job == 0 { grid_summarize(mut s.grid) }
+}

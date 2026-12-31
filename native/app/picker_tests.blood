@@ -1,0 +1,294 @@
+namespace pond
+
+test "picker preserves individual paths, Unicode, line breaks and surrounding spaces" {
+    let data = "/data/first\nsecond.csv\0/data/ 100% #🦆.CSV "
+    let .Selected { paths } = picker_paths("data", std.bytes.of_str(data)) else { assert false; return }
+    assert paths == ["/data/first\nsecond.csv", "/data/ 100% #🦆.CSV "]
+    assert picker_paths("one", std.bytes.of_str(data)) is .Failed
+    assert picker_paths("save", std.bytes.of_str("/data/newline\nhere")) is .Failed
+    assert picker_paths("script", std.bytes.of_str("/ok.sql\0relative.sql")) is .Failed
+    assert picker_paths("data", std.bytes.of_str("/ok.csv\0")) is .Failed
+    assert picker_paths("data", [47, 255]) is .Failed
+}
+
+
+test "cancellation leaves the invoking dialog intact, failure and unavailable offer manual entry" {
+    provide { std.sys.Host, Duck, Exporter } {
+        let s = State {}
+        show_dialog(mut s, "wizard")
+        choose_input(mut s, "folder")
+        picker_finish(mut s, .Waiting)
+        assert s.picker.kind == "folder" && s.dialog.kind == "wizard"
+        assert picker_message(mut s, .New) && !picker_message(mut s, .Flush)
+        picker_finish(mut s, .Cancelled)
+        assert s.picker.kind.is_empty() && s.dialog.kind == "wizard" && s.dialog.error.is_empty()
+        choose_input(mut s, "data")
+        picker_finish(mut s, .Unavailable)
+        assert s.dialog.kind == "path" && s.dialog.error.contains("unavailable")
+        choose_input(mut s, "script")
+        picker_finish(mut s, .Failed)
+        assert s.dialog.kind == "path" && s.dialog.error.contains("failed")
+        choose_input(mut s, "data")
+        assert !picker_message(mut s, .Quit) && s.picker.kind.is_empty()
+    }
+}
+
+test "the chooser card appears only when the system chooser has not answered for a second" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.onboarded = true
+        new_script(mut s, "query", "select 1")
+        show_dialog(mut s, "wizard")
+        choose_input(mut s, "data")
+        for (at, shown) in [(5000000000u64, false), (5999999999, false), (6000000000, true)] {
+            picker_wait(mut s.picker, at)
+            let scene = dialog_scene(mut s, 1260.0, 820.0)
+            assert scene.rect_of(dialog_panel("picker")).is_some() == shown
+            // The dialog that opened the chooser stays in place until then.
+            assert scene.rect_of(dialog_panel("dialog")).is_some() != shown
+            // Neither a press nor a key reaches what lies behind the chooser.
+            scene_test_input(mut scene, mut s, .Commit { text: "x" })
+            dialog_press(mut scene, mut s, 20.0, 400.0)
+            assert s.dialog.kind == "wizard" && s.picker.kind == "data" && s.tabs[s.active].doc.text() == "select 1"
+        }
+        assert picker_message(mut s, .Confirm) && s.dialog.kind == "path"
+        write_export(mut s, "chart.png", [1])
+        assert !picker_shown(s.picker)
+        picker_finish(mut s, .Unavailable)
+        assert picker_shown(s.picker) && s.picker.manual
+    }
+}
+
+test "multi-file picker imports whole names, protects inputs and relinks the requested alias by path" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-picker-data")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let first = dir.join(if std.os.target() is .Windows { "first.csv" } else { "first\nsecond.csv" })?
+        let second = dir.join("second % 🦆.csv")?
+        let new_path = dir.join("moved.csv")?
+        let workspace = dir.join("private")?
+        std.sys.Fs.create_dir_mode(workspace, 448)?
+        std.sys.write_text(first, "n\n1\n")?
+        std.sys.write_text(second, "n\n2\n")?
+        std.sys.write_text(new_path, "n\n3\n4\n")?
+        let s = restore(workspace, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        file_update(mut s, .Open)
+        picker_finish(mut s, picker_paths("data", std.bytes.of_str("$first\0$second")))
+        assert s.catalog.queue.len() == 2 && s.catalog.queue[0].source.path == first
+        assert !picker_destination(s, first).is_empty()
+        assert picker_destination(s, dir.join("elsewhere.csv")?).is_empty()
+        wait_sources(mut s)
+        assert s.sources.len() == 2 && s.catalog.failure.is_empty()
+        assert selected_source(s, first).is_some() && s.grid.rows[0][0] == .Some("2")
+        let alias = s.tabs[s.active].meta.info.binding.clone()
+        assert !picker_destination(s, second).is_empty()
+        let link = dir.join("also.csv")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(second), std.path.OsPath.from_str(link))?
+        assert !picker_destination(s, link).is_empty()
+        write_export(mut s, "queries.zip", [1, 2, 3])
+        picker_finish(mut s, .Selected { paths: [second.clone()] })
+        assert s.picker.manual && !s.picker.error.is_empty()
+        assert std.sys.Fs.read_text(second)? == "n\n2\n"
+        picker_cancel(mut s)
+        file_update(mut s, .Relink { key: alias.clone() })
+        picker_finish(mut s, .Unavailable)
+        assert s.dialog.kind == "path" && s.dialog.key == alias
+        s.dialog.value = new_path.clone()
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure.is_empty() && s.sources.len() == 2
+        assert s.tabs[s.active].path == new_path && s.tabs[s.active].meta.info.binding == alias
+        assert s.grid.total == 2 && s.grid.rows[0][0] == .Some("3")
+        assert std.sys.Fs.read_text(second)? == "n\n2\n"
+    }
+}
+
+test "manual document replacement needs an explicit choice and a stable destination" {
+    provide { std.sys.Host, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-picker-write")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("user's old chart.png")?
+        std.sys.write_text(path, "keep")?
+        let s = State {}
+        for cancel in [true, false] {
+            write_export(mut s, "chart.png", [1, 2, 3], true)
+            picker_finish(mut s, .Unavailable)
+            assert s.picker.manual && s.picker.error.contains("unavailable")
+            assert picker_message(mut s, .DialogText { text: path.clone(), detail: false })
+            assert picker_message(mut s, .Confirm) && s.picker.replace.is_some()
+            assert picker_message(mut s, .Confirm) && std.sys.Fs.read_text(path)? == "keep"
+            if cancel {
+                assert picker_message(mut s, .Dismiss) && s.picker.kind.is_empty()
+                assert std.sys.Fs.read_text(path)? == "keep"
+            } else {
+                std.sys.write_text(path, "modified by another program")?
+                assert picker_message(mut s, .PickerReplace) && s.picker.replace.is_some()
+                assert std.sys.Fs.read_text(path)? == "modified by another program"
+                assert picker_message(mut s, .PickerReplace) && s.picker.kind.is_empty()
+                assert s.chart.notice == "PNG saved"
+                assert std.sys.Fs.read(path)? == [1, 2, 3]
+            }
+        }
+        assert !picker_write(path, [9], .None) && std.sys.Fs.read(path)? == [1, 2, 3]
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
+
+test "script and zip input files remain read-only, including aliases and the private workspace" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-picker-script")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("user's query.sql")?
+        let archive = dir.join("other.zip")?
+        let workspace = dir.join("private")?
+        let sql = "SELECT '🦆'\r\n"
+        std.sys.Fs.create_dir_mode(workspace, 448)?
+        std.sys.write_text(path, sql)?
+        let zip = scripts_zip([SharedScript { name: "other", content: "SELECT 2" }]) ?? []
+        std.sys.Fs.write(archive, zip)?
+        let s = restore(workspace, "")
+        defer release_grids(mut s)
+        library_update(mut s, .Import)
+        picker_finish(mut s, .Selected { paths: [path.clone(), archive.clone()] })
+        assert s.tabs.len() == 2 && s.grid.id == 0
+        assert !picker_destination(s, path).is_empty() && !picker_destination(s, archive).is_empty()
+        assert !picker_destination(s, dir.join("private/sidecar.txt")?).is_empty()
+        assert !picker_destination(s, dir.join("missing/new.sql")?).is_empty()
+        assert !picker_destination(s, "relative.sql").is_empty()
+        if !(std.os.target() is .Windows) {
+            let alias = dir.join("linked")?
+            std.sys.Fs.symlink(workspace, alias)?
+            assert !picker_destination(s, "$alias/extra").is_empty()
+            let link = dir.join("script.sql")?
+            std.sys.Fs.symlink(path, link)?
+            assert !picker_destination(s, link).is_empty()
+        }
+        library_update(mut s, .ExportAll)
+        assert s.picker.name == "queries.zip"
+        let target = dir.join("all queries.zip")?
+        picker_finish(mut s, .Selected { paths: [target.clone()] })
+        assert s.picker.kind.is_empty()
+        let scripts = load_zip(std.sys.Fs.read(target)?) ?? []
+        assert scripts.len() == 2
+        assert std.sys.Fs.read_text(path)? == sql && std.sys.Fs.read(archive)? == zip
+    }
+}
+
+test "quick CSV, browse and changed destination preserve export intent" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-picker-export")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("export.csv")?
+        let other = dir.join("other.csv")?
+        let sql = "SELECT 9 AS n"
+        let s = State {}
+        s.tabs.push(tab("", sql))
+        defer Duck.close(s.grid.id)
+        defer export_finish(mut s.exporting)
+        run_query(mut s.grid, "", sql)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        export_update(mut s, .QuickCsv)
+        assert s.picker.kind == "save" && s.picker.name.ends_with(".csv")
+        picker_finish(mut s, .Cancelled)
+        assert !s.exporting.open && s.exporting.job == 0
+        export_update(mut s, .QuickCsv)
+        picker_finish(mut s, .Unavailable)
+        assert s.exporting.open && s.exporting.error.contains("unavailable")
+        export_update(mut s, .Browse)
+        picker_finish(mut s, .Selected { paths: [path.clone()] })
+        assert s.exporting.path == path && s.exporting.job == 0 && s.exporting.error.is_empty()
+        export_update(mut s, .Save)
+        assert s.exporting.job != 0
+        Exporter.wait(s.exporting.job)
+        export_update(mut s, .Poll)
+        assert !s.exporting.open && std.sys.Fs.read_text(path)? == "n\n9"
+        export_update(mut s, .Open)
+        export_update(mut s, .Browse)
+        picker_finish(mut s, .Selected { paths: [path.clone()] })
+        std.sys.write_text(path, "changed")?
+        export_update(mut s, .Save)
+        assert s.exporting.confirm && s.exporting.job == 0
+        export_update(mut s, .Save)
+        assert s.exporting.confirm && s.exporting.job == 0
+        std.sys.write_text(path, "changed again")?
+        export_update(mut s, .Replace)
+        assert s.exporting.confirm && s.exporting.job == 0
+        export_update(mut s, .Back)
+        assert s.exporting.approved.is_none()
+        export_update(mut s, .Close)
+        export_update(mut s, .QuickCsv)
+        picker_finish(mut s, .Selected { paths: [other.clone()] })
+        assert s.exporting.job != 0
+        Exporter.wait(s.exporting.job)
+        export_update(mut s, .Poll)
+        assert std.sys.Fs.read_text(other)? == "n\n9" && std.sys.Fs.read_text(path)? == "changed again"
+    }
+}
+
+test "picker routes focus between pending, manual save and the editor in both themes" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for light in [false, true] {
+            let theme = if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+            let s = State { light }
+            let t = document_tab(mut s, "", "SELECT 7", "query")
+            s.tabs.push(move t)
+            write_export(mut s, "query.sql", std.bytes.of_str("SELECT 7"))
+            for at in [1u64, 1000000001] { picker_wait(mut s.picker, at) }
+            let scene = ui.Scene.open<Msg>(1024, 850.0, 550.0)
+            scene.prefer(.Instant)
+            let sh = ui.Window.headless(theme)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+            let panel = dialog_panel("picker")
+            let issues = ui.lint_layout(scene, ui.LayoutLintConfig { theme })
+            ui.lint_contrast(scene, ui.ContrastConfig { theme }, mut issues)
+            assert issues.is_empty()
+            scene_test_click(mut scene, mut s, panel.child("actions").child("confirm"))
+            assert s.picker.manual && scene.focused() == panel.child("value")
+            scene_test_input(mut scene, mut s, .Key { key: .Enter })
+            assert s.picker.manual && !s.picker.error.is_empty() && s.picker.replace.is_none()
+            let faults = ui.lint_layout(scene, ui.LayoutLintConfig { theme })
+            ui.lint_contrast(scene, ui.ContrastConfig { theme }, mut faults)
+            assert faults.is_empty()
+            scene_test_input(mut scene, mut s, .Key { key: .Escape })
+            assert s.picker.kind.is_empty() && scene.focused() == editor_id().child("code")
+            assert s.tabs[0].doc.text() == "SELECT 7"
+        }
+    }
+}
+
+test "workspace handoff waits for a chart save including manual path entry" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-picker-handoff")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = dir.join("private")?
+        let path = dir.join("chart.png")?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        let complete = std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> bool {
+            let owner = restore(folder, "")
+            claim_workspace(mut owner)
+            owner.chart = ChartState { open: true, data: chart_fixture(9, 2) }
+            owner.tabs[0].meta.info.chart = ChartConfig { x: "X", y: "Y", title: "Orders", kind: .Bar }
+            chart_update(mut owner, .Export { width: 500.0, height: 320.0, clipboard: false })
+            assert owner.picker.name == "chart.png" && owner.picker.content.len() > 2000
+            let png = owner.picker.content.clone()
+            let other = State { folder: folder.clone(), block: true }
+            take_over(mut other)
+            assert other.handoff == owner.owner && !owner.owner.is_empty()
+            ownership_tick(mut owner)
+            assert !owner.quit_requested
+            picker_finish(mut owner, .Unavailable)
+            ownership_tick(mut owner)
+            assert !owner.quit_requested && owner.picker.manual
+            assert picker_message(mut owner, .DialogText { text: path.clone(), detail: false })
+            assert picker_message(mut owner, .Confirm) && owner.chart.notice == "PNG saved"
+            assert (std.sys.Fs.read(path) ?? []) == png
+            ownership_tick(mut owner)
+            owner.quit_requested
+        })?
+        assert complete && workspace_available(folder)
+    }
+}

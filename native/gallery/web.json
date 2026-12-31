@@ -1,0 +1,344 @@
+{
+  "start": {
+    "controls": ["new-script", "add-data", "add-folder", "import-script", "comparison"],
+    "trace": ["start"],
+    "evidence": {}
+  },
+  "explorer-collapsed": {
+    "controls": ["data", "queries"],
+    "trace": ["start", "collapse-explorer"],
+    "evidence": { "dataOpen": false, "queriesOpen": true, "resized": false }
+  },
+  "queries-collapsed": {
+    "controls": ["data", "queries"],
+    "trace": ["start", "collapse-queries"],
+    "evidence": { "dataOpen": true, "queriesOpen": false, "resized": false }
+  },
+  "explorer-both-collapsed": {
+    "controls": ["data", "queries"],
+    "trace": ["start", "collapse-explorer", "collapse-queries"],
+    "evidence": { "dataOpen": false, "queriesOpen": false, "resized": false }
+  },
+  "explorer-resized": {
+    "controls": ["data", "queries"],
+    "trace": ["start", "resize-explorer"],
+    "evidence": { "dataOpen": true, "queriesOpen": true, "resized": true }
+  },
+  "explorer-rail": {
+    "controls": ["expand", "create"],
+    "trace": ["start", "collapse-sidebar"],
+    "evidence": {}
+  },
+  "onboarding": {
+    "controls": ["title", "close"],
+    "trace": ["first-run"],
+    "evidence": {}
+  },
+  "editor": {
+    "controls": ["editor", "run"],
+    "trace": ["import-sales", "new-query", "type-sql"],
+    "evidence": { "sql": "SELECT * FROM regional_sales_metrics_2024" }
+  },
+  "results": {
+    "controls": ["editor", "run", "grid", "export", "chart"],
+    "trace": ["import-sales", "new-query", "type-sql", "run"],
+    "evidence": { "rows": 36, "columns": 8, "firstRegion": "North" }
+  },
+  "query-error": {
+    "controls": ["editor", "run", "error"],
+    "trace": ["import-sales", "new-query", "type-missing-table", "run"],
+    "evidence": { "missingTable": "missing_sales" }
+  },
+  "spotlight": {
+    "controls": ["search"],
+    "trace": ["open-spotlight"],
+    "evidence": {}
+  },
+  "settings": {
+    "controls": ["title", "close"],
+    "trace": ["open-settings"],
+    "evidence": {}
+  },
+  "add-data": {
+    "controls": ["title", "close"],
+    "trace": ["open-add-data"],
+    "evidence": {}
+  },
+  "export": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "advanced-export"],
+    "evidence": { "format": "CSV" }
+  },
+  "chart": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "show-chart"],
+    "evidence": {}
+  },
+  "schema": {
+    "controls": ["title"],
+    "trace": ["new-query", "type-ddl", "run", "show-schema"],
+    "evidence": { "tables": 2 }
+  },
+  "comparison": {
+    "controls": ["title"],
+    "trace": ["new-comparison"],
+    "evidence": { "ready": false }
+  },
+  "spotlight-query": {
+    "controls": ["search", "format"],
+    "trace": ["open-spotlight", "search-format"],
+    "evidence": { "query": "format" }
+  },
+  "spotlight-help": {
+    "controls": ["search", "scripts", "files"],
+    "trace": ["open-spotlight", "search-help"],
+    "evidence": { "query": "?" }
+  },
+  "settings-editor": {
+    "controls": ["title", "formatting"],
+    "trace": ["open-settings", "editor-settings"],
+    "evidence": {}
+  },
+  "settings-storage": {
+    "controls": ["title", "export", "clear"],
+    "trace": ["open-settings", "storage-settings"],
+    "evidence": {}
+  },
+  "clear-data": {
+    "controls": ["title", "cancel", "confirm"],
+    "trace": ["open-settings", "storage-settings", "clear-app-data"],
+    "evidence": {}
+  },
+  "sql-import": {
+    "controls": ["query"],
+    "trace": ["import-script"],
+    "evidence": { "file": "sales.sql" }
+  },
+  "script-menu": {
+    "controls": ["share", "export", "rename", "delete"],
+    "trace": ["import-script", "script-menu"],
+    "evidence": {}
+  },
+  "explorer-search": {
+    "controls": ["search", "source"],
+    "trace": ["import-sales", "search-sales"],
+    "evidence": { "query": "sales" }
+  },
+  "explorer-filter": {
+    "controls": ["all", "csv"],
+    "trace": ["import-sales", "file-types"],
+    "evidence": {}
+  },
+  "source-menu": {
+    "controls": ["new-script", "schema", "convert", "rename", "delete"],
+    "trace": ["import-sales", "source-menu"],
+    "evidence": {}
+  },
+  "grid-sort": {
+    "controls": ["grid", "region"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "sort-region"],
+    "evidence": { "rows": 36, "columns": 8, "firstRegion": "North", "secondRegion": "North" }
+  },
+  "grid-selection": {
+    "controls": ["grid", "row"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "select-row"],
+    "evidence": { "row": 1 }
+  },
+  "grid-filter": {
+    "controls": ["editor", "run", "grid"],
+    "trace": ["import-sales", "new-query", "type-filter", "run"],
+    "evidence": { "rows": 12, "columns": 8, "firstRegion": "North" }
+  },
+  "version-history": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "open-history"],
+    "evidence": { "versions": 1 }
+  },
+  "clear-history": {
+    "controls": ["title", "cancel", "confirm"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "open-history", "clear-history"],
+    "evidence": {}
+  },
+  "export-tsv": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "advanced-export", "export-tsv"],
+    "evidence": { "format": "TSV" }
+  },
+  "export-xlsx": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "advanced-export", "export-xlsx"],
+    "evidence": { "format": "XLSX" }
+  },
+  "export-sql": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "advanced-export", "export-sql"],
+    "evidence": { "format": "SQL" }
+  },
+  "export-xml": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "advanced-export", "export-xml"],
+    "evidence": { "format": "XML" }
+  },
+  "export-md": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "advanced-export", "export-md"],
+    "evidence": { "format": "MD" }
+  },
+  "export-parquet": {
+    "controls": ["title", "close"],
+    "trace": ["import-sales", "new-query", "type-sql", "run", "advanced-export", "export-parquet"],
+    "evidence": { "format": "PARQUET" }
+  },
+  "chart-bar": {
+    "controls": ["plot", "export"],
+    "trace": [
+      "import-sales",
+      "new-query",
+      "type-sql",
+      "run",
+      "show-chart",
+      "choose-axes",
+      "chart-bar"
+    ],
+    "evidence": { "x": "region", "y": "total_revenue" }
+  },
+  "chart-line": {
+    "controls": ["plot", "export"],
+    "trace": [
+      "import-sales",
+      "new-query",
+      "type-sql",
+      "run",
+      "show-chart",
+      "choose-axes",
+      "chart-line"
+    ],
+    "evidence": { "x": "region", "y": "total_revenue" }
+  },
+  "chart-area": {
+    "controls": ["plot", "export"],
+    "trace": [
+      "import-sales",
+      "new-query",
+      "type-sql",
+      "run",
+      "show-chart",
+      "choose-axes",
+      "chart-area"
+    ],
+    "evidence": { "x": "region", "y": "total_revenue" }
+  },
+  "chart-scatter": {
+    "controls": ["plot", "export"],
+    "trace": [
+      "import-sales",
+      "new-query",
+      "type-sql",
+      "run",
+      "show-chart",
+      "choose-axes",
+      "chart-scatter"
+    ],
+    "evidence": { "x": "region", "y": "total_revenue" }
+  },
+  "chart-pie": {
+    "controls": ["plot", "export"],
+    "trace": [
+      "import-sales",
+      "new-query",
+      "type-sql",
+      "run",
+      "show-chart",
+      "choose-axes",
+      "chart-pie"
+    ],
+    "evidence": { "x": "region", "y": "total_revenue" }
+  },
+  "chart-stacked": {
+    "controls": ["plot", "export"],
+    "trace": [
+      "import-sales",
+      "new-query",
+      "type-sql",
+      "run",
+      "show-chart",
+      "choose-axes",
+      "chart-stacked"
+    ],
+    "evidence": { "x": "region", "y": "total_revenue" }
+  },
+  "chart-horizontal": {
+    "controls": ["plot", "export"],
+    "trace": [
+      "import-sales",
+      "new-query",
+      "type-sql",
+      "run",
+      "show-chart",
+      "choose-axes",
+      "chart-horizontal"
+    ],
+    "evidence": { "x": "region", "y": "total_revenue" }
+  },
+  "comparison-confirm": {
+    "controls": ["title", "cancel", "confirm"],
+    "trace": ["comparison-files", "new-comparison", "choose-sources", "run-comparison"],
+    "evidence": {}
+  },
+  "comparison-results": {
+    "controls": ["title", "export"],
+    "trace": [
+      "comparison-files",
+      "new-comparison",
+      "choose-sources",
+      "run-comparison",
+      "confirm-comparison"
+    ],
+    "evidence": { "added": 1, "removed": 1, "modified": 1 }
+  },
+  "clipboard-preview": {
+    "controls": ["preview", "name", "confirm"],
+    "trace": ["clipboard-sales", "open-add-data", "preview-csv"],
+    "evidence": { "name": "regional_sales_metrics_2024", "headers": true }
+  },
+  "remote-source": {
+    "controls": ["url", "name", "test"],
+    "trace": ["open-remote", "configure-remote"],
+    "evidence": { "url": "https://example.invalid/sales.duckdb", "name": "sales", "readOnly": true }
+  },
+  "run-selection": {
+    "controls": ["editor", "run", "grid"],
+    "trace": ["import-sales", "new-query", "type-two-statements", "run-first-line"],
+    "evidence": { "rows": 36, "columns": 8, "firstRegion": "North" }
+  },
+  "autocomplete": {
+    "controls": ["editor", "suggestion"],
+    "trace": ["import-sales", "new-query", "type-prefix", "request-suggestions"],
+    "evidence": { "suggestion": "regional_sales_metrics_2024" }
+  },
+  "comparison-table": {
+    "controls": ["title", "grid", "columns"],
+    "trace": [
+      "comparison-files",
+      "new-comparison",
+      "choose-sources",
+      "run-comparison",
+      "confirm-comparison",
+      "show-table"
+    ],
+    "evidence": { "rows": 3 }
+  },
+  "comparison-details": {
+    "controls": ["title", "grid", "reset"],
+    "trace": [
+      "comparison-files",
+      "new-comparison",
+      "choose-sources",
+      "run-comparison",
+      "confirm-comparison",
+      "show-table",
+      "filter-id"
+    ],
+    "evidence": { "rows": 1, "before": "10", "after": "12" }
+  }
+}

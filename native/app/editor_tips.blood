@@ -1,0 +1,323 @@
+namespace pond
+
+@derive(Copy)
+priv struct EditorTipState {
+    focused: bool = false
+    explain: bool = false
+    top: u64 = 0
+    left: u64 = 0
+}
+
+@derive(Copy)
+priv struct EditorTipRange {
+    page: u64 = 0
+    max_top: u64 = 0
+    max_left: u64 = 0
+}
+
+@derive(Copy)
+priv struct EditorActiveArgument {
+    row: u64
+    start: u64
+    end: u64
+}
+
+priv struct EditorTip {
+    active: Option<EditorActiveArgument> = .None
+    text: str = ""
+    lines: Vec<str> = []
+    rect: ui.Rect = ui.Rect.zero()
+    range: EditorTipRange = EditorTipRange {}
+}
+
+priv fn editor_detail_text(s: State) -> str {
+    let t = s.tabs[s.active]
+    if t.choice >= t.suggestions.len() { return "" }
+    let item = t.suggestions[t.choice]
+    if t.tip.explain {
+        let prefix = t.doc.text()[t.prefix..t.selection.caret]
+        return "${item.label}    ${item.kind}\nScore  ${item.score}    Rank  ${t.choice + 1}/${t.suggestions.len()}\nPrefix  $prefix\nInsert  ${item.insert_text}"
+    }
+    if item.kind == "function" {
+        let key = flowscope.lower(item.label)
+        for f in s.functions {
+            if f.name == key { return editor_function_tip(f) }
+        }
+    }
+    item.detail.clone().unwrap_or("${item.label}    ${item.kind}")
+}
+
+priv fn editor_hide_tip(mut t: Tab) {
+    t.hint_open = false
+    t.tip = EditorTipState {}
+    t.preview = false
+    t.hover = .None
+    t.hover_wait = 0
+}
+
+priv fn editor_toggle_details(mut t: Tab) {
+    t.hint_open = !t.hint_open
+    t.tip = EditorTipState {}
+}
+
+priv fn editor_suggestion_shortcut(t: Tab, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if t.suggestions.is_empty() || !(mods.ctrl || mods.cmd) || mods.shift { return false }
+    if mods.opt { return key is .Space }
+    key is .Char { ch: 'i' } | .Char { ch: '/' }
+}
+
+priv fn editor_scroll_tip(mut state: EditorTipState, bounds: EditorTipRange, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if bounds.page == 0 || mods.shift { return false }
+    let page = mods.opt || key is .PageUp | .PageDown
+    let step = if page { bounds.page } else { 1 }
+    let top = std.num.min(state.top, bounds.max_top)
+    let left = std.num.min(state.left, bounds.max_left)
+    let ctrl = mods.ctrl || mods.cmd
+    match key {
+        .Home => state.top = 0
+        .End => state.top = bounds.max_top
+        .Up | .PageUp => state.top = if ctrl { 0 } else { top - std.num.min(top, step) }
+        .Down | .PageDown => state.top = if ctrl { bounds.max_top } else { std.num.min(top + step, bounds.max_top) }
+        .Left => state.left = left - std.num.min(4, left)
+        .Right => state.left = std.num.min(left + 4, bounds.max_left)
+        _ => return false
+    }
+    true
+}
+
+// A focused details pane receives page keys. Up and Down can still change
+// the focused suggestion without moving the SQL caret, as in the web editor.
+priv fn editor_tip_key(mut t: Tab, bounds: EditorTipRange, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if editor_suggestion_shortcut(t, key, mods) {
+        if key is .Char { ch: '/' } {
+            t.hint_open = true
+            t.tip = EditorTipState { explain: !t.tip.explain, focused: t.tip.focused }
+        } else if key is .Space {
+            if t.hint_open { t.tip.focused = !t.tip.focused }
+        } else { editor_toggle_details(mut t) }
+        return true
+    }
+    if !t.hint_open || !t.tip.focused { return false }
+    if !t.suggestions.is_empty() && !(key is .PageUp | .PageDown | .Home | .End) { return false }
+    editor_scroll_tip(mut t.tip, bounds, key, mods)
+}
+
+priv fn editor_tip_wheel(mut state: EditorTipState, bounds: EditorTipRange, dx: f32, dy: f32, shift: bool) {
+    let horizontal = shift || std.f32.abs(dx) > std.f32.abs(dy)
+    let delta = if shift || !horizontal { dy } else { dx }
+    if delta == 0.0 { return }
+    let key: ui.KeyIn = if horizontal {
+        if delta > 0.0 { .Right } else { .Left }
+    } else {
+        if delta > 0.0 { .Down } else { .Up }
+    }
+    let _ = editor_scroll_tip(mut state, bounds, key, ui.Mods {})
+}
+
+// Keep SQL previews in source columns. Ordinary prose wraps at spaces.
+// A long unbroken identifier remains reachable by horizontal scrolling.
+priv fn editor_tip_rows(text: str, width: f32, preview: bool, fonts: EditorFonts, mut v: ui.View<Msg>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for line in text.split("\n") {
+        let font = grid_font(fonts, line, 12.0, ui.FACE_REGULAR)
+        if preview || v.measure_text(line, font) <= width {
+            lines.push(line.clone())
+            continue
+        }
+        let current = ""
+        for word in line.split(" ") {
+            if word.is_empty() { continue }
+            if !current.is_empty() && v.measure_text("$current $word", font) > width {
+                lines.push(move current)
+                current = ""
+            }
+            if !current.is_empty() { current.push(" ") }
+            current.push(word)
+        }
+        lines.push(move current)
+    }
+    move lines
+}
+
+// A prefix may fit many more characters than a suffix containing wider
+// glyphs. Find the first grapheme from which the actual suffix fits.
+priv fn editor_tip_overflow(line: str, width: f32, font: ui.Font, mut v: ui.View<Msg>) -> u64 {
+    let lo: u64 = 0
+    let hi = line.len()
+    while hi > lo + 1 {
+        let mid = ui.snap_utf8_cluster(line, 0, line.len(), (lo + hi) / 2)
+        if mid == lo { mid = std.text.next_grapheme(line, lo) }
+        if mid >= hi { break }
+        if v.measure_text(line[mid..line.len()], font) <= width { hi = mid } else { lo = mid }
+    }
+    std.text.grapheme_count(line[0..hi])
+}
+
+// Splitting the available width while details are open prevents the tip
+// from covering options in narrow windows. The saved drag width is intact.
+priv fn editor_popup(t: Tab, frame: EditorFrame) -> ui.Rect {
+    let m = frame.m
+    if t.suggestions.is_empty() || editor_compact_suggestions(m.rows, m.line) { return ui.Rect.zero() }
+    let height = m.rows.to_f32() * m.line
+    let below = height - frame.caret.y - frame.caret.h
+    let above = frame.caret.y
+    let count = editor_suggestion_count(t, editor_suggestion_capacity(frame))
+    let h = count.to_f32() * 25.0 + 8.0
+    let width = if t.hint_open { m.width * 0.55 } else { m.width }
+    let w = std.num.min(width, t.suggest_width)
+    let y = if below >= h || below >= above { std.num.max(0.0, std.num.min(height - h, frame.caret.y + frame.caret.h)) }
+        else { std.num.max(0.0, above - h) }
+    let x = std.num.clamp(frame.caret.x - 10.0, m.gutter, m.gutter + m.width - w)
+    if t.hint_open {
+        let remaining = m.width - w
+        let minimum = std.num.min(244.0, remaining)
+        let room_left = x - m.gutter
+        let room_right = remaining - room_left
+        if room_left < minimum && room_right < minimum {
+            x = if room_left > room_right { m.gutter + minimum } else { m.gutter + remaining - minimum }
+        }
+    }
+    ui.Rect.new(x, y, w, h)
+}
+
+priv fn editor_argument_row(lines: Vec<str>, active: Option<flowscope.Span>) -> Option<EditorActiveArgument> {
+    let .Some(span) = active else { return .None }
+    let offset: u64 = 0
+    for i in 0..lines.len() {
+        if offset <= span.start && span.end <= offset + lines[i].len() {
+            return .Some(EditorActiveArgument { row: i, start: span.start - offset, end: span.end - offset })
+        }
+        offset += lines[i].len() + 1
+    }
+    .None
+}
+
+priv fn editor_tip_layout(s: State, frame: EditorFrame, popup: ui.Rect, mut v: ui.View<Msg>) -> EditorTip {
+    let t = s.tabs[s.active]
+    let m = frame.m
+    let height = m.rows.to_f32() * m.line
+    let x = frame.caret.x
+    let y = frame.caret.y
+    let text = ""
+    if !t.suggestions.is_empty() {
+        if !t.hint_open { return EditorTip {} }
+        text = editor_detail_text(s)
+    } else if t.manual_empty {
+        text = "No suggestions"
+    } else if t.hover_wait == 0 && t.hover is .Some(at) {
+        for row in 0..frame.lines.len() {
+            let visual = frame.lines[row]
+            if !editor_line_has(visual, at) { continue }
+            x = m.gutter + visual.x[editor_stop(visual, at)]
+            y = m.line * row.to_f32()
+            text = editor_hover(s, at)
+            if !t.preview && editor_issue_at(t, at) is .Some(index) {
+                if !text.is_empty() { text.push("\n") }
+                text.push("${t.issues[index].code}    ${t.issues[index].message}")
+            }
+            break
+        }
+    }
+    let argument: Option<flowscope.Span> = .None
+    if text.is_empty() && s.focused && t.signature && t.suggestions.is_empty() {
+        let signature = editor_signature_info(t, s.functions, t.selection.caret)
+        argument = signature.active
+        text = move signature.text
+        x = frame.caret.x
+        y = frame.caret.y
+    }
+    if text.is_empty() { return EditorTip {} }
+    let max_width = std.num.min(m.width, 470.0)
+    let max_height = height
+    let align_bottom = false
+    if popup.w > 0.0 {
+        let left = popup.x - m.gutter
+        let right = m.gutter + m.width - popup.right()
+        max_width = std.num.min(max_width, std.num.max(left, right) - 5.0)
+        x = if left > right { popup.x - max_width - 5.0 } else { popup.right() + 5.0 }
+        y = popup.y
+    } else {
+        let below = height - y - m.line
+        align_bottom = y > below
+        max_height = std.num.max(y, below) - 2.0
+        if max_height < 20.0 {
+            if !t.hint_open { return EditorTip {} }
+            max_height = height
+            align_bottom = false
+            y = 0.0
+        } else { y = if align_bottom { y - 2.0 } else { y + m.line + 2.0 } }
+    }
+    if max_width < 34.0 || max_height < 16.0 { return EditorTip {} }
+    let preview = t.preview && t.suggestions.is_empty()
+    let face = if preview { ui.FACE_MONO } else { ui.FACE_REGULAR }
+    let lines = editor_tip_rows(text, max_width - 24.0, preview, s.fonts, mut v)
+    let page = std.num.min(lines.len(), std.num.max(1, ((max_height - 10.0) / 16.0).to_u64()))
+    let width = std.num.min(140.0, max_width)
+    let max_left: u64 = 0
+    for line in lines {
+        let font = grid_font(s.fonts, line, 12.0, face)
+        let w = v.measure_text(line, font) + 24.0
+        width = std.num.max(width, std.num.min(w, max_width))
+        if w > max_width {
+            let overflow = editor_tip_overflow(line, max_width - 24.0, font, mut v)
+            max_left = std.num.max(max_left, overflow)
+        }
+    }
+    let h = std.num.min(page.to_f32() * 16.0 + 10.0, max_height)
+    if align_bottom { y -= h }
+    if popup.w > 0.0 && x < popup.x { x = popup.x - 5.0 - width }
+    x = std.num.clamp(x, m.gutter, m.gutter + m.width - width)
+    y = std.num.clamp(y, 0.0, height - h)
+    let active = editor_argument_row(lines, argument)
+    EditorTip { text: move text, active, rect: ui.Rect.new(x, y, width, h),
+        range: EditorTipRange { page, max_top: lines.len() - page, max_left }, lines: move lines }
+}
+
+priv fn editor_tip_card(t: Tab, tip: EditorTip, p: Palette, fonts: EditorFonts, mut v: ui.View<Msg>) {
+    let range = tip.range
+    if range.page == 0 { return }
+    let r = tip.rect
+    let top = std.num.min(t.tip.top, range.max_top)
+    let left = std.num.min(t.tip.left, range.max_left)
+    let face = if t.preview && t.suggestions.is_empty() { ui.FACE_MONO } else { ui.FACE_REGULAR }
+    let border = if t.hint_open && t.tip.focused { p.accent } else { p.border }
+    let style = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(border),
+        shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.18, ..background(p.panel) })
+    v.col("hintAt", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: r.x, top: r.y } }) { mut v =>
+        v.stack("hint", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, style }) { mut v =>
+            let pad = (r.h - range.page.to_f32() * 16.0) * 0.5
+            v.col("content", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(10.0, pad) }) { mut v =>
+                for i in top..top + range.page {
+                    let line = tip.lines[i]
+                    let font = grid_font(fonts, line, 12.0, face)
+                    let at: u64 = 0
+                    for _ in 0..left {
+                        if at == line.len() { break }
+                        at = std.text.next_grapheme(line, at)
+                    }
+                    let label = grid_fit(line[at..line.len()].clone(), r.w - 24.0, font, mut v)
+                    let style = v.style(ui.Style { font, color: .Some(p.ink) })
+                    if tip.active is .Some(mark) && mark.row == i && mark.end > at && mark.end <= line.len() &&
+                        line.is_char_boundary(mark.start) && line.is_char_boundary(mark.end) {
+                        let x = v.measure_text(line[at..std.num.max(mark.start, at)], font)
+                        let end = std.num.min(r.w - 24.0, v.measure_text(line[at..mark.end], font))
+                        v.stack("line$i", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 } }) { mut v =>
+                            editor_block(mut v, "argument", x, 0.0, end - x, 16.0, p.accent.with_alpha(0.28))
+                            v.text_box("label", label, .Fill, .Fixed { pt: 16.0 }, style)
+                        }
+                    } else { v.text_box("line$i", label, .Fill, .Fixed { pt: 16.0 }, style) }
+                }
+            }
+            v.decorative()
+            if range.max_top > 0 {
+                let scale = (r.h - 8.0) / tip.lines.len().to_f32()
+                editor_block(mut v, "vertical", r.w - 5.0, 4.0 + scale * top.to_f32(), 2.0, scale * range.page.to_f32(), p.muted)
+            }
+            if range.max_left > 0 {
+                let x = (r.w - 30.0) * left.to_f32() / range.max_left.to_f32()
+                editor_block(mut v, "horizontal", 5.0 + x, r.h - 3.0, 20.0, 2.0, p.muted)
+            }
+        }
+        v.describe(if t.hint_open && t.tip.focused { ui.READ_ONLY | ui.SELECTED } else { ui.READ_ONLY }, tip.text)
+    }
+}

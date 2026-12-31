@@ -3,6 +3,7 @@ import { monaco } from '@features/editor/monaco-setup';
 import { useAppTheme } from '@hooks/use-app-theme';
 import { Text } from '@mantine/core';
 import { ScriptVersion } from '@models/script-version';
+import { ScriptLanguage } from '@models/sql-script';
 import { DiffEditor } from '@monaco-editor/react';
 import { setDataTestId } from '@utils/test-id';
 import { useEffect, useRef } from 'react';
@@ -23,12 +24,14 @@ interface VersionDiffEditorProps {
   currentContent: string;
   selectedVersion: ScriptVersion | null;
   compareVersion: ScriptVersion | null;
+  language: ScriptLanguage;
 }
 
 export const VersionDiffEditor = ({
   currentContent,
   selectedVersion,
   compareVersion,
+  language,
 }: VersionDiffEditorProps) => {
   const colorScheme = useAppTheme();
   const colorSchemeDark = colorScheme === 'dark';
@@ -70,7 +73,7 @@ export const VersionDiffEditor = ({
         <DiffEditor
           original={olderVersion.content}
           modified={newerVersion.content}
-          language="sql"
+          language={language}
           theme={themeName}
           options={EDITOR_OPTIONS}
         />
@@ -84,7 +87,7 @@ export const VersionDiffEditor = ({
       <DiffEditor
         original={selectedVersion.content}
         modified={currentContent}
-        language="sql"
+        language={language}
         theme={themeName}
         options={EDITOR_OPTIONS}
       />

@@ -6,7 +6,7 @@ import { createScriptVersionController } from '@controllers/script-version';
 import { persistDeleteTab } from '@controllers/tab/persist';
 import { deleteTabImpl } from '@controllers/tab/pure';
 import { SQL_SCRIPT_TABLE_NAME } from '@models/persisted-store';
-import { SQLScript, SQLScriptId } from '@models/sql-script';
+import { ScriptLanguage, SQLScript, SQLScriptId } from '@models/sql-script';
 import { TabId } from '@models/tab';
 import { getCurrentDuckDBConnectionPool } from '@services/duckdb-pool/current-pool';
 import { useAppStore } from '@store/app-store';
@@ -23,7 +23,12 @@ import { deleteSqlScriptImpl } from './pure';
  * ------------------------------------------------------------
  */
 
-export const createSQLScript = (name: string = 'query', content: string = ''): SQLScript => {
+export const createSQLScript = (
+  name: string = 'query',
+  content: string = '',
+  language: ScriptLanguage = 'sql',
+  isForeign = false,
+): SQLScript => {
   const { sqlScripts, comparisons } = useAppStore.getState();
 
   // Generate unique name checking both SQL scripts and comparisons
@@ -35,6 +40,8 @@ export const createSQLScript = (name: string = 'query', content: string = ''): S
     id: sqlScriptId,
     name: fileName,
     content,
+    ...(language !== 'sql' && { language }),
+    ...(isForeign && { isForeign }),
   };
 
   // Add the new SQL script to the store
@@ -69,40 +76,34 @@ export const createSQLScript = (name: string = 'query', content: string = ''): S
  * ------------------------------------------------------------
  */
 
+const updateSQLScript = (id: SQLScriptId, changes: Partial<SQLScript>, action: string): void => {
+  const { sqlScripts, _iDbConn: iDb } = useAppStore.getState();
+  const updatedScript: SQLScript = { ...ensureScript(id, sqlScripts), ...changes };
+
+  useAppStore.setState(
+    { sqlScripts: new Map(sqlScripts).set(id, updatedScript) },
+    undefined,
+    `AppStore/${action}`,
+  );
+
+  iDb
+    ?.put(SQL_SCRIPT_TABLE_NAME, updatedScript, id)
+    .catch(createPersistenceCatchHandler('persist SQL script update'));
+};
+
 export const updateSQLScriptContent = (
   sqlScriptOrId: SQLScript | SQLScriptId,
   newContent: string,
 ): void => {
-  const { sqlScripts } = useAppStore.getState();
+  // Editors can hold an older version of the script, so only its ID counts.
+  const id = typeof sqlScriptOrId === 'string' ? sqlScriptOrId : sqlScriptOrId.id;
+  updateSQLScript(id, { content: newContent }, 'updateSQLScriptContent');
+};
 
-  // Check if the script exists
-  const sqlScript = ensureScript(sqlScriptOrId, sqlScripts);
-
-  // Create updated script
-  const updatedScript: SQLScript = {
-    ...sqlScript,
-    content: newContent,
-  };
-
-  // Update the store
-  const newSqlScripts = new Map(sqlScripts);
-  newSqlScripts.set(sqlScript.id, updatedScript);
-
-  // Update the store with changes
-  useAppStore.setState(
-    {
-      sqlScripts: newSqlScripts,
-    },
-    undefined,
-    'AppStore/updateSQLScriptContent',
-  );
-
-  // Persist the changes to IndexedDB
-  const iDb = useAppStore.getState()._iDbConn;
-  if (iDb) {
-    iDb
-      .put(SQL_SCRIPT_TABLE_NAME, updatedScript, sqlScript.id)
-      .catch(createPersistenceCatchHandler('persist SQL script content update'));
+/** The user has decided to run a script that somebody else may have written. */
+export const trustSQLScript = (id: SQLScriptId): void => {
+  if (useAppStore.getState().sqlScripts.get(id)?.isForeign) {
+    updateSQLScript(id, { isForeign: false }, 'trustSQLScript');
   }
 };
 

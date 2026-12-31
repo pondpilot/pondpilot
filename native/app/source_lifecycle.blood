@@ -1,0 +1,412 @@
+namespace pond
+
+// Removing an entry revokes the workspace's interest in it. Keep the exception
+// with the folder or remaining sheets, so a later scan cannot silently undo it.
+@derive(std.Json)
+priv struct SourceExclusion {
+    path: str
+    sheet: str = ""
+    identity: str = ""
+}
+
+// The Windows picker and Fs.resolve can return backslashes while DuckDB
+// publishes forward slashes. Keep the display spelling, compare path keys.
+priv fn same_source_path(a: str, b: str) -> bool {
+    a == b || (std.os.target() is .Windows && picker_key(a) == picker_key(b))
+}
+
+priv fn excluded_source(s: State, path: str, sheet: str) -> bool {
+    s.catalog.exclusions.any { entry =>
+        same_source_path(entry.path, path) && (entry.sheet.is_empty() || same_name(entry.sheet, sheet))
+    }
+}
+
+priv fn in_folder(path: str, folder: str) -> bool {
+    let root = picker_key(folder)
+    !root.is_empty() && picker_key(path).starts_with(if root.ends_with("/") { root.clone() } else { "$root/" })
+}
+
+priv fn exclude_source(mut s: State, old: LocalSource, removed: bool = false) {
+    let sibling = s.sources.any { item => same_source_path(item.path, old.path) && item.alias != old.alias }
+    if !sibling {
+        s.catalog.exclusions.retain { e => !same_source_path(e.path, old.path) }
+        if !(s.folders.any { folder => in_folder(old.path, folder) }) { return }
+    }
+    let sheet = if sibling && extension(old.path) == "xlsx" { old.sheet.clone() } else { "" }
+    if !excluded_source(s, old.path, sheet) {
+        let identity = if removed && sheet.is_empty() { last_identity(s, old) } else { "" }
+        s.catalog.exclusions.push(SourceExclusion { path: old.path.clone(), sheet: move sheet, identity: move identity })
+    }
+}
+
+// A relink revokes the old path. Following the same file to its new name
+// leaves the old location available for a genuinely new file.
+priv fn leave_source_path(mut s: State, old: LocalSource, stamp: SourceStamp) {
+    let identity = last_identity(s, old)
+    if !identity.is_empty() && identity == source_identity(stamp.file) { return }
+    exclude_source(mut s, old)
+}
+
+priv fn allow_source(mut s: State, path: str, stamp: SourceStamp) {
+    if !s.catalog.exclusions.is_empty() {
+        let identity = source_identity(stamp.file)
+        s.catalog.exclusions.retain { entry =>
+            !entry.sheet.is_empty() || (!same_source_path(entry.path, path) && (identity.is_empty() || identity != entry.identity))
+        }
+    }
+    let _ = s.catalog.skipped_inputs.remove(picker_key(path))
+}
+
+// A picker resolves a deliberate link once. Saved paths and arbitrary children
+// of a picked directory must still name their original location. Checking the
+// leaf alone misses a directory which was replaced with a symlink.
+priv fn original_location(path: str) -> bool needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let location = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let expected = if std.path.is_abs_in(flavor, path) { path.clone() } else {
+        let base = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => return false }
+        std.path.join_in(flavor, base, path)
+    }
+    picker_key(std.path.normalize_in(flavor, location)) == picker_key(std.path.normalize_in(flavor, expected))
+}
+
+priv fn readable_source(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let file = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    if !(file.kind is .File) || !original_location(path) { return .None }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let opened = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => return .None }
+    if !(opened.kind is .File) || opened.file_id() != file.file_id() { return .None }
+    .Some(opened)
+}
+
+// File identity and size catch atomic saves even on filesystems with coarse
+// or deliberately preserved modification times. A database WAL can change
+// independently from the main database.
+@derive(Eq)
+priv struct SourceStamp {
+    file: Option<std.sys.Stat> = .None
+    wal: Option<std.sys.Stat> = .None
+    missing: bool = false
+}
+
+priv fn file_stamp(path: str) -> SourceStamp needs { std.sys.Fs } {
+    let stamp = SourceStamp { file: readable_source(path) }
+    if stamp.file.is_some() && is_database(path) && (std.sys.Fs.exists("$path.wal") ?? true) {
+        stamp.wal = readable_source("$path.wal")
+        if stamp.wal.is_none() { return SourceStamp {} }
+    }
+    stamp
+}
+
+// Include size and mtime to avoid mistaking an unrelated reused inode for a
+// moved file. A missing identity never proves a match.
+priv fn source_identity(file: Option<std.sys.Stat>) -> str {
+    let .Some(st) = file else { return "" }
+    let .Some(id) = st.file_id() else { return "" }
+    "${id.dev}:${id.high}:${id.low}:${st.len}:${st.modified.ns}"
+}
+
+priv fn last_identity(s: State, item: LocalSource) -> str {
+    if s.catalog.stamps.lookup(item.alias) is .Some(stamp) && stamp.file.is_some() {
+        return source_identity(stamp.file)
+    }
+    item.identity.clone()
+}
+
+priv fn observe_source(mut catalog: Catalog, mut item: LocalSource, stamp: SourceStamp) {
+    // Persist just the fingerprint needed to follow an offline rename under
+    // the same registered directory. A direct grant never follows a move.
+    item.identity = if item.folder.is_empty() { "" } else { source_identity(stamp.file) }
+    catalog.stamps.insert(item.alias.clone(), stamp.clone())
+    let _ = catalog.errors.remove(item.alias)
+}
+
+priv fn known_file(mut s: State, root: str, path: str, mut seen: Set<str>) -> bool needs { std.sys.Fs } {
+    if selected_source(s, path).is_some() || excluded_source(s, path, "") { return true }
+    let file = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return true }
+    if !(file.kind is .File) { return true }
+    let identity = source_identity(.Some(file))
+    if identity.is_empty() { return false }
+    if !seen.insert(identity.clone()) { return true }
+    for entry in s.catalog.exclusions { if entry.identity == identity { return true } }
+    for source in s.sources {
+        if source.folder != root || source.identity != identity { continue }
+        if extension(source.path) != extension(path) { return false }
+        // Follow a rename only within the same picked root, after the original
+        // name disappeared. A hard link is not a second registration.
+        if !(std.sys.Fs.exists(source.path) ?? true) {
+            let alias = source.alias.clone()
+            refresh_source(mut s, alias, SourceChange { path: path.clone() })
+        }
+        return true
+    }
+    false
+}
+
+priv struct FolderPage {
+    dir: str
+    entries: Vec<std.sys.DirEntry> = []
+    index: u64 = 0
+    loaded: bool = false
+    failed: bool = false
+    ticket: u64 = 0
+}
+
+priv struct FolderScan {
+    root: str = ""
+    stack: Vec<FolderPage> = []
+    failed: bool = false
+}
+
+priv const WATCH_BUDGET: u64 = 24
+priv const IMPORT_BUDGET: u64 = 128
+
+priv fn folder_directory(path: str) -> bool needs { std.sys.Fs } {
+    let dir = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    dir.kind is .Dir && original_location(path)
+}
+
+priv fn add_folder(mut s: State, picked: str) needs { std.sys.Fs } {
+    let folder = picker_path(picked)
+    for known in s.folders {
+        if same_source_path(known, folder) { folder = known.clone(); break }
+    }
+    if skip_folder(filename(folder)) { s.status = "Ignored folder   ${filename(folder)}"; return }
+    if !folder_directory(folder) { s.status = "Cannot read this folder. Check its location and permissions."; return }
+    if !s.folders.contains(folder) { s.folders.push(folder.clone()); s.dirty = true }
+    if !s.catalog.discovering.contains(folder) { s.catalog.discovering.push(folder.clone()) }
+    if s.catalog.discovering.len() == 1 {
+        s.catalog.scan = FolderScan {}
+        discover_folders(mut s, IMPORT_BUDGET)
+    }
+}
+
+// Keep the DFS cursor between heartbeats. Charge directories, ignored entries
+// and files against the same budget, even in trees with no supported inputs.
+// Sort each directory explicitly. Virtual filesystems may return insertion order.
+priv fn discover_folders(mut s: State, budget: u64) needs { std.sys.Fs } {
+    if s.folders.is_empty() { return }
+    let manual = !s.catalog.discovering.is_empty()
+    let current = s.catalog.watch_folder % s.folders.len()
+    let root = if manual { s.catalog.discovering[0].clone() } else { s.folders[current].clone() }
+    if s.catalog.scan.root != root {
+        s.catalog.scan = FolderScan { root: root.clone(), stack: [FolderPage { dir: root.clone() }] }
+    }
+    let names = Set.new<str>()
+    let seen = Set.new<str>()
+    for step in 0..budget {
+        if s.catalog.scan.stack.is_empty() { break }
+        let top = s.catalog.scan.stack.len() - 1
+        if !s.catalog.scan.stack[top].loaded {
+            if s.catalog.background { break }
+            read_folder(mut s.catalog.scan.stack[top])
+            continue
+        }
+        if s.catalog.scan.stack[top].failed { s.catalog.scan.failed = true }
+        let at = s.catalog.scan.stack[top].index
+        if at >= s.catalog.scan.stack[top].entries.len() {
+            let _ = s.catalog.scan.stack.try_remove(top)
+            continue
+        }
+        s.catalog.scan.stack[top].index += 1
+        let entry = s.catalog.scan.stack[top].entries[at]
+        if entry.hidden || entry.name.starts_with(".") { continue }
+        let path = picker_path(std.path.join(s.catalog.scan.stack[top].dir, entry.name))
+        if same_source_path(path, s.folder) || (same_source_path(s.catalog.scan.stack[top].dir, s.folder) &&
+            entry.name is "workspace.json" | "pondpilot.db" | "clipboard") { continue }
+        if entry.kind is .Dir && !skip_folder(entry.name) {
+            s.catalog.scan.stack.push(FolderPage { dir: move path })
+        } else if entry.kind is .File && supported_file(path) {
+            if s.catalog.skipped_inputs.lookup(picker_key(path)) is .Some(known) {
+                if !manual && file_stamp(path) == known { continue }
+                let _ = s.catalog.skipped_inputs.remove(picker_key(path))
+            }
+            if !known_file(mut s, root, path, mut seen) { queue_candidate(mut s, path, root, false, "", mut names) }
+        }
+    }
+    if !s.catalog.scan.stack.is_empty() { return }
+    if manual {
+        let _ = s.catalog.discovering.try_remove(0)
+        if s.catalog.scan.failed { s.status = "Some folders could not be read. Check permissions." }
+        else if s.catalog.queue.is_empty() && !(s.sources.any { item => item.folder == root }) {
+            s.status = "No supported files in this folder"
+        }
+    } else {
+        s.catalog.watch_folder = (current + 1) % s.folders.len()
+    }
+    s.catalog.scan = FolderScan {}
+}
+
+priv fn refresh_watched(mut s: State) needs { std.sys.Fs } {
+    if s.db == 0 || catalog_busy(s) || has_jobs(s) { return }
+    let count = std.num.min(WATCH_BUDGET, s.sources.len())
+    for i in 0..count {
+        let index = (s.catalog.watched + i) % s.sources.len()
+        let item = s.sources[index]
+        let stamp = file_stamp(item.path)
+        if s.catalog.stamps.lookup(item.alias) is .Some(old) && (old == stamp || (old.missing && stamp.file.is_none())) { continue }
+        if stamp.file.is_none() {
+            s.catalog.errors.insert(item.alias.clone(), "File unavailable. Relink to use this source.")
+            if s.catalog.registered.contains(item.alias) {
+                queue_missing(mut s.catalog, item)
+            } else { s.catalog.stamps.insert(item.alias.clone(), move stamp) }
+        } else {
+            let alias = item.alias.clone()
+            refresh_source(mut s, alias, SourceChange {})
+        }
+    }
+    if count > 0 { s.catalog.watched = (s.catalog.watched + count) % s.sources.len() }
+    if s.catalog.queue.is_empty() { discover_folders(mut s, WATCH_BUDGET) }
+}
+
+// Restore one workbook in one transaction. Staging saved names as hints lets
+// DuckDB discover added sheets and ignore deleted sheets before publishing
+// a single catalog, including when none of the old sheets survived.
+priv fn start_workbook(s: State, job: SourceJob) -> bool needs { Duck } fails { std.Malformed } {
+    let path = if job.kind == "register" { job.source.path.clone() }
+        else if source_index(s, job.old) is .Some(index) { s.sources[index].path.clone() }
+        else { return false }
+    let prefix = workbook_name(job.source)
+    let name_start = std.text.lower("${prefix}_")
+    // The engine reserves registered source names itself. Also protect SQL
+    // tables and views in the target schema when allocating new sheets.
+    for table in s.tables {
+        if table.catalog == "pondpilot" && table.schema == "main" && table.path.is_empty() &&
+            std.text.lower(table.name).starts_with(name_start) &&
+            !stage_source(s.db, LocalSource { path: job.source.path.clone(), alias: table.name.clone() })? { return false }
+    }
+    let live = ""
+    for source in s.sources {
+        if !same_source_path(source.path, path) {
+            // A later restore or a temporarily unavailable input still owns
+            // its saved name, even if DuckDB has no live view for it yet.
+            if !s.catalog.registered.contains(source.alias) &&
+                !stage_source(s.db, LocalSource { path: job.source.path.clone(), alias: source.alias.clone() })? { return false }
+            continue
+        }
+        if source.sheet.is_empty() { continue }
+        if s.catalog.registered.contains(source.alias) { live = source.alias.clone() }
+        let alias = job.renames.get(source.alias) ?? source.alias.clone()
+        let hint = LocalSource { path: job.source.path.clone(), alias: move alias, sheet: source.sheet.clone() }
+        if !stage_source(s.db, hint)? { return false }
+    }
+    for entry in s.catalog.exclusions {
+        if same_source_path(entry.path, path) && !entry.sheet.is_empty() &&
+            !stage_source(s.db, LocalSource { path: job.source.path.clone(), alias: "", sheet: entry.sheet.clone() })? { return false }
+    }
+    provide { std.mem.Arena } {
+        Duck.named_workbook(s.db, std.ffi.CStr.from_str(live)?, std.ffi.CStr.from_str(job.source.path)?,
+            std.ffi.CStr.from_str(prefix)?)
+    }
+}
+
+priv fn restorable_source(s: State, item: LocalSource) -> bool {
+    if excluded_source(s, item.path, item.sheet) { return false }
+    if item.folder.is_empty() { return true }
+    if !s.folders.contains(item.folder) || !in_folder(item.path, item.folder) { return false }
+    let root = picker_key(item.folder)
+    let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+    let relative = std.text.strip_prefix(picker_key(item.path), prefix) ?? ""
+    for part in relative.split("/") {
+        if part.starts_with(".") || skip_folder(part) { return false }
+    }
+    true
+}
+
+priv fn queue_restored_sources(mut s: State) needs { Duck } {
+    // Older Windows sessions can mix picker, filesystem and engine spellings
+    // of the same location. Normalize before checking grants or queuing work.
+    if std.os.target() is .Windows {
+        let roots = Map.new<str, str>()
+        let folders: Vec<str> = []
+        for root in s.folders {
+            let key = picker_key(root)
+            if roots.contains(key) { continue }
+            let path = picker_path(root)
+            roots.insert(move key, path.clone())
+            folders.push(move path)
+        }
+        s.folders = move folders
+        for item in mut s.sources {
+            item.path = picker_path(item.path)
+            item.folder = roots.get(picker_key(item.folder)) ?? picker_path(item.folder)
+        }
+        for entry in mut s.catalog.exclusions { entry.path = picker_path(entry.path) }
+        for tab in mut s.tabs { tab.path = picker_path(tab.path) }
+        for tab in mut s.closed { tab.path = picker_path(tab.path) }
+    }
+    // Old or interrupted saves can contain a stale child after a folder or
+    // file was removed. Never turn that metadata back into a read grant.
+    let revoked: Vec<str> = []
+    s.folders.retain { root => !skip_folder(filename(root)) }
+    for item in s.sources { if !restorable_source(s, item) { revoked.push(item.alias.clone()) } }
+    for key in revoked { remove_unbound(mut s, key) }
+    // Restore saved aliases first, before giving newly discovered sheets or
+    // folder entries a chance to allocate any of those names.
+    let books = Set.new<str>()
+    let workbooks: Vec<SourceJob> = []
+    for item in s.sources {
+        if extension(item.path) == "xlsx" {
+            if books.insert(picker_key(item.path)) {
+                workbooks.push(SourceJob { kind: "workbook", old: item.alias.clone(), source: item.clone() })
+            }
+        } else { s.catalog.queue.push(SourceJob { kind: "restore", source: item.clone() }) }
+    }
+    // Load the managed schema before allocating names for newly discovered
+    // sheets, including workspaces whose only saved sources are workbooks.
+    s.catalog.queue.push(SourceJob { kind: "describe" })
+    s.catalog.queue.append_cloned(workbooks)
+    // The desktop's idle scan can resume after saved sources are usable.
+    // Waiting for an entire tree would also delay the first file preview.
+    if !s.catalog.background { s.catalog.discovering = s.folders.clone() }
+}
+
+priv fn source_failure(mut s: State, job: SourceJob, error: str) {
+    s.status = short(error, 130)
+    s.catalog.failure = error.clone()
+    if !job.renames.is_empty() || !(job.kind is "register" | "restore" | "replace" | "workbook") { return }
+    let source = job.source
+    if !job.old.is_empty() && source_index(s, job.old) is .Some(i) {
+        let prior = s.sources[i]
+        // A failed relink, rename or repair must leave the old binding intact.
+        if !same_source_path(prior.path, source.path) || prior.alias != source.alias || prior.sheet != source.sheet { return }
+    }
+    if job.kind == "register" {
+        let csv = extension(source.path) is "csv" | "tsv"
+        let notice = if is_database(source.path) && error == "This database has no user tables or views." {
+            "Skipped empty database   ${filename(source.path)}"
+        } else if csv && (error.contains("Invalid unicode") || error.contains("not utf-8 encoded")) {
+            "Cannot add files   ${filename(source.path)} is not valid UTF-8. Save a UTF-8 copy and try again."
+        } else if csv && error.contains("CSV line exceeds the 20 MiB limit") {
+            "Cannot add files   ${filename(source.path)}   $error"
+        } else { "" }
+        if !notice.is_empty() {
+            if !s.catalog.import_error.is_empty() { s.catalog.import_error.push("\n") }
+            s.catalog.import_error.push(notice)
+            if !source.folder.is_empty() { s.catalog.skipped_inputs.insert(picker_key(source.path), job.stamp.clone()) }
+            return
+        }
+    }
+    if extension(source.path) == "xlsx" && (error.contains("no data in any selected sheet") || error.contains("No Excel sheets were selected")) {
+        // Empty workbooks have no queryable source. Retire any previous sheets
+        // only after the engine confirmed there are no usable ones left.
+        if !source.folder.is_empty() { s.catalog.skipped_inputs.insert(picker_key(source.path), job.stamp.clone()) }
+        if selected_source(s, source.path).is_some() { queue_book_removal(mut s.catalog, source, "retire-book") }
+        return
+    }
+    if job.kind == "register" && source_index(s, source.alias).is_none() {
+        if excluded_source(s, source.path, source.sheet) || (!source.folder.is_empty() && job.stamp.file.is_none()) { return }
+        s.sources.push(source.clone())
+        s.dirty = true
+    }
+    for i in 0..s.sources.len() {
+        if !same_source_path(s.sources[i].path, source.path) { continue }
+        let item = s.sources[i].clone()
+        s.catalog.errors.insert(item.alias.clone(), error.clone())
+        if job.stamp.file.is_none() && s.catalog.registered.contains(item.alias) {
+            queue_missing(mut s.catalog, item)
+        } else { s.catalog.stamps.insert(item.alias.clone(), job.stamp.clone()) }
+        stale_source(mut s, item)
+    }
+}

@@ -1,0 +1,62 @@
+namespace pond
+
+// Blood leaves controls that are scrolled out of view out of its Tab order,
+// and has no way to exclude the backdrop from it. A dialog walks its own
+// controls instead and brings each one into view before focusing it.
+@derive(Copy)
+priv struct FocusWalk {
+    back: bool
+    id: ui.Id = ui.Id.none()
+    frames: u64 = 0
+}
+
+priv fn dialog_stops(scene: ui.Scene<Msg>) -> Vec<ui.Id> {
+    let stops: Vec<ui.Id> = []
+    for id in scene.slab.v.decl.id {
+        let .Some(node) = scene.a11y.node(id) else { continue }
+        if node.flags & ui.DISABLED == 0 && node.role is .Button | .TextField | .Switch { stops.push(id) }
+    }
+    move stops
+}
+
+priv fn next_control(scene: ui.Scene<Msg>, back: bool) -> ui.Id {
+    let stops = dialog_stops(scene)
+    let n = stops.len()
+    if n == 0 { return ui.Id.none() }
+    let focus = scene.focused()
+    for i in 0..n {
+        if stops[i] == focus { return stops[if back { (i + n - 1) % n } else { (i + 1) % n }] }
+    }
+    stops[if back { n - 1 } else { 0 }]
+}
+
+// Scroll every container around the control until all of it shows. Returns
+// whether anything had to move.
+priv fn reveal_control(mut scene: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(at) = scene.rect_of(id) else { return false }
+    let .Some(node) = scene.slab.v.decl.find(id) else { return false }
+    let moved = false
+    for k in 0..node.to_u64() {
+        if !(scene.slab.v.decl.kind[k] is ui.engine.Kind.Scroll) || scene.slab.v.decl.end[k] <= node { continue }
+        let owner = scene.slab.v.decl.id[k]
+        let .Some(view) = scene.rect_of(owner) else { continue }
+        let .Some(range) = scene.scroll_range(view.x + view.w / 2.0, view.y + view.h / 2.0) else { continue }
+        if range.key != owner.bits { continue }
+        let dy = if at.y < view.y { at.y - view.y - 12.0 }
+            else if at.y + at.h > view.y + view.h { at.y + at.h - view.y - view.h + 12.0 } else { 0.0 }
+        if dy != 0.0 && scene.eph.scroll_by(owner, dy, range.most, scene.now_ns) { moved = true }
+    }
+    moved
+}
+
+// One step per frame, because a scroll can animate. True when the control can
+// take focus, or never will.
+priv fn walk_focus(mut scene: ui.Scene<Msg>, mut walk: FocusWalk) -> bool {
+    if walk.id.is_none() { walk.id = next_control(scene, walk.back) }
+    if walk.id.is_none() || walk.frames >= 90 { return true }
+    walk.frames += 1
+    if walk.frames == 1 && reveal_control(mut scene, walk.id) { scene.invalidate(); return false }
+    if scene.control(walk.id).is_some() { return true }
+    scene.invalidate()
+    false
+}

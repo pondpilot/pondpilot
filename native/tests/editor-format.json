@@ -1,0 +1,252 @@
+[
+  {
+    "sql": "select distinct a,b from data",
+    "success": true,
+    "result": "SELECT DISTINCT\n  a,\n  b\nFROM\n  data"
+  },
+  {
+    "sql": "select all 1;",
+    "success": true,
+    "result": "SELECT ALL\n  1;"
+  },
+  {
+    "sql": "with recursive foo(a) as (values (1) union all select a+1 from foo where a<3) select * from foo",
+    "success": true,
+    "result": "WITH RECURSIVE\n  foo (a) AS (\n    VALUES\n      (1)\n    UNION ALL\n    SELECT\n      a + 1\n    FROM\n      foo\n    WHERE\n      a < 3\n  )\nSELECT\n  *\nFROM\n  foo"
+  },
+  {
+    "sql": "set variable z=123; use db; reset variable z;",
+    "success": true,
+    "result": "SET VARIABLE z = 123;\n\nUSE db;\n\nRESET VARIABLE z;"
+  },
+  {
+    "sql": "select a, case when x=1 then case when y=0 then 2 else 5 end when x=2 then 1 else null end as z from t",
+    "success": true,
+    "result": "SELECT\n  a,\n  CASE\n    WHEN x = 1 THEN CASE\n      WHEN y = 0 THEN 2\n      ELSE 5\n    END\n    WHEN x = 2 THEN 1\n    ELSE NULL\n  END AS z\nFROM\n  t"
+  },
+  {
+    "sql": "select count(*) over() as n, sum(v) over (partition by id) as s from t;",
+    "success": true,
+    "result": "SELECT\n  count(*) over () AS n,\n  sum(v) over (\n    PARTITION BY\n      id\n  ) AS s\nFROM\n  t;"
+  },
+  {
+    "sql": "select $1, ?;",
+    "success": true,
+    "result": "SELECT\n  $1,\n  ?;"
+  },
+  {
+    "sql": "select 1 as key, 1 as value, 1 as replace;",
+    "success": true,
+    "result": "SELECT\n  1 AS key,\n  1 AS value,\n  1 AS replace;"
+  },
+  {
+    "sql": "select * from t order by all;",
+    "success": true,
+    "result": "SELECT\n  *\nFROM\n  t\nORDER BY ALL;"
+  },
+  {
+    "sql": "select 1; --inline",
+    "success": true,
+    "result": "SELECT\n  1;\n\n--inline"
+  },
+  {
+    "sql": "select * from t where a not in (1,2,3,4,5)",
+    "success": true,
+    "result": "SELECT\n  *\nFROM\n  t\nWHERE\n  a NOT IN (1, 2, 3, 4, 5)"
+  },
+  {
+    "sql": "select date '2024-01-01' + interval '1 day' as dt;",
+    "success": true,
+    "result": "SELECT\n  date '2024-01-01' + interval '1 day' AS dt;"
+  },
+  {
+    "sql": "select case x when 1 then 2 else 3 end from t;",
+    "success": true,
+    "result": "SELECT\n  CASE x\n    WHEN 1 THEN 2\n    ELSE 3\n  END\nFROM\n  t;"
+  },
+  {
+    "sql": "insert or replace into t(a,b) values(1,2);",
+    "success": true,
+    "result": "INSERT OR REPLACE INTO\n  t (a, b)\nVALUES\n  (1, 2);"
+  },
+  {
+    "sql": "select 1 from range(10) as t(i);",
+    "success": true,
+    "result": "SELECT\n  1\nFROM\n  range(10) AS t (i);"
+  },
+  {
+    "sql": "select y from x where z is null and (counter>0 or counter<0)",
+    "success": true,
+    "result": "SELECT\n  y\nFROM\n  x\nWHERE\n  z IS NULL\n  AND (\n    counter > 0\n    OR counter < 0\n  )"
+  },
+  {
+    "sql": "select distinct on (x) x, y from t order by x, y;",
+    "success": true,
+    "result": "SELECT DISTINCT\n  ON (x) x,\n  y\nFROM\n  t\nORDER BY\n  x,\n  y;"
+  },
+  {
+    "sql": "select 1 as first, 2 as last, 3 as session",
+    "success": true,
+    "result": "SELECT\n  1 AS first,\n  2 AS last,\n  3 AS session"
+  },
+  {
+    "sql": "select x as id from t where x is distinct from y;",
+    "success": true,
+    "result": "SELECT\n  x AS id\nFROM\n  t\nWHERE\n  x IS DISTINCT FROM y;"
+  },
+  {
+    "sql": "set threads=4; reset threads;",
+    "success": true,
+    "result": "SET\n  threads = 4;\n\nRESET threads;"
+  },
+  {
+    "sql": "select $$x';$$, 'a | b', [1,2] from foo",
+    "success": true,
+    "result": "SELECT\n  $$x';$$,\n  'a | b',\n  [1, 2]\nFROM\n  foo"
+  },
+  {
+    "sql": "select count(*) over (partition by region order by ts) from data;",
+    "success": true,
+    "result": "SELECT\n  count(*) over (\n    PARTITION BY\n      region\n    ORDER BY\n      ts\n  )\nFROM\n  data;"
+  },
+  {
+    "sql": "select case when active and total>0 then amount else 0 end as score from data",
+    "success": true,
+    "result": "SELECT\n  CASE\n    WHEN active\n    AND total > 0 THEN amount\n    ELSE 0\n  END AS score\nFROM\n  data"
+  },
+  {
+    "sql": "select case when x>5 then 'hi' else 'lo' end as v from data",
+    "success": true,
+    "result": "SELECT\n  CASE\n    WHEN x > 5 THEN 'hi'\n    ELSE 'lo'\n  END AS v\nFROM\n  data"
+  },
+  {
+    "sql": "with a as (select x from data), b as (select y from t) select a.x,b.y from a left join b on a.id=b.id and b.v=2",
+    "success": true,
+    "result": "WITH\n  a AS (\n    SELECT\n      x\n    FROM\n      data\n  ),\n  b AS (\n    SELECT\n      y\n    FROM\n      t\n  )\nSELECT\n  a.x,\n  b.y\nFROM\n  a\n  LEFT JOIN b ON a.id = b.id\n  AND b.v = 2"
+  },
+  {
+    "sql": "select * from a join b using (id) where a.id in (1,2,3) and b.n between 1 and 3",
+    "success": true,
+    "result": "SELECT\n  *\nFROM\n  a\n  JOIN b USING (id)\nWHERE\n  a.id IN (1, 2, 3)\n  AND b.n BETWEEN 1 AND 3"
+  },
+  {
+    "sql": "select x::int,sum(v) over(partition by a order by ts rows between unbounded preceding and current row) as run from t qualify rank() over(order by ts)=1",
+    "success": true,
+    "result": "SELECT\n  x::int,\n  sum(v) over (\n    PARTITION BY\n      a\n    ORDER BY\n      ts ROWS BETWEEN unbounded preceding\n      AND current row\n  ) AS run\nFROM\n  t\nQUALIFY\n  rank() over (\n    ORDER BY\n      ts\n  ) = 1"
+  },
+  {
+    "sql": "select list_transform([1,2,3], x -> x * 2) as vals, {'a':42} as payload;",
+    "success": true,
+    "result": "SELECT\n  list_transform([1, 2, 3], x -> x * 2) AS vals,\n  {'a': 42} AS payload;"
+  },
+  {
+    "sql": "create temp table items as select 42 as id; insert into items values (1),(2); update items set x=1,y=2 where id=1; delete from items where id=2; drop table items;",
+    "success": true,
+    "result": "CREATE TEMP TABLE items AS\nSELECT\n  42 AS id;\n\nINSERT INTO\n  items\nVALUES\n  (1),\n  (2);\n\nUPDATE items\nSET\n  x = 1,\n  y = 2\nWHERE\n  id = 1;\n\nDELETE FROM items\nWHERE\n  id = 2;\n\nDROP TABLE items;"
+  },
+  {
+    "sql": "create or replace view demo as select * from data;",
+    "success": true,
+    "result": "CREATE OR REPLACE VIEW demo AS\nSELECT\n  *\nFROM\n  data;"
+  },
+  {
+    "sql": "select * from read_csv('file.csv', header=true, delim=',') order by 1 limit 10 offset 2;",
+    "success": true,
+    "result": "SELECT\n  *\nFROM\n  read_csv('file.csv', header = TRUE, delim = ',')\nORDER BY\n  1\nLIMIT\n  10\nOFFSET\n  2;"
+  },
+  {
+    "sql": "select 1 union all select 2 except select 3",
+    "success": true,
+    "result": "SELECT\n  1\nUNION ALL\nSELECT\n  2\nEXCEPT\nSELECT\n  3"
+  },
+  {
+    "sql": "select * from (select x, y from data where x>99) t",
+    "success": true,
+    "result": "SELECT\n  *\nFROM\n  (\n    SELECT\n      x,\n      y\n    FROM\n      data\n    WHERE\n      x > 99\n  ) t"
+  },
+  {
+    "sql": "select sum(x) filter (where active) from data",
+    "success": true,
+    "result": "SELECT\n  sum(x) filter(\n    WHERE\n      active\n  )\nFROM\n  data"
+  },
+  {
+    "sql": "select cast(3.14 as decimal(5,2)), -2, 1+2, (x+y)*3 from t",
+    "success": true,
+    "result": "SELECT\n  cast(3.14 AS decimal(5, 2)),\n  -2,\n  1 + 2,\n  (x + y) * 3\nFROM\n  t"
+  },
+  {
+    "sql": "select 1 -- hello\nfrom data; -- next\nselect 2;",
+    "success": true,
+    "result": "SELECT\n  1 -- hello\nFROM\n  data;\n\n-- next\nSELECT\n  2;"
+  },
+  {
+    "sql": "-- intro\nselect x, /* keep */ y from data",
+    "success": true,
+    "result": "-- intro\nSELECT\n  x,\n  /* keep */\n  y\nFROM\n  data"
+  },
+  {
+    "sql": "select 'a;🦆',1+2 as x; -- then\nselect * from tbl;",
+    "success": true,
+    "result": "SELECT\n  'a;🦆',\n  1 + 2 AS x;\n\n-- then\nSELECT\n  *\nFROM\n  tbl;"
+  },
+  {
+    "sql": "select 1 as value,2 as region,3 as date from data;",
+    "success": true,
+    "result": "SELECT\n  1 AS value,\n  2 AS region,\n  3 AS date\nFROM\n  data;"
+  },
+  {
+    "sql": "from data select * where foo is not null",
+    "success": true,
+    "result": "FROM\n  data\nSELECT\n  *\nWHERE\n  foo IS NOT NULL"
+  },
+  {
+    "sql": "select * exclude (a,b) replace (x+1 as x) from data group by all",
+    "success": true,
+    "result": "SELECT\n  * exclude (a, b) replace(x + 1 AS x)\nFROM\n  data\nGROUP BY ALL"
+  },
+  {
+    "sql": "select * from data where x in (select y from other) order by y desc nulls last;",
+    "success": true,
+    "result": "SELECT\n  *\nFROM\n  data\nWHERE\n  x IN (\n    SELECT\n      y\n    FROM\n      other\n  )\nORDER BY\n  y DESC nulls last;"
+  },
+  {
+    "sql": "create table people(id int primary key,name varchar not null);",
+    "success": true,
+    "result": "CREATE TABLE people (id int PRIMARY key, name varchar NOT NULL);"
+  },
+  {
+    "sql": "describe data; show tables; summarize select * from data;",
+    "success": true,
+    "result": "DESCRIBE data;\n\nshow tables;\n\nSUMMARIZE\nSELECT\n  *\nFROM\n  data;"
+  },
+  {
+    "sql": "select 1;select 2;select 3;",
+    "success": true,
+    "result": "SELECT\n  1;\n\nSELECT\n  2;\n\nSELECT\n  3;"
+  },
+  {
+    "sql": "select abs(x), lower(name), coalesce(a,b,c) from sales group by 1,2,3 having x>2",
+    "success": true,
+    "result": "SELECT\n  abs(x),\n  lower(name),\n  coalesce(a, b, c)\nFROM\n  sales\nGROUP BY\n  1,\n  2,\n  3\nHAVING\n  x > 2"
+  },
+  {
+    "sql": "with item as (select 1 as n) select item.n from item",
+    "success": true,
+    "result": "WITH\n  item AS (\n    SELECT\n      1 AS n\n  )\nSELECT\n  item.n\nFROM\n  item"
+  },
+  {
+    "sql": "select $1 as price, $x as x, ? as foo",
+    "success": false,
+    "result": "select $1 as price, $x as x, ? as foo"
+  },
+  {
+    "sql": "select 'unterminated",
+    "success": false,
+    "result": "select 'unterminated"
+  },
+  {
+    "sql": "select foo from (",
+    "success": false,
+    "result": "select foo from ("
+  }
+]

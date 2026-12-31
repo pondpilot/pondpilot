@@ -1,7 +1,7 @@
 import { Button, Group, Menu } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { LOCAL_STORAGE_KEYS } from '@models/local-storage';
-import { RunScriptMode } from '@models/sql-script';
+import { RunScriptMode, ScriptLanguage } from '@models/sql-script';
 import {
   IconChevronDown,
   IconChevronRight,
@@ -13,10 +13,12 @@ import { setDataTestId } from '@utils/test-id';
 
 interface RunQueryButtonProps {
   disabled?: boolean;
+  language: ScriptLanguage;
   onRunClick: (mode: RunScriptMode) => void;
 }
 
-export const RunQueryButton = ({ disabled, onRunClick }: RunQueryButtonProps) => {
+export const RunQueryButton = ({ disabled, language, onRunClick }: RunQueryButtonProps) => {
+  const selectionLabel = language === 'prql' ? 'Run up to cursor' : 'Run selection';
   const [defaultOption, setDefaultOption] = useLocalStorage<RunScriptMode>({
     key: LOCAL_STORAGE_KEYS.RUN_QUERY_BUTTON_VALUE,
     defaultValue: 'all',
@@ -24,7 +26,7 @@ export const RunQueryButton = ({ disabled, onRunClick }: RunQueryButtonProps) =>
 
   const buttonText = {
     all: 'Run',
-    selection: 'Run Selection',
+    selection: language === 'prql' ? 'Run up to Cursor' : 'Run Selection',
   }[defaultOption];
 
   return (
@@ -38,7 +40,7 @@ export const RunQueryButton = ({ disabled, onRunClick }: RunQueryButtonProps) =>
         {buttonText}
       </Button>
       <Menu
-        width={176}
+        width={196}
         shadow="md"
         position="bottom-start"
         closeOnItemClick={false}
@@ -78,7 +80,7 @@ export const RunQueryButton = ({ disabled, onRunClick }: RunQueryButtonProps) =>
             }
             onClick={() => onRunClick('selection')}
           >
-            Run selection
+            {selectionLabel}
           </Menu.Item>
           <Menu.Divider />
           <Menu width={156} shadow="md" position="right-start" closeOnItemClick={false}>
@@ -96,7 +98,7 @@ export const RunQueryButton = ({ disabled, onRunClick }: RunQueryButtonProps) =>
                 rightSection={defaultOption === 'selection' ? '✓' : null}
                 onClick={() => setDefaultOption('selection')}
               >
-                Run selection
+                {selectionLabel}
               </Menu.Item>
             </Menu.Dropdown>
           </Menu>

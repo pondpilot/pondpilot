@@ -1,0 +1,138 @@
+namespace pond
+
+// The desktop app has versions of its own, see native/VERSION. Its releases
+// are tagged desktop-v0.1.0 next to those of the web app, which it ignores.
+// Desktop packages carry these highlights so opening What's New never
+// requires a connection. Put the newest entry first.
+priv const SETTINGS_VERSION: str = "v0.1.0"
+priv const SETTINGS_TAG: str = "desktop-"
+priv const SETTINGS_RELEASES: u64 = 1
+
+priv struct SettingsRelease { tag: str, date: str, title: str, changes: Vec<str> }
+
+priv fn settings_release(_index: u64) -> SettingsRelease {
+    SettingsRelease {
+        tag: SETTINGS_VERSION, date: "Preview", title: "PondPilot on your desktop"
+        changes: [
+            "PondPilot now runs as a native app with DuckDB 2.0.1. It opens local files in place, uses all processor cores and moves large joins to disk."
+            "Each script tab has its own DuckDB session. Selecting a database or schema in one tab leaves your other tabs alone."
+            "Query CSV, JSON, Parquet, Excel, SAS, SPSS and Stata files, DuckDB and SQLite databases, and remote sources such as S3, Iceberg, DuckLake, Quack and MotherDuck."
+            "This is a preview. Desktop versions are numbered separately from those of the web app."
+        ]
+    }
+}
+
+// As on the web, a missing version means first use. Unknown version schemes
+// should never be treated as old installations.
+priv fn settings_version(tag: str) -> Option<Vec<u64>> {
+    let numbers = (std.text.strip_prefix(tag, "v") ?? tag.clone()).split(".")
+    if numbers.len() != 3 { return .None }
+    let result: Vec<u64> = []
+    for number in numbers {
+        if number.is_empty() { return .None }
+        for c in number.chars() { if c < '0' || c > '9' { return .None } }
+        let component = std.num.parse_u64(number) catch {
+            std.Malformed {} => return .None
+            std.Overflow {} => return .None
+        }
+        result.push(component)
+    }
+    .Some(move result)
+}
+
+priv fn settings_newer(tag: str, seen: str) -> bool {
+    let .Some(a) = settings_version(tag) else { return false }
+    let .Some(b) = settings_version(seen) else { return false }
+    for i in 0..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+priv fn settings_release_unread(s: State) -> bool { settings_newer(SETTINGS_VERSION, s.seen_release) }
+
+priv fn settings_mark_read(mut s: State) {
+    if s.seen_release.is_empty() || settings_release_unread(s) { s.seen_release = SETTINGS_VERSION }
+}
+
+priv fn settings_release_alert(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if !settings_release_unread(s) || s.settings.open { return }
+    v.row("releaseAlert", ui.Box { pad: ui.Insets.xy(16.0, 8.0), gap: 10.0, align: .Center,
+        style: v.style(background(p.active)) }) { mut v =>
+        v.text("title", "PondPilot $SETTINGS_VERSION is here", v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
+        v.describe_heading()
+        stretch(mut v)
+        v.button_styled("cancel", "Cancel", v.style(button(p, false)), settings_message(.DismissRelease))
+        v.button_styled("open", "Read Release Notes", v.style(button(p, true)), settings_message(.WhatsNew))
+        v.button_styled("close", "Dismiss", v.style(button(p, false)), settings_message(.DismissRelease))
+    }
+}
+
+priv fn settings_versions(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let selected = s.settings.release
+    let current = settings_entry(s, selected)
+    let inset = std.num.max(24.0, (v.width() - 915.0) / 2.0)
+    let compact = v.height() < 700.0
+    v.col("releases", ui.Box { gap: 14.0, pad: ui.Insets.xy(inset, 18.0), h: .Fill }) { mut v =>
+        v.describe_dialog()
+        v.row("heading", ui.Box { align: .Center }) { mut v =>
+            settings_title("title", "What's New", 23.0, p, mut v)
+            stretch(mut v)
+            settings_action("close", "Close   Esc", false, .Back, p, mut v)
+            settings_dialog_tab(mut v, true)
+        }
+        v.row("feed", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let base = s.settings.feed.base
+            let source = if s.settings.feed.items.is_empty() { "Bundled release notes" } else { "Latest release notes" }
+            if base.is_empty() {
+                settings_hint("invalid", "$source · The configured release server is unavailable.", p, mut v)
+            } else {
+                settings_hint("source", "$source · Online source: $base", p, mut v)
+                if settings_loading_releases(s) { settings_action("cancel", "Cancel download", false, .CancelReleases, p, mut v) }
+                else if settings_pending(s) { settings_disabled("load", "Load online releases", settings_message(.LoadReleases), p, mut v) }
+                else { settings_action("load", "Load online releases", false, .LoadReleases, p, mut v) }
+            }
+        }
+        rule(mut v, "line", p)
+        v.row("panes", ui.Box { gap: 22.0, h: .Fill }) { mut v =>
+            v.scroll("versions", ui.Box { w: .Fixed { pt: 182.0 }, h: .Fill, gap: 3.0 }) { mut v =>
+                for i in 0..settings_release_count(s) {
+                    let entry = settings_entry(s, i)
+                    let badge = if settings_newer(entry.tag, s.seen_release) { "   ·   New" } else { "" }
+                    let active = selected == i
+                    let label = "${entry.tag}$badge"
+                    v.col("v$i", ui.Box { gap: 3.0, pad: ui.Insets.xy(12.0, 6.0),
+                        style: v.style(ui.Style { pad: ui.Insets.all(0.0), ..button(p, active) }) }) { mut v =>
+                        v.text("version", label, v.style(ink(if active { p.accent } else { p.ink }, 13.0, ui.FACE_MEDIUM)))
+                        if !compact {
+                            v.text("date", entry.date, v.style(ink(if active { p.ink } else { p.muted }, 12.0, ui.FACE_REGULAR)))
+                        }
+                    }
+                    v.on_click(settings_message(.Release { index: i }))
+                    v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "$label    ${entry.date}")
+                }
+            }
+            v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(background(p.border)) })
+            v.scroll("detail$selected", ui.Box { h: .Fill }) { mut v =>
+                v.col("content", ui.Box { gap: 16.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                    v.text("version", "${current.tag}    ·    ${current.date}", v.style(ink(p.accent, 13.0, ui.FACE_MEDIUM)))
+                    v.text_box("title", current.title, .Fill, .Hug, v.style(ink(p.ink, 20.0, ui.FACE_SEMIBOLD)))
+                    v.describe_heading()
+                    for i in 0..current.changes.len() {
+                        v.row_ix(i, ui.Box { gap: 10.0 }) { mut v =>
+                            v.text("dot", "•", v.style(ink(p.accent, 14.0, ui.FACE_BOLD)))
+                            v.decorative()
+                            v.text_box("summary", current.changes[i], .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+                        }
+                    }
+                    settings_action("full", "View ${current.tag} on GitHub", true, .ViewRelease, p, mut v)
+                }
+            }
+        }
+        if !s.settings.notice.is_empty() { settings_hint("notice", s.settings.notice, p, mut v) }
+        v.row("actions", ui.Box { align: .Center }) { mut v =>
+            settings_action("all", "View all releases", false, .Releases, p, mut v)
+            stretch(mut v)
+            settings_primary("done", "Got it!", .Back, p, mut v)
+            settings_dialog_tab(mut v, false)
+        }
+    }
+}

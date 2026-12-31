@@ -1,0 +1,1167 @@
+namespace pond
+
+test "chart configuration survives JSON, repairs suggestions and preserves explicit clears" {
+    let cols: Vec<ChartColumn> = [
+        ChartColumn { name: "name", kind: .Category },
+        ChartColumn { name: "when", kind: .Time },
+        ChartColumn { name: "qty", kind: .Number },
+        ChartColumn { name: "amount", kind: .Number }
+    ]
+    let c = std.json.decode<ChartConfig>("{}")?
+    chart_validate(mut c, cols)
+    assert c.x == "when" && c.y == "qty" && c.group_by == "name"
+    c.additional_y = ["qty", "name", "stale", "amount", "amount"]
+    c.title = "Sales"
+    c.sort = .YDesc
+    c.scheme = .Purple
+    c.kind = .Line
+    chart_validate(mut c, cols)
+    assert c.group_by.is_empty() && c.additional_y == ["amount"]
+    assert std.json.decode<ChartConfig>(std.json.encode(c))? == c
+    c.x = ""
+    chart_validate(mut c, cols)
+    assert c.x.is_empty()
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, SAMPLE, DEFAULT_SQL)
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.total == 36 && g.rows[0][1] == .Some("North")
+        assert inspect(g.id, CHART_SCHEMA)
+        Duck.wait(g.id)
+        let columns = chart_read_schema(g.id)
+        let sample = ChartConfig {}
+        chart_validate(mut sample, columns)
+        assert sample.x == "order_month" && sample.y == "total_revenue" && sample.group_by == "region"
+        assert !chart_choose(mut sample, columns, .Y, "region")
+        assert !chart_choose(mut sample, columns, .Group, "total_orders")
+        assert chart_choose(mut sample, columns, .X, "region")
+        assert chart_choose(mut sample, columns, .Y, "total_orders")
+        assert chart_choose(mut sample, columns, .Group, "")
+        let orders = chart_test_read(g.id, sample)
+        assert orders.keys == ["North", "West", "South"] && orders.count == 3
+        assert orders.series[0].points[0].value == 9465.0 && orders.series[0].points[2].value == 8407.0
+        assert chart_choose(mut sample, columns, .X, "") && chart_choose(mut sample, columns, .Y, "")
+        chart_validate(mut sample, columns)
+        assert sample.x.is_empty() && sample.y.is_empty() && sample.group_by.is_empty()
+        assert g.total == 36 && g.rows[0][1] == .Some("North")
+    }
+}
+
+test "chart inspection uses the whole result, escapes identifiers and keeps the reader paginable" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, SAMPLE, "SELECT (i%5)::VARCHAR AS \"x\"\"key\", i AS \"sum\", i*2 AS \"extra\" FROM range(500) t(i)")
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.error.is_empty() && g.total == 500 && g.rows.len() == PAGE
+        assert inspect(g.id, CHART_SCHEMA)
+        Duck.wait(g.id)
+        let cols = chart_read_schema(g.id)
+        let c = ChartConfig { additional_y: ["extra"], sort: .YDesc }
+        chart_validate(mut c, cols)
+        assert c.x == "x\"key" && c.y == "sum"
+        assert inspect(g.id, chart_sql(c))
+        Duck.wait(g.id)
+        let buf = Vec.filled<u8>(CELL_BYTES, 0)
+        assert read_value(g.id, 0, 0, 0, mut buf) == .Some("")
+        let d = chart_read_data(g.id, c)
+        assert d.count == 10 && d.keys.len() == 5 && d.series.len() == 2
+        assert d.keys[0] == "4" && d.series[0].points[0].value == 25150.0
+        assert d.series[1].points[0].value == 50300.0
+        scroll_rows(mut g, 499, 12)
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.rows[g.top - g.offset][1] == .Some("488")
+    }
+}
+
+priv fn chart_test_drain(mut s: State) needs { Duck, std.sys.Clock, std.sys.Process, ui.WindowHost } {
+    for i in 0..5 {
+        if !s.chart.busy { break }
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+    }
+    assert !s.chart.busy
+}
+
+test "chart requests settle, coalesce edits and drain before returning to the table" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let s = State { tabs: [tab(SAMPLE, DEFAULT_SQL)] }
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, SAMPLE, "SELECT (i%11)::VARCHAR AS k, i AS n, -i AS neg FROM range(1000) t(i)")
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        chart_update(mut s, .Open)
+        assert s.chart.open && s.chart.busy
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+        assert s.chart.busy && s.chart.job == .Data
+        chart_update(mut s, .Aggregate { agg: .Average })
+        chart_update(mut s, .Order { sort: .YAsc })
+        assert s.chart.busy && s.chart.job == .Restart
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+        assert !s.chart.busy && s.chart.data.count == 11
+        chart_update(mut s, .Poll)
+        assert !s.chart.busy
+        chart_update(mut s, .Kind { kind: .Pie })
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+        assert s.chart.data.count == 10 && s.chart.data.keys[9] == "Other"
+        chart_update(mut s, .Fullscreen)
+        assert s.chart.fullscreen
+        chart_update(mut s, .Close)
+        assert !s.chart.fullscreen && s.chart.open
+        chart_update(mut s, .Kind { kind: .Line })
+        chart_update(mut s, .Close)
+        assert s.chart.busy && s.chart.job == .Leave
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+        assert !s.chart.busy && !s.chart.open
+        assert s.grid.rows.len() == PAGE
+        assert s.tabs[0].meta.info.chart.kind == .Line
+        run_query(mut s.grid, "", "SELECT i % 12 AS month, i AS sales, 2*i AS orders FROM range(200000) t(i)")
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        scroll_rows(mut s.grid, 17341, 12)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        let offset = s.grid.offset
+        let first = s.grid.rows[s.grid.top - offset][1].clone()
+        s.tabs[0].meta.info.chart = ChartConfig { x: "month", y: "sales", configured: true }
+        chart_update(mut s, .Open)
+        Duck.wait(s.grid.id)
+        chart_update(mut s, .Poll)
+        assert s.chart.job == .Data
+        chart_update(mut s, .Menu { which: .Y })
+        chart_update(mut s, .Column { name: "orders" })
+        assert s.chart.busy && s.chart.job == .Restart
+        let second = document_tab(mut s, "", "SELECT 42", "Other")
+        push_tab(mut s, move second)
+        assert !s.chart.open && s.tabs[0].meta.parked_chart.busy
+        run_query(mut s.grid, "", "SELECT 'other' AS category, 42 AS amount")
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        chart_update(mut s, .Open)
+        chart_test_drain(mut s)
+        assert s.chart.data.count == 1 && s.chart.data.keys[0] == "other"
+        for i in 0..3 {
+            Duck.wait(s.tabs[0].meta.parked.id)
+            poll_tabs(mut s)
+        }
+        assert !has_jobs(s) && s.chart.data.series[0].points[0].value == 42.0
+        let second_id = s.grid.id
+        activate(mut s, 0)
+        defer Duck.close(second_id)
+        assert s.chart.data.count == 12 && s.chart.data.series[0].name == "orders"
+        assert s.chart.data.series[0].points[0].value == 12.0 * 16666.0 * 16667.0
+        chart_update(mut s, .Order { sort: .XDesc })
+        chart_update(mut s, .Table)
+        assert s.chart.job == .Leave
+        chart_test_drain(mut s)
+        assert !s.chart.open && s.grid.offset == offset && s.grid.rows[s.grid.top - offset][1] == first
+        chart_update(mut s, .Open)
+        chart_test_drain(mut s)
+        assert s.chart.data.keys[0] == "11" && s.chart.data.series[0].name == "orders"
+        chart_update(mut s, .Table)
+        scroll_rows(mut s.grid, 199988, 12)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        assert s.grid.rows[s.grid.top - s.grid.offset][1] == .Some("199988")
+    }
+}
+
+test "chart labels fit Unicode boundaries, compact ticks, and preserve wide integer tooltips" {
+    assert chart_fit("猫🐦猫", 4) == "猫…"
+    assert chart_fit("  A\nB ", 10) == "A B"
+    assert chart_compact(1500.0) == "1.5K"
+    assert chart_compact(-1000000000.0) == "-1B"
+    assert chart_compact(0.25) == "0.25"
+    assert chart_tooltip_value(ChartPoint { index: 0, raw: "9007199254740993", value: 9007199254740992.0 }) == "9,007,199,254,740,993"
+    assert chart_tooltip_value(ChartPoint { index: 0, raw: "-1234.56", value: -1234.56 }) == "-1,234.56"
+    assert chart_color(.Purple, 10) == chart_color(.Purple, 0)
+}
+
+priv fn chart_fixture(n: u64, groups: u64) -> ChartData {
+    let data = ChartData {}
+    for j in 0..groups { data.series.push(ChartSeries { name: "Metric ${j + 1}" }) }
+    for i in 0..n {
+        data.keys.push("Month ${i + 1}")
+        for j in 0..groups {
+            let y = (i * 2 + j) % 12 + 1
+            data.series[j].points.push(ChartPoint { index: i, value: y.to_f64(), raw: "$y" })
+            data.count += 1
+        }
+    }
+    move data
+}
+
+// The coverage fixture uses two series. The grouping picker accepts
+// string and boolean columns, so expose parity as a category.
+priv const CHART_TEST_SALES: str = "SELECT i%3 AS x, i+1 AS y, (i%2)::VARCHAR AS g FROM range(300) t(i) ORDER BY i"
+
+test "every chart family has one target for every value and no invalid geometry" {
+    let kinds: [ChartType; 7] = [.Bar, .Horizontal, .Stacked, .Line, .Area, .Scatter, .Pie]
+    for kind in kinds {
+        let c = ChartConfig { x: "Month", y: "Orders", kind, title: "Annual revenue" }
+        let d = chart_fixture(8, if kind == .Pie { 1 } else { 3 })
+        for width in [320.0f32, 950.0f32] {
+            let plot = chart_plot(c, d, palette(true), width, 300.0)
+            assert plot.hits.len() == d.count
+            assert plot.labels.len() > 4
+            for hit in plot.hits {
+                assert hit.anchor.x >= 0.0 && hit.anchor.x <= plot.size.w
+                assert hit.anchor.y >= 0.0 && hit.anchor.y <= plot.size.h
+            }
+            if kind == .Pie { assert plot.slices.len() == 8 }
+            if kind == .Line || kind == .Area { assert plot.paths.len() == 3 }
+        }
+    }
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let s = State { tabs: [tab("", "")] }
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", CHART_TEST_SALES)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        assert s.grid.total == 300 && s.grid.rows.len() == PAGE
+        grid_pick(mut s.grid, "row", 7, 0, ui.Mods {})
+        for kind in kinds {
+            let config = ChartConfig { kind, x: "x", y: "y", configured: true, sort: .XAsc,
+                group_by: if kind == .Stacked { "g" } else { "" }, title: "Sales" }
+            s.tabs[0].meta.info.chart = config.clone()
+            chart_update(mut s, .Open)
+            chart_test_drain(mut s)
+            chart_update(mut s, .Fullscreen)
+            assert s.chart.fullscreen && s.chart.data.keys == ["0", "1", "2"]
+            let totals = Vec.filled<f64>(3, 0.0)
+            for series in s.chart.data.series {
+                for point in series.points { totals[point.index] += point.value }
+            }
+            assert totals == [14950.0, 15050.0, 15150.0]
+            for light in [false, true] {
+                let p = palette(light)
+                let plot = chart_plot(config, s.chart.data, p, 585.0, 227.0)
+                assert plot.hits.len() == if kind == .Stacked { 6 } else { 3 }
+                let tip = chart_overlay(plot, config, s.chart.data, p, ChartHover { index: .Some(0) })
+                assert tip.labels[0].text == "0"
+                if kind == .Stacked {
+                    assert tip.labels[2].text == "7,400" && tip.labels[4].text == "7,550"
+                } else { assert tip.labels[2].text == "14,950" }
+                let png = chart_png(plot) ?? []
+                chart_assert_png(png, 585, 227, p.surface)
+            }
+            chart_update(mut s, .Table)
+            assert !s.chart.open && s.grid.top == 0 && s.grid.offset == 0
+            assert grid_selected(s.grid.selection, 7, 0) && s.grid.rows[7][1] == .Some("8")
+            chart_update(mut s, .Open)
+            chart_test_drain(mut s)
+            assert s.tabs[0].meta.info.chart == config && s.chart.data.keys.len() == 3
+            chart_update(mut s, .Table)
+        }
+        scroll_rows(mut s.grid, 288, 12)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        assert s.grid.rows[299 - s.grid.offset][1] == .Some("300") && grid_selected(s.grid.selection, 7, 0)
+    }
+}
+
+test "chart hover and keyboard inspection pair values and skip missing metrics" {
+    let c = ChartConfig { x: "Month", y: "Sales", kind: .Area, additional_y: ["Spend", "Count"] }
+    let d = chart_fixture(1000, 3)
+    let p = palette(false)
+    let plot = chart_plot(c, d, p, 860.0, 540.0)
+    let anchor = plot.hits[423].anchor
+    let hit = chart_pick(plot, anchor.x, anchor.y)
+    assert hit.index.is_some()
+    let tip = chart_overlay(plot, c, d, p, hit)
+    assert tip.labels.len() == 7
+    let v = ui.View.empty<Msg>(860.0, 540.0)
+    chart_native(plot, d.count, hit, tip.rects[0..tip.tooltip_start], mut v)
+    v.finish_build()
+    assert v.decl.canvases.len() >= 12
+    for canvas in v.decl.canvases { assert canvas.dropped == 0 }
+    assert v.decl.tris.len() == 5994
+    let pointer = ui.InputEvent { kind: .Key { key: .Right, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.zero(), mods: ui.Mods {}, time_ns: 0 }
+    assert chart_pointer(move pointer, plot, hit) is .Send(_)
+}
+
+// rsvg-convert emits RGB and resvg emits RGBA. The first pixel in a PNG
+// scanline has no left neighbor and the first row has no prior row, so the
+// top-left sample is exact for all five standard PNG filters.
+priv fn chart_assert_png(png: [u8], w: u64, h: u64, bg: ui.Color) {
+    assert png.len() > 1000 && png[0] == 137 && png[1] == 80 && png[2] == 78 && png[3] == 71
+    assert std.bytes.load_u32_be(png, 16).to_u64() == w * 2 && std.bytes.load_u32_be(png, 20).to_u64() == h * 2
+    assert png[24] == 8 && (png[25] == 2 || png[25] == 6) && png[28] == 0
+    let idat = std.bytes.Bytes.new()
+    let at: u64 = 8
+    while at + 12 <= png.len() {
+        let n = std.bytes.load_u32_be(png, at).to_u64()
+        assert at + n + 12 <= png.len()
+        if std.bytes.load_u32_be(png, at + 4) == 0x49444154 {
+            idat.push_bytes(png[at + 8..at + 8 + n])
+        }
+        at += n + 12
+    }
+    let channels: u64 = if png[25] == 2 { 3 } else { 4 }
+    let size = (w * 2 * channels + 1) * h * 2
+    let pixels = std.compress.deflate.inflate_zlib(idat, std.compress.deflate.Options { max_out: size }) ?? []
+    assert pixels.len() == size && pixels[0] <= 4
+    assert pixels[1] == ui.linear_to_srgb_u8(bg.r) && pixels[2] == ui.linear_to_srgb_u8(bg.g)
+    assert pixels[3] == ui.linear_to_srgb_u8(bg.b) && (channels == 3 || pixels[4] == 255)
+}
+
+test "chart PNG output is double scale and renders escaped labels" {
+    provide { std.sys.Host } {
+        let kinds: [ChartType; 7] = [.Bar, .Horizontal, .Stacked, .Line, .Area, .Scatter, .Pie]
+        for kind in kinds {
+            let c = ChartConfig { x: "X", y: "Y", title: "<chart> & 🍊", kind }
+            let d = chart_fixture(9, if kind == .Pie { 1 } else { 2 })
+            for light in [false, true] {
+                let plot = chart_plot(c, d, palette(light), 500.0, 320.0)
+                let svg = chart_svg(plot)
+                assert svg.contains("&lt;chart&gt; &amp; 🍊")
+                assert svg.contains("height='100%' fill='${chart_svg_color(palette(light).surface)}'")
+                let png = chart_png(plot) ?? []
+                assert png.len() > 2000
+                assert png[16] == 0 && png[17] == 0 && png[18] == 3 && png[19] == 232
+                assert png[20] == 0 && png[21] == 0 && png[22] == 2 && png[23] == 128
+                chart_assert_png(png, 500, 320, palette(light).surface)
+            }
+        }
+    }
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
+        let dir = std.r#test.TempDir.with_prefix("pond-chart-denied")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("chart.png")?
+        let forbidden = dir.join("missing/chart.png")?
+        let s = State { tabs: [tab(SAMPLE, DEFAULT_SQL)] }
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, SAMPLE, DEFAULT_SQL)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        s.tabs[0].meta.info.chart = ChartConfig { x: "region", y: "total_revenue", configured: true }
+        chart_update(mut s, .Open)
+        chart_test_drain(mut s)
+        let plot = chart_plot(s.tabs[0].meta.info.chart, s.chart.data, palette(s.light), 585.0, 227.0)
+        let ready = chart_png(plot) ?? []
+        if std.os.target() is .Linux {
+            // The test layer denies pipe creation. Never take the user's
+            // actual selection to verify the clipboard failure path.
+            provide { std.sys.Process.Test } {
+                assert !std.sys.allows_native_spawn()
+                let message = chart_deliver_png(mut s, move ready, true)
+                assert message.contains("Clipboard unavailable") && s.picker.kind.is_empty()
+            }
+        }
+        chart_update(mut s, .Export { width: 585.0, height: 227.0, clipboard: false })
+        assert s.picker.kind == "save" && s.chart.notice.is_empty()
+        picker_finish(mut s, .Unavailable)
+        assert s.picker.manual && s.picker.error.contains("unavailable")
+        assert picker_message(mut s, .DialogText { text: forbidden.clone(), detail: false })
+        assert picker_message(mut s, .Confirm)
+        assert s.picker.manual && !s.picker.error.is_empty() && s.chart.notice.is_empty()
+        assert (try std.sys.Fs.stat(forbidden)).is_err()
+        let png = s.picker.content.clone()
+        assert picker_message(mut s, .DialogText { text: path.clone(), detail: false })
+        assert picker_message(mut s, .Confirm)
+        assert s.chart.notice == "PNG saved" && s.picker.kind.is_empty()
+        assert (std.sys.Fs.read(path) ?? []) == png
+        chart_assert_png(png, 585, 227, palette(s.light).surface)
+        assert s.grid.total == 36
+    }
+}
+
+test "native chart controls render in compact and fullscreen layouts, with every drawer" {
+    let s = State { tabs: [tab(SAMPLE, DEFAULT_SQL)] }
+    s.chart = ChartState {
+        open: true, data: chart_fixture(12, 3)
+        columns: [
+            ChartColumn { name: "Month", kind: .Time }, ChartColumn { name: "Sales", kind: .Number },
+            ChartColumn { name: "Country", kind: .Category }, ChartColumn { name: "Qty", kind: .Number }
+        ]
+    }
+    chart_validate(mut s.tabs[0].meta.info.chart, s.chart.columns)
+    let menus: [ChartMenu; 10] = [.Hidden, .Type, .X, .Y, .Group, .Compare, .Aggregate, .Order, .Settings, .Legend]
+    for menu in menus {
+        s.chart.menu = menu
+        for width in [530.0f32, 600.0f32, 850.0f32, 1360.0f32] {
+            s.chart.fullscreen = width > 1000.0
+            let v = ui.View.empty<Msg>(width, 720.0)
+            chart_view(s, palette(false), mut v)
+            v.finish_build()
+            assert v.node_count() > 12
+            assert !v.decl.paint_texts.is_empty()
+        }
+    }
+}
+
+priv fn chart_test_read(id: u64, c: ChartConfig) -> ChartData needs { Duck } {
+    assert inspect(id, chart_sql(c))
+    Duck.wait(id)
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    assert read_value(id, 0, 0, 0, mut buf) == .Some("")
+    chart_read_data(id, c)
+}
+
+test "chart aggregates exclude NULL keys and apply numeric sorts before formatting" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT * FROM (VALUES (10, 2), (10, 6), (2, 13), (2, NULL), (NULL, 100)) t(k, v)")
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.error.is_empty()
+        let c = ChartConfig { x: "k", y: "v", sort: .XAsc }
+        let aggregates: [ChartAggregation; 5] = [.Sum, .Average, .Count, .Min, .Max]
+        let expected: [f64; 5] = [8.0, 4.0, 2.0, 2.0, 6.0]
+        for i in 0..aggregates.len() {
+            c.aggregation = aggregates[i]
+            let d = chart_test_read(g.id, c)
+            assert d.keys == ["2", "10"]
+            assert d.count == 2
+            assert d.series[0].points[0].value == if c.aggregation == .Count { 1.0 } else { 13.0 }
+            assert d.series[0].points[1].value == expected[i]
+        }
+        c.aggregation = .Sum
+        c.sort = .XDesc
+        assert chart_test_read(g.id, c).keys == ["10", "2"]
+        c.sort = .YDesc
+        assert chart_test_read(g.id, c).keys == ["2", "10"]
+        c.sort = .YAsc
+        assert chart_test_read(g.id, c).keys == ["10", "2"]
+        c.aggregation = .None
+        c.sort = .Default
+        let raw = chart_test_read(g.id, c)
+        assert raw.keys == ["10", "10", "2"]
+        assert raw.series[0].points[0].value == 2.0 && raw.series[0].points[1].value == 6.0
+        run_query(mut g, "", "SELECT * FROM (VALUES ('a', 9), ('b', 2), ('c', 20), ('a', 1)) t(k, v)")
+        Duck.wait(g.id)
+        poll(mut g)
+        c.aggregation = .Sum
+        let totals = chart_test_read(g.id, c)
+        assert totals.keys == ["a", "b", "c"] && totals.series[0].points[0].value == 10.0
+        c.sort = .YAsc
+        assert chart_test_read(g.id, c).keys == ["b", "a", "c"]
+        c.sort = .YDesc
+        assert chart_test_read(g.id, c).keys == ["c", "a", "b"]
+        c.sort = .XAsc
+        assert chart_test_read(g.id, c).keys == ["a", "b", "c"]
+        c.sort = .XDesc
+        assert chart_test_read(g.id, c).keys == ["c", "b", "a"]
+        assert g.rows[0][1] == .Some("9") && g.rows[3][1] == .Some("1")
+        run_query(mut g, "", CHART_TEST_SALES)
+        Duck.wait(g.id)
+        poll(mut g)
+        c = ChartConfig { kind: .Line, x: "x", y: "y", sort: .XAsc, configured: true }
+        let expected_rows = [[14950.0f64, 15050.0, 15150.0], [149.5, 150.5, 151.5], [100.0, 100.0, 100.0],
+            [1.0, 2.0, 3.0], [298.0, 299.0, 300.0]]
+        for page in [0u64, 288] {
+            if page > 0 { scroll_rows(mut g, page.to_i64(), 12); Duck.wait(g.id); poll(mut g) }
+            for i in 0..aggregates.len() {
+                c.aggregation = aggregates[i]
+                let data = chart_test_read(g.id, c)
+                assert data.keys == ["0", "1", "2"] && data.count == 3
+                for j in 0..3 { assert data.series[0].points[j].value == expected_rows[i][j] }
+            }
+            c.aggregation = .None
+            let pairs = chart_test_read(g.id, c)
+            assert pairs.count == 300 && pairs.series.len() == 1
+            for i in 0..300 {
+                assert pairs.keys[i] == "${i / 100}"
+                assert pairs.series[0].points[i].value == (1 + i / 100 + 3 * (i % 100)).to_f64()
+            }
+            assert g.top == page && g.rows[g.top - g.offset][1] == .Some("${page + 1}")
+        }
+    }
+}
+
+test "chart uses the current sorted and filtered relation before limiting high cardinality output" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT i % 2400 AS k, i AS v, IF(i % 2 = 0, 'even', 'odd') AS grp FROM range(4800) t(i)")
+        Duck.wait(g.id)
+        poll(mut g)
+        g.filter = "odd"
+        g.sort = 2
+        g.descending = true
+        refresh(mut g)
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.error.is_empty() && g.total == 2400 && g.rows[0][1] == .Some("4799")
+        let c = ChartConfig { x: "k", y: "v" }
+        let d = chart_test_read(g.id, c)
+        assert d.truncated && d.count == CHART_ROW_LIMIT && d.keys[0] == "2399"
+        assert d.series[0].points[0].value == 7198.0
+        c.sort = .YAsc
+        let asc = chart_test_read(g.id, c)
+        assert asc.keys[0] == "1" && asc.series[0].points[0].value == 2402.0
+        assert asc.truncated && asc.keys[999] == "1999"
+        scroll_rows(mut g, 2388, 12)
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.error.is_empty() && g.rows[g.top - g.offset][1] == .Some("23")
+        let warning = chart_status(ChartState { data: move asc }, c)
+        assert warning.contains("1,000") && warning.contains("Filter")
+    }
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let s = State { tabs: [tab("", "")] }
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", "SELECT i AS k, i % 10 AS bucket, i AS v FROM range(10001) t(i)")
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        s.tabs[0].meta.info.chart = ChartConfig { x: "k", y: "v", aggregation: .None, configured: true }
+        chart_update(mut s, .Open)
+        chart_test_drain(mut s)
+        let (title, remedy) = chart_prompt(s.chart, s.tabs[0].meta.info.chart)
+        assert !s.chart.error.is_empty() && title.contains("10,000") && remedy.contains("aggregate")
+        assert s.chart.data.count == 0 && s.grid.total == 10001
+        chart_update(mut s, .Menu { which: .X })
+        chart_update(mut s, .Column { name: "bucket" })
+        chart_update(mut s, .Aggregate { agg: .Sum })
+        chart_test_drain(mut s)
+        assert s.chart.error.is_empty() && !s.chart.data.truncated && s.chart.data.count == 10
+        assert s.chart.data.series[0].points[0].value == 5005000.0
+        chart_update(mut s, .Table)
+        scroll_rows(mut s.grid, 9989, 12)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        assert s.grid.total == 10001 && s.grid.rows[s.grid.top - s.grid.offset + 11][0] == .Some("10000")
+    }
+}
+
+test "chart keeps duplicate headings distinct and tolerates empty and non-finite results" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT 'cat' AS k, 4 AS n, 42 AS n")
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.error.is_empty() && inspect(g.id, CHART_SCHEMA)
+        Duck.wait(g.id)
+        let columns = chart_read_schema(g.id)
+        assert columns.len() == 3 && columns[1].name != columns[2].name
+        let c = ChartConfig { x: "k", y: columns[2].name.clone() }
+        assert chart_test_read(g.id, c).series[0].points[0].value == 42.0
+        c.y = "n"
+        run_query(mut g, "", "SELECT 'cat' AS k, 4 AS n WHERE 1=0")
+        Duck.wait(g.id)
+        poll(mut g)
+        assert chart_test_read(g.id, c).count == 0
+        run_query(mut g, "", "SELECT i AS k, IF(i = 0, 'NaN'::DOUBLE, IF(i = 1, 'Infinity'::DOUBLE, NULL)) AS n FROM range(300) t(i)")
+        Duck.wait(g.id)
+        poll(mut g)
+        let d = chart_test_read(g.id, c)
+        assert d.skipped == 2 && d.count == 0 && d.keys.is_empty()
+        let state = ChartState { data: move d, columns: move columns }
+        let (title, _) = chart_prompt(state, c)
+        assert title == "No data to display"
+        run_query(mut g, "", "SELECT i AS k, IF(i = 12000, 41, NULL) AS n FROM range(12001) t(i)")
+        Duck.wait(g.id)
+        poll(mut g)
+        let sparse = chart_test_read(g.id, c)
+        assert sparse.count == 1 && sparse.keys[0] == "12000" && !sparse.truncated
+        c.aggregation = .None
+        assert chart_test_read(g.id, c).count == 1
+        c.aggregation = .Count
+        let counted = chart_test_read(g.id, c)
+        assert counted.truncated && counted.series[0].points[0].value == 0.0
+    }
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let s = State { tabs: [tab("", "")] }
+        defer Duck.close(s.grid.id)
+        let queries = ["SELECT 'a' AS k, 1 AS n WHERE false",
+            "SELECT 'a' AS k, NULL::DOUBLE AS n FROM range(900)",
+            "SELECT 'a' AS k, 'NaN'::DOUBLE AS n",
+            "EXPLAIN SELECT 1"]
+        for sql in queries {
+            run_query(mut s.grid, "", sql)
+            Duck.wait(s.grid.id)
+            poll(mut s.grid)
+            assert s.grid.error.is_empty()
+            let total = s.grid.total
+            let before = s.grid.rows.clone()
+            s.tabs[0].meta.info.chart = ChartConfig {}
+            chart_update(mut s, .Open)
+            chart_test_drain(mut s)
+            let config = s.tabs[0].meta.info.chart
+            let (title, detail) = chart_prompt(s.chart, config)
+            if sql.starts_with("EXPLAIN") {
+                assert title == "No numeric columns available" && !detail.is_empty()
+            } else { assert title == "No data to display" }
+            assert s.chart.data.count == 0
+            let plot = chart_plot(config, s.chart.data, palette(true), 585.0, 227.0)
+            assert plot.hits.is_empty() && plot.labels.is_empty() && chart_pick(plot, 100.0, 100.0).index.is_none()
+            chart_update(mut s, .Step { direction: 1 })
+            assert s.chart.hover.index.is_none()
+            chart_update(mut s, .Table)
+            assert !s.chart.open && s.grid.total == total && s.grid.rows == before
+        }
+        let kinds: [ChartType; 7] = [.Bar, .Horizontal, .Stacked, .Line, .Area, .Scatter, .Pie]
+        let replacements = ["SELECT * FROM (VALUES (1,4),(1,NULL),(NULL,50),(2,9)) t(x,y)",
+            "SELECT 1 AS x, 2 AS y WHERE false", "SELECT i AS x, i+1 AS y FROM range(1000000) t(i)"]
+        for i in 0..replacements.len() {
+            run_query(mut s.grid, "", replacements[i])
+            Duck.wait(s.grid.id)
+            poll(mut s.grid)
+            let before = s.grid.rows.clone()
+            for kind in kinds {
+                let c = ChartConfig { x: "x", y: "y", kind, configured: true, sort: .XAsc }
+                s.tabs[0].meta.info.chart = c.clone()
+                chart_update(mut s, .Open)
+                chart_test_drain(mut s)
+                let plot = chart_plot(c, s.chart.data, palette(false), 585.0, 227.0)
+                if i == 0 {
+                    assert plot.hits.len() == 2 && s.chart.data.keys == ["1", "2"]
+                    assert s.chart.data.series[0].points[0].value == 4.0 && s.chart.data.series[0].points[1].value == 9.0
+                    chart_update(mut s, .Step { direction: 1 })
+                    assert s.chart.hover.index == .Some(0)
+                } else {
+                    assert plot.hits.is_empty() && plot.legend_area.w == 0.0 && s.chart.hover.index.is_none()
+                    let (title, _) = chart_prompt(s.chart, c)
+                    if i == 1 { assert title == "No data to display" && s.grid.total == 0 }
+                    else { assert title.contains("10,000") && s.grid.total == 1000000 }
+                }
+                chart_update(mut s, .Table)
+                assert s.grid.rows == before
+            }
+        }
+        scroll_rows(mut s.grid, 999988, 12)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        assert s.grid.rows[999999 - s.grid.offset][1] == .Some("1000000")
+        run_query(mut s.grid, "", replacements[0])
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        chart_update(mut s, .Open)
+        chart_test_drain(mut s)
+        assert s.chart.error.is_empty() && s.chart.data.count == 2 && s.chart.hover.index.is_none()
+    }
+}
+
+test "grouped chart pivots sparse signed values, separates NULL groups, and preserves gaps" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT * FROM (VALUES ('A', NULL, 5), ('A', 'NULL', -8), ('B', 'NULL', 2), ('C', NULL, 3), ('C', 'NULL', 2), ('C', 'extra', 6)) t(k, grp, n)")
+        Duck.wait(g.id)
+        poll(mut g)
+        let c = ChartConfig { x: "k", y: "n", group_by: "grp", kind: .Stacked }
+        let d = chart_test_read(g.id, c)
+        assert d.count == 6 && d.keys == ["A", "B", "C"] && d.series.len() == 3
+        assert d.series[0].points[1].index == 2
+        let scale = chart_series_scale(d, 0, 3, c.kind, 4)
+        assert scale.lo <= -8.0 && scale.hi >= 11.0
+        let plot = chart_plot(c, d, palette(false), 710.0, 460.0)
+        assert plot.hits.len() == 6 && plot.hits[0].box.bottom() == plot.hits[2].box.y
+        c.kind = .Line
+        let line = chart_plot(c, d, palette(false), 710.0, 460.0)
+        assert line.paths.len() == 1 && line.hits.len() == 6
+        run_query(mut g, "", "SELECT * FROM (VALUES ('A', 'red', 2), ('A', 'blue', -1), ('B', 'red', 3), ('B', NULL, 4)) t(k, grp, n)")
+        Duck.wait(g.id)
+        poll(mut g)
+        let colors = chart_test_read(g.id, c)
+        assert colors.count == 4 && colors.keys == ["A", "B"]
+        assert colors.series[1].name == "blue" && colors.series[1].points.len() == 1
+        assert colors.series[1].points[0].value == -1.0 && colors.series[2].name == "(NULL)"
+        let p = palette(true)
+        let grouped = chart_plot(c, colors, p, 585.0, 227.0)
+        assert grouped.paths.len() == 1 && grouped.legend_area.h > 0.0
+        let tip = chart_overlay(grouped, c, colors, p, ChartHover { index: .Some(1) })
+        assert tip.labels.len() == 5 && tip.labels[0].text == "B"
+        assert tip.labels[1].text == "red" && tip.labels[2].text == "3"
+        assert tip.labels[3].text == "(NULL)" && tip.labels[4].text == "4"
+        c.sort = .XDesc
+        let reversed = chart_test_read(g.id, c)
+        assert reversed.keys == ["B", "A"] && reversed.count == 4
+        assert reversed.series[0].points[0].value == 3.0 && reversed.series[0].points[1].value == 2.0
+        assert g.rows[0][0] == .Some("A") && g.rows[3][1].is_none()
+    }
+}
+
+test "pie grouping preserves totals, X ordering, zero handling and the two percent threshold" {
+    let d = chart_fixture(12, 1)
+    for i in 0..12 {
+        d.series[0].points[i].value = if i == 11 { 88.0 } else if i == 3 { 2.0 } else { 1.0 }
+    }
+    assert chart_pie(mut d, .XAsc).is_empty()
+    assert d.keys == ["Month 4", "Month 12", "Other"] && d.count == 3
+    assert d.series[0].points[2].value == 10.0
+    let zero = chart_fixture(1, 1)
+    zero.series[0].points[0].value = 0.0
+    assert !chart_pie(mut zero, .Default).is_empty()
+    zero.series[0].points[0].value = -1.0
+    assert !chart_pie(mut zero, .Default).is_empty()
+    let shares = [15.0f64, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0, 5.0, 2.0, 1.0]
+    let eleven = chart_fixture(11, 1)
+    let ten = chart_fixture(10, 1)
+    for i in 0..shares.len() {
+        eleven.series[0].points[i].value = shares[i]
+        if i < 10 { ten.series[0].points[i].value = shares[i] }
+    }
+    ten.series[0].points[0].value += 1.0
+    assert chart_pie(mut eleven, .YDesc).is_empty() && chart_pie(mut ten, .Default).is_empty()
+    assert eleven.count == 10 && eleven.keys[9] == "Other" && eleven.series[0].points[9].value == 3.0
+    assert ten.count == 10 && !ten.keys.contains("Other") && ten.series[0].points[9].value == 2.0
+    let total: f64 = 0.0
+    for point in eleven.series[0].points { total += point.value }
+    assert total == 100.0
+    let c = ChartConfig { kind: .Pie }
+    let pie = chart_plot(c, eleven, palette(false), 585.0, 227.0)
+    assert pie.slices.len() == 10
+    for hit in pie.hits {
+        assert chart_pick(pie, hit.anchor.x, hit.anchor.y).index == .Some(hit.index)
+        assert chart_pick(pie, hit.box.x + 2.0, hit.box.y + 2.0).index == .Some(hit.index)
+    }
+    for point in mut ten.series[0].points { point.value = 0.0 }
+    assert !chart_pie(mut ten, .Default).is_empty()
+    let empty = chart_plot(c, ten, palette(true), 585.0, 227.0)
+    assert empty.slices.is_empty() && empty.hits.is_empty()
+}
+
+test "saved chart settings belong to the tab while runtime data stays out of the workspace" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, Duck, ui.WindowHost } {
+        let s = restore("charts", "sales.csv")
+        let config = ChartConfig {
+            x: "month", y: "sales", kind: .Area, aggregation: .Average, sort: .XDesc, configured: true,
+            title: "<Year> & 🍊", x_label: "Month", y_label: "Revenue", scheme: .Orange, additional_y: ["orders"]
+        }
+        let input = config.clone()
+        input.title = ""
+        input.x_label = ""
+        input.y_label = ""
+        input.scheme = .Default
+        s.tabs[0].meta.info.chart = move input
+        s.chart = ChartState { open: true, data: chart_fixture(12, 2) }
+        chart_update(mut s, .Label { field: .Title, text: config.title.clone() })
+        chart_update(mut s, .Label { field: .X, text: config.x_label.clone() })
+        chart_update(mut s, .Label { field: .Y, text: config.y_label.clone() })
+        chart_update(mut s, .Palette { scheme: .Orange })
+        chart_update(mut s, .Fullscreen)
+        assert s.chart.fullscreen && s.tabs[0].meta.info.chart == config
+        let t = document_tab(mut s, "other.csv", "SELECT * FROM data", "Other")
+        push_tab(mut s, move t)
+        s.chart = ChartState { open: true, fullscreen: true, data: chart_fixture(12, 2) }
+        assert save(s)
+        let loaded = restore("charts", "")
+        assert loaded.tabs.len() == 2 && loaded.tabs[0].meta.info.chart == config
+        assert loaded.tabs[1].meta.info.chart == ChartConfig {}
+        assert !loaded.chart.open && !loaded.chart.fullscreen && loaded.chart.data.count == 0
+        let long = "January-2024-quarter-one-northern-region-a-very-long-category-name-🐦-with-its-full-ending"
+        let data = chart_fixture(12, 2)
+        data.keys[0] = long.clone()
+        let p = palette(false)
+        let saved = loaded.tabs[0].meta.info.chart
+        let plot = chart_plot(saved, data, p, 585.0, 227.0)
+        let svg = chart_svg(plot)
+        assert svg.contains("&lt;Year&gt; &amp; 🍊") && svg.contains(">Revenue</text>") && svg.contains(">Month</text>")
+        assert svg.contains("January-") && svg.contains("…") && !svg.contains(long)
+        assert plot.paths[0].color == chart_color(.Orange, 0)
+        let tip = chart_overlay(plot, saved, data, p, ChartHover { index: .Some(0) })
+        let key = ""
+        for i in 0..tip.labels.len() - 4 { key.push(tip.labels[i].text) }
+        assert key == long
+    }
+}
+
+test "metric picker enforces four comparisons and pins the same category across panels" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let cols: Vec<ChartColumn> = [ChartColumn { name: "Month", kind: .Time }, ChartColumn { name: "Area", kind: .Category }]
+        for i in 1..=6 { cols.push(ChartColumn { name: "Metric $i", kind: .Number }) }
+        let c = ChartConfig { kind: .Horizontal }
+        chart_validate(mut c, cols)
+        assert c.x == "Month" && c.y == "Metric 1" && c.group_by == "Area"
+        for i in 2..=5 { assert chart_choose(mut c, cols, .Compare, "Metric $i") }
+        assert c.additional_y.len() == 4 && c.group_by.is_empty()
+        assert !chart_choose(mut c, cols, .Compare, "Metric 6")
+        assert !chart_choose(mut c, cols, .Group, "Area")
+        assert chart_effective_type(c) == .Bar
+        let s = State { tabs: [tab("", "")] }
+        s.tabs[0].meta.info.chart = c.clone()
+        s.chart = ChartState { open: true, data: chart_fixture(12, 5) }
+        let p = palette(true)
+        let plot = chart_plot(c, s.chart.data, p, 810.0, 620.0)
+        assert plot.panels.len() == 5 && plot.hits.len() == 60
+        let first = plot.hits[0].anchor
+        assert plot.hits[48].anchor.x == first.x
+        chart_update(mut s, .Step { direction: 1 })
+        assert s.chart.hover.pinned && s.chart.hover.index == .Some(0)
+        chart_update(mut s, .Highlight { index: .Some(6), series: 0, pin: false })
+        assert s.chart.hover.index == .Some(0)
+        chart_update(mut s, .Step { direction: 10000 })
+        assert s.chart.hover.index == .Some(11)
+        let tip = chart_overlay(plot, c, s.chart.data, p, s.chart.hover)
+        assert tip.labels.len() == 11
+        chart_update(mut s, .Close)
+        assert s.chart.open && s.chart.hover.index.is_none()
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, SAMPLE, DEFAULT_SQL)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        s.tabs[0].meta.info.chart = ChartConfig { kind: .Line }
+        chart_update(mut s, .Open)
+        chart_test_drain(mut s)
+        chart_update(mut s, .Menu { which: .Compare })
+        for name in ["total_orders", "avg_order_value", "new_customers", "marketing_spend", "support_tickets"] {
+            chart_update(mut s, .Column { name: name.clone() })
+        }
+        chart_test_drain(mut s)
+        chart_update(mut s, .Menu { which: .Hidden })
+        let sample = s.tabs[0].meta.info.chart.clone()
+        assert sample.additional_y.len() == 4 && !sample.additional_y.contains("support_tickets")
+        assert s.chart.data.count == 60 && s.chart.data.keys[6] == "2024-07"
+        let multi = chart_plot(sample, s.chart.data, palette(s.light), 585.0, 227.0)
+        assert multi.panels.len() == 5 && multi.size.h > 600.0
+        let july = multi.hits[54].anchor
+        let picked = chart_pick(multi, july.x, july.y)
+        assert picked.index == .Some(6) && picked.series == 4
+        let values = chart_overlay(multi, sample, s.chart.data, palette(s.light), picked)
+        assert values.labels.len() == 11 && values.labels[0].text == "2024-07"
+        assert values.labels[2].text == "200,675" && values.labels[4].text == "2,463"
+        assert values.labels[10].text == "52,836"
+        assert values.tooltip_start >= 5
+        for label in values.labels { assert label.mark.at.y >= 0.0 && label.mark.at.bottom() <= multi.viewport }
+        for panel in 0..5 { assert multi.hits[panel * 12 + 6].anchor.x == july.x }
+        chart_update(mut s, .Fullscreen)
+        chart_update(mut s, .Export { width: 585.0, height: 227.0, clipboard: false })
+        assert s.chart.fullscreen && s.picker.kind == "save"
+        chart_assert_png(s.picker.content, 585, multi.size.h.to_u64(), palette(s.light).surface)
+        let svg = chart_svg(multi)
+        for series in s.chart.data.series { assert svg.contains(">${series.name}</text>") }
+        picker_cancel(mut s)
+        chart_update(mut s, .Menu { which: .Compare })
+        chart_update(mut s, .Column { name: "avg_order_value" })
+        chart_test_drain(mut s)
+        let remaining = s.tabs[0].meta.info.chart
+        assert remaining.additional_y == ["total_orders", "new_customers", "marketing_spend"]
+        assert remaining.x == sample.x && remaining.y == sample.y && remaining.kind == sample.kind
+        assert s.chart.data.count == 48 && s.chart.data.keys[6] == "2024-07"
+    }
+}
+
+test "scatter uses category labels for non-numeric keys, accepts numerical extremes, and traps stack overflow" {
+    let d = chart_fixture(3, 2)
+    let c = ChartConfig { kind: .Scatter, x: "Month", y: "Sales" }
+    let plot = chart_plot(c, d, palette(true), 620.0, 340.0)
+    let first = plot.hits[0].anchor
+    assert first.x == plot.panels[0].x && plot.hits[2].anchor.x == plot.panels[0].right()
+    let tip = chart_overlay(plot, c, d, palette(true), chart_pick(plot, first.x, first.y))
+    assert tip.labels[0].text == "Month 1"
+    let ticks: Vec<str> = []
+    for label in plot.labels {
+        if label.mark.at.y > plot.panels[0].bottom() && label.mark.at.y < plot.panels[0].bottom() + 22.0 {
+            ticks.push(label.text.clone())
+        }
+    }
+    assert ticks == ["0", "0.5", "1", "1.5", "2"]
+    d.keys = ["-1.7e308", "0", "1.7e308"]
+    d.series[0].points[0].value = std.f64.MAX
+    d.series[1].points[0].value = std.f64.MAX
+    let scatter = chart_plot(c, d, palette(false), 620.0, 340.0)
+    assert scatter.hits[0].anchor.x < scatter.hits[1].anchor.x
+    assert scatter.hits[1].anchor.x < scatter.hits[2].anchor.x
+    for hit in scatter.hits { assert std.f32.is_finite(hit.anchor.x) && std.f32.is_finite(hit.anchor.y) }
+    c.kind = .Stacked
+    assert !chart_stack_error(c, d).is_empty()
+    c.kind = .Bar
+    assert chart_stack_error(c, d).is_empty()
+}
+
+priv fn chart_test_id(scene: ui.Scene<Msg>, name: str) -> ui.Id {
+    let bytes = scene.a11y.curr.name_bytes()
+    for id in scene.slab.v.decl.id {
+        let .Some(node) = scene.a11y.node(id) else { continue }
+        let v = node.value_at.to_u64()
+        let value = std.text.from_utf8_slice(bytes[v..v + node.value_len.to_u64()]) ?? ""
+        if value == name || (name.ends_with(" points") && value.starts_with(name)) { return id }
+        if !(node.role is .Button) { continue }
+        let l = node.label_at.to_u64()
+        if (std.text.from_utf8_slice(bytes[l..l + node.label_len.to_u64()]) ?? "") == name { return id }
+    }
+    assert false
+    ui.Id.none()
+}
+
+test "chart scene routes the quick selector, overflow, axis popovers, pin and fullscreen" {
+    provide { std.sys.Host, Duck, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = State { tabs: [tab(SAMPLE, DEFAULT_SQL)], live_width: 850.0, live_height: 550.0, sidebar: 265.0 }
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, SAMPLE, DEFAULT_SQL)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        s.tabs[0].meta.info.chart = ChartConfig { x: "region", y: "total_revenue", configured: true }
+        chart_update(mut s, .Open)
+        chart_test_drain(mut s)
+        let scene = ui.Scene.open<Msg>(2048, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "Line"))
+        assert s.tabs[0].meta.info.chart.kind == .Line
+        let id = chart_test_id(scene, "Line chart, 3 points")
+        let .Some(surface) = scene.a11y.node(id) else { assert false; return }
+        assert surface.flags & ui.SELECTABLE != 0 && surface.flags & ui.READ_ONLY != 0
+        let box = scene.rect_of(id) ?? ui.Rect.zero()
+        assert box.w > 550.0 && box.h > 200.0
+        s.chart.notice = "PNG copied"
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let confirmed = scene.rect_of(id) ?? ui.Rect.zero()
+        assert confirmed.w == box.w && confirmed.h == box.h
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "PNG copied"))
+        assert s.chart.notice.is_empty()
+        let layout = chart_plot(s.tabs[0].meta.info.chart, s.chart.data, palette(s.light), box.w, box.h)
+        let x = box.x + layout.hits[1].anchor.x
+        let y = box.y + layout.hits[1].anchor.y
+        scene_test_input(mut scene, mut s, .Move { x, y })
+        assert s.chart.hover.index == .Some(1) && !s.chart.hover.pinned
+        scene_test_input(mut scene, mut s, .Down { x, y })
+        scene_test_input(mut scene, mut s, .Up { x, y })
+        assert s.chart.hover.pinned
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.chart.hover.index == .Some(2)
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.chart.hover.pinned && s.chart.open
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "More chart types"))
+        assert s.chart.menu == .Type
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "Stacked bar"))
+        assert s.tabs[0].meta.info.chart.kind == .Stacked && s.chart.menu == .Hidden
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "X-axis  region"))
+        assert s.chart.menu == .X
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "Clear X-axis"))
+        assert s.chart.menu == .Hidden && s.tabs[0].meta.info.chart.x.is_empty()
+        assert s.chart.data.count == 0 && s.grid.total == 36
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "X-axis"))
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "order_month"))
+        chart_test_drain(mut s)
+        assert s.tabs[0].meta.info.chart.x == "order_month" && s.chart.data.count == 12
+        scene_test_input(mut scene, mut s, .Move { x: 2.0, y: 2.0 })
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "Fullscreen"))
+        assert s.chart.fullscreen
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "Exit fullscreen"))
+        assert !s.chart.fullscreen
+        scene_test_click(mut scene, mut s, chart_test_id(scene, "‹ Table"))
+        assert !s.chart.open && s.grid.total == 36
+    }
+}
+
+priv fn chart_assert_layout(plot: ChartPlot) {
+    for i in 0..plot.labels.len() {
+        let a = plot.labels[i].mark.at
+        assert a.w > 0.0 && a.h > 0.0 && a.x >= 0.0 && a.y >= 0.0
+        assert a.right() <= plot.size.w + 0.01 && a.bottom() <= plot.size.h + 0.01
+        for j in 0..i {
+            let b = plot.labels[j].mark.at
+            // Allow only the leading of adjacent text lines to intersect.
+            let w = std.num.min(a.right(), b.right()) - std.num.max(a.x, b.x)
+            let h = std.num.min(a.bottom(), b.bottom()) - std.num.max(a.y, b.y)
+            assert w < 1.0 || h < 1.5
+        }
+    }
+}
+
+test "chart ticks preserve the endpoints and stay separated across compact and wide panels" {
+    let narrow = chart_scale(1234000.0, 1234002.0, 4)
+    for i in 0..narrow.steps { assert chart_tick(narrow, i) != chart_tick(narrow, i + 1) }
+    let p = palette(true)
+    for n in [1u64, 2, 3, 9, 12, 28, 51, 1000] {
+        let d = chart_fixture(n, 2)
+        for i in 0..n { d.keys[i] = "$i-WWW North 2024-01-15 (commercial)" }
+        for width in [320.0f32, 581.0, 585.0, 829.0, 830.0, 896.0, 1156.0, 1440.0] {
+            let h: f32 = if width < 830.0 { 227.0 } else { 308.0 }
+            let kinds: [ChartType; 6] = [.Bar, .Horizontal, .Stacked, .Line, .Area, .Scatter]
+            for kind in kinds {
+                let c = ChartConfig { kind, x: "date", y: "sales", title: "Sales", x_label: "Monthly sales",
+                    y_label: "USD", group_by: "region" }
+                let plot = chart_plot(c, d, p, width, h)
+                assert plot.size.w == width && plot.size.h == h && plot.hits.len() == d.count
+                chart_assert_layout(plot)
+                if kind == .Scatter { continue }
+                let first = false
+                let last = false
+                for label in plot.labels {
+                    if label.text.starts_with("0-") { first = true }
+                    if label.text.starts_with("${n - 1}-") { last = true }
+                }
+                assert first && last
+            }
+        }
+    }
+}
+
+test "regional sales aggregates, reference ticks and hit positions match the exported chart families" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, SAMPLE, DEFAULT_SQL)
+        Duck.wait(g.id)
+        poll(mut g)
+        assert g.total == 36
+        let c = ChartConfig { x: "region", y: "total_revenue", configured: true }
+        let data = chart_test_read(g.id, c)
+        assert data.keys == ["North", "West", "South"] && data.count == 3
+        let totals = [799080.0f64, 719220.0, 664680.0]
+        let formatted = ["799,080", "719,220", "664,680"]
+        let kinds: [ChartType; 7] = [.Bar, .Horizontal, .Stacked, .Line, .Area, .Scatter, .Pie]
+        for kind in kinds {
+            c.kind = kind
+            let p = palette(false)
+            let plot = chart_plot(c, data, p, 896.0, 308.0)
+            assert plot.hits.len() == totals.len()
+            let svg = chart_svg(plot)
+            if kind == .Pie {
+                assert svg.contains(">37%</text>") && svg.contains(">33%</text>") && svg.contains(">30%</text>")
+                assert plot.slices.len() == 3 && plot.hits[0].anchor.y < plot.slices[0].center.y
+                assert plot.hits[2].box.y < plot.hits[1].box.y
+            } else {
+                for tick in ["0", "200K", "400K", "600K", "800K"] { assert svg.contains(">$tick</text>") }
+                assert svg.contains("stroke-dasharray='3 3'")
+                if kind == .Stacked { assert svg.contains(">total_revenue</text>") }
+            }
+            for i in 0..3 {
+                assert data.series[0].points[i].value == totals[i]
+                let hit = plot.hits[i]
+                let selection = chart_pick(plot, hit.anchor.x, hit.anchor.y)
+                assert selection.index == .Some(i)
+                let tip = chart_overlay(plot, c, data, p, selection)
+                assert tip.labels[0].text == data.keys[i] && tip.labels[2].text == formatted[i]
+                if kind == .Pie { continue }
+                let box = plot.panels[0]
+                let fraction = if kind == .Horizontal { hit.box.w / box.w } else { (box.bottom() - hit.anchor.y) / box.h }
+                assert (fraction - (totals[i] / 800000.0).to_f32()).abs() < 0.00001
+                if kind == .Bar || kind == .Stacked { assert (hit.box.w / box.w * 3.0 - 0.8).abs() < 0.0001 }
+                if kind == .Line || kind == .Area || kind == .Scatter {
+                    assert (hit.anchor.x - (box.x + box.w * i.to_f32() * 0.5)).abs() < 0.01
+                }
+            }
+        }
+    }
+}
+
+test "area fills reproduce the exported sRGB tint over light and dark chart surfaces" {
+    let schemes: [ChartScheme; 6] = [.Default, .Blue, .Green, .Orange, .Purple, .Monochrome]
+    for light in [false, true] {
+        let bg = palette(light).surface
+        for scheme in schemes {
+            for i in 0..10 {
+                let color = chart_color(scheme, i)
+                let target = ui.Color.over_srgb(bg, color, 0.3)
+                let fill = chart_area_fill(bg, color)
+                assert fill.a >= 0.3 && fill.a < 1.0
+                assert ui.linear_to_srgb_u8(bg.r + (fill.r - bg.r) * fill.a) == ui.linear_to_srgb_u8(target.r)
+                assert ui.linear_to_srgb_u8(bg.g + (fill.g - bg.g) * fill.a) == ui.linear_to_srgb_u8(target.g)
+                assert ui.linear_to_srgb_u8(bg.b + (fill.b - bg.b) * fill.a) == ui.linear_to_srgb_u8(target.b)
+            }
+        }
+    }
+}
+
+test "pie percentages do not collide with one another or with long legends" {
+    let c = ChartConfig { kind: .Pie, title: "Sales by customer" }
+    for n in 1..=10 {
+        let data = chart_fixture(n, 1)
+        for i in 0..n {
+            data.keys[i] = "Region number $i in West"
+            data.series[0].points[i].value = 100.0 / n.to_f64()
+        }
+        for width in [320.0f32, 585.0, 899.0, 1159.0] {
+            let h: f32 = if width < 800.0 { 227.0 } else { 430.0 }
+            let pie = chart_plot(c, data, palette(false), width, h)
+            assert pie.slices.len() == n && pie.hits.len() == n
+            chart_assert_layout(pie)
+            if width >= 585.0 { assert pie.labels.len() == 1 + n * 2 }
+        }
+    }
+}
+
+test "every chart palette preserves the first two series across themes, tooltips, export and restore" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let s = State { tabs: [tab("", ""), tab("", "")] }
+        defer Duck.close(s.grid.id)
+        run_query(mut s.grid, "", CHART_TEST_SALES)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        s.tabs[0].meta.info.chart = ChartConfig { x: "x", y: "y", kind: .Line, group_by: "g", configured: true }
+        chart_update(mut s, .Open)
+        chart_test_drain(mut s)
+        assert s.chart.data.count == 6 && s.chart.data.series.len() == 2
+        let schemes: [ChartScheme; 6] = [.Default, .Blue, .Green, .Orange, .Purple, .Monochrome]
+        let first: [u32; 6] = [0x4957c1, 0x4957c1, 0x4cae4f, 0xf4a462, 0x8b5cf6, 0x212328]
+        let next: [u32; 6] = [0x4cae4f, 0x737ecf, 0x75c277, 0xf7b987, 0xef486f, 0x3e434b]
+        for i in 0..schemes.len() {
+            chart_update(mut s, .Palette { scheme: schemes[i] })
+            let c = std.json.decode<ChartConfig>(std.json.encode(s.tabs[0].meta.info.chart))?
+            assert c.scheme == schemes[i] && s.tabs[1].meta.info.chart == ChartConfig {}
+            for light in [true, false] {
+                let p = palette(light)
+                let plot = chart_plot(c, s.chart.data, p, 585.0, 227.0)
+                let tip = chart_overlay(plot, c, s.chart.data, p, ChartHover { index: .Some(0) })
+                let svg = chart_svg(plot)
+                for j in 0..2 {
+                    let color = rgb(if j == 0 { first[i] } else { next[i] })
+                    assert plot.paths[j].color == color
+                    assert svg.contains("stroke='${chart_svg_color(color)}' stroke-width='2'")
+                    assert svg.contains("fill='${chart_svg_color(color)}'")
+                    let swatch = false
+                    for rect in tip.rects {
+                        if rect.fill == color && rect.at.w == 9.0 { swatch = true }
+                    }
+                    assert swatch
+                }
+                let png = chart_png(plot) ?? []
+                chart_assert_png(png, 585, 227, p.surface)
+            }
+            chart_update(mut s, .Table)
+            chart_update(mut s, .Open)
+            chart_test_drain(mut s)
+            assert s.tabs[0].meta.info.chart == c && s.chart.data.count == 6
+        }
+    }
+}
+
+test "pie wedges share one circular stroke and cover their original area at any window size" {
+    let c = ChartConfig { kind: .Pie, x: "Month", y: "Sales" }
+    for n in [1u64, 3, 10] {
+        let data = chart_fixture(n, 1)
+        for width in [585.0f32, 1360.0, 3840.0] {
+            let plot = chart_plot(c, data, palette(false), width, width * 0.75)
+            let v = ui.View.empty<Msg>(plot.size.w, plot.size.h)
+            chart_native(plot, data.count, ChartHover {}, [], mut v)
+            v.finish_build()
+            let arcs: u64 = 0
+            for stroke in v.decl.strokes {
+                if std.simd.u32x4.to_array(stroke.meta)[3] == ui.engine.STROKE_ARC { arcs += 1 }
+            }
+            assert arcs == 1 && v.decl.canvases[0].dropped == 0
+            let area: f32 = 0.0
+            for mesh in v.decl.tris {
+                let a = std.simd.f32x2.to_array(mesh.tri.a)
+                let b = std.simd.f32x2.to_array(mesh.tri.b)
+                let d = std.simd.f32x2.to_array(mesh.tri.c)
+                area += ((b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0])).abs() * 0.5
+            }
+            let radius = plot.slices[0].radius
+            assert (area / (std.f32.PI * radius * radius) - 1.0).abs() < 0.001
+        }
+    }
+}
+
+test "a result column with the name of the row number keeps the order of a chart" {
+    provide { std.sys.Host, Duck } {
+        let g = Grid {}
+        defer Duck.close(g.id)
+        run_query(mut g, "", "SELECT (1000 - i) AS Pond_Number, i AS v FROM range(1000) t(i)")
+        Duck.wait(g.id)
+        poll(mut g)
+        let c = ChartConfig { x: "v", y: "Pond_Number", aggregation: .Sum, configured: true }
+        assert inspect(g.id, chart_sql(c, g.headers))
+        Duck.wait(g.id)
+        let buf = Vec.filled<u8>(CELL_BYTES, 0)
+        assert read_value(g.id, 12, 0, 0, mut buf) == .Some("0") && read_value(g.id, 12, 999, 0, mut buf) == .Some("999")
+    }
+}

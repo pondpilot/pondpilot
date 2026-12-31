@@ -1,4 +1,4 @@
-import { ColumnMeta, GetRowClassName } from '@components/table/model';
+import { ColumnMeta, GetRowClassName, TableContextMenuTarget } from '@components/table/model';
 import { Text } from '@mantine/core';
 import { useDidUpdate, useHotkeys } from '@mantine/hooks';
 import { DataTableSlice } from '@models/data-adapter';
@@ -8,11 +8,10 @@ import {
   getCoreRowModel,
   ColumnDef,
   ColumnSizingState,
-  OnChangeFn,
 } from '@tanstack/react-table';
 import { copyToClipboard } from '@utils/clipboard';
 import { setDataTestId } from '@utils/test-id';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { MemoizedTableBody, TableBody } from './components/table-body';
 import { TableHeadCell } from './components/thead-cell';
@@ -36,6 +35,8 @@ interface TableProps {
   onColumnSelectChange: (column: DBColumn | null) => void;
   onColumnResizeChange?: (columnSizes: ColumnSizeCache) => void;
   getRowClassName?: GetRowClassName<DataRow>;
+  /** Replaces the menu of the browser on cells and column headers. */
+  onContextMenu?: (target: TableContextMenuTarget) => void;
 }
 
 export const Table = memo(
@@ -54,6 +55,7 @@ export const Table = memo(
     onRowSelectChange,
     onColumnResizeChange,
     getRowClassName,
+    onContextMenu,
   }: TableProps) => {
     const hasRows = dataSlice.data.length > 0;
 
@@ -118,11 +120,7 @@ export const Table = memo(
     const [controlledColumnSizing, setColumnSizing] = useState<ColumnSizingState>(() =>
       sanitizeColumnSizeCache(initialColumnSizes),
     );
-    const columnSizingWasChanged = useRef(false);
-    const handleColumnSizingChange = useCallback<OnChangeFn<ColumnSizingState>>((updater) => {
-      columnSizingWasChanged.current = true;
-      setColumnSizing(updater);
-    }, []);
+    const reportedColumnSizing = useRef(controlledColumnSizing);
 
     const table = useReactTable({
       data: dataSlice.data,
@@ -130,7 +128,7 @@ export const Table = memo(
       columns: tableColumns,
       columnResizeMode: 'onEnd',
       getCoreRowModel: getCoreRowModel(),
-      onColumnSizingChange: handleColumnSizingChange,
+      onColumnSizingChange: setColumnSizing,
       state: { columnSizing: controlledColumnSizing, rowSelection: selectedRows },
     });
 
@@ -148,12 +146,13 @@ export const Table = memo(
       return sizing;
     }, [columnSizing, columnSizingInfo, headers]);
 
-    // Notify parent of column size changes after render (not during)
+    // Notify parent of column size changes after render (not during). The end of a resize renders
+    // once with the old sizes, so only a render with the new ones counts.
     useEffect(() => {
-      if (!columnSizingWasChanged.current) return;
-      columnSizingWasChanged.current = false;
+      if (reportedColumnSizing.current === controlledColumnSizing) return;
+      reportedColumnSizing.current = controlledColumnSizing;
       onColumnResizeChange?.(persistedColumnSizes);
-    }, [onColumnResizeChange, persistedColumnSizes]);
+    }, [onColumnResizeChange, persistedColumnSizes, controlledColumnSizing]);
 
     useDidUpdate(() => {
       clearSelection();
@@ -214,8 +213,27 @@ export const Table = memo(
       ['Escape', clearSelection],
     ]);
 
+    // One handler for the whole table, as a page has thousands of cells.
+    const handleContextMenu = (event: React.MouseEvent) => {
+      const element = (event.target as HTMLElement).closest<HTMLElement>('[data-column-id]');
+      const column = schema.find(({ id }) => id === element?.dataset.columnId);
+      if (!onContextMenu || !element || !column) return;
+
+      event.preventDefault();
+      const { rowIndex } = element.dataset;
+      onContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        column,
+        selectedColumns: schema.filter(({ id }) => selectedCols[id]),
+        cell: rowIndex ? { value: dataSlice.data[Number(rowIndex)]?.[column.id] } : undefined,
+      });
+    };
+
     return (
+      // eslint-disable-next-line jsx-a11y/no-static-element-interactions
       <div
+        onContextMenu={onContextMenu && handleContextMenu}
         style={{
           ...columnSizeVars,
           width: table.getTotalSize(),

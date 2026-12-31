@@ -1,0 +1,42 @@
+namespace pond
+
+test "a connector downloads its extension first and then carries on" {
+    provide { std.sys.Host, Duck, RemoteDriver } {
+        let s = State {}
+        remote_reset(mut s.remote, true)
+        s.remote.draft = RemoteSource { kind: "ducklake", alias: "lake", url: "https://example.invalid/lake.ducklake", storage: "https://example.invalid/data/" }
+        s.remote.download = 17555781
+        remote_start(mut s, "connect")
+        assert !s.remote.busy && s.remote.handle == 0 && plugin_running(s) && s.plugin.queued
+        assert plugin_progress(s.plugin) == "Downloading DuckLake support   0% of 18 MB"
+        s.plugin.received = 8777890
+        assert plugin_progress(s.plugin).contains("49%")
+        s.plugin.received = s.plugin.total
+        assert plugin_progress(s.plugin).starts_with("Checking")
+        // A second request can't replace a download that is under way.
+        plugin_queue(mut s, "quack", 9, .Nothing)
+        assert s.plugin.name == "ducklake"
+        s.plugin.failed = "Could not download DuckLake support."
+        plugin_finish(mut s)
+        assert !plugin_running(s) && s.remote.open && s.remote.failed && s.remote.notice.contains("DuckLake")
+        assert s.remote.download == 17555781 && s.remote.draft.alias == "lake"
+    }
+}
+
+test "SQLite files wait for one download and keep their list when it fails" {
+    provide { std.sys.Host, Duck, RemoteDriver } {
+        let s = State {}
+        s.plugin.files = ["a.db", "b.sqlite"]
+        s.plugin.needed = 17358677
+        show_dialog(mut s, "plugin")
+        plugin_update(mut s, .Accept)
+        assert plugin_running(s) && s.plugin.name == SQLITE_PLUGIN && s.plugin.total == 17358677
+        plugin_update(mut s, .Cancel)
+        assert s.plugin.cancelled && plugin_progress(s.plugin) == "Cancelling…"
+        s.plugin.failed = "Download cancelled."
+        plugin_finish(mut s)
+        assert s.dialog.kind == "plugin" && s.dialog.error == "Download cancelled." && s.plugin.files.len() == 2
+        plugin_update(mut s, .Accept)
+        assert plugin_running(s) && s.plugin.received == 0 && !s.plugin.cancelled
+    }
+}

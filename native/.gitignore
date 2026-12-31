@@ -1,0 +1,9 @@
+/pkg/
+/.blood/
+/pondpilot
+
+# These are maintained test cases and the verifier.
+!/tests/coverage/
+__pycache__/
+*.pyc
+/.ruff_cache/

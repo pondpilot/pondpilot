@@ -12,8 +12,12 @@ import {
 } from '@controllers/tab';
 import { useChartData, useSmallMultiplesData } from '@features/chart-view';
 import { useInitializedDuckDBConnectionPool } from '@features/duckdb-context/duckdb-context';
+import { PrqlDatabase } from '@features/editor/prql-database';
+import { checkIsRead } from '@features/editor/prql-safety';
 import { ScriptEditor } from '@features/script-editor';
+import { showGeneratedSql } from '@features/script-editor/components/generated-sql-modal';
 import { useEditorPreferences } from '@hooks/use-editor-preferences';
+import { Stack } from '@mantine/core';
 import { ChartConfig, DEFAULT_CHART_CONFIG, DEFAULT_VIEW_MODE, ViewMode } from '@models/chart';
 import { ScriptExecutionState } from '@models/sql-script';
 import { ScriptTab, TabId } from '@models/tab';
@@ -36,6 +40,7 @@ import {
   parseIcebergAttachStatement,
   parseMotherDuckAttachStatement,
 } from '@utils/attach-parser';
+import { markDataChanged } from '@utils/data-version';
 import { buildUseStatement, checkValidDuckDBIdentifer } from '@utils/duckdb/identifier';
 import {
   splitSQLByStats,
@@ -47,11 +52,14 @@ import {
   ClassifiedSQLStatement,
 } from '@utils/editor/sql';
 import { isNotReadableError, getErrorMessage } from '@utils/error-classification';
+import { describeCompilerError, describeProblem } from '@utils/prql/fixes';
+import type { PrqlStepRequest } from '@utils/prql/steps';
 import { pooledConnectionQueryWithCorsRetry } from '@utils/query-with-cors-retry';
 import { formatSQLSafe } from '@utils/sql-formatter';
 import { Allotment } from 'allotment';
 import { memo, useCallback, useRef, useState } from 'react';
 
+import { compilePrqlScript, PrqlCompiledQuery } from '../../../workers/prql-client';
 import { DataView, DataViewInfoPane } from '../components';
 import { useDataAdapter } from '../hooks/use-data-adapter';
 
@@ -159,13 +167,44 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
     [],
   );
 
-  const runScriptQuery = useCallback(
-    async (query: string) => {
+  const language = useAppStore((state) => state.sqlScripts.get(tab.sqlScriptId)?.language);
+  const isPrql = language === 'prql';
+
+  const executeScript = useCallback(
+    async (query: string, isWholeScript: boolean) => {
       setScriptExecutionState('running');
 
-      // Format query if preference is enabled
       let queryToExecute = query;
-      if (preferences.formatOnRun) {
+      let prqlQueries: PrqlCompiledQuery[] = [];
+      if (isPrql) {
+        const failed = (message: string) => {
+          setScriptExecutionState('error');
+          showError({ title: 'Error in PRQL query', message });
+        };
+        try {
+          const compiled = await compilePrqlScript(query);
+          if (!compiled.ok) {
+            failed(describeCompilerError(compiled.text, compiled.error));
+            return;
+          }
+          // PRQL only reads data. Raw SQL inside of it must not get around that,
+          // so DuckDB has to agree that each query is one statement that reads.
+          for (const { sql } of compiled.queries) {
+            if (!(await checkIsRead(pool, sql))) {
+              failed('A PRQL query can only read data. Use a SQL query for other statements.');
+              return;
+            }
+          }
+          prqlQueries = compiled.queries;
+        } catch (error) {
+          failed(getErrorMessage(error));
+          return;
+        }
+      }
+
+      // Format query if preference is enabled. The result replaces the script,
+      // so this must not happen when only a part of it runs.
+      if (preferences.formatOnRun && isWholeScript && !isPrql) {
         const formatResult = formatSQLSafe(query);
         if (formatResult.success) {
           queryToExecute = formatResult.result;
@@ -184,7 +223,16 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         }
       }
       // Parse query into statements
-      const statements = await splitSQLByStats(queryToExecute);
+      // DuckDB said that a PRQL query is one statement. Another parser could disagree
+      // and find a second one inside of a string, which would run by itself then.
+      const statements = isPrql
+        ? prqlQueries.map(({ sql, start }) => ({
+            code: sql,
+            lineNumber: query.slice(0, start).split('\n').length,
+            start: 0,
+            end: sql.length,
+          }))
+        : await splitSQLByStats(queryToExecute);
 
       // Classify statements
       const classifiedStatements = classifySQLStatements(statements);
@@ -319,17 +367,19 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         };
 
         const commitTransactionIfActive = async () => {
-          if (transactionActive) {
-            await conn.query('COMMIT');
-            transactionActive = false;
-          }
+          if (!transactionActive) return;
+          // DuckDB ends a transaction that it cannot commit.
+          transactionActive = false;
+          await conn.query('COMMIT');
         };
 
         const rollbackTransactionIfActive = async () => {
-          if (transactionActive) {
-            await conn.query('ROLLBACK');
-            transactionActive = false;
-          }
+          if (!transactionActive) return;
+          transactionActive = false;
+          // The error that led here says more than that of the rollback.
+          await conn.query('ROLLBACK').catch((error) => {
+            console.error('Could not roll back a script:', error);
+          });
         };
 
         const runQueryWithFileSyncAndRetry = async (statement: ClassifiedSQLStatement) => {
@@ -373,12 +423,35 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
           }
         };
 
+        const showPrqlError = async (statementIndex: number, message: string) => {
+          // The message is about the generated SQL, which the user has not seen.
+          const script = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
+          const { text, sql } = prqlQueries[statementIndex];
+          const problem = await new PrqlDatabase(pool, tab.id, () => ({
+            remoteCatalogs: new Set(),
+            isTrusted: true,
+          }))
+            .findProblem(text, new AbortController().signal, true)
+            .catch(() => null);
+          showErrorWithAction({
+            title: 'Error executing PRQL query',
+            message: problem ? describeProblem(text, problem) : message,
+            action: { label: 'Show SQL', onClick: () => showGeneratedSql(script, sql) },
+          });
+        };
+
         // Execute each statement except the last one
         const statsExceptLast = classifiedStatements.slice(0, -1);
         for (const statement of statsExceptLast) {
           try {
             if (statement.type === SQLStatement.USE) {
               await commitTransactionIfActive();
+            }
+            if (isPrql) {
+              // It only reads, and nobody sees its rows. So look for errors, but do
+              // not load what can be a whole table.
+              await (await prepQueryWithFileSyncAndRetry(statement.code)).close();
+              continue;
             }
             await beginTransactionIfNeeded(statement);
             await runQueryWithFileSyncAndRetry(statement);
@@ -395,6 +468,10 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
               statementIndex: statement.statementIndex,
               statementCode: statement.code.substring(0, 200),
             });
+            if (isPrql) {
+              await showPrqlError(statement.statementIndex, message);
+              return;
+            }
             showErrorWithAction({
               title: 'Error executing SQL statement',
               message: formatStatementError(statement, message),
@@ -436,6 +513,10 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
               statementIndex: lastStatement.statementIndex,
               statementCode: lastStatement.code.substring(0, 200),
             });
+            if (isPrql) {
+              await showPrqlError(lastStatement.statementIndex, message);
+              return;
+            }
             showErrorWithAction({
               title: 'Error executing SQL statement',
               message: formatStatementError(lastStatement, message),
@@ -588,6 +669,10 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
           await handleCreateSecretStatements(classifiedStatements);
         }
       } finally {
+        // Also after an error, as the statements before it may have run.
+        if (classifiedStatements.some(({ type }) => type !== SQLStatement.SELECT)) {
+          markDataChanged();
+        }
         await readBackSessionState();
         // Release the pooled connection
         await conn.close();
@@ -608,10 +693,39 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       tabId,
       incrementScriptVersion,
       preferences,
+      isPrql,
       tab.id,
       tab.sqlScriptId,
       formatStatementError,
     ],
+  );
+
+  const addStepRef = useRef<((request: PrqlStepRequest) => void) | null>(null);
+  const addStep = useCallback((request: PrqlStepRequest) => addStepRef.current?.(request), []);
+
+  const showLiveQuery = useCallback(
+    (sql: string, isReload: boolean) => {
+      setScriptExecutionState('idle');
+      clearTabExecutionError(tabId);
+      if (isReload) incrementScriptVersion();
+      updateScriptTabLastExecutedQuery({ tabId, lastExecutedQuery: sql, force: isReload });
+    },
+    [tabId, incrementScriptVersion],
+  );
+
+  const runScriptQuery = useCallback(
+    async (query: string, isWholeScript: boolean) => {
+      try {
+        await executeScript(query, isWholeScript);
+      } catch (error) {
+        // Without this, the tab would say "Processing Query..." for ever.
+        const message = getErrorMessage(error);
+        console.error('Error running a script:', error);
+        setScriptExecutionState('error');
+        showError({ title: 'Could not run the query', message });
+      }
+    },
+    [executeScript],
   );
 
   const setPanelSize = ([editor, table]: number[]) => {
@@ -631,40 +745,46 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             tabId={tab.id}
             active={active}
             runScriptQuery={runScriptQuery}
+            showLiveQuery={showLiveQuery}
+            addStepRef={addStepRef}
             scriptState={scriptExecutionState}
           />
         </Allotment.Pane>
 
         <Allotment.Pane preferredSize={tab.dataViewPaneHeight} minSize={120}>
-          <DataViewInfoPane
-            dataAdapter={dataAdapter}
-            tabType={tab.type}
-            tabId={tab.id}
-            viewMode={viewMode}
-            chartConfig={chartConfig}
-            onViewModeChange={handleViewModeChange}
-            onChartConfigChange={handleChartConfigChange}
-            chartRef={chartRef}
-            xAxisCandidates={chartDataResult.xAxisCandidates}
-            yAxisCandidates={chartDataResult.yAxisCandidates}
-            groupByCandidates={chartDataResult.groupByCandidates}
-            chartData={chartDataResult.chartData}
-            pieChartData={chartDataResult.pieChartData}
-            multiplesData={smallMultiplesResult.multiplesData}
-          />
-          <DataView
-            active={active}
-            dataAdapter={dataAdapter}
-            tabId={tab.id}
-            tabType={tab.type}
-            viewMode={viewMode}
-            chartConfig={chartConfig}
-            onChartConfigChange={handleChartConfigChange}
-            onViewModeChange={handleViewModeChange}
-            chartRef={chartRef}
-            chartDataResult={chartDataResult}
-            smallMultiplesResult={smallMultiplesResult}
-          />
+          {/* Shares the height between both. The data view alone would take all of it. */}
+          <Stack className="gap-0 h-full">
+            <DataViewInfoPane
+              dataAdapter={dataAdapter}
+              tabType={tab.type}
+              tabId={tab.id}
+              viewMode={viewMode}
+              chartConfig={chartConfig}
+              onViewModeChange={handleViewModeChange}
+              onChartConfigChange={handleChartConfigChange}
+              chartRef={chartRef}
+              xAxisCandidates={chartDataResult.xAxisCandidates}
+              yAxisCandidates={chartDataResult.yAxisCandidates}
+              groupByCandidates={chartDataResult.groupByCandidates}
+              chartData={chartDataResult.chartData}
+              pieChartData={chartDataResult.pieChartData}
+              multiplesData={smallMultiplesResult.multiplesData}
+            />
+            <DataView
+              onAddStep={isPrql ? addStep : undefined}
+              active={active}
+              dataAdapter={dataAdapter}
+              tabId={tab.id}
+              tabType={tab.type}
+              viewMode={viewMode}
+              chartConfig={chartConfig}
+              onChartConfigChange={handleChartConfigChange}
+              onViewModeChange={handleViewModeChange}
+              chartRef={chartRef}
+              chartDataResult={chartDataResult}
+              smallMultiplesResult={smallMultiplesResult}
+            />
+          </Stack>
         </Allotment.Pane>
       </Allotment>
     </div>
