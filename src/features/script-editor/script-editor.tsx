@@ -4,6 +4,7 @@ import {
   EDITOR_SAVE_DEBOUNCE_MS,
   MIN_VERSION_INTERVAL_MS,
 } from '@consts/version-history';
+import { convertToPrql } from '@controllers/convert-to-prql';
 import { createScriptVersionController } from '@controllers/script-version';
 import { createSQLScript, trustSQLScript, updateSQLScriptContent } from '@controllers/sql-script';
 import {
@@ -12,6 +13,7 @@ import {
   tabsBeingDeleted,
   updateLiveScriptContentSnapshot,
 } from '@controllers/tab';
+import { useDuckDBConnectionPool } from '@features/duckdb-context/duckdb-context';
 import {
   PrqlEditor,
   PrqlEditorHandle,
@@ -146,6 +148,7 @@ export const ScriptEditor = ({
     [dataSources, databaseMetadata],
   );
   const scriptSession = useAppStore((state) => state.sqlScriptSessions.get(scriptId));
+  const pool = useDuckDBConnectionPool();
   const scriptsVersion = useDataVersion();
   // Changes whenever a query may find other data than before.
   const dataVersion = useMemo(
@@ -845,6 +848,9 @@ export const ScriptEditor = ({
                   path={editorPath}
                   onRun={runFromEditor}
                   onRunSelection={runSelectionFromEditor}
+                  onConvertToPrql={(sql) => {
+                    if (pool) convertToPrql(pool, scriptId, sql);
+                  }}
                   onKeyDown={handleEditorKeyDown}
                 />
               )}
