@@ -1137,6 +1137,9 @@ priv fn prql_follow_cursor(mut s: State, i: u64) {
     let .Some(range) = prql_up_to(s.tabs[i], caret) else { return }
     s.tabs[i].meta.follow.line = line_at(s.tabs[i], range.step.end) + 1
     s.tabs[i].meta.follow.whole = prql_last_step(s.tabs[i]) == range.step.end
+    // `select {}` is only on its way to be a step. DuckDB would show a column of NULL.
+    let step = s.tabs[i].doc.text()[range.step.start..range.step.end].clone().replace(" ", "")
+    if step.replace("\n", "") is "select{}" | "aggregate{}" { return }
     if range.text == s.tabs[i].meta.follow.wanted { return }
     s.tabs[i].meta.follow.wanted = range.text.clone()
     s.tabs[i].dirty = true
