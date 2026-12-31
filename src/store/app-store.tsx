@@ -62,6 +62,9 @@ type AppStore = {
    */
   appLoadState: AppLoadState;
 
+  /** The tab that was active when the app started. Nobody opened it in this session. */
+  restoredTabId: TabId | null;
+
   /**
    * A mapping of persistent data source ids to their corresponding objects.
    */
@@ -184,6 +187,7 @@ type AppStore = {
 const initialState: AppStore = {
   _iDbConn: null,
   appLoadState: 'init',
+  restoredTabId: null,
   dataSources: new Map(),
   localEntries: new Map(),
   registeredFiles: new Map(),

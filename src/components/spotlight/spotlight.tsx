@@ -158,6 +158,9 @@ export const SpotlightMenu = () => {
     useAppStore.setState({ spotlightView: view });
   }, []);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // If the menu opened another tab, the focus belongs there and not where it came from.
+  const activeTabId = useAppStore.use.activeTabId();
+  const [tabIdBefore, setTabIdBefore] = useState(activeTabId);
 
   const resetSpotlight = () => {
     setSpotlightView('home');
@@ -818,7 +821,9 @@ export const SpotlightMenu = () => {
     <>
       <Spotlight.Root
         closeOnActionTrigger={false}
+        onSpotlightOpen={() => setTabIdBefore(useAppStore.getState().activeTabId)}
         onSpotlightClose={resetSpotlight}
+        returnFocus={activeTabId === tabIdBefore}
         onQueryChange={setSearchValue}
         query={searchValue}
         size={460}

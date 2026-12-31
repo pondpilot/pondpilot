@@ -650,6 +650,8 @@ export const ScriptEditor = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [historyMode, handleExitHistoryMode]);
 
+  // Somebody opened this script to work on it, unless it is there from last time.
+  const focusOnMount = !!active && useAppStore.getState().restoredTabId !== tabId;
   useDidUpdate(() => {
     if (active) {
       editorRef.current?.editor?.focus();
@@ -819,6 +821,7 @@ export const ScriptEditor = ({
                   onRun={runFromEditor}
                   onRunToCursor={runSelectionFromEditor}
                   active={active ?? true}
+                  focusOnMount={focusOnMount}
                   dataVersion={dataVersion}
                   isLive={preferences.prqlLive && !!showLiveQuery}
                   isTrusted={!sqlScript?.isForeign}
@@ -841,6 +844,7 @@ export const ScriptEditor = ({
                 />
               ) : (
                 <SqlEditor
+                  focusOnMount={focusOnMount}
                   onBlur={handleQuerySave}
                   ref={editorRef as Ref<SqlEditorHandle>}
                   colorSchemeDark={colorScheme === 'dark'}

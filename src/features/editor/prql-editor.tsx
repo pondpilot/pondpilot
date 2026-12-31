@@ -44,6 +44,7 @@ interface PrqlEditorProps {
   schema?: SchemaMetadata;
   path?: string;
   active: boolean;
+  focusOnMount?: boolean;
   /** Changes when the query may find other data than before. */
   dataVersion: unknown;
   isLive: boolean;
@@ -126,6 +127,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
 
   const handleMount = (editor: monaco.editor.IStandaloneCodeEditor) => {
     editorRef.current = editor;
+    if (latestRef.current.focusOnMount) editor.focus();
     const model = editor.getModel();
     if (!model) return;
 
