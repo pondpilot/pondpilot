@@ -588,8 +588,59 @@ export type PrqlWarning = PrqlProblem & {
    * The warning is wrong if none of these columns are left after the step. Only
    * the database knows that for sure.
    */
-  returning: { position: PrqlStepPosition; columns: string[] };
+  returning?: { position: PrqlStepPosition; columns: string[] };
 };
+
+const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
+
+/** What a text stands for, or null for an escape that is not known here. */
+function readText(body: string): string | null {
+  let isKnown = true;
+  const text = body.replace(
+    /\\(?:u\{([0-9a-f]{1,6})\}|x([0-9a-f]{2})|([\s\S]))/gi,
+    (_, unicode, byte, char) => {
+      const code = parseInt(unicode ?? byte ?? '', 16);
+      if (code <= 0x10ffff) return String.fromCodePoint(code);
+      if (/[\\"']/.test(char ?? '')) return char;
+      if (!ESCAPES[char]) isKnown = false;
+      return ESCAPES[char] ?? '';
+    },
+  );
+  return isKnown ? text : null;
+}
+
+/**
+ * prqlc 0.13 only escapes a quote on its own. It takes two of them for one that
+ * is escaped already, and the same for a quote behind a backslash.
+ */
+function findChangedTexts(source: string): PrqlWarning[] {
+  const warnings: PrqlWarning[] = [];
+  for (const { 0: part, index } of source.matchAll(PRQL_OPAQUE_TEXT)) {
+    const text = /^([a-z]?)("""|'''|"|')([\s\S]*)\2$/.exec(part);
+    if (!text || /[rs]/.test(text[1])) continue;
+    const value = readText(text[3]);
+    if (value === null || !/['\\]'/.test(value)) continue;
+    // Raw SQL is not changed. There, braces stand for a column.
+    const sql = `'${value.replaceAll("'", "''")}'`
+      .replace(/[\\"]/g, '\\$&')
+      .replace(/[{}]/g, '$&$&')
+      .replaceAll('\n', '\\n')
+      .replaceAll('\r', '\\r')
+      .replaceAll('\t', '\\t');
+    const span = { start: index, end: index + part.length };
+    warnings.push({
+      isWarning: true,
+      message: value.includes("''")
+        ? 'PRQL turns two single quotes in a row into one, so this finds another text.'
+        : 'PRQL does not escape a single quote behind a backslash.',
+      span,
+      fixes: text[1]
+        ? []
+        : [{ title: 'Write the text in SQL', edits: [{ ...span, text: `s"${sql}"` }] }],
+    });
+  }
+  return warnings;
+}
 
 /** Steps that can stand between two exclusions without changing which columns exist. */
 const SIMPLE_STEPS = new Set(['derive', 'filter', 'sort', 'take']);
@@ -599,7 +650,7 @@ const SIMPLE_STEPS = new Set(['derive', 'filter', 'sort', 'take']);
  * columns are known, and the excluded columns come back without an error.
  */
 export function findPrqlWarnings(source: string): PrqlWarning[] {
-  const warnings: PrqlWarning[] = [];
+  const warnings: PrqlWarning[] = findChangedTexts(source);
 
   for (const pipeline of parsePrqlPipelines(source)) {
     const { steps } = pipeline;

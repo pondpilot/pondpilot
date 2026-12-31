@@ -232,6 +232,32 @@ describe('PRQL warnings', () => {
     expect(sql(repaired)).toContain('EXCLUDE (b, c)');
   });
 
+  it.each([
+    [String.raw`"it''s"`, `'it''''s'`],
+    [String.raw`"a\\'b"`, String.raw`'a\''b'`],
+    [String.raw`"x\\'{y} \"z\"''"`, String.raw`'x\''{y} "z"'''''`],
+    [String.raw`'\'\''`, `''''''`],
+    [`"""two ''\nlines"""`, `'two ''''\nlines'`],
+  ])('keeps both quotes of %s', (text, literal) => {
+    const source = `from a\nfilter b == ${text}`;
+    const output = (query: string) => {
+      const result = compilePrqlSource(bindings, query);
+      if (!result.ok) throw new Error(result.errors[0].message);
+      return result.output;
+    };
+    // If this fails, the compiler is fixed and the warning can go.
+    expect(output(source)).not.toContain(literal);
+    const [warning, ...others] = findPrqlWarnings(source);
+    expect(others).toEqual([]);
+    expect(output(apply(source, warning.fixes[0]))).toContain(`b = ${literal}`);
+  });
+
+  it('has nothing to say about other quotes', () => {
+    for (const text of [`"it's"`, `'say "hi"'`, String.raw`"a\\b"`, `s"'it''s'"`, `r"C:\\"`]) {
+      expect(findPrqlWarnings(`from a\nfilter b == ${text} # it''s`)).toEqual([]);
+    }
+  });
+
   const count = (source: string) => findPrqlWarnings(source).length;
 
   it('is silent if the columns are known', () => {
