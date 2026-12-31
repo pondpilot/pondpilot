@@ -154,12 +154,18 @@ class SqlToPrql {
     // The nicer text first. It only counts if it gives the same rows.
     const canCompare = await this.mayCompare(sql).catch(() => false);
     const nice = canCompare ? await write(false) : null;
-    if (nice && (await this.compare(sql, nice.sql)) === 'same') {
+    // The compiler wrote this one, so it needs a check of its own.
+    const mayRun = async (written: string) =>
+      canCompare && (await this.mayCompare(written).catch(() => false));
+    if (nice && (await mayRun(nice.sql)) && (await this.compare(sql, nice.sql)) === 'same') {
       return { ...nice, isVerified: true };
     }
 
     const strict = await write(true);
     if (!strict) throw new Error('PRQL cannot express this query.');
+    if (canCompare && !(await mayRun(strict.sql))) {
+      throw new Error('The PRQL query would do more than the SQL query.');
+    }
     const comparison = canCompare ? await this.compare(sql, strict.sql) : 'unknown';
     // `random()` and a LIMIT without an order give other rows each time.
     if (comparison === 'different' && (await this.compare(sql, sql)) === 'same') {
@@ -189,7 +195,7 @@ export async function convertScriptToPrql(
   try {
     const { prql, hasNewNames, isVerified } = await new SqlToPrql(pool, tab.id).convert(source);
     const content = `${[...getSqlComments(source), prql].join('\n')}\n`;
-    const created = createSQLScript(script.name, content, 'prql');
+    const created = createSQLScript(script.name, content, 'prql', script.isForeign);
     const session = useAppStore.getState().sqlScriptSessions.get(scriptId);
     if (session) setScriptSession(created.id, { ...session, scriptId: created.id });
     getOrCreateTabFromScript(created.id, true);

@@ -112,3 +112,22 @@ test('the list of queries converts too, but not PRQL again', async ({
   await expect(page.getByRole('menuitem', { name: 'Export script' })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Convert to PRQL' })).toBeHidden();
 });
+
+test('text with quotes and backslashes stays text', async ({
+  fillScript,
+  convertInEditor,
+  runScriptButton,
+  scriptEditorContent,
+  page,
+}) => {
+  await fillScript(
+    String.raw`SELECT id, '\''||nextval(chr(115)) --' AS note FROM customers -- it's`,
+  );
+  // The editor may close the last quote, which is in a comment.
+  await convertInEditor();
+  await expect(page.getByText('Both queries return the same rows.')).toBeVisible();
+  await expect(scriptEditorContent).toContainText('from customers');
+  await runScriptButton.click();
+  const table = page.getByTestId('data-table').filter({ visible: true });
+  await expect(table.getByText(String.raw`\'||nextval(chr(115)) --`).first()).toBeVisible();
+});
