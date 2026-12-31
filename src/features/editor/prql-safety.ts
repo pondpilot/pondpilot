@@ -1,4 +1,5 @@
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { getDataVersion } from '@utils/data-version';
 import {
   findSqlNames,
   findUnsafeCall,
@@ -43,10 +44,11 @@ type Definition = { name: string; kind: string; tree: string | null };
 /**
  * Looks at everything that a query would do. This is stricter than `checkIsRead`,
  * as a function can change something in a query that reads. It remembers macros
- * and views, so use a new one after something may have changed.
+ * and views until a script may have changed them.
  */
 export class SqlInspector {
-  private readonly definitions = new Map<string, Definition[]>();
+  private definitions = new Map<string, Definition[]>();
+  private version = getDataVersion();
 
   constructor(private readonly pool: AsyncDuckDBConnectionPool) {}
 
@@ -70,6 +72,10 @@ export class SqlInspector {
 
   /** Throws if DuckDB cannot say. */
   async inspect(sql: string): Promise<SqlInspection> {
+    if (this.version !== getDataVersion()) {
+      this.definitions = new Map();
+      this.version = getDataVersion();
+    }
     const tree = parseSqlTree(await serialize(this.pool, sql));
     if (!tree) return { isSafe: false, trees: [] };
 
