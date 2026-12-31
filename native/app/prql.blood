@@ -394,9 +394,11 @@ priv fn run_prql(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.s
     if !(s.tabs[i].tokens.any { token => token.kind != "comment" }) { s.status = "The query is empty"; return }
     let source = s.tabs[i].doc.to_str()
     let line: u64 = 0
+    let at = prql_last_step(s.tabs[i])
     if current && prql_up_to(s.tabs[i], s.tabs[i].selection.caret) is .Some(range) {
         source = range.text.clone()
         line = line_at(s.tabs[i], range.step.end) + 1
+        at = range.step.end
     }
     let program = prql_wanted(mut s)
     if program.is_empty() { s.plugin.next = .Query { current }; return }
@@ -415,7 +417,8 @@ priv fn run_prql(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.s
     // From now on the user has seen what it does. The result stays until the
     // cursor goes to another step.
     let labels = std.mem.replace(mut s.tabs[i].meta.follow.labels, [])
-    s.tabs[i].meta.follow = PrqlFollow { ready: true, caret: s.tabs[i].selection.caret, rev: s.tabs[i].doc.rev() + 1, labels: move labels }
+    s.tabs[i].meta.follow = PrqlFollow { ready: true, caret: s.tabs[i].selection.caret, rev: s.tabs[i].doc.rev() + 1, labels: move labels, at,
+        at_rev: s.tabs[i].doc.rev() + 1 }
     s.tabs[i].dirty = true
     s.counter.known.clear()
     s.followed = .None
@@ -770,6 +773,10 @@ priv struct PrqlFollow {
     line: u64 = 0
     whole: bool = false
     problem: str = ""
+    // Where the step ends whose rows are on screen, and the text that is for.
+    at: u64 = 0
+    at_rev: u64 = 0
+    end: u64 = 0
     // The steps to count, the next one of them, and what to show for them.
     counted: Vec<PrqlCount> = []
     next: u64 = 0
@@ -938,6 +945,7 @@ priv fn prql_follow_cursor(mut s: State, i: u64) {
     s.tabs[i].meta.follow.rev = rev
     let .Some(range) = prql_up_to(s.tabs[i], caret) else { return }
     s.tabs[i].meta.follow.line = line_at(s.tabs[i], range.step.end) + 1
+    s.tabs[i].meta.follow.end = range.step.end
     s.tabs[i].meta.follow.whole = prql_last_step(s.tabs[i]) == range.step.end
     if range.text == s.tabs[i].meta.follow.wanted { return }
     s.tabs[i].meta.follow.wanted = range.text.clone()
@@ -985,7 +993,12 @@ priv fn prql_follow_run(mut s: State) needs { Duck, std.sys.Clock } {
 priv fn prql_followed(mut s: State) -> bool {
     let .Some(before) = std.mem.replace(mut s.followed, .None) else { return false }
     let i = s.active
-    if s.grid.error.is_empty() { s.tabs[i].meta.follow.problem = ""; return false }
+    if s.grid.error.is_empty() {
+        s.tabs[i].meta.follow.problem = ""
+        s.tabs[i].meta.follow.at = s.tabs[i].meta.follow.end
+        s.tabs[i].meta.follow.at_rev = s.tabs[i].meta.follow.rev
+        return false
+    }
     let error = s.grid.error.clone()
     let cancelled = flowscope.lower(error).contains("cancel") || flowscope.lower(error).contains("interrupt")
     s.grid = move before

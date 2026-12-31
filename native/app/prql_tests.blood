@@ -308,3 +308,98 @@ test "the results of a PRQL query follow the cursor, but nothing else happens by
         assert !prql_follow_due(s) && prql_state(s) == "PRQL, 1 step"
     }
 }
+
+priv fn prql_test_ran(mut s: State) needs { Duck, std.sys.Clock, std.sys.Process } {
+    for _ in 0..4 { let at = s.tabs[s.active].selection.caret; prql_test_follow(mut s, at) }
+    assert s.grid.error.is_empty() && !s.grid.busy
+}
+
+priv fn prql_test_click(mut s: State, step: PrqlStep, col: u64, row: u64 = 0) needs { Duck, std.sys.Clock, std.sys.Process } {
+    let value = s.grid.rows[row][col].clone()
+    prql_add_step(mut s, step, col, value)
+    prql_test_ran(mut s)
+}
+
+test "clicks in the results add PRQL steps" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        new_script(mut s, "setup", "CREATE TABLE orders AS SELECT * FROM (VALUES (1, 'north', 10), (2, 'south', 200), (1, 'north', 300), (3, NULL, 40)) t(id, region, amount); CREATE TABLE customers AS SELECT * FROM (VALUES (1, 'Ann'), (2, 'Bob')) t(id, name)")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        // Give the editor the schema, as the explorer has it.
+        for (name, columns) in [("orders", ["id", "region", "amount"]), ("customers", ["id", "name", ""])] {
+            let list: Vec<flowscope.ColumnSchema> = []
+            for column in columns { if !column.is_empty() { list.push(flowscope.ColumnSchema { name: column.clone() }) } }
+            s.tables.push(CatalogTable { qualified: "pondpilot.main.$name", catalog: "pondpilot", schema: "main", name: name.clone(), kind: "TABLE", columns: move list })
+        }
+
+        new_script(mut s, "clicks", "from orders # all of them\ntake 100", PRQL)
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert prql_result_menu(s)
+        prql_test_follow(mut s, 2)
+        let i = s.active
+        prql_test_click(mut s, .Filter { op: "!=" }, 1)
+        assert s.tabs[i].doc.text() == "from orders # all of them\nfilter region != \"north\" || region == null\ntake 100"
+        assert s.grid.total == 2
+        prql_test_click(mut s, .Sort { down: true }, 2)
+        prql_test_click(mut s, .Sort { down: false }, 2)
+        assert s.tabs[i].doc.text().contains("== null\nsort {amount}\ntake 100") && s.grid.rows[0][2] == .Some("40")
+        prql_test_click(mut s, .Count, 1)
+        assert s.tabs[i].doc.text().contains("sort {amount}\ngroup {region} (\n  aggregate {rows = count this}\n)\nsort {-rows}\ntake 100")
+        assert s.grid.headers == ["region", "rows"] && s.grid.total == 2
+        edit(mut s.tabs[i], .Undo)
+        assert s.tabs[i].doc.text().contains("sort {amount}\ntake 100")
+
+        // After a join the table comes along, also for columns with one name.
+        new_script(mut s, "join", "from o=orders\njoin c=customers (==id)", PRQL)
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        prql_test_click(mut s, .Filter { op: "==" }, 4, 1)
+        assert s.tabs[s.active].doc.text().ends_with("\nfilter c.name == \"Bob\"") && s.grid.total == 1
+        prql_test_click(mut s, .Remove, 1)
+        assert s.tabs[s.active].doc.text().ends_with("\nselect {o.id, o.amount, id_2 = c.id, c.name}")
+        assert s.grid.headers.len() == 4 && s.grid.rows[0][3] == .Some("Bob")
+        prql_test_click(mut s, .Summarize, 1)
+        assert s.grid.rows[0][5] == .Some("200")
+
+        // The result belongs to another text now.
+        let j = s.active
+        editor_replace(mut s.tabs[j], flowscope.Span { start: 0, end: 4 }, "FROM")
+        prql_add_step(mut s, .Count, 0, .None)
+        assert s.status == PRQL_REFUSED
+    }
+}
+
+test "every kind of value finds its row again" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        let values = ["42::INTEGER", "-9007199254740993::BIGINT", "18446744073709551615::UBIGINT", "12.50::DECIMAL(9,2)", "0.1::DOUBLE", "1e-7::DOUBLE", "1e300::DOUBLE",
+            "true", "DATE '2026-01-02'", "'say \"hi\" it''s'", "'a\\b'", "'x' || chr(10) || 'y'", "'{x} # | ( 鴨'", "NULL::VARCHAR", "''"]
+        for value in values {
+            new_script(mut s, "setup", "CREATE OR REPLACE TABLE one AS SELECT $value AS v UNION ALL SELECT NULL")
+            run_editor(mut s, false)
+            Duck.wait(s.grid.id)
+            poll_tabs(mut s)
+            new_script(mut s, "value", "from one", PRQL)
+            run_editor(mut s, false)
+            Duck.wait(s.grid.id)
+            poll_tabs(mut s)
+            let row: u64 = if s.grid.rows[0][0].is_some() { 0 } else { 1 }
+            let before = s.grid.rows[row][0].clone()
+            prql_test_click(mut s, .Filter { op: "==" }, 0, row)
+            assert s.grid.total == if value.starts_with("NULL") { 2 } else { 1 }
+            assert s.grid.rows[0][0] == before
+        }
+        assert prql_literal("VARCHAR", .Some("\\'||nextval('s') --")).is_none()
+        assert prql_literal("VARCHAR", .Some("it''s")).is_none()
+        assert prql_literal("DOUBLE", .Some("nan")).is_none() && prql_literal("STRUCT(a INTEGER)", .Some("{'a': 1}")).is_none()
+    }
+}
