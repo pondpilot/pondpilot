@@ -16,12 +16,12 @@ import {
   wrapRawPart,
   writeSqlTree,
 } from '@utils/prql/from-sql';
-import { getRemoteCatalogs, getRemoteViews, readsRemoteData } from '@utils/prql/remote';
-import { DUCKDB_FUNCTIONS_QUERY, quoteSqlText } from '@utils/prql/safety';
+import { getRemoteCatalogs, getSqlReach } from '@utils/prql/remote';
+import { quoteSqlText } from '@utils/prql/safety';
 
 import { createSQLScript } from './sql-script';
 import { getOrCreateTabFromScript } from './tab';
-import { checkMayRunByItself } from '../features/editor/prql-safety';
+import { inspectSql } from '../features/editor/prql-safety';
 import { compilePrql } from '../workers/prql-client';
 
 /** Comparing both results reads all data twice. */
@@ -95,22 +95,13 @@ class SqlToPrql {
 
   /** Whether both queries can run now without a cost or an effect. */
   private async mayCompare(sql: string): Promise<boolean> {
-    const { safety, tree } = await checkMayRunByItself(this.pool, sql);
-    if (!safety.isSafe) return false;
+    const { isSafe, trees } = await inspectSql(this.pool, sql);
+    if (!isSafe) return false;
     const { dataSources, databaseMetadata, sqlScriptSessions, tabs } = useAppStore.getState();
     const catalogs = getRemoteCatalogs(dataSources.values(), databaseMetadata.keys());
-    const views = await this.query('SELECT view_name, sql FROM duckdb_views() WHERE NOT internal');
     const tab = tabs.get(this.tabId);
     const session = tab?.type === 'script' ? sqlScriptSessions.get(tab.sqlScriptId) : null;
-    return !readsRemoteData(
-      tree,
-      catalogs,
-      getRemoteViews(
-        (views ?? []).map((view) => ({ name: String(view.view_name), sql: String(view.sql) })),
-        catalogs,
-      ),
-      session?.currentCatalog,
-    );
+    return getSqlReach(trees, catalogs, session?.currentCatalog) === 'local';
   }
 
   private async compare(left: string, right: string): Promise<Comparison> {
@@ -132,12 +123,12 @@ class SqlToPrql {
   async convert(source: string): Promise<PrqlConversion> {
     const sql = source.trim().replace(/;\s*$/, '');
     const statement = await this.parse(sql);
-    const functions = (await this.query(DUCKDB_FUNCTIONS_QUERY)) ?? [];
+    const functions = await this.query(
+      "SELECT DISTINCT function_name FROM duckdb_functions() WHERE function_type = 'aggregate'",
+    );
     const aggregates = new Set([
       'count_star',
-      ...functions
-        .filter((row) => row.function_type === 'aggregate')
-        .map((row) => String(row.function_name)),
+      ...(functions ?? []).map((row) => String(row.function_name)),
     ]);
     const columnsByTable = await this.findColumns(statement);
 
