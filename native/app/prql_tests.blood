@@ -190,6 +190,12 @@ priv fn prql_test_state(setup: str) -> State needs { Duck, std.sys.Host, ui.Wind
     move s
 }
 
+priv fn prql_test_sql(mut s: State, sql: str) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    new_script(mut s, "sql", sql)
+    prql_test_run(mut s)
+    assert s.grid.error == ""
+}
+
 priv fn prql_test_run(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     run_editor(mut s, false)
     if s.grid.busy { Duck.wait(s.grid.id) }
@@ -251,10 +257,21 @@ test "a PRQL query calls no functions that change data" {
         let s = prql_test_state("CREATE TABLE t AS SELECT 1 AS nextval; CREATE SEQUENCE ticks")
         defer release_grids(mut s)
         for sql in ["SELECT nextval('ticks')", "SELECT \"NextVal\" ('ticks')", "SELECT * FROM ducklake_expire_snapshots('lake')",
-            "SELECT * FROM postgres_execute('db', 'DROP TABLE a')", "SELECT 1; SELECT 2", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"] {
+            "SELECT * FROM postgres_execute('db', 'DROP TABLE a')", "SELECT nextval/**/('ticks')", "SELECT nextval -- x\n('ticks')",
+            "SELECT 1 FROM t WHERE 1 IN (SELECT nextval('ticks'))", "WITH x AS (SELECT nextval('ticks')) SELECT * FROM x", "SELECT * FROM postgres_execute/**/('db', 'x')", "SELECT 1; SELECT 2", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"] {
             assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql false"
         }
-        for sql in ["SELECT nextval FROM t", "SELECT * FROM ducklake_snapshots('lake')", "SELECT 'nextval(1)', count(*) FROM t"] {
+        // Only the plan shows what these do.
+        prql_test_sql(mut s, "CREATE MACRO tick() AS nextval('ticks'); CREATE VIEW ticking AS SELECT nextval('ticks') AS n")
+        for source in ["from s\"SELECT tick() AS n\"", "from ticking", "from s\"SELECT * FROM query('SELECT nextval(''ticks'')')\""] {
+            new_script(mut s, "a", source, PRQL)
+            prql_test_run(mut s)
+            assert "$source ${s.grid.error}".contains("can only read data")
+        }
+        new_script(mut s, "b", "SELECT nextval('ticks')")
+        prql_test_run(mut s)
+        assert s.grid.error == "" && s.grid.rows[0][0] == .Some("1")
+        for sql in ["SELECT \"nextval('ticks')\" FROM (SELECT 1 AS \"nextval('ticks')\")", "SELECT nextval FROM t", "SELECT * FROM ducklake_snapshots('lake')", "SELECT 'nextval(1)', count(*) FROM t"] {
             assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql true"
         }
     }
@@ -325,6 +342,13 @@ test "PRQL explains SQL habits in its own words" {
             let r = prql_compile(program, "from orders\n$step")
             assert "$step: ${r.error} ${r.error.contains(message)}" == "$step: ${r.error} true"
         }
+        // Neither is a word that the compiler knows, or that only has the name of one.
+        for (step, name) in [("aggregate {avg = average amoun}", "amoun"), ("filter length > 90 && titel == \"x\"", "titel"), ("aggregate {x = sum(amoun)}", "amoun"),
+            ("derive {offset = 1, y = titel}", "titel")] {
+            assert "$step: ${prql_compile(program, "from [{length = 1, a = 2}]\n$step").error}".contains("There is no column \"$name\"")
+        }
+        assert prql_warnings("from [{a = 1, b = 2, c = 3}]\nselect !{a}\nselect !{b}").is_empty()
+        assert prql_text_value("\"\"\"aéb\"").is_none()
         // The word in a text or a comment is no habit.
         assert prql_test_error(program, "from a\nselect {x}\nfilter yy == \"like in between\" # not as").contains("There is no column \"yy\"")
     }
@@ -349,4 +373,29 @@ test "PRQL suggestions open where something can follow" {
     editor_type(mut t, "{", 1)
     editor_newline(mut t)
     assert t.doc.text() == "from orders\nselect {\n    \n}" && t.selection.caret == 25
+}
+
+test "PRQL joins two tables by the key that names the other one" {
+    let schema: Vec<flowscope.SchemaTable> = [
+        flowscope.SchemaTable { name: "orders", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "customer_id" }] },
+        flowscope.SchemaTable { name: "customers", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "name" }] },
+        flowscope.SchemaTable { name: "refunds", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "order_id" }] },
+        flowscope.SchemaTable { name: "notes", columns: [flowscope.ColumnSchema { name: "id" }] }]
+    let t = tab("", "from o=orders\njoin ", PRQL)
+    place(mut t, 19, false)
+    prql_complete(mut t, schema, true)
+    let labels: Vec<str> = []
+    for item in t.suggestions { if item.label.contains("(") { labels.push(item.label.clone()) } }
+    assert labels == ["customers (this.customer_id == that.id)", "refunds (o.id == that.order_id)"]
+}
+
+test "typing inside of an operator offers nothing" {
+    for text in ["from a\nfilter b = 1", "from a\nfilter b >= 1", "from a\nfilter b != 1"] {
+        for at in 0..text.len() + 1 {
+            let t = tab("", text, PRQL)
+            place(mut t, at, false)
+            prql_complete(mut t, [], true)
+            prql_complete(mut t, [], false)
+        }
+    }
 }

@@ -353,16 +353,18 @@ priv fn prql_habit(tokens: [flowscope.Token], message: str) -> str {
     let words: Vec<str> = []
     for token in tokens { words.push(if token.kind == "word" { flowscope.lower(token.text) } else if token.kind is "string" | "quoted" { "" } else { token.text.clone() }) }
     let first = words[0]
+    let unknown = if message.contains("Unknown name `") { flowscope.lower(message.split("`")[1].clone()) } else { "" }
     let unfinished = words.len() == 1 || (message.contains("Argument might be missing") && first is "join" | "group" | "window" | "loop")
     for (name, form) in PRQL_FORMS { if unfinished && name == first { return "The step is not complete. It is written as: $form." } }
-    if first is "left" | "right" | "full" | "inner" && words.contains("join") { return "PRQL names the kind of a join behind it: join side:left customers (==id)." }
-    if first == "join" && (words.contains("on") || words.contains("using")) { return "PRQL writes the join condition in parentheses: join customers (==id)." }
-    if first == "union" { return "PRQL adds the rows of another table with append. It keeps duplicates." }
-    if words.contains("distinct") && !words.contains("count") { return "PRQL keeps different rows with group this (take 1)." }
-    if words.contains("offset") { return "PRQL takes a range of rows: take 11..20." }
+    if first is "left" | "right" | "full" | "inner" && words.contains("join") && prql_meant(words, 0, unknown) { return "PRQL names the kind of a join behind it: join side:left customers (==id)." }
+    if first == "join" && (prql_named(words, "on", unknown) || prql_named(words, "using", unknown)) { return "PRQL writes the join condition in parentheses: join customers (==id)." }
+    if first == "union" && prql_meant(words, 0, unknown) { return "PRQL adds the rows of another table with append. It keeps duplicates." }
+    if prql_named(words, "distinct", unknown) && !words.contains("count") { return "PRQL keeps different rows with group this (take 1)." }
+    if prql_named(words, "offset", unknown) { return "PRQL takes a range of rows: take 11..20." }
     if first == "group" && words[1] == "by" { return "PRQL groups with braces, and the steps for each group follow in parentheses: group {region} (aggregate {rows = count this})." }
     if first == "select" && (words[1] == "*" || (words.len() > 2 && words[2] == "*")) { return "A PRQL query has all columns without a select. Add more of them with derive." }
     for i in 1..words.len() {
+        if !prql_meant(words, i, unknown) { continue }
         let word = words[i]
         let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
         let piped = words[i - 1] == "|"
@@ -375,7 +377,7 @@ priv fn prql_habit(tokens: [flowscope.Token], message: str) -> str {
         if word == "::" || (word == ":" && next == ":") || word == "cast" { return "PRQL changes a type with as: (amount | as int)." }
         if word == "count" && next == "(" { return "In PRQL, this is count this." }
         // `sum(a)` is fine, but no other call with commas or another name.
-        if next == "(" && tokens[i].kind == "word" && tokens[i].end == tokens[i + 1].start && !(prql_step_name(word)) {
+        if next == "(" && tokens[i].kind == "word" && tokens[i].end == tokens[i + 1].start && !prql_step_name(word) && !(PRQL_FUNCTIONS.any { item => item.0 == word }) && !(word is "first" | "last" | "any" | "concat_array") {
             return "PRQL writes a function without parentheses: average amount. An s-string can hold any SQL: s\"$word({amount})\"."
         }
         if word == "avg" { return "PRQL calls this function average." }
@@ -386,6 +388,19 @@ priv fn prql_habit(tokens: [flowscope.Token], message: str) -> str {
         return "A function needs braces around it here: $first {total = sum amount}."
     }
     ""
+}
+
+// The compiler names the first word that it does not know. In `lower region`,
+// that is the one behind the habit.
+priv fn prql_meant(words: Vec<str>, i: u64, unknown: str) -> bool {
+    if unknown.is_empty() || words[i] == unknown { return true }
+    if i + 1 >= words.len() { return false }
+    words[i + 1] == unknown || (words[i + 1] == "(" && i + 2 < words.len() && words[i + 2] == unknown)
+}
+
+priv fn prql_named(words: Vec<str>, word: str, unknown: str) -> bool {
+    for i in 0..words.len() { if words[i] == word && prql_meant(words, i, unknown) { return true } }
+    false
 }
 
 // The step at a place, or the last one in front of it.
@@ -466,6 +481,7 @@ priv fn prql_text_value(token: str) -> Option<str> {
     let quote = token.byte(start)
     let marks: u64 = if token.len() >= start + 6 && token.byte(start + 1) == quote && token.byte(start + 2) == quote { 3 } else { 1 }
     if token.len() < start + 2 * marks || token.byte(token.len() - 1) != quote { return .None }
+    if marks == 3 && (token.byte(token.len() - 2) != quote || token.byte(token.len() - 3) != quote) { return .None }
     let body = token[start + marks..token.len() - marks].clone()
     let out = ""
     let from: u64 = 0
@@ -513,6 +529,9 @@ priv fn prql_warnings(source: str) -> Vec<flowscope.Issue> {
     }
     for pipeline in prql_pipelines(t.tokens.view_of()) {
         let excluded = false
+        // The columns of `from [{a = 1}]` are known.
+        let start = editor_token_from(t, pipeline.steps[0].start)
+        let known = start + 1 < t.tokens.len() && t.tokens[start + 1].text == "["
         for span in pipeline.steps {
             let first = editor_token_from(t, span.start)
             let name = t.tokens[first].text.clone()
@@ -531,7 +550,7 @@ priv fn prql_warnings(source: str) -> Vec<flowscope.Issue> {
                 }
             }
             let excludes = name == "select" && first + 1 < t.tokens.len() && t.tokens[first + 1].text.starts_with("!")
-            if excludes && excluded { issues.push(prql_warning("PRQL forgets the earlier select !{...}, so those columns come back. Exclude all columns in one step.", span)) }
+            if excludes && excluded && !known { issues.push(prql_warning("PRQL forgets the earlier select !{...}, so those columns come back. Exclude all columns in one step.", span)) }
             if excludes { excluded = true }
             else if name is "select" | "aggregate" || (name == "group" && source[span.start..span.end].contains("aggregate")) { break }
         }
@@ -733,16 +752,39 @@ priv fn prql_columns(t: Tab, before: u64, schema: Vec<flowscope.SchemaTable>) ->
     (move columns, move tables)
 }
 
-// The column that two tables share, one that looks like a key first.
-priv fn prql_shared(left: Vec<flowscope.ColumnSchema>, right: Vec<flowscope.ColumnSchema>) -> Option<str> {
+// `customer` for a table with the name `customers`.
+priv fn prql_singular(name: str) -> str {
+    let lower = flowscope.lower(name)
+    if lower.ends_with("ies") { return "${lower[0..lower.len() - 3]}y" }
+    if lower.ends_with("s") && !lower.ends_with("ss") { return lower[0..lower.len() - 1].clone() }
+    move lower
+}
+
+// What two tables most likely have in common: a key of one that names the other,
+// or a shared column. Two columns `id` mean two different things.
+priv fn prql_condition(tables: Vec<PrqlTable>, left: Vec<flowscope.ColumnSchema>, right: flowscope.SchemaTable) -> Option<str> {
+    let find = prql_column_named(right.columns, "id")
+    if find is .Some(id) && prql_column_named(left, "${prql_singular(right.name)}_id") is .Some(key) {
+        return .Some("this.${prql_name(key)} == that.${prql_name(id)}")
+    }
+    for table in tables {
+        if prql_column_named(table.columns, "id") is .Some(id) && prql_column_named(right.columns, "${prql_singular(table.name)}_id") is .Some(key) {
+            return .Some("${prql_name(table.alias)}.${prql_name(id)} == that.${prql_name(key)}")
+        }
+    }
     let found: Option<str> = .None
     for column in left {
-        if !prql_writable(column.name) || !(right.any { other => same_name(other.name, column.name) }) { continue }
         let name = flowscope.lower(column.name)
-        if name == "id" || name.ends_with("_id") || name.ends_with("_key") || name.ends_with("_code") { return .Some(column.name.clone()) }
-        if found.is_none() { found = .Some(column.name.clone()) }
+        if name == "id" || !prql_writable(column.name) || prql_column_named(right.columns, column.name).is_none() { continue }
+        if name.ends_with("_id") || name.ends_with("_key") || name.ends_with("_code") { return .Some("==${prql_name(column.name)}") }
+        if found.is_none() { found = .Some("==${prql_name(column.name)}") }
     }
     found
+}
+
+priv fn prql_column_named(columns: Vec<flowscope.ColumnSchema>, name: str) -> Option<str> {
+    for column in columns { if same_name(column.name, name) && prql_writable(column.name) { return .Some(column.name.clone()) } }
+    .None
 }
 
 priv fn prql_item(label: str, text: str, detail: Option<str>, kind: str) -> flowscope.CompletionItem {
@@ -759,6 +801,8 @@ priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.Schema
     let parts = prql_parts(head, 0, count)
     let fresh = parts.is_empty()
     if !parts.is_empty() {
+        // The cursor can be inside of an operator, as in `=|=`.
+        if head[count - 1].end > t.prefix { return [] }
         first = parts[parts.len() - 1].first
         let gap = t.doc.text()[head[count - 1].end..t.prefix]
         let depth: i64 = 0
@@ -801,9 +845,8 @@ priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.Schema
                 let (columns, tables) = prql_columns(t, head[first].start, schema)
                 for table in named {
                     if !prql_writable(table.name) || !((table.schema ?? "main") == "main") || tables.any({ other => same_name(other.name, table.name) }) { continue }
-                    if prql_shared(columns, table.columns) is .Some(name) {
-                        let text = "${prql_name(table.name)} (==${prql_name(name)})"
-                        items.push(prql_item("${table.name} (==$name)", text, .None, "schemaTable"))
+                    if prql_condition(tables, columns, table) is .Some(condition) {
+                        items.push(prql_item("${table.name} ($condition)", "${prql_name(table.name)} ($condition)", .None, "schemaTable"))
                     }
                 }
             }

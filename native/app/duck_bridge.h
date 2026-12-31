@@ -120,6 +120,8 @@ typedef struct {
 
 PondStatement pond_statement(duckdb_extracted_statements extracted, uint64_t index);
 bool pond_statement_reads(duckdb_connection conn, const char *sql);
+#define POND_ONLY_READS "A PRQL query can only read data. Use a SQL query for other statements."
+bool pond_statement_harmless(duckdb_connection conn, const char *sql, char *error, size_t size);
 bool pond_parse_error_location(duckdb_connection conn, const char *sql, uint64_t *statement, PondLocation *location);
 
 // Adapt only the owned type returned by duckdb_column_logical_type. Preserve
