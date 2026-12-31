@@ -252,6 +252,29 @@ describe('PRQL warnings', () => {
     expect(output(apply(source, warning.fixes[0]))).toContain(`b = ${literal}`);
   });
 
+  it('warns about steps that do something else than they say', () => {
+    const [equal] = findPrqlWarnings('from a\nfilter b = null');
+    // If this fails, the compiler is fixed and the warning can go.
+    expect(sql('from a\nfilter b = null')).toMatch(/WHERE NULL$/);
+    expect(apply('from a\nfilter b = null', equal.fixes[0])).toBe('from a\nfilter b == null');
+
+    const source = 'from a\ngroup c (aggregate {n = count `net b`})';
+    expect(sql(source)).toContain('COUNT(*)');
+    const [count, ...others] = findPrqlWarnings(source);
+    expect(others).toEqual([]);
+    expect(count.message).toContain('also those where `net b` is empty');
+    expect(sql(apply(source, count.fixes[0]))).toContain('COUNT(*)');
+    expect(sql(apply(source, count.fixes[1]))).toContain('count("net b")');
+
+    for (const step of [
+      'aggregate {n = count this}',
+      'filter (count this) > 1',
+      'filter b == null',
+    ])
+      expect(findPrqlWarnings(`from a\n${step}`)).toEqual([]);
+    expect(findPrqlWarnings('from a\naggregate {n = count_distinct b, count = sum b}')).toEqual([]);
+  });
+
   it('has nothing to say about other quotes', () => {
     for (const text of [`"it's"`, `'say "hi"'`, String.raw`"a\\b"`, `s"'it''s'"`, `r"C:\\"`]) {
       expect(findPrqlWarnings(`from a\nfilter b == ${text} # it''s`)).toEqual([]);
