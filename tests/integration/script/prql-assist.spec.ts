@@ -85,10 +85,18 @@ test('a complete step leaves the Enter key alone, and a list on several lines ha
   });
   // With a list open, Enter would insert the first suggestion.
   await page.keyboard.press('Enter');
-  await page.keyboard.type('select {');
-  await page.keyboard.press('Enter');
-  await page.keyboard.type('amo');
+  await page.keyboard.type('select {', { delay: 50 });
   const suggestions = page.locator('.suggest-widget.visible .monaco-list-row');
+  await expect(suggestions.first()).toContainText('customer_id');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('region, ');
+  await expect(suggestions.first()).toContainText('customer_id');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(scriptEditorContent).toContainText('region, amount');
+  await page.keyboard.press('Shift+Home');
+  await page.keyboard.type('amo');
   await expect(suggestions.first()).toContainText('amount');
   await page.keyboard.press('Tab');
   await expect(scriptEditorContent).toContainText('filter region == "south"');

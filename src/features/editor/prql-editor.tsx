@@ -160,6 +160,17 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       editor.trigger('keyboard', 'editor.action.triggerSuggest', {}),
     );
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.Enter, () => latestRef.current.onRun());
+    // The list of columns opens right behind `select {`. There, Enter starts a new line, unless
+    // somebody has chosen a column with the arrow keys.
+    const opensLine = editor.createContextKey<boolean>('prqlEnterOpensLine', false);
+    editor.addCommand(
+      KeyCode.Enter,
+      () => {
+        editor.trigger('keyboard', 'hideSuggestWidget', {});
+        editor.trigger('keyboard', 'type', { text: '\n' });
+      },
+      'suggestWidgetVisible && prqlEnterOpensLine',
+    );
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.Equal, () => changeFontSize(0.1));
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.Minus, () => changeFontSize(-0.1));
     editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () =>
@@ -176,7 +187,15 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       },
       editor.onDidLayoutChange(updateQuickOpen),
       editor.onDidBlurEditorText(() => latestRef.current.onBlur()),
-      editor.onKeyDown((event) => latestRef.current.onKeyDown(event)),
+      editor.onKeyDown((event) => {
+        const { UpArrow, DownArrow, PageUp, PageDown } = KeyCode;
+        if ([UpArrow, DownArrow, PageUp, PageDown].includes(event.keyCode)) opensLine.set(false);
+        latestRef.current.onKeyDown(event);
+      }),
+      editor.onDidChangeCursorPosition(({ position }) => {
+        const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+        opensLine.set(/[{[(,]\s*$/.test(before));
+      }),
       editor.addAction({
         id: 'pondpilot.prql.runToCursor',
         label: 'Run up to Cursor',
