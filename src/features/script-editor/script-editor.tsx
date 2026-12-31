@@ -87,7 +87,7 @@ interface ScriptEditorProps {
   active?: boolean;
   databaseReady?: boolean;
 
-  runScriptQuery: (query: string) => Promise<void>;
+  runScriptQuery: (query: string, isWholeScript: boolean) => Promise<void>;
 }
 
 export const ScriptEditor = ({
@@ -321,12 +321,17 @@ export const ScriptEditor = ({
     const queryToRun =
       mode === 'selection' ? selectedText || statementText || fullQuery : fullQuery;
 
+    // Save what was just typed. Otherwise the delayed save would later undo the
+    // formatting of "Format on run".
+    handleEditorValueChange.cancel();
+    await handleQuerySaveRef.current(fullQuery);
+
     // Create a version before running the query
     await createVersion('run');
 
     setLastExecutedContent(fullQuery);
     setDirty(false);
-    runScriptQuery(queryToRun);
+    runScriptQuery(queryToRun, queryToRun === fullQuery);
   };
 
   useEffect(() => {
