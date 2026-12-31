@@ -860,6 +860,7 @@ test "typing inside of an operator offers nothing" {
             place(mut t, at, false)
             prql_complete(mut t, [], true)
             prql_complete(mut t, [], false)
+            assert t.doc.text() == text && t.prefix <= at
         }
     }
 }
