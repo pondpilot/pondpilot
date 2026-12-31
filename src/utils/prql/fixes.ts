@@ -3,6 +3,7 @@
  * PRQL are SQL habits, and the compiler reports them in terms of its own types.
  */
 import type { PrqlError } from './compiler';
+import { isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
 import { findPrqlStep, parsePrqlPipelines, PRQL_TRANSFORMS, PrqlStep } from './pipeline';
 
 export type PrqlFix = {
@@ -263,6 +264,21 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   return null;
 }
 
+/** A name of the library where a value has to be, as in `filter count > 1`. */
+function findReservedColumn(source: string, step: PrqlStep): PrqlProblem['span'] {
+  const masked = maskPrqlText(source.slice(step.start, step.end));
+  const pattern =
+    /(?<![\p{L}\p{N}_.])([\p{L}_][\p{L}\p{N}_]*)(?=\s*(?:$|[,})\]]|[=!<>~]=|[<>+*/%|&-]))/gu;
+  for (const match of masked.matchAll(pattern)) {
+    const isArgument = /\bas\s+$/.test(masked.slice(0, match.index));
+    if (!isArgument && match[1] !== 'this' && isPrqlLibraryName(match[1])) {
+      const start = step.start + match.index;
+      return { start, end: start + match[1].length };
+    }
+  }
+  return null;
+}
+
 const unquote = (name: string) => name.replaceAll('`', '');
 
 /** Turns an error of the compiler into a problem at the right place. */
@@ -307,6 +323,16 @@ export function explainCompilerError(source: string, error: PrqlError): PrqlProb
 
   const explained = explainStep(source, step);
   if (explained) return explained;
+
+  const word = findReservedColumn(source, step);
+  if (word && /but found a type|expected type|found `?func/i.test(error.message)) {
+    const name = source.slice(word.start, word.end);
+    return {
+      message: `"${name}" is a word of PRQL. If you mean the column, write this.${name}.`,
+      span: word,
+      fixes: [{ title: `Replace with this.${name}`, edits: [{ ...word, text: `this.${name}` }] }],
+    };
+  }
 
   // `Ambiguous name` lists what it could be. `this` is the query so far.
   if (error.span && /^ambiguous name/i.test(error.message)) {
@@ -364,8 +390,6 @@ function findName(source: string, step: PrqlStep, name: string): PrqlProblem['sp
   return { start: step.start + match.index, end: step.start + match.index + name.length };
 }
 
-const quoteName = (name: string) => (/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) ? name : `\`${name}\``);
-
 /**
  * Turns an error of DuckDB, which is about the generated SQL, into a problem of
  * the step that causes it.
@@ -403,7 +427,7 @@ export function explainDatabaseError(source: string, step: PrqlStep, error: stri
           ? [
               {
                 title: `Replace with ${similar}`,
-                edits: [{ ...span, text: quoteName(similar) }],
+                edits: [{ ...span, text: quotePrqlColumn(similar) }],
               },
             ]
           : [],
@@ -423,7 +447,7 @@ export function explainDatabaseError(source: string, step: PrqlStep, error: stri
           ? [
               {
                 title: `Replace with ${similar}`,
-                edits: [{ ...span, text: similar.split('.').map(quoteName).join('.') }],
+                edits: [{ ...span, text: similar.split('.').map(quotePrqlName).join('.') }],
               },
             ]
           : [],

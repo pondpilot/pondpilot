@@ -1,5 +1,6 @@
 import type { SchemaMetadata, SchemaTable } from '@pondpilot/flowscope-core';
 
+import { isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
 import { findPrqlStep, getPrqlUpToStep, PrqlStep } from './pipeline';
 import { describePrqlEntry, PRQL_REFERENCE, PrqlReferenceEntry } from './reference';
 
@@ -37,11 +38,6 @@ const WORDS = ['this', 'that', 'null', 'true', 'false'];
 const TABLE_STEPS = new Set(['from', 'join', 'append']);
 /** After these, a query has new columns and no longer those of its tables. */
 const RESHAPING_STEPS = new Set(['select', 'aggregate', 'group']);
-
-const isPlainName = (name: string) => /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name);
-
-export const quotePrqlName = (name: string): string =>
-  isPlainName(name) ? name : `\`${name.replaceAll('`', '')}\``;
 
 const NAME = '(?:[\\p{L}_][\\p{L}\\p{N}_]*|`[^`\\n]*`)';
 const RELATION = new RegExp(
@@ -165,8 +161,9 @@ function isInDefaultSchema(table: SchemaTable, schema: SchemaMetadata): boolean 
 }
 
 function getTableName(table: SchemaTable, schema: SchemaMetadata): string {
+  // PRQL only takes `main.date` for a table, as `date` is a word of its own.
   const parts = isInDefaultSchema(table, schema)
-    ? [table.name]
+    ? [isPrqlLibraryName(table.name) ? table.schema : undefined, table.name]
     : [table.catalog, table.schema, table.name];
   return parts
     .filter((part): part is string => !!part)
@@ -231,7 +228,7 @@ export function getPrqlCompletions(
     otherColumns.get(source) ?? getRelationColumns(source, schema);
   const toColumn = (column: PrqlColumn, prefix = ''): PrqlCompletion => ({
     label: `${prefix}${column.name}`,
-    insertText: `${prefix}${quotePrqlName(column.name)}`,
+    insertText: prefix ? `${prefix}${quotePrqlName(column.name)}` : quotePrqlColumn(column.name),
     kind: 'column',
     detail: column.type,
   });
@@ -294,7 +291,10 @@ export function getPrqlCompletions(
   if (context.qualifier) {
     const relation = context.relations.find(({ alias }) => alias === context.qualifier);
     if (relation) {
-      return getColumns(relation.source).map((column) => toColumn(column));
+      return getColumns(relation.source).map((column) => ({
+        ...toColumn(column),
+        insertText: quotePrqlName(column.name),
+      }));
     }
     const { qualifier } = context;
     if (qualifier !== 'this') {

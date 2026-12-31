@@ -46,6 +46,9 @@ describe('PRQL corrections', () => {
     ['from a\njoin b on id', 'on id', 'from a\njoin b (==id)'],
     ['from a\njoin b (id)', 'id', 'from a\njoin b (==id)'],
     ['select b\nfrom a\ntake 5', 'select', 'from a\nselect b\ntake 5'],
+    ['from a\nfilter count > 1', 'count', 'from a\nfilter this.count > 1'],
+    ['from a\nselect {b, timestamp}', 'timestamp', 'from a\nselect {b, this.timestamp}'],
+    ['from a\nderive x = (time | as int)', 'time', 'from a\nderive x = (this.time | as int)'],
     [
       'from a\nselect {total, region}\nsort totl',
       'totl',

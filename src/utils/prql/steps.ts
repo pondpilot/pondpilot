@@ -1,7 +1,7 @@
 import type { NormalizedSQLType } from '@models/db';
 
-import { quotePrqlName } from './completion';
 import { getExcludedColumns } from './fixes';
+import { quotePrqlColumn, quotePrqlName } from './names';
 import { PrqlStepPosition } from './pipeline';
 
 /** A column of a result. After a join, several can have the same name. */
@@ -184,7 +184,7 @@ export function addPrqlStep(
   source: string,
   position: PrqlStepPosition,
   request: PrqlStepRequest,
-  write: PrqlNameChoice = ({ name }) => quotePrqlName(name),
+  write: PrqlNameChoice = ({ name }) => quotePrqlColumn(name),
 ): PrqlEdit {
   const { steps } = position.pipeline;
   const last = steps[position.index];
@@ -247,13 +247,13 @@ export function getNameChoices(
   aliases: string[],
   columnsByAlias: Map<string, string[]>,
 ): PrqlNameChoice[] {
-  const plain: PrqlNameChoice = ({ name }) => quotePrqlName(name);
+  const plain: PrqlNameChoice = ({ name }) => quotePrqlColumn(name);
   if (aliases.length < 2) return [plain];
 
   const known: PrqlNameChoice = ({ name, occurrence }) => {
     const owners = aliases.filter((alias) => columnsByAlias.get(alias)?.includes(name));
     const owner = owners[occurrence] ?? owners[0];
-    return owner ? `${owner}.${quotePrqlName(name)}` : quotePrqlName(name);
+    return owner ? `${owner}.${quotePrqlName(name)}` : quotePrqlColumn(name);
   };
   return [
     known,

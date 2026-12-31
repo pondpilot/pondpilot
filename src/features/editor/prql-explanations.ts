@@ -1,4 +1,4 @@
-import { quotePrqlName } from '@utils/prql/completion';
+import { quotePrqlColumn, quotePrqlName } from '@utils/prql/names';
 import { findPrqlName, findPrqlOrigin, findStepAt } from '@utils/prql/origin';
 import { getPrqlUpToStep, parsePrqlPipelines } from '@utils/prql/pipeline';
 import { describePrqlEntry, findPrqlCall, PRQL_REFERENCE } from '@utils/prql/reference';
@@ -55,7 +55,7 @@ export function registerPrqlExplanations(
     }
     const summary = await live.summarizeColumn(
       getPrqlUpToStep(source, { pipeline, index: upTo }),
-      qualifier ? `${qualifier}.${quotePrqlName(name)}` : quotePrqlName(name),
+      qualifier ? `${qualifier}.${quotePrqlName(name)}` : quotePrqlColumn(name),
     );
     if (summary) parts.push(plain(summary));
     return parts;
