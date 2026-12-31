@@ -1,7 +1,14 @@
 import type { SchemaMetadata, SchemaTable } from '@pondpilot/flowscope-core';
 
+import { maskPrqlText } from './fixes';
 import { isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
-import { findPrqlStep, getPrqlUpToStep, PrqlStep } from './pipeline';
+import {
+  findPrqlStep,
+  getPrqlUpToStep,
+  PRQL_OPAQUE_TEXT,
+  PRQL_TRANSFORMS,
+  PrqlStep,
+} from './pipeline';
 import { describePrqlEntry, PRQL_REFERENCE, PrqlReferenceEntry } from './reference';
 
 export type PrqlCompletionKind = 'transform' | 'function' | 'table' | 'column';
@@ -82,6 +89,28 @@ export type PrqlCompletionContext = {
   variables: string[];
 };
 
+/** Whether the innermost open bracket holds values, as in `derive {`, and not steps. */
+function isInList(typed: string): boolean {
+  const { brackets } = readOpenParts(typed);
+  const last = brackets.at(-1);
+  if (!last) return false;
+  if (last.text !== '(') return true;
+  const masked = maskPrqlText(typed);
+  // `(amount | ` goes on with a function, and then with steps, like any pipe.
+  if (/\|\s*[\p{L}_]*$/u.test(masked)) return false;
+  // `group {a} (` has steps in its brackets, `filter (` a condition.
+  let before = masked.slice(0, last.at);
+  for (let shorter = ''; shorter !== before;) {
+    shorter = before;
+    before = before.replace(/\([^()[\]{}]*\)|\{[^()[\]{}]*\}|\[[^()[\]{}]*\]/g, ' ');
+  }
+  const step = before
+    .split(/[|\n([{]/)
+    .pop()!
+    .trim();
+  return !/^(?:group|window|loop)\b/.test(step);
+}
+
 export function getPrqlCompletionContext(source: string, offset: number): PrqlCompletionContext {
   const variables = Array.from(source.matchAll(/^let\s+([\p{L}_][\p{L}\p{N}_]*)/gmu), (m) => m[1]);
   const position = findPrqlStep(source, offset);
@@ -109,10 +138,15 @@ export function getPrqlCompletionContext(source: string, offset: number): PrqlCo
 
   const { pipeline } = position;
   const step = pipeline.steps[position.index];
+  if (context.atStepStart && step.start <= offset) {
+    context.atStepStart = !isInList(source.slice(step.start, offset));
+  }
   const text = (part: PrqlStep) => source.slice(part.start, part.end);
 
   // An empty line after a step belongs to the next one.
-  const inStep = offset <= step.end || !source.slice(step.end, offset).includes('\n');
+  const isOpen =
+    step.start <= offset && readOpenParts(source.slice(step.start, offset)).brackets.length > 0;
+  const inStep = offset <= step.end || isOpen || !source.slice(step.end, offset).includes('\n');
   const previousCount = position.index + (inStep ? 0 : 1);
 
   if (inStep && TABLE_STEPS.has(step.name)) {
@@ -149,6 +183,55 @@ export function getPrqlCompletionContext(source: string, offset: number): PrqlCo
     }
   }
   return context;
+}
+
+/** What is still open at the end of the text: a string, or the brackets around the cursor. */
+type OpenParts = { quote: string | null; brackets: { text: string; at: number }[] };
+
+function readOpenParts(typed: string): OpenParts {
+  const brackets: OpenParts['brackets'] = [];
+  let quote: string | null = null;
+  for (const match of typed.matchAll(OPEN_PART)) {
+    const [part] = match;
+    quote = null;
+    if ('([{'.includes(part)) brackets.push({ text: part, at: match.index });
+    else if (')]}'.includes(part)) brackets.pop();
+    else {
+      const mark = /["'`]/.exec(part)?.[0];
+      const body = mark && part.slice(part.indexOf(mark) + 1);
+      if (mark && !(body!.endsWith(mark) && !/(?<!\\)(?:\\\\)*\\.$/.test(body!))) quote = part;
+    }
+  }
+  return { quote, brackets };
+}
+const OPEN_PART = new RegExp(`${PRQL_OPAQUE_TEXT.source}|[()[\\]{}]`, 'gu');
+
+const EXPECTS_VALUE = /[-=<>+*/%|&!~?,:({[]$/;
+
+/**
+ * Whether something can follow at the cursor. After `filter a == 1 ` or `take 5 ` the step is
+ * complete, and a list that opens by itself would only be in the way.
+ */
+export function expectsPrqlValue(source: string, offset: number): boolean {
+  const position = findPrqlStep(source, offset);
+  const step = position?.pipeline.steps[position.index];
+  const start = step && step.start <= offset ? step.start : 0;
+  const typed = source.slice(start, offset);
+  // Directly behind a closed text or name. Only a name that was just opened wants an end.
+  if (/["'`]$/.test(typed)) return readOpenParts(typed).quote?.endsWith('`') ?? false;
+
+  const before = maskPrqlText(typed).trimEnd();
+  if (!before || EXPECTS_VALUE.test(before)) return true;
+  // The step itself, or a function that takes one more: `filter `, `math.round 2 `.
+  const call = before
+    .split(/[=<>+*/%|&!~?,:({[]/)
+    .pop()!
+    .trim();
+  const [name, ...values] = call.split(/\s+/);
+  if (name === 'take') return false;
+  if (PRQL_TRANSFORMS.has(name)) return values.length === 0;
+  const entry = PRQL_REFERENCE.get(name);
+  return entry?.kind === 'function' && values.length < entry.signature.split(' ').length - 1;
 }
 
 const samePart = (left: string | null | undefined, right: string | null | undefined) =>

@@ -183,6 +183,11 @@ function splitAtCommas(text: string, masked: string, start: number, end: number)
   return items;
 }
 
+const applyFix = (source: string, { edits }: PrqlFix): string =>
+  [...edits]
+    .sort((a, b) => b.start - a.start)
+    .reduce((text, edit) => text.slice(0, edit.start) + edit.text + text.slice(edit.end), source);
+
 function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   const text = source.slice(step.start, step.end);
   const nameSpan = { start: step.start, end: step.start + step.name.length };
@@ -191,13 +196,21 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   const clause = CLAUSES[step.name.toLowerCase()];
   if (clause) {
     const newRest = clause.rest ? clause.rest(rest) : rest;
+    const renamed = `${clause.step} ${newRest}`.trim();
+    // `where a = 1 and b = 2` has more to correct than its first word.
+    const again = explainStep(renamed, { name: clause.step, start: 0, end: renamed.length });
+    const corrected = again?.fixes.length === 1 ? applyFix(renamed, again.fixes[0]) : renamed;
+    const [firstLine] = corrected.split('\n');
     return {
       message: `PRQL has no "${step.name}". The step is called ${clause.step}.`,
       span: nameSpan,
       fixes: [
         {
-          title: `Replace with ${clause.step}`,
-          edits: [{ start: step.start, end: step.end, text: `${clause.step} ${newRest}`.trim() }],
+          title:
+            corrected === renamed
+              ? `Replace with ${clause.step}`
+              : `Replace with ${firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine}`,
+          edits: [{ start: step.start, end: step.end, text: corrected }],
         },
       ],
     };

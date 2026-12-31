@@ -5,6 +5,7 @@ import type { TabId } from '@models/tab';
 import MonacoEditor from '@monaco-editor/react';
 import type { SchemaMetadata } from '@pondpilot/flowscope-core';
 import {
+  expectsPrqlValue,
   getPrqlCompletionContext,
   getPrqlCompletions,
   getRelationColumns,
@@ -14,6 +15,7 @@ import {
 import { toPrqlLiteral } from '@utils/prql/steps';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
+import { addEditorCommand } from './editor-commands';
 import {
   createSqlEditorOptions,
   FontWeight,
@@ -155,13 +157,25 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     };
 
     const { KeyCode, KeyMod } = monaco;
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Space, () =>
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Space, () =>
       editor.trigger('keyboard', 'editor.action.triggerSuggest', {}),
     );
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Enter, () => latestRef.current.onRun());
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Equal, () => changeFontSize(0.1));
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Minus, () => changeFontSize(-0.1));
-    editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () =>
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Enter, () => latestRef.current.onRun());
+    // The list of columns opens right behind `select {`. There, Enter starts a new line, unless
+    // somebody has chosen a column with the arrow keys.
+    const opensLine = editor.createContextKey<boolean>('prqlEnterOpensLine', false);
+    addEditorCommand(
+      editor,
+      KeyCode.Enter,
+      () => {
+        editor.trigger('keyboard', 'hideSuggestWidget', {});
+        editor.trigger('keyboard', 'type', { text: '\n' });
+      },
+      'suggestWidgetVisible && prqlEnterOpensLine',
+    );
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Equal, () => changeFontSize(0.1));
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Minus, () => changeFontSize(-0.1));
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () =>
       formatPrqlInEditor(editor),
     );
 
@@ -175,7 +189,15 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       },
       editor.onDidLayoutChange(updateQuickOpen),
       editor.onDidBlurEditorText(() => latestRef.current.onBlur()),
-      editor.onKeyDown((event) => latestRef.current.onKeyDown(event)),
+      editor.onKeyDown((event) => {
+        const { UpArrow, DownArrow, PageUp, PageDown } = KeyCode;
+        if ([UpArrow, DownArrow, PageUp, PageDown].includes(event.keyCode)) opensLine.set(false);
+        latestRef.current.onKeyDown(event);
+      }),
+      editor.onDidChangeCursorPosition(({ position }) => {
+        const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+        opensLine.set(/[{[(,]\s*$/.test(before));
+      }),
       editor.addAction({
         id: 'pondpilot.prql.runToCursor',
         label: 'Run up to Cursor',
@@ -230,11 +252,19 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       ...registerPrqlExplanations(model, live),
       monaco.languages.registerCompletionItemProvider(PRQL_LANGUAGE_ID, {
         triggerCharacters: ['.', ' ', '{', '(', '`', '"', '='],
-        provideCompletionItems: async (target, position) => {
+        provideCompletionItems: async (target, position, { triggerKind }) => {
           // Providers are global, and every open script has an editor.
           if (target !== model) return { suggestions: [] };
 
           const context = getPrqlCompletionContext(target.getValue(), target.getOffsetAt(position));
+          const isTyped = triggerKind === monaco.languages.CompletionTriggerKind.TriggerCharacter;
+          if (
+            isTyped &&
+            !context.value &&
+            !expectsPrqlValue(target.getValue(), target.getOffsetAt(position))
+          ) {
+            return { suggestions: [] };
+          }
           if (context.value) {
             const { column, start } = context.value;
             const values = context.previousSteps

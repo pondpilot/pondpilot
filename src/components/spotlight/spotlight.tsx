@@ -82,6 +82,8 @@ import {
   sortActionsByLRU,
 } from './utils';
 
+const CREATE_NAMED_SCRIPT_ID = 'script-create-new';
+
 /**
  * Filter list of script actions by search value and
  * ensures that the list is never empty, by adding a
@@ -99,7 +101,7 @@ const getFilteredScriptActions = (
     const name = getSearchTermFromValue(searchValue);
     return [
       {
-        id: 'script-create-new',
+        id: CREATE_NAMED_SCRIPT_ID,
         label: `Create ${name ? `"${name}"` : 'new'} ${SCRIPT_DISPLAY_NAME.toLowerCase()}`,
         icon: <IconPlus size={20} className={ICON_CLASSES} />,
         handler: () => {
@@ -698,12 +700,24 @@ export const SpotlightMenu = () => {
       : [];
     const filteredComparisons = searchValue ? filterActions(comparisonActions, searchValue) : [];
 
+    // Enter runs the first action. A command that somebody typed the name of comes before a new
+    // script with that name.
+    const isNewScript = filteredScripts[0]?.id === CREATE_NAMED_SCRIPT_ID;
+    const hasOtherActions = [
+      filteredQuickActions,
+      filteredNavigateActions,
+      filteredHelpActions,
+      filteredDataSources,
+      filteredComparisons,
+    ].some((actions) => actions.length > 0);
+    const scriptsGroup =
+      filteredScripts.length > 0 && renderActionsGroup(filteredScripts, SCRIPT_GROUP_DISPLAY_NAME);
+
     return (
       <>
         {searchValue && (
           <>
-            {filteredScripts.length > 0 &&
-              renderActionsGroup(filteredScripts, SCRIPT_GROUP_DISPLAY_NAME)}
+            {!(isNewScript && hasOtherActions) && scriptsGroup}
             {filteredComparisons.length > 0 &&
               renderActionsGroup(filteredComparisons, COMPARISON_GROUP_DISPLAY_NAME)}
             {filteredDataSources.length > 0 &&
@@ -715,6 +729,7 @@ export const SpotlightMenu = () => {
         {filteredNavigateActions.length > 0 &&
           renderActionsGroup(filteredNavigateActions, 'Navigate')}
         {filteredHelpActions.length > 0 && renderActionsGroup(filteredHelpActions, 'Help')}
+        {isNewScript && hasOtherActions && scriptsGroup}
       </>
     );
   };
