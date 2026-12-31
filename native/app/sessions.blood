@@ -187,7 +187,7 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
             let grid = std.mem.replace(mut s.tabs[i].meta.parked, Grid {})
             let returned = prql_followed(mut s.tabs[i], mut grid)
             s.tabs[i].meta.parked = move grid
-            if returned { continue }
+            if returned { check_result_inputs(mut s.tabs[i].meta.parked, mut s.tabs[i].meta.parked_chart); continue }
         }
         if s.tabs[i].meta.parked.job == "query" {
             let id = s.tabs[i].meta.parked.id
@@ -214,7 +214,7 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
     poll(mut s.grid)
     if s.grid.busy { return }
     let active = s.active
-    if prql_followed(mut s.tabs[active], mut s.grid) { return }
+    if prql_followed(mut s.tabs[active], mut s.grid) { check_result_inputs(mut s.grid, mut s.chart); return }
     if s.grid.job == "query" {
         let i = s.active
         read_defaults(mut s.tabs[i], s.grid.id, s.grid.error.is_empty() && s.grid.origin.length > 0)

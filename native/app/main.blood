@@ -347,7 +347,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Run => run_editor(mut s, false)
         .RunCurrent => run_editor(mut s, true)
         .ErrorSource => show_error_source(mut s, mut cmds)
-        .Cancel => if s.grid.busy { Duck.cancel(s.grid.id); s.status = "Cancelling…" }
+        .Cancel => if s.grid.busy { prql_stop_waiting(mut s.tabs[i]); Duck.cancel(s.grid.id); s.status = "Cancelling…" }
         .Complete => editor_complete(mut s)
         .Suggest { index } => if index < s.tabs[i].suggestions.len() { accept(mut s.tabs[i], index) }
         .Edit { action } => {
