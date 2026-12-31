@@ -16,6 +16,7 @@ import {
 } from '@tabler/icons-react';
 import { copyToClipboard } from '@utils/clipboard';
 import { isNumberType, stringifyTypedValue } from '@utils/db';
+import { canWritePrqlName } from '@utils/prql/names';
 import { PrqlColumnRef, PrqlOperator, PrqlStepRequest, toPrqlLiteral } from '@utils/prql/steps';
 import { setDataTestId } from '@utils/test-id';
 import { ComponentType } from 'react';
@@ -155,6 +156,12 @@ function getColumnItems(target: TableContextMenuTarget, schema: DBColumn[]): Ite
   return items;
 }
 
+const canWrite = ({ request }: Item): boolean =>
+  ('column' in request
+    ? [request.column]
+    : [...request.columns, ...(request.type === 'exclude' ? request.remaining : [])]
+  ).every(({ name }) => canWritePrqlName(name));
+
 /** What can be done with a value or a column of the result, as a step of the query. */
 export const PrqlResultMenu = ({ target, schema, onClose, onAddStep }: PrqlResultMenuProps) => {
   const renderItems = (items: Item[]) =>
@@ -168,7 +175,10 @@ export const PrqlResultMenu = ({ target, schema, onClose, onAddStep }: PrqlResul
       </Menu.Item>
     ));
 
-  const valueItems = target ? getValueItems(target, toRef(target.column, schema)) : [];
+  const valueItems = target
+    ? getValueItems(target, toRef(target.column, schema)).filter(canWrite)
+    : [];
+  const columnItems = target ? getColumnItems(target, schema).filter(canWrite) : [];
 
   return (
     <Menu
@@ -199,8 +209,8 @@ export const PrqlResultMenu = ({ target, schema, onClose, onAddStep }: PrqlResul
           {renderItems(valueItems)}
           {valueItems.length > 0 && <Menu.Divider />}
           <Menu.Label>{shorten(target.column.name)}</Menu.Label>
-          {renderItems(getColumnItems(target, schema))}
-          <Menu.Divider />
+          {renderItems(columnItems)}
+          {columnItems.length > 0 && <Menu.Divider />}
           <Menu.Item
             leftSection={<IconCopy size={16} stroke={1.6} />}
             onClick={() =>

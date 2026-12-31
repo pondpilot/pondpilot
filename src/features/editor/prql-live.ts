@@ -1,9 +1,11 @@
 import type { TabId } from '@models/tab';
 import type { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import type { PrqlError } from '@utils/prql/compiler';
 import { getPrqlCompletionContext, PrqlColumn } from '@utils/prql/completion';
 import {
   explainCompilerError,
   findPrqlWarnings,
+  PrqlFix,
   PrqlProblem,
   PrqlWarning,
 } from '@utils/prql/fixes';
@@ -31,6 +33,9 @@ const CURSOR_DELAY_MS = 120;
 /** Counting reads all data. Give up on a step, and on the query, after a while. */
 const MAX_COUNT_MS = 4_000;
 const MAX_TOTAL_COUNT_MS = 12_000;
+/** For tooltips and suggestions, which are only useful at once. */
+const MAX_LOOKUP_MS = 1_500;
+const MAX_VALUES = 50;
 const MARKER_OWNER = 'prql';
 
 export type PrqlLiveStep = {
@@ -61,6 +66,8 @@ export type PrqlLiveOptions = {
   isTrusted: boolean;
   onStep: (step: PrqlLiveStep) => void;
   onStatus: (status: PrqlLiveStatus) => void;
+  /** The error in the query, with its line. */
+  onProblem: (problem: string | null) => void;
 };
 
 /**
@@ -220,9 +227,16 @@ export class PrqlLive {
       return;
     }
     if (!result.ok) {
-      this.setProblems([explainCompilerError(source, result.errors[0])]);
+      const [error] = result.errors;
+      const problem = explainCompilerError(source, error);
+      const fixes = await this.keepReadable(source, problem.fixes);
+      if (signal.aborted) return;
+      this.setProblems([{ ...problem, fixes }]);
       onStatus(isTrusted ? 'on' : 'foreign');
       if (showsStep) await this.showStep();
+      if (isTrusted && /^ambiguous name/i.test(error.message)) {
+        await this.nameTables(source, error);
+      }
       return;
     }
 
@@ -264,6 +278,10 @@ export class PrqlLive {
   ): Promise<PrqlWarning[]> {
     const confirmed: PrqlWarning[] = [];
     for (const warning of warnings) {
+      if (!warning.returning) {
+        confirmed.push(warning);
+        continue;
+      }
       const { position, columns } = warning.returning;
       const description = await this.database!.describe(getPrqlUpToStep(source, position), signal);
       const names =
@@ -279,6 +297,9 @@ export class PrqlLive {
     if (this.model.isDisposed()) return;
     this.problems = problems;
     this.problemsVersion = this.model.getVersionId();
+    const error = problems.find(({ isWarning }) => !isWarning);
+    const line = this.model.getPositionAt(error?.span?.start ?? 0).lineNumber;
+    this.getOptions().onProblem(error ? `Line ${line}: ${error.message}` : null);
     monaco.editor.setModelMarkers(
       this.model,
       MARKER_OWNER,
@@ -315,6 +336,10 @@ export class PrqlLive {
     const source = this.model.getValue();
     const position = findPrqlStep(source, this.model.getOffsetAt(selection.getPosition()));
     if (!position) return;
+
+    // `select {}` is only on its way to be a step. It has a column without a name and data.
+    const { start, end } = position.pipeline.steps[position.index];
+    if (/^(?:select|aggregate)\s*\{\s*\}$/.test(source.slice(start, end))) return;
 
     const part = getPrqlUpToStep(source, position);
     const query = await this.database.getQuery(part);
@@ -468,15 +493,101 @@ export class PrqlLive {
     );
   }
 
+  async describeStep(part: string): Promise<PrqlColumn[]> {
+    const description = await this.database?.describe(
+      part,
+      new AbortController().signal,
+      this.isTouched,
+    );
+    return description && 'columns' in description ? description.columns : [];
+  }
+
+  /**
+   * The range and variety of the values. Null for remote data, and if it takes
+   * longer than somebody wants to wait for a tooltip.
+   */
+  async summarizeColumn(part: string, column: string): Promise<string | null> {
+    const [row] = await this.readLocally(
+      `${part}\naggregate {pp_min = min ${column}, pp_max = max ${column}, pp_values = count_distinct ${column}, pp_filled = s"count({${column}})", pp_rows = count this}`,
+    );
+    if (!row) return null;
+
+    const [min, max, values, filled, rows] = row;
+    const empty = Number(rows) - Number(filled);
+    const format = (count: number) => count.toLocaleString('en-US');
+    const shorten = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
+    return [
+      min !== null &&
+        max !== null &&
+        (min === max ? `always ${shorten(min)}` : `${shorten(min)} to ${shorten(max)}`),
+      Number(values) > 1 && `${format(Number(values))} different`,
+      empty > 0 && `${format(empty)} empty`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+  }
+
+  /** The most frequent values of a column. */
+  async findValues(part: string, column: string): Promise<{ value: string; count: number }[]> {
+    const rows = await this.readLocally(
+      `${part}\ngroup {pp_value = ${column}} (aggregate {pp_rows = count this})\nsort {-pp_rows, pp_value}\ntake ${MAX_VALUES}`,
+    );
+    return rows.flatMap(([value, count]) =>
+      value === null ? [] : [{ value, count: Number(count) }],
+    );
+  }
+
+  /** Without the corrections that the compiler cannot even read. */
+  private async keepReadable(source: string, fixes: PrqlFix[]): Promise<PrqlFix[]> {
+    const checks = fixes.map(async ({ edits }) => {
+      const result = await compilePrql(applyEdits(source, { edits })).catch(() => null);
+      if (!result || result.ok) return true;
+      // The next error can be in another step, or be the next thing to correct.
+      const [{ message, span }] = result.errors;
+      const [{ start, text }] = edits;
+      const isHere = !!span && span.start >= start && span.start <= start + text.length;
+      return !(isHere && /^(?:expected one of|unexpected)/i.test(message));
+    });
+    const areReadable = await Promise.all(checks);
+    return fixes.filter((_, index) => areReadable[index]);
+  }
+
+  /** Leaves out the tables that do not have the column of an error. */
+  private async nameTables(source: string, error: PrqlError): Promise<void> {
+    const { relations } = getPrqlCompletionContext(source, error.span?.end ?? source.length);
+    const columns = new Map<string, Set<string>>();
+    for (const { alias, source: table } of relations) {
+      const names = (await this.describeTable(source, table, false)).map(({ name }) =>
+        name.toLowerCase(),
+      );
+      if (names.length > 0) columns.set(alias, new Set(names));
+    }
+    if (this.model.isDisposed() || this.model.getValue() !== source) return;
+    this.setProblems([
+      explainCompilerError(source, error, (table, column) =>
+        columns.get(table)?.has(column.toLowerCase()),
+      ),
+    ]);
+  }
+
+  private async readLocally(query: string): Promise<(string | null)[][]> {
+    if (!this.database) return [];
+    return this.withTimeout((signal) => this.database!.readRows(query, signal), MAX_LOOKUP_MS);
+  }
+
   /** The columns of a table, a file, or a name that `let` defines. */
-  async describeTable(source: string, table: string): Promise<PrqlColumn[]> {
+  async describeTable(
+    source: string,
+    table: string,
+    mayBeRemote = this.isTouched,
+  ): Promise<PrqlColumn[]> {
     const main = parsePrqlPipelines(source).find(({ declaration }) => !declaration);
     const declarations = source.slice(0, main?.steps[0].start ?? 0);
     const { signal } = new AbortController();
     const description = await this.database?.describe(
       `${declarations}from ${table}`,
       signal,
-      this.isTouched,
+      mayBeRemote,
     );
     return description && 'columns' in description ? description.columns : [];
   }
@@ -543,20 +654,28 @@ export class PrqlLive {
     this.counts.set(labels);
   }
 
-  private async countWithin(
+  private countWithin(
     source: string,
     milliseconds: number,
     signal: AbortSignal,
   ): Promise<number | null> {
+    return this.withTimeout((inner) => this.database!.count(source, inner), milliseconds, signal);
+  }
+
+  private async withTimeout<T>(
+    run: (signal: AbortSignal) => Promise<T>,
+    milliseconds: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const controller = new AbortController();
     const abort = () => controller.abort();
-    signal.addEventListener('abort', abort);
+    signal?.addEventListener('abort', abort);
     const timer = window.setTimeout(abort, milliseconds);
     try {
-      return await this.database!.count(source, controller.signal);
+      return await run(controller.signal);
     } finally {
       window.clearTimeout(timer);
-      signal.removeEventListener('abort', abort);
+      signal?.removeEventListener('abort', abort);
     }
   }
 }

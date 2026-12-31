@@ -197,7 +197,7 @@ test('the label says that the table is older than a broken query', async ({
   await fillScript('from orders\ntake 1');
   await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
   await page.keyboard.insertText('\nsort nothing');
-  await expect(activeScriptEditor.getByText(/Live: the last result/)).toBeVisible();
+  await expect(activeScriptEditor.getByText(/^Last result\. Line 3: .*nothing/)).toBeVisible();
 });
 
 test('an unknown table is marked before anything ran', async ({

@@ -42,7 +42,12 @@ interface ScriptEditorDataStatePaneProps {
   ranUpToLine?: number | null;
   /** The step that the table shows while it follows the cursor. */
   liveStep?: PrqlLiveStep | null;
-  liveMode?: { isEnabled: boolean; status: PrqlLiveStatus; onToggle: () => void };
+  liveMode?: {
+    isEnabled: boolean;
+    status: PrqlLiveStatus;
+    problem: string | null;
+    onToggle: () => void;
+  };
 
   handleRunQuery: (mode?: 'all' | 'selection') => Promise<void>;
   onAIAssistantClick: () => void;
@@ -201,15 +206,17 @@ export const ScriptEditorDataStatePane = ({
 
   // Normal mode controls
   return (
-    <Group className="px-3 h-10" justify="space-between">
-      <Group gap={2}>
+    <Group className="px-3 h-10" justify="space-between" wrap="nowrap">
+      <Group gap={2} className="min-w-0" wrap="nowrap">
         {liveStep && !running ? (
           <Text
             c={liveMode?.status === 'error' ? 'text-secondary' : 'text-success'}
-            className="text-sm font-medium"
+            className="text-sm font-medium min-w-0"
+            truncate="end"
+            title={liveMode?.problem ?? undefined}
           >
             {liveMode?.status === 'error'
-              ? 'Live: the last result, as this step has an error'
+              ? `Last result. ${liveMode.problem ?? 'This step has an error.'}`
               : liveStep.isWholeQuery
                 ? 'Live: all steps'
                 : `Live: after line ${liveStep.line}`}
@@ -252,7 +259,7 @@ export const ScriptEditorDataStatePane = ({
           </>
         )}
       </Group>
-      <Group gap={8}>
+      <Group gap={8} className="shrink-0" wrap="nowrap">
         <Group gap={2}>
           {sessionSelector}
           {onEnterHistoryMode && (

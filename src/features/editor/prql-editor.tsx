@@ -5,12 +5,14 @@ import type { TabId } from '@models/tab';
 import MonacoEditor from '@monaco-editor/react';
 import type { SchemaMetadata } from '@pondpilot/flowscope-core';
 import {
+  expectsPrqlValue,
   getPrqlCompletionContext,
   getPrqlCompletions,
   getRelationColumns,
   PrqlColumn,
   PrqlCompletionKind,
 } from '@utils/prql/completion';
+import { toPrqlLiteral } from '@utils/prql/steps';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 
 import { addEditorCommand } from './editor-commands';
@@ -23,6 +25,7 @@ import {
 } from './editor-options';
 import { useEditorTheme } from './hooks';
 import { monaco } from './monaco-setup';
+import { registerPrqlExplanations } from './prql-explanations';
 import { PRQL_LANGUAGE_ID } from './prql-language';
 import { PrqlLive, PrqlLiveStatus, PrqlLiveStep } from './prql-live';
 import { useDuckDBConnectionPool } from '../duckdb-context/duckdb-context';
@@ -54,6 +57,7 @@ interface PrqlEditorProps {
   getShownSql: () => string | null;
   onLiveStep: (step: PrqlLiveStep) => void;
   onLiveStatus: (status: PrqlLiveStatus) => void;
+  onLiveProblem: (problem: string | null) => void;
   onKeyDown: (event: monaco.IKeyboardEvent) => void;
 }
 
@@ -65,7 +69,7 @@ const COMPLETION_KINDS: Record<PrqlCompletionKind, monaco.languages.CompletionIt
 };
 
 export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, ref) => {
-  const { colorSchemeDark, value, path, schema, onChange } = props;
+  const { colorSchemeDark, value, path, onChange } = props;
   const { themeName, themeData } = useEditorTheme(colorSchemeDark);
   const { preferences, updatePreference } = useEditorPreferences();
   const pool = useDuckDBConnectionPool();
@@ -128,7 +132,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     monaco.editor.setTheme(themeName);
 
     const live = new PrqlLive(editor, latestRef.current.tabId, () => {
-      const { onLiveStep, onLiveStatus, schema: currentSchema } = latestRef.current;
+      const { onLiveStep, onLiveStatus, onLiveProblem, schema: currentSchema } = latestRef.current;
       return {
         isEnabled: latestRef.current.isLive,
         isTrusted: latestRef.current.isTrusted,
@@ -137,6 +141,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
         getShownSql: latestRef.current.getShownSql,
         onStep: onLiveStep,
         onStatus: onLiveStatus,
+        onProblem: onLiveProblem,
       };
     });
     liveRef.current = live;
@@ -156,6 +161,18 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       editor.trigger('keyboard', 'editor.action.triggerSuggest', {}),
     );
     addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Enter, () => latestRef.current.onRun());
+    // The list of columns opens right behind `select {`. There, Enter starts a new line, unless
+    // somebody has chosen a column with the arrow keys.
+    const opensLine = editor.createContextKey<boolean>('prqlEnterOpensLine', false);
+    addEditorCommand(
+      editor,
+      KeyCode.Enter,
+      () => {
+        editor.trigger('keyboard', 'hideSuggestWidget', {});
+        editor.trigger('keyboard', 'type', { text: '\n' });
+      },
+      'suggestWidgetVisible && prqlEnterOpensLine',
+    );
     addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Equal, () => changeFontSize(0.1));
     addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Minus, () => changeFontSize(-0.1));
     addEditorCommand(editor, KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () =>
@@ -172,7 +189,15 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       },
       editor.onDidLayoutChange(updateQuickOpen),
       editor.onDidBlurEditorText(() => latestRef.current.onBlur()),
-      editor.onKeyDown((event) => latestRef.current.onKeyDown(event)),
+      editor.onKeyDown((event) => {
+        const { UpArrow, DownArrow, PageUp, PageDown } = KeyCode;
+        if ([UpArrow, DownArrow, PageUp, PageDown].includes(event.keyCode)) opensLine.set(false);
+        latestRef.current.onKeyDown(event);
+      }),
+      editor.onDidChangeCursorPosition(({ position }) => {
+        const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+        opensLine.set(/[{[(,]\s*$/.test(before));
+      }),
       editor.addAction({
         id: 'pondpilot.prql.runToCursor',
         label: 'Run up to Cursor',
@@ -224,14 +249,56 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
           };
         },
       }),
+      ...registerPrqlExplanations(model, live),
       monaco.languages.registerCompletionItemProvider(PRQL_LANGUAGE_ID, {
-        triggerCharacters: ['.', ' ', '{', '(', '`'],
-        provideCompletionItems: async (target, position) => {
+        triggerCharacters: ['.', ' ', '{', '(', '`', '"', '='],
+        provideCompletionItems: async (target, position, { triggerKind }) => {
           // Providers are global, and every open script has an editor.
           if (target !== model) return { suggestions: [] };
 
           const context = getPrqlCompletionContext(target.getValue(), target.getOffsetAt(position));
-          const needsColumns = !context.wantsTable && !context.atStepStart && !context.qualifier;
+          const isTyped = triggerKind === monaco.languages.CompletionTriggerKind.TriggerCharacter;
+          if (
+            isTyped &&
+            !context.value &&
+            !expectsPrqlValue(target.getValue(), target.getOffsetAt(position))
+          ) {
+            return { suggestions: [] };
+          }
+          if (context.value) {
+            const { column, start } = context.value;
+            const values = context.previousSteps
+              ? await live.findValues(context.previousSteps, column)
+              : [];
+            if (target.isDisposed()) return { suggestions: [] };
+            const from = target.getPositionAt(start);
+            // Replace the rest of the text as well, up to the closing quote.
+            const behind = target.getLineContent(position.lineNumber).slice(position.column - 1);
+            const rest = /^(?:\\.|[^"\\])*"/.exec(behind)?.[0].length ?? 0;
+            return {
+              suggestions: values.flatMap(({ value: text, count }, index) => {
+                const literal = toPrqlLiteral('string', text);
+                if (literal === null) return [];
+                return {
+                  label: text,
+                  insertText: literal.slice(1),
+                  filterText: text,
+                  detail: `${count.toLocaleString('en-US')} ${count === 1 ? 'row' : 'rows'}`,
+                  kind: monaco.languages.CompletionItemKind.Value,
+                  sortText: String(index).padStart(6, '0'),
+                  range: new monaco.Range(
+                    from.lineNumber,
+                    from.column,
+                    position.lineNumber,
+                    position.column + rest,
+                  ),
+                };
+              }),
+            };
+          }
+
+          const needsColumns =
+            context.isJoin || (!context.wantsTable && !context.atStepStart && !context.qualifier);
           const columns =
             needsColumns && context.previousSteps ? await getColumns(context.previousSteps) : [];
           if (target.isDisposed()) return { suggestions: [] };
@@ -245,8 +312,14 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
           );
           // The schema has no files and no names from `let`.
           const relationColumns = new Map<string, PrqlColumn[]>();
-          if (context.relations.length > 1 || context.qualifier) {
-            for (const { source: table } of context.relations) {
+          const tables = [
+            ...(context.relations.length > 1 || context.qualifier
+              ? context.relations.map((relation) => relation.source)
+              : []),
+            ...(context.joinSource ? [context.joinSource] : []),
+          ];
+          if (tables.length > 0) {
+            for (const table of tables) {
               if (!getRelationColumns(table, latestRef.current.schema).length) {
                 relationColumns.set(table, await live.describeTable(target.getValue(), table));
               }
@@ -263,8 +336,16 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
           return {
             suggestions: completions.map((item, index) => ({
               label: item.label,
-              insertText: item.insertText,
+              insertText: item.snippet ?? item.insertText,
+              insertTextRules: item.snippet
+                ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
+                : undefined,
+              // Goes on with the tables or the columns, unless Tab first goes to a placeholder.
+              command: /^\w+ \{?\$0\}?$/.test(item.snippet ?? '')
+                ? { id: 'editor.action.triggerSuggest', title: '' }
+                : undefined,
               detail: item.detail,
+              documentation: item.documentation && { value: item.documentation },
               kind: COMPLETION_KINDS[item.kind],
               sortText: String(index).padStart(6, '0'),
               range,

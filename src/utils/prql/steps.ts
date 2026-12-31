@@ -1,7 +1,7 @@
 import type { NormalizedSQLType } from '@models/db';
 
-import { quotePrqlName } from './completion';
 import { getExcludedColumns } from './fixes';
+import { quotePrqlColumn, quotePrqlName } from './names';
 import { hasPrqlComments, PrqlStepPosition } from './pipeline';
 
 /** A column of a result. After a join, several can have the same name. */
@@ -139,13 +139,18 @@ function writeStep(request: PrqlStepRequest, write: PrqlNameChoice): string {
     }
     case 'summarize': {
       const column = write(request.column);
+      const quote = column.includes('"') ? '"""' : '"';
+      // A result would take the place of a column with the same name.
+      const nameOf = (name: string) =>
+        request.column.name.toLowerCase() === name ? `${name}_2` : name;
       return [
         'aggregate {',
-        '  rows = count this,',
-        `  filled = s"count({${column}})",`,
-        `  minimum = min ${column},`,
-        `  average = average ${column},`,
-        `  maximum = max ${column},`,
+        `  ${nameOf('rows')} = count this,`,
+        // The name can have a quote of its own.
+        `  ${nameOf('filled')} = s${quote}count({${column.replaceAll('\\', '\\\\')}})${quote},`,
+        `  ${nameOf('minimum')} = min ${column},`,
+        `  ${nameOf('average')} = average ${column},`,
+        `  ${nameOf('maximum')} = max ${column},`,
         `  total = sum ${column},`,
         '}',
       ].join('\n');
@@ -187,7 +192,7 @@ export function addPrqlStep(
   source: string,
   position: PrqlStepPosition,
   request: PrqlStepRequest,
-  write: PrqlNameChoice = ({ name }) => quotePrqlName(name),
+  write: PrqlNameChoice = ({ name }) => quotePrqlColumn(name),
 ): PrqlEdit {
   const { steps } = position.pipeline;
   const last = steps[position.index];
@@ -234,7 +239,7 @@ export function addPrqlStep(
   return insertAfter(source, position, writeStep(request, write));
 }
 
-export const applyEdits = (source: string, { edits }: PrqlEdit): string =>
+export const applyEdits = (source: string, { edits }: Pick<PrqlEdit, 'edits'>): string =>
   [...edits]
     .sort((left, right) => right.start - left.start)
     .reduce(
@@ -250,13 +255,13 @@ export function getNameChoices(
   aliases: string[],
   columnsByAlias: Map<string, string[]>,
 ): PrqlNameChoice[] {
-  const plain: PrqlNameChoice = ({ name }) => quotePrqlName(name);
+  const plain: PrqlNameChoice = ({ name }) => quotePrqlColumn(name);
   if (aliases.length < 2) return [plain];
 
   const known: PrqlNameChoice = ({ name, occurrence }) => {
     const owners = aliases.filter((alias) => columnsByAlias.get(alias)?.includes(name));
     const owner = owners[occurrence] ?? owners[0];
-    return owner ? `${owner}.${quotePrqlName(name)}` : quotePrqlName(name);
+    return owner ? `${owner}.${quotePrqlName(name)}` : quotePrqlColumn(name);
   };
   return [
     known,

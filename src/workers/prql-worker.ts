@@ -7,12 +7,12 @@
  */
 import {
   compilePrqlSource,
-  formatPrqlSource,
   PRQL_COMPILE_OPTIONS,
   PrqlBindings,
   PrqlCrashError,
   PrqlResult,
 } from '@utils/prql/compiler';
+import { formatPrqlWithComments } from '@utils/prql/format';
 import init, {
   compile,
   CompileOptions,
@@ -43,7 +43,7 @@ self.onmessage = async ({ data }: MessageEvent<PrqlRequest>) => {
   try {
     ready ??= init({ module_or_path: wasmUrl });
     await ready;
-    const run = type === 'format' ? formatPrqlSource : compilePrqlSource;
+    const run = type === 'format' ? formatPrqlWithComments : compilePrqlSource;
     respond({ id, status: 'done', result: run(bindings, source) });
   } catch (error) {
     if (error instanceof PrqlCrashError) {

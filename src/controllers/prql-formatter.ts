@@ -1,8 +1,7 @@
-import { showError, showSuccess, showWarning } from '@components/app-notifications';
+import { showError, showSuccess } from '@components/app-notifications';
 import type { monaco } from '@features/editor/monaco-setup';
 import type { SQLScript } from '@models/sql-script';
 import { describeCompilerError } from '@utils/prql/fixes';
-import { hasPrqlComments } from '@utils/prql/pipeline';
 
 import { updateSQLScriptContent } from './sql-script';
 import { formatPrql } from '../workers/prql-client';
@@ -10,16 +9,6 @@ import { formatPrql } from '../workers/prql-client';
 /** Returns the formatted query, or null after telling the user why there is none. */
 async function formatOrExplain(source: string): Promise<string | null> {
   if (!source.trim()) return null;
-
-  if (hasPrqlComments(source)) {
-    showWarning({
-      title: 'Query not formatted',
-      message: 'The PRQL formatter would remove your comments.',
-      autoClose: 4000,
-      id: 'prql-format-comments',
-    });
-    return null;
-  }
 
   try {
     const result = await formatPrql(source);

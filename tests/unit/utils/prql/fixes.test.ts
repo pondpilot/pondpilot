@@ -39,6 +39,8 @@ describe('PRQL corrections', () => {
     ['from a\nfilter b is null', 'is null', 'from a\nfilter b == null'],
     ['from a\nfilter b is not null', 'is not null', 'from a\nfilter b != null'],
     ['from a\nwhere b > 1', 'where', 'from a\nfilter b > 1'],
+    ['from a\nwhere b = "x" and c = 2', 'where', 'from a\nfilter b == "x" && c == 2'],
+    ['from a\norder by b desc, c', 'order', 'from a\nsort {-b, c}'],
     ['from a\nlimit 5', 'limit', 'from a\ntake 5'],
     ['from a\norder by b', 'order', 'from a\nsort b'],
     ['from a\nfliter b > 1', 'fliter', 'from a\nfilter b > 1'],
@@ -52,6 +54,9 @@ describe('PRQL corrections', () => {
     ['from a\njoin b on id', 'on id', 'from a\njoin b (==id)'],
     ['from a\njoin b (id)', 'id', 'from a\njoin b (==id)'],
     ['select b\nfrom a\ntake 5', 'select', 'from a\nselect b\ntake 5'],
+    ['from a\nfilter count > 1', 'count', 'from a\nfilter this.count > 1'],
+    ['from a\nselect {b, timestamp}', 'timestamp', 'from a\nselect {b, this.timestamp}'],
+    ['from a\nderive x = (time | as int)', 'time', 'from a\nderive x = (this.time | as int)'],
     [
       'from a\nselect {total, region}\nsort totl',
       'totl',
@@ -70,6 +75,20 @@ describe('PRQL corrections', () => {
     expect(problem.text).toBe('amount');
     const corrected = problem.fixes.map((fix) => apply(source, fix).split('\n')[2]);
     expect(corrected.sort()).toEqual(['filter c.amount > 1', 'filter o.amount > 1']);
+  });
+
+  it('offers only the tables that have the column', () => {
+    const source = 'from o=orders\njoin c=customers (==id)\nfilter name == "Ann"';
+    const result = compilePrqlSource(bindings, source);
+    if (result.ok) throw new Error('Expected an error');
+    const has = (known: string[]) =>
+      explainCompilerError(source, result.errors[0], (table) => known.includes(table));
+    expect(has(['c']).message).toBe('After a join, a column needs its table: c.name.');
+    expect(has(['c']).fixes.map((fix) => apply(source, fix).split('\n')[2])).toEqual([
+      'filter c.name == "Ann"',
+    ]);
+    // Nobody has it, so the lookup does not help.
+    expect(has([]).fixes).toHaveLength(2);
   });
 
   it('only offers tables, and no other advice of the compiler', () => {
@@ -142,6 +161,18 @@ describe('errors of DuckDB in PRQL', () => {
     expect(apply(source, problem.fixes[0])).toBe('from orders\nsort `net amount`');
   });
 
+  it('knows columns that are called like a function', () => {
+    const fix = (source: string) => {
+      const error =
+        'Binder Error: Referenced column "cont" not found in FROM clause!\nCandidate bindings: "count"';
+      const corrected = apply(source, explainAt(source, 1, error).fixes[0]);
+      expect(compilePrqlSource(bindings, corrected).ok).toBe(true);
+      return corrected.split('\n')[1];
+    };
+    expect(fix('from t\nfilter cont == 1')).toBe('filter this.count == 1');
+    expect(fix('from t\nfilter t.cont == 1')).toBe('filter t.count == 1');
+  });
+
   it('leaves the new name of a column alone', () => {
     const source = 'from orders\nselect {amout = amout}';
     const error =
@@ -199,6 +230,59 @@ describe('PRQL warnings', () => {
     const repaired = apply(source, warning.fixes[0]);
     expect(repaired).toBe('from a\nsort d\nselect !{b, c}\ntake 5');
     expect(sql(repaired)).toContain('EXCLUDE (b, c)');
+  });
+
+  it.each([
+    [String.raw`"it''s"`, `'it''''s'`],
+    [String.raw`"a\\'b"`, String.raw`'a\''b'`],
+    [String.raw`"x\\'{y} \"z\"''"`, String.raw`'x\''{y} "z"'''''`],
+    [String.raw`'\'\''`, `''''''`],
+    [`"""two ''\nlines"""`, `'two ''''\nlines'`],
+  ])('keeps both quotes of %s', (text, literal) => {
+    const source = `from a\nfilter b == ${text}`;
+    const output = (query: string) => {
+      const result = compilePrqlSource(bindings, query);
+      if (!result.ok) throw new Error(result.errors[0].message);
+      return result.output;
+    };
+    // If this fails, the compiler is fixed and the warning can go.
+    expect(output(source)).not.toContain(literal);
+    const [warning, ...others] = findPrqlWarnings(source);
+    expect(others).toEqual([]);
+    expect(output(apply(source, warning.fixes[0]))).toContain(`b = ${literal}`);
+  });
+
+  it('warns about steps that do something else than they say', () => {
+    const [equal] = findPrqlWarnings('from a\nfilter b = null');
+    // If this fails, the compiler is fixed and the warning can go.
+    expect(sql('from a\nfilter b = null')).toMatch(/WHERE NULL$/);
+    expect(apply('from a\nfilter b = null', equal.fixes[0])).toBe('from a\nfilter b == null');
+
+    const source = 'from a\ngroup c (aggregate {n = count `net b`})';
+    expect(sql(source)).toContain('COUNT(*)');
+    const [count, ...others] = findPrqlWarnings(source);
+    expect(others).toEqual([]);
+    expect(count.message).toContain('also those where `net b` is empty');
+    expect(sql(apply(source, count.fixes[0]))).toContain('COUNT(*)');
+    expect(sql(apply(source, count.fixes[1]))).toContain('count("net b")');
+
+    const sum = 'from a\naggregate {n = sum(b) + 1}';
+    expect(sql(sum)).toContain('SUM(b + 1)');
+    expect(sql(apply(sum, findPrqlWarnings(sum)[0].fixes[0]))).toMatch(/SUM\(b\), 0\) \+ 1/);
+
+    for (const step of [
+      'aggregate {n = count this}',
+      'filter (count this) > 1',
+      'filter b == null',
+    ])
+      expect(findPrqlWarnings(`from a\n${step}`)).toEqual([]);
+    expect(findPrqlWarnings('from a\naggregate {n = count_distinct b, count = sum b}')).toEqual([]);
+  });
+
+  it('has nothing to say about other quotes', () => {
+    for (const text of [`"it's"`, `'say "hi"'`, String.raw`"a\\b"`, `s"'it''s'"`, `r"C:\\"`]) {
+      expect(findPrqlWarnings(`from a\nfilter b == ${text} # it''s`)).toEqual([]);
+    }
   });
 
   const count = (source: string) => findPrqlWarnings(source).length;

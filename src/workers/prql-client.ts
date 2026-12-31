@@ -74,5 +74,5 @@ function send(type: PrqlRequest['type'], source: string): Promise<PrqlResult> {
 /** Compiles PRQL to DuckDB SQL. Rejects only if the compiler does not load or answer. */
 export const compilePrql = (source: string): Promise<PrqlResult> => send('compile', source);
 
-/** Formats PRQL. The compiler drops comments, so do not use this on a query that has any. */
+/** Formats PRQL and keeps its comments. */
 export const formatPrql = (source: string): Promise<PrqlResult> => send('format', source);

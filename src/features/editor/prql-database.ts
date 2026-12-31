@@ -43,6 +43,7 @@ export class PrqlDatabase {
   private queries = new Map<string, Promise<PrqlQuery | null>>();
   private descriptions = new Map<string, Promise<PrqlDescription | null>>();
   private counts = new Map<string, number>();
+  private rows = new Map<string, Promise<(string | null)[][] | null>>();
   private inspector: SqlInspector;
 
   constructor(
@@ -58,6 +59,7 @@ export class PrqlDatabase {
     this.queries = new Map();
     this.descriptions = new Map();
     this.counts = new Map();
+    this.rows = new Map();
     this.inspector = new SqlInspector(this.pool);
   }
 
@@ -167,6 +169,29 @@ export class PrqlDatabase {
     } catch {
       return null;
     }
+  }
+
+  /** The rows of a small result, with all values as text. */
+  async readRows(source: string, signal: AbortSignal): Promise<(string | null)[][]> {
+    const query = await this.getQuery(source);
+    if (!query?.isSafe || query.reach !== 'local') return [];
+    if (!this.isCurrent(query) || signal.aborted) return [];
+    const { sql } = query;
+    const rows = await this.ask(this.rows, sql, async () => {
+      try {
+        const result = await this.pool.queryAbortableWithTabSession<any>(
+          this.tabId,
+          `SELECT COLUMNS(*)::VARCHAR FROM (${sql}\n)`,
+          signal,
+        );
+        return result.aborted
+          ? null
+          : result.value.toArray().map((row): (string | null)[] => Object.values(row.toJSON()));
+      } catch {
+        return null;
+      }
+    });
+    return rows ?? [];
   }
 
   /** Finds the step that DuckDB does not accept, although the query compiles. */

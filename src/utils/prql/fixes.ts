@@ -3,16 +3,20 @@
  * PRQL are SQL habits, and the compiler reports them in terms of its own types.
  */
 import type { PrqlError } from './compiler';
+import { findSqlHabit, SqlHabitContext } from './habits';
+import { isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
 import {
   findPrqlStep,
   getPrqlComments,
   hasPrqlComments,
+  maskPrqlText,
   parsePrqlPipelines,
   PRQL_OPAQUE_TEXT,
   PRQL_TRANSFORMS,
   PrqlStep,
   PrqlStepPosition,
 } from './pipeline';
+import { PRQL_REFERENCE } from './reference';
 
 export type PrqlFix = {
   title: string;
@@ -26,12 +30,6 @@ export type PrqlProblem = {
   /** The query works, but does something else than it says. */
   isWarning?: boolean;
 };
-
-/** The text with the same length, but nothing left in strings, names and comments. */
-export const maskPrqlText = (text: string): string =>
-  text.replace(PRQL_OPAQUE_TEXT, (part) =>
-    part.replace(/[^\n]/g, part.startsWith('#') ? ' ' : 'x'),
-  );
 
 export function editDistance(left: string, right: string): number {
   // Swapped neighbors count as one mistake, as in `fliter`.
@@ -182,23 +180,72 @@ function splitAtCommas(text: string, masked: string, start: number, end: number)
   return items;
 }
 
-function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
+const applyFix = (source: string, { edits }: PrqlFix): string =>
+  [...edits]
+    .sort((a, b) => b.start - a.start)
+    .reduce((text, edit) => text.slice(0, edit.start) + edit.text + text.slice(edit.end), source);
+
+function getFixTitle(text: string): string {
+  const [firstLine] = text.split('\n');
+  return `Replace with ${firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine}`;
+}
+
+/** Corrects everything in a step, as one habit seldom comes alone. */
+function correctStep(text: string, context: SqlHabitContext): string {
+  let corrected = text;
+  for (let round = 0; round < 10; round += 1) {
+    const [name] = /^[\p{L}_]*/u.exec(corrected)!;
+    // Some corrections add a step of their own.
+    const end = corrected.search(/\n(?=group this)/);
+    const first = end < 0 ? corrected : corrected.slice(0, end);
+    const problem = explainStep(first, { name, start: 0, end: first.length }, context);
+    if (problem?.fixes.length !== 1) break;
+    const next = applyFix(first, problem.fixes[0]) + corrected.slice(first.length);
+    if (next === corrected) break;
+    corrected = next;
+  }
+  return corrected;
+}
+
+function explainStep(source: string, step: PrqlStep, context: SqlHabitContext): PrqlProblem | null {
   const text = source.slice(step.start, step.end);
   const nameSpan = { start: step.start, end: step.start + step.name.length };
   const rest = text.slice(step.name.length).trim();
 
+  const habit = findSqlHabit(text, context);
   const clause = CLAUSES[step.name.toLowerCase()];
-  if (clause) {
+  // `having count(*) > 5` needs more than another name.
+  if (clause && !(habit?.text === null && /^having$/i.test(step.name))) {
     const newRest = clause.rest ? clause.rest(rest) : rest;
+    const renamed = `${clause.step} ${newRest}`.trim();
+    const corrected = correctStep(renamed, context);
     return {
       message: `PRQL has no "${step.name}". The step is called ${clause.step}.`,
       span: nameSpan,
       fixes: [
         {
-          title: `Replace with ${clause.step}`,
-          edits: [{ start: step.start, end: step.end, text: `${clause.step} ${newRest}`.trim() }],
+          title: corrected === renamed ? `Replace with ${clause.step}` : getFixTitle(corrected),
+          edits: [{ start: step.start, end: step.end, text: corrected }],
         },
       ],
+    };
+  }
+
+  if (habit) {
+    const { message, span } = habit;
+    const corrected = habit.text === null ? null : correctStep(habit.text, context);
+    return {
+      message,
+      span: { start: step.start + span.start, end: step.start + span.end },
+      fixes:
+        corrected === null
+          ? []
+          : [
+              {
+                title: getFixTitle(corrected),
+                edits: [{ start: step.start, end: step.end, text: corrected }],
+              },
+            ],
     };
   }
 
@@ -213,7 +260,9 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
       const start = masked.length - list[2].length - list[3].length;
       const columns = splitAtCommas(text, masked, start, start + list[2].length).map((column) => {
         const [, name, order] = /^(.+?)(?:\s+(asc|desc))?$/is.exec(column)!;
-        return order?.toLowerCase() === 'desc' ? `-${name}` : name;
+        const isName = /^[\w.`]+$/.test(name) || /^`[^`]*`$/.test(name);
+        if (order?.toLowerCase() !== 'desc') return name;
+        return isName ? `-${name}` : `-(${name})`;
       });
       return {
         message: 'PRQL sorts in descending order with a minus: sort {-column}.',
@@ -264,7 +313,7 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   }
 
   // `select a, b` needs braces.
-  if (['select', 'derive', 'sort', 'group'].includes(step.name) && !/[({]/.test(masked)) {
+  if (['select', 'derive', 'sort', 'group'].includes(step.name) && !/[({[]/.test(masked)) {
     if (masked.includes(',')) {
       const comma = step.start + masked.indexOf(',');
       return {
@@ -296,9 +345,31 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
   return null;
 }
 
+/** A name of the library where a value has to be, as in `filter count > 1`. */
+function findReservedColumn(source: string, step: PrqlStep): PrqlProblem['span'] {
+  const masked = maskPrqlText(source.slice(step.start, step.end));
+  const pattern =
+    /(?<![\p{L}\p{N}_.])([\p{L}_][\p{L}\p{N}_]*)(?=\s*(?:$|[,})\]]|[=!<>~]=|[<>+*/%|&-]))/gu;
+  for (const match of masked.matchAll(pattern)) {
+    const isArgument = /\bas\s+$/.test(masked.slice(0, match.index));
+    if (!isArgument && match[1] !== 'this' && isPrqlLibraryName(match[1])) {
+      const start = step.start + match.index;
+      return { start, end: start + match[1].length };
+    }
+  }
+  return null;
+}
+
 const unquote = (name: string) => name.replaceAll('`', '');
 
-function explainError(source: string, error: PrqlError): PrqlProblem {
+/** Whether a table of the query, by its name there, has a column. Undefined if that is unknown. */
+export type PrqlColumnLookup = (table: string, column: string) => boolean | undefined;
+
+function explainError(
+  source: string,
+  error: PrqlError,
+  hasColumn: PrqlColumnLookup = () => undefined,
+): PrqlProblem {
   const original: PrqlProblem = {
     message: [error.message, ...error.hints]
       .map((part) => part.trim().replace(/\.$/, ''))
@@ -337,19 +408,62 @@ function explainError(source: string, error: PrqlError): PrqlProblem {
     }
   }
 
-  const explained = explainStep(source, step);
+  const explained = explainStep(source, step, {
+    previousStep: steps[position.index - 1]?.name.toLowerCase(),
+    nextStep: steps[position.index + 1]?.name.toLowerCase(),
+    variables: Array.from(source.matchAll(/^let\s+(\w+)/gm), (match) => match[1]),
+  });
   if (explained) return explained;
+
+  const text = source.slice(step.start, step.end);
+  const { signature } = PRQL_REFERENCE.get(step.name) ?? {};
+  const isIncomplete =
+    maskPrqlText(text).trim() === step.name ||
+    (['join', 'group', 'window', 'loop'].includes(step.name) &&
+      /Argument might be missing/.test(original.message));
+  if (signature && isIncomplete) {
+    return {
+      message: `The step is not complete. It is written as: ${signature}.`,
+      span: { start: step.start, end: step.end },
+      fixes: [],
+    };
+  }
+  const found = /^expected .*, but (?:(didn't find anything)|found (.+))/i.exec(error.message);
+  if (found && /^expected one of/i.test(error.message)) {
+    original.message = found[1]
+      ? 'Something is missing at the end of this step.'
+      : `Unexpected ${found[2].replace(/\.$/, '')}. Something is missing in front of it, or it does not belong here.`;
+  }
+
+  const word = findReservedColumn(source, step);
+  if (word && /but found a type|expected type|found `?func/i.test(error.message)) {
+    const name = source.slice(word.start, word.end);
+    return {
+      message: `"${name}" is a word of PRQL. If you mean the column, write this.${name}.`,
+      span: word,
+      fixes: [{ title: `Replace with this.${name}`, edits: [{ ...word, text: `this.${name}` }] }],
+    };
+  }
 
   // `Ambiguous name` lists what it could be. `this` is the query so far.
   if (error.span && /^ambiguous name/i.test(error.message)) {
     const hint = error.hints.find((text) => text.startsWith('could be any of:')) ?? '';
-    const options = hint
+    const all = hint
       .replace(/^could be any of:\s*/, '')
       .split(/,\s*/)
       .filter(Boolean);
+    // The compiler does not know the tables, but the database does.
+    const possible = all.filter((name) => {
+      const parts = name.split('.').map(unquote);
+      return parts.length !== 2 || hasColumn(parts[0], parts[1]) !== false;
+    });
+    const options = possible.length > 0 ? possible : all;
     const { span } = error;
     return {
-      message: `Several tables have this column. Say which one: ${options.join(' or ')}.`,
+      message:
+        options.length === 1
+          ? `After a join, a column needs its table: ${options[0]}.`
+          : `Several tables have this column. Say which one: ${options.join(' or ')}.`,
       span,
       fixes: options.map((name) => ({
         title: `Replace with ${name}`,
@@ -384,8 +498,11 @@ function explainError(source: string, error: PrqlError): PrqlProblem {
 }
 
 /** Turns an error of the compiler into a problem at the right place. */
-export const explainCompilerError = (source: string, error: PrqlError): PrqlProblem =>
-  keepComments(source, explainError(source, error));
+export const explainCompilerError = (
+  source: string,
+  error: PrqlError,
+  hasColumn?: PrqlColumnLookup,
+): PrqlProblem => keepComments(source, explainError(source, error, hasColumn));
 
 const DUCKDB_TYPES = /\b(INTEGER|DECIMAL|STRING|NULL)_LITERAL\b/g;
 
@@ -413,8 +530,6 @@ function findName(
   if (!match) return null;
   return { start: step.start + match.index, end: step.start + match.index + name.length };
 }
-
-const quoteName = (name: string) => (/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) ? name : `\`${name}\``);
 
 /**
  * Turns an error of DuckDB, which is about the generated SQL, into a problem of
@@ -453,7 +568,16 @@ export function explainDatabaseError(source: string, step: PrqlStep, error: stri
           ? [
               {
                 title: `Replace with ${similar}`,
-                edits: [{ ...span, text: quoteName(similar) }],
+                edits: [
+                  {
+                    ...span,
+                    // `o.count` works as it is, but `count` needs `this.`.
+                    text:
+                      source[span.start - 1] === '.'
+                        ? quotePrqlName(similar)
+                        : quotePrqlColumn(similar),
+                  },
+                ],
               },
             ]
           : [],
@@ -473,7 +597,7 @@ export function explainDatabaseError(source: string, step: PrqlStep, error: stri
           ? [
               {
                 title: `Replace with ${similar}`,
-                edits: [{ ...span, text: similar.split('.').map(quoteName).join('.') }],
+                edits: [{ ...span, text: similar.split('.').map(quotePrqlName).join('.') }],
               },
             ]
           : [],
@@ -523,8 +647,108 @@ export type PrqlWarning = PrqlProblem & {
    * The warning is wrong if none of these columns are left after the step. Only
    * the database knows that for sure.
    */
-  returning: { position: PrqlStepPosition; columns: string[] };
+  returning?: { position: PrqlStepPosition; columns: string[] };
 };
+
+const COLUMN = '(?:[\\p{L}_][\\p{L}\\p{N}_]*|`[^`]*`)(?:\\.(?:[\\p{L}_][\\p{L}\\p{N}_]*|`[^`]*`))*';
+
+const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
+
+/** What a text stands for, or null for an escape that is not known here. */
+function readText(body: string): string | null {
+  let isKnown = true;
+  const text = body.replace(
+    /\\(?:u\{([0-9a-f]{1,6})\}|x([0-9a-f]{2})|([\s\S]))/gi,
+    (_, unicode, byte, char) => {
+      const code = parseInt(unicode ?? byte ?? '', 16);
+      if (code <= 0x10ffff) return String.fromCodePoint(code);
+      if (/[\\"']/.test(char ?? '')) return char;
+      if (!ESCAPES[char]) isKnown = false;
+      return ESCAPES[char] ?? '';
+    },
+  );
+  return isKnown ? text : null;
+}
+
+/**
+ * prqlc 0.13 only escapes a quote on its own. It takes two of them for one that
+ * is escaped already, and the same for a quote behind a backslash.
+ */
+function findChangedTexts(source: string): PrqlWarning[] {
+  const warnings: PrqlWarning[] = [];
+  for (const { 0: part, index } of source.matchAll(PRQL_OPAQUE_TEXT)) {
+    const text = /^([a-z]?)("""|'''|"|')([\s\S]*)\2$/.exec(part);
+    if (!text || /[rs]/.test(text[1])) continue;
+    const value = readText(text[3]);
+    if (value === null || !/['\\]'/.test(value)) continue;
+    // Raw SQL is not changed. There, braces stand for a column.
+    const sql = `'${value.replaceAll("'", "''")}'`
+      .replace(/[\\"]/g, '\\$&')
+      .replace(/[{}]/g, '$&$&')
+      .replaceAll('\n', '\\n')
+      .replaceAll('\r', '\\r')
+      .replaceAll('\t', '\\t');
+    const span = { start: index, end: index + part.length };
+    warnings.push({
+      isWarning: true,
+      message: value.includes("''")
+        ? 'PRQL turns two single quotes in a row into one, so this finds another text.'
+        : 'PRQL does not escape a single quote behind a backslash.',
+      span,
+      fixes: text[1]
+        ? []
+        : [{ title: 'Write the text in SQL', edits: [{ ...span, text: `s"${sql}"` }] }],
+    });
+  }
+  return warnings;
+}
+
+/** Steps that compile, but not to what they look like. */
+function findSilentSteps(source: string): PrqlWarning[] {
+  const warnings: PrqlWarning[] = [];
+  for (const step of parsePrqlPipelines(source).flatMap(({ steps }) => steps)) {
+    const text = source.slice(step.start, step.end);
+    const masked = maskPrqlText(text);
+    if (step.name === 'filter') {
+      // `filter a = null` gives the condition `null` the name `a`, and finds nothing.
+      const problem = applyRules(step, source, FILTER_RULES.slice(0, 1));
+      if (problem) warnings.push({ ...problem, isWarning: true });
+    }
+    // `sum(a) + 1` adds one to every value, and then sums.
+    const call =
+      /(?<![\p{L}\p{N}_.])((?:sum|average|min|max|stddev|count_distinct)\([^()]*\))\s*[-+*/%]/gu;
+    for (const match of masked.matchAll(call)) {
+      const start = step.start + match.index;
+      const span = { start, end: start + match[1].length };
+      const written = source.slice(span.start, span.end);
+      warnings.push({
+        isWarning: true,
+        message: `PRQL calculates what follows ${written} first, for each row.`,
+        span,
+        fixes: [{ title: `Replace with (${written})`, edits: [{ ...span, text: `(${written})` }] }],
+      });
+    }
+    const count = new RegExp(`(?<![\\p{L}\\p{N}_.])count\\s+(?!this\\b)(${COLUMN})`, 'gu');
+    for (const match of masked.matchAll(count)) {
+      const start = step.start + match.index;
+      const span = { start, end: start + match[0].length };
+      const column = source.slice(span.end - match[1].length, span.end);
+      warnings.push({
+        isWarning: true,
+        message: `This counts all rows, also those where ${column} is empty.`,
+        span,
+        fixes: [
+          { title: 'Count all rows: count this', edits: [{ ...span, text: 'count this' }] },
+          {
+            title: `Count only the rows with a value in ${column}`,
+            edits: [{ ...span, text: `s"count({${column.replaceAll('\\', '\\\\')}})"` }],
+          },
+        ],
+      });
+    }
+  }
+  return warnings;
+}
 
 /** Steps that can stand between two exclusions without changing which columns exist. */
 const SIMPLE_STEPS = new Set(['derive', 'filter', 'sort', 'take']);
@@ -534,7 +758,7 @@ const SIMPLE_STEPS = new Set(['derive', 'filter', 'sort', 'take']);
  * columns are known, and the excluded columns come back without an error.
  */
 export function findPrqlWarnings(source: string): PrqlWarning[] {
-  const warnings: PrqlWarning[] = [];
+  const warnings: PrqlWarning[] = [...findChangedTexts(source), ...findSilentSteps(source)];
 
   for (const pipeline of parsePrqlPipelines(source)) {
     const { steps } = pipeline;

@@ -148,7 +148,7 @@ test('goes behind the visible rows when the last step has an error', async ({
   await startPrqlWith(ORDERS, 'from orders');
   await page.keyboard.press('Enter');
   await page.keyboard.type('filter nothing == 1', { delay: 20 });
-  await expect(activeScriptEditor.getByText('as this step has an error')).toBeVisible();
+  await expect(activeScriptEditor.getByText('Last result. Line 2: ')).toBeVisible();
   await pick('Sort descending', 'amount');
   await expectQuery('from orders\nsort {-amount}\nfilter nothing == 1');
 });
@@ -163,6 +163,24 @@ test('removing a value keeps empty ones', async ({
   await pick('Remove "north"', 'region', 0);
   await expectQuery('from orders\nselect {region}\nfilter region != "north" || region == null');
   await assertDataTableMatches({ data: [['south'], ['NULL']], columnNames: ['region'] });
+});
+
+test('offers no step for a name that PRQL cannot write', async ({ page, startPrqlWith, pick }) => {
+  await startPrqlWith(
+    'CREATE TABLE odd AS SELECT 1 AS "a`b", 2 AS "ab", 3 AS "q""q"',
+    'from odd\nselect {`q"q`, `ab`}',
+  );
+  await pick('Summarize', 'q"q');
+  await expect(page.getByTestId('data-table')).toContainText('filled');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('from odd');
+  const header = page
+    .getByTestId('data-table')
+    .getByTestId(/^data-table-header-cell-container-\d+_a`b$/);
+  await header.click({ button: 'right' });
+  await expect(page.getByTestId('prql-result-menu').getByRole('menuitem')).toHaveText([
+    'Copy name',
+  ]);
 });
 
 test('names the table of a column after a join', async ({

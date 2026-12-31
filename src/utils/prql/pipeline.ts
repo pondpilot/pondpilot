@@ -42,6 +42,12 @@ const QUOTED = [
 /** Everything in which a character means nothing for PRQL: strings, quoted names, comments. */
 export const PRQL_OPAQUE_TEXT = new RegExp(`#[^\\n]*|${QUOTED}`, 'gu');
 
+/** The text with the same length, but nothing left in strings, names and comments. */
+export const maskPrqlText = (text: string): string =>
+  text.replace(PRQL_OPAQUE_TEXT, (part) =>
+    part.replace(/[^\n]/g, part.startsWith('#') ? ' ' : 'x'),
+  );
+
 const TOKEN = new RegExp(
   [
     String.raw`(?<comment>#[^\n]*)`,
@@ -120,6 +126,10 @@ function splitSteps(tokens: Token[]): { step: PrqlStep; tokens: Token[]; piped: 
   finish();
   return result;
 }
+
+/** All steps and declarations at the top level, in the order of the text. */
+export const getPrqlStatements = (source: string): PrqlStep[] =>
+  splitSteps(tokenize(source)).map(({ step }) => step);
 
 export function parsePrqlPipelines(source: string): PrqlPipeline[] {
   const pipelines: PrqlPipeline[] = [];
