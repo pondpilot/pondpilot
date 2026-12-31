@@ -96,6 +96,11 @@ priv fn editor_open(mut t: Tab, panel: EditorPanel, mut cmds: ui.Cmds<Msg>, reus
         }
         t.search.text.select_all()
     }
+    if panel == .Rename && is_prql(t) {
+        t.message = "Rename is only available for SQL"
+        t.panel = .None
+        return
+    }
     if panel == .Rename {
         if editor_refs(t, t.selection.caret, true).is_empty() {
             t.message = "Place the cursor on a CTE name to rename it"

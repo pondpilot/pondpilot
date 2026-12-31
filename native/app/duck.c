@@ -450,16 +450,29 @@ static char *plugin_folder(void) {
 #endif
 }
 
+// The PRQL compiler is a program of its own. Its version is in the path, so
+// that a newer PondPilot does not find an older compiler.
+#ifdef _WIN32
+#define PRQL_PATH "/prqlc-0.13.14/prqlc.exe"
+#else
+#define PRQL_PATH "/prqlc-0.13.14/prqlc"
+#endif
+
+static char *plugin_path(const char *dir, const char *name) {
+    if (!strcmp(name, "prql")) return format("%s" PRQL_PATH, dir);
+    return format("%s" EXTENSION_PATH, dir, name);
+}
+
 static char *plugin_file(const char *name) {
     char *dir = plugin_folder();
-    char *file = dir ? format("%s" EXTENSION_PATH, dir, name) : NULL;
+    char *file = dir ? plugin_path(dir, name) : NULL;
     free(dir);
     return file;
 }
 
 static char *extension_file(const char *name) {
     char *dir = extension_folder();
-    char *file = dir ? format("%s" EXTENSION_PATH, dir, name) : NULL;
+    char *file = dir ? plugin_path(dir, name) : NULL;
     free(dir);
     if (file && !extension_access(file)) return file;
     free(file);
@@ -467,6 +480,11 @@ static char *extension_file(const char *name) {
     if (file && !extension_access(file)) return file;
     free(file);
     return NULL;
+}
+
+bool pond_reads(uint64_t id, const char *sql) {
+    Query *q = (Query *)(uintptr_t)id;
+    return q && sql && pond_statement_reads(q->conn, sql);
 }
 
 bool pond_plugin_installed(const char *name) {
@@ -500,11 +518,14 @@ static bool make_folders(char *file) {
 int64_t pond_plugin_location(const char *name, uint32_t kind, char *dst, size_t cap) {
     if (!pond_plugin_download_bytes(name)) return -1;
     char *text = NULL;
-    if (kind) {
+    const char *url = pond_plugin_url(name);
+    if (kind == 2) text = extension_file(name);
+    else if (kind) {
         char *file = plugin_file(name);
         if (file && make_folders(file)) text = format("%s.part", file);
         free(file);
-    } else text = format("https://extensions.duckdb.org" EXTENSION_PATH ".gz", name);
+    } else if (url) text = format("%s", url);
+    else text = format("https://extensions.duckdb.org" EXTENSION_PATH ".gz", name);
     size_t n = text ? strlen(text) : 0;
     if (text && n <= cap) memcpy(dst, text, n);
     free(text);
@@ -515,6 +536,9 @@ bool pond_plugin_install(const char *name) {
     char *file = plugin_file(name);
     char *part = file ? format("%s.part", file) : NULL, *staged = file ? format("%s.new", file) : NULL;
     bool ok = part && staged && pond_plugin_unpack(name, part, staged);
+#ifndef _WIN32
+    if (ok && pond_plugin_url(name)) ok = !chmod(staged, 0700);
+#endif
 #ifdef _WIN32
     ok = ok && MoveFileExA(staged, file, MOVEFILE_REPLACE_EXISTING);
 #else

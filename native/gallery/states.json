@@ -41,6 +41,13 @@
       },
       "web": { "text": ["short", "empty", "long"] }
     },
+    "prql": {
+      "axes": {
+        "text": ["short", "problem"],
+        "panel": ["none", "suggest", "menu", "download"],
+        "sidebar": ["open", "rail"]
+      }
+    },
     "explorer": {
       "axes": {
         "sources": ["none", "few", "many"],

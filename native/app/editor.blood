@@ -157,11 +157,12 @@ priv struct Tab {
     last_key: u64 = 0
 }
 
-priv fn tab(path: str, sql: str) -> Tab {
+priv fn tab(path: str, sql: str, language: str = "") -> Tab {
     let t = Tab {
         path: path.clone(), doc: ui.doc.Document.new(sql.replace("\r\n", "\n"),
             ui.doc.HistoryLimit { edits: 1024, bytes: 33554432 })
     }
+    t.meta.info.language = language.clone()
     index_sql(mut t)
     move t
 }
@@ -245,23 +246,23 @@ priv fn index_sql(mut t: Tab) {
     }
     let last = t.starts.len() - 1
     t.last_ascii = (units - t.utf16[last]).to_u64() == sql.len() - t.starts[last]
-    t.tokens = flowscope.lex_with_comments(sql, "duckdb")
-    t.statements = flowscope.statement_spans(sql, "duckdb")
+    t.tokens = if is_prql(t) { prql_lex(sql) } else { flowscope.lex_with_comments(sql, "duckdb") }
+    t.statements = if is_prql(t) { prql_statements(t.tokens.view_of()) } else { flowscope.statement_spans(sql, "duckdb") }
     let folds: Vec<EditorFold> = []
     let opened: Vec<u64> = []
     let regions: Vec<u64> = []
     for span in t.statements { add_fold(mut folds, line_at(t, span.start), line_at(t, span.end), .Statement) }
     for token in t.tokens {
-        if token.text == "(" { opened.push(token.start) }
-        if token.text == ")" && !opened.is_empty() {
+        if token.text is "(" | "{" | "[" && (token.text == "(" || is_prql(t)) { opened.push(token.start) }
+        if token.text is ")" | "}" | "]" && (token.text == ")" || is_prql(t)) && !opened.is_empty() {
             let start = opened.pop() ?? 0
             add_fold(mut folds, line_at(t, start), line_at(t, token.end), .Group)
         }
         if token.kind == "comment" {
             let line = line_at(t, token.start)
             add_fold(mut folds, line, line_at(t, token.end), .Comment)
-            if token.text.starts_with("--") {
-                let tag = flowscope.lower(token.text[2..token.text.len()].clone().trim())
+            if token.text.starts_with("--") || token.text.starts_with("#") {
+                let tag = flowscope.lower(token.text[if token.text.starts_with("#") { 1 } else { 2 }..token.text.len()].clone().trim())
                 if tag.starts_with("#region") || tag.starts_with("region") { regions.push(line) }
                 if (tag.starts_with("#endregion") || tag.starts_with("endregion")) && !regions.is_empty() {
                     let first = regions.pop() ?? line
@@ -403,7 +404,7 @@ priv fn edit(mut t: Tab, move op: ui.doc.Edit) {
     if undo { t.redo.push(move record) } else { t.undo.push(move record) }
     editor_trim_history(mut t.undo, t.doc.undo_len())
     editor_trim_history(mut t.redo, t.doc.redo_len())
-    if applied == 1 && (editor_incremental_index(mut t, delta) || editor_statement_edit(mut t, delta) ||
+    if applied == 1 && !is_prql(t) && (editor_incremental_index(mut t, delta) || editor_statement_edit(mut t, delta) ||
         editor_comment_edit(mut t, delta)) { editor_changed(mut t) }
     else { index_sql(mut t) }
     // Avoid creating and discarding full-document diagnostics for each

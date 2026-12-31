@@ -745,6 +745,28 @@ PondStatement pond_statement(duckdb_extracted_statements extracted, uint64_t ind
     }
 }
 
+// One statement that only reads. A WITH can hold a DELETE, but only at the top.
+bool pond_statement_reads(duckdb_connection conn, const char *sql) {
+    try {
+        const auto statements = reinterpret_cast<Connection *>(conn)->ExtractStatements(sql);
+        if (statements.size() != 1 || statements[0]->type != StatementType::SELECT_STATEMENT) return false;
+        for (const auto &part : statements[0]->Cast<SelectStatement>().node->cte_map.map) {
+            const auto &node = part.second->query_node;
+            if (!node) return false;
+            switch (node->type) {
+            case QueryNodeType::SELECT_NODE:
+            case QueryNodeType::SET_OPERATION_NODE:
+            case QueryNodeType::RECURSIVE_CTE_NODE:
+            case QueryNodeType::CTE_NODE: break;
+            default: return false;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 // A syntax error makes duckdb_extract_statements discard every statement.
 // On that error path only, locate the failing statement by parsing each
 // token-delimited span. No statement is bound or executed here.

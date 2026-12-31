@@ -569,7 +569,7 @@ priv fn script_tree(s: State, p: Palette, mut v: ui.View<Msg>) {
     for item in scripts {
         let id = item.id
         let selected = s.tree.scripts.contains(id)
-        let title = if item.kind == "script" { "${item.name}.sql" } else { item.name.clone() }
+        let title = if item.kind == "script" { "${item.name}${script_extension(item.language)}" } else { item.name.clone() }
         let face = grid_font(s.fonts, title, 13.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
         let label = grid_fit(title, s.sidebar - 86.0, face, mut v)
         v.row("query$id", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 2.0, pad: ui.Insets { left: 1.0, right: 3.0 },

@@ -46,6 +46,8 @@ priv struct TabInfo {
     id: u64 = 0
     name: str = ""
     kind: str = "script"
+    // Empty for SQL.
+    language: str = ""
     binding: str = ""
     object: str = ""
     defaults: SessionDefaults = SessionDefaults {}
@@ -319,7 +321,7 @@ priv fn saved_tab(t: Tab, g: Grid) -> Script {
 }
 
 priv fn restore_tab(item: Script) -> Tab {
-    let t = tab(item.path, item.sql)
+    let t = tab(item.path, item.sql, item.info.language)
     t.meta.info = item.info.clone()
     t.meta.local_only = remote_sensitive_sql(item.sql)
     t.meta.pending_restore = true

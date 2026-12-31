@@ -14,16 +14,19 @@ priv fn editor_line_range(t: Tab) -> (u64, u64) {
     (first, last)
 }
 
+priv fn comment_mark(t: Tab) -> str { if is_prql(t) { "#" } else { "--" } }
+
 priv fn change_indent(mut t: Tab, outdent: bool, comment: bool) {
     let (first, last) = editor_line_range(t)
     let start = t.starts[first]
     let end = line_end(t, last)
     let uncomment = comment
+    let mark = comment_mark(t)
     if comment {
         for i in first..=last {
             let line = t.doc.text()[t.starts[i]..line_end(t, i)]
             let at = indentation(line)
-            if at != line.len() && !line[at..line.len()].starts_with("--") { uncomment = false; break }
+            if at != line.len() && !line[at..line.len()].starts_with(mark) { uncomment = false; break }
         }
     }
     let out = ""
@@ -34,10 +37,10 @@ priv fn change_indent(mut t: Tab, outdent: bool, comment: bool) {
         if comment {
             out.push(line[0..n])
             if uncomment {
-                let head = if line[n..line.len()].starts_with("-- ") { 3 } else { 2 }
+                let head = if line[n..line.len()].starts_with("$mark ") { mark.len() + 1 } else { mark.len() }
                 out.push(line[std.num.min(n + head, line.len())..line.len()])
             } else {
-                out.push("-- ")
+                out.push("$mark ")
                 out.push(line[n..line.len()])
             }
         } else if outdent {

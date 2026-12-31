@@ -103,15 +103,16 @@ priv fn editor_command_items(filter: str) -> Vec<EditorCommandItem> {
 }
 
 priv fn editor_comments(mut t: Tab, add: bool) {
+    let mark = comment_mark(t)
     let (first, last) = editor_line_range(t)
     let edits: Vec<flowscope.IssuePatchEdit> = []
     for i in first..=last {
         let text = t.doc.text()[t.starts[i]..line_end(t, i)]
         let n = indentation(text)
         let start = t.starts[i] + n
-        if !add && !text[n..text.len()].starts_with("--") { continue }
-        let count: u64 = if add { 0 } else if text[n..text.len()].starts_with("-- ") { 3 } else { 2 }
-        edits.push(flowscope.IssuePatchEdit { span: flowscope.Span { start, end: start + count }, replacement: if add { "-- " } else { "" } })
+        if !add && !text[n..text.len()].starts_with(mark) { continue }
+        let count: u64 = if add { 0 } else if text[n..text.len()].starts_with("$mark ") { mark.len() + 1 } else { mark.len() }
+        edits.push(flowscope.IssuePatchEdit { span: flowscope.Span { start, end: start + count }, replacement: if add { "$mark " } else { "" } })
     }
     if editor_patch(mut t, move edits) {
         let start = t.starts[first]
@@ -121,6 +122,7 @@ priv fn editor_comments(mut t: Tab, add: bool) {
 }
 
 priv fn editor_block_comment(mut t: Tab) {
+    if is_prql(t) { change_indent(mut t, false, true); return }
     let sql = t.doc.text()
     let span = selected_span(t.selection)
     let value = sql[span.start..span.end]
@@ -497,7 +499,7 @@ priv fn editor_document_command(mut t: Tab, command: EditorCommand, mut cmds: ui
         .QuickFix | .AutoFix => editor_quick_fix(mut t, command == .AutoFix)
         .Refactor => t.message = "No SQL refactorings are available here"
         .Source => t.message = "No SQL source actions are available here"
-        .Format => format_editor(mut t)
+        .Format => if is_prql(t) { t.message = "Format PRQL with the wand above the editor." } else { format_editor(mut t) }
         .ResetSuggest => { t.suggest_width = 360.0; t.suggest_rows = 8; t.suggest_resize = .None }
         .AllMatches | .RichCopy | .Suggest | .DisableRule | .NextIssue | .PrevIssue | .NextIssueFiles | .PrevIssueFiles => ()
         _ => editor_folding(mut t, command)

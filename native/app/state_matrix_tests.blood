@@ -163,6 +163,29 @@ priv fn state_editor(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Wind
     if c.panel == "menu" { gallery_menu(mut s, editor_id().child("actions").child("more").child("button")) }
 }
 
+// `text` is the query, `panel` what is open over it.
+priv fn state_prql(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
+    let query = "# Our best regions\nfrom r=regional_sales_metrics_2024\nfilter r.year == 2024 && region != \"north\"\nderive {net = total_revenue * 0.8}\ngroup {region} (\n  aggregate {revenue = sum net, orders = count this}\n)\nsort {-revenue}\ntake 10"
+    if c.text == "problem" { query = query.replace("filter r", "where r") }
+    if c.panel == "suggest" { query = "from regional_sales_metrics_2024\n" }
+    new_script(mut s, "sales", query, PRQL)
+    let _ = s.tabs.try_remove(0)
+    s.active = 0
+    s.tabs[0].dirty = false
+    if c.text == "problem" { s.tabs[0].issues = [prql_issue(PrqlResult { error: "PRQL has no \"where\". The step is called filter.", start: 54, end: 59 })] }
+    if c.panel == "suggest" {
+        let end = s.tabs[0].doc.len()
+        place(mut s.tabs[0], end, false)
+        prql_complete(mut s.tabs[0], [], false)
+    }
+    if c.panel == "menu" { gallery_menu(mut s, editor_id().child("actions").child("more").child("button")) }
+    if c.panel == "download" {
+        s.plugin.next = .Query { current: false }
+        s.plugin.needed = 4577838
+        show_dialog(mut s, "plugin")
+    }
+}
+
 priv fn state_explorer(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
     let long = c.names == "long"
     let count: u64 = match c.sources { "none" => 0, "few" => 3, _ => 40 }
@@ -285,6 +308,7 @@ priv fn state_matrix(shard: u64)
             "results" => state_results(mut s, c)
             "history" => state_history(mut s, c)
             "editor" => state_editor(mut s, c)
+            "prql" => state_prql(mut s, c)
             "explorer" => state_explorer(mut s, c)
             _ => assert false
         }

@@ -357,8 +357,10 @@ priv fn editor_menu(s: State) -> Vec<MenuItem> {
     items.push(menu_command("complete", "Complete", .Complete, "Ctrl Space"))
     items.push(menu_command("goto", "Go to line…", .Edit { action: .Open { panel: .GoTo } }, "", true))
     items.push(menu_command("outline", "Outline", .Edit { action: .Open { panel: .Outline } }))
-    items.push(menu_command("refs", "References", .Edit { action: .Key { key: .F { n: 12 }, mods: ui.Mods { shift: true } } }, "Shift F12"))
-    items.push(menu_command("rename", "Rename symbol", .Edit { action: .Open { panel: .Rename } }, "F2"))
+    if !is_prql(s.tabs[s.active]) {
+        items.push(menu_command("refs", "References", .Edit { action: .Key { key: .F { n: 12 }, mods: ui.Mods { shift: true } } }, "Shift F12"))
+        items.push(menu_command("rename", "Rename symbol", .Edit { action: .Open { panel: .Rename } }, "F2"))
+    }
     items.push(menu_command("commands", "All commands", .Edit { action: .Open { panel: .Commands } }, "F1"))
     items.push(menu_toggle("mode", "Run current by default", s.prefs.run_current, .Edit { action: .DefaultRun }, "", true))
     items.push(menu_toggle("wrap", "Wrap lines", s.prefs.wrap, .Edit { action: .Wrap }, "Alt Z"))
@@ -401,13 +403,14 @@ priv fn query_menu(s: State) -> Vec<MenuItem> {
     if script && s.dialog.kind == "query" {
         let versions = if info.versions.len() == 1 { "1 version" } else { "${info.versions.len()} versions" }
         items.push(menu_command("format", "Format query", .Edit { action: .Format }, "Alt Shift F"))
+        if info.language == PRQL { items.push(menu_command("sql", "Show generated SQL", .PrqlSql)) }
         items.push(menu_command("saveVersion", "Save version", .Library { action: .SaveVersion }))
         items.push(menu_command("history", "Version history", .Library { action: .History }, versions))
     }
-    items.push(menu_command("copy", "Copy name", file_msg(.Copy { text: if script { "${info.name}.sql" } else { info.name.clone() } }), "", true))
+    items.push(menu_command("copy", "Copy name", file_msg(.Copy { text: if script { script_file(info) } else { info.name.clone() } }), "", true))
     if script {
         items.push(menu_command("share", "Share link", .Library { action: .Share }))
-        items.push(menu_command("export", "Export query", .Library { action: .Export }, ".sql"))
+        items.push(menu_command("export", "Export query", .Library { action: .Export }, script_extension(info.language)))
     }
     items.push(menu_command("rename", "Rename", .Library { action: .Rename }, "", true))
     items.push(menu_command("duplicate", "Duplicate", .Library { action: .Duplicate }))

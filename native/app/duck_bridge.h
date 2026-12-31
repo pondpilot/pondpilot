@@ -119,6 +119,7 @@ typedef struct {
 } PondStatement;
 
 PondStatement pond_statement(duckdb_extracted_statements extracted, uint64_t index);
+bool pond_statement_reads(duckdb_connection conn, const char *sql);
 bool pond_parse_error_location(duckdb_connection conn, const char *sql, uint64_t *statement, PondLocation *location);
 
 // Adapt only the owned type returned by duckdb_column_logical_type. Preserve

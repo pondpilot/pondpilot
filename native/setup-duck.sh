@@ -78,12 +78,13 @@ fi
 # The community read_stat archive published under v2.0.1 was built for
 # v1.5.5's unstable ABI. Build the same ReadStat revision as PondPilot Web
 # directly into the app, keeping unsigned DuckDB extensions disabled.
+prql_url=https://github.com/PRQL/prql/releases/download/0.13.14/prqlc-0.13.14-
 readstat=a000e9c88fee1a003a60b3a86ef5a0ed2b38e56e
 if [[ ! -e "$out/libpondduck.a" || ! -e "$out/readstat-$readstat" ||
       ! -e "$out/readstat.h" || ! -e "$out/ReadStat-LICENSE" || ! -e "$out/check-duck" ||
       setup-duck.sh -nt "$out/libpondduck.a" || app/duck_bridge.cpp -nt "$out/libpondduck.a" ||
       app/duck_bridge.h -nt "$out/libpondduck.a" || app/duck_plugins.cpp -nt "$out/libpondduck.a" ||
-      app/duck_plugins.tsv -nt "$out/libpondduck.a" || duck-extensions.sha256 -nt "$out/libpondduck.a" || app/duck_readstat.c -nt "$out/libpondduck.a" ||
+      app/duck_plugins.tsv -nt "$out/libpondduck.a" || app/prql_compiler.tsv -nt "$out/libpondduck.a" || duck-extensions.sha256 -nt "$out/libpondduck.a" || app/duck_readstat.c -nt "$out/libpondduck.a" ||
       tests/duck_abi.c -nt "$out/libpondduck.a" || "$out/Excel.a" -nt "$out/libpondduck.a" ]]; then
     # The app downloads these itself. Give it the pins for this platform.
     awk -v platform="$platform" 'NR == FNR { sum[$2] = $1; next }
@@ -91,6 +92,8 @@ if [[ ! -e "$out/libpondduck.a" || ! -e "$out/readstat-$readstat" ||
             if (!sum[file] || !sum[file ".gz"]) { print "Missing pin for " file > "/dev/stderr"; exit 1 }
             printf "{\"%s\", %s, \"%s\", \"%s\"},\n", $2, $3, sum[file ".gz"], sum[file] }' \
         duck-extensions.sha256 app/duck_plugins.tsv > "$build/plugins.inc"
+    awk -v platform="$platform" -v url="$prql_url" '$1 == platform {
+        printf "{\"prql\", %s, \"%s\", \"%s\", \"%s%s\"},\n", $2, $3, $4, url, $5 }' app/prql_compiler.tsv >> "$build/plugins.inc"
     if ! "$cxx" -std=c++17 -O2 -fPIC -Wall -Wextra -Werror -c app/duck_bridge.cpp -o "$build/bridge.o" ||
        ! "$cxx" -std=c++17 -O2 -fPIC -Wall -Wextra -Werror -I"$build" -c app/duck_plugins.cpp -o "$build/plugins.o" ||
        ! "$cc" -std=c23 -O2 -Iapp -c tests/duck_abi.c -o "$build/abi.o" ||
@@ -142,3 +145,17 @@ while read -r checksum path; do
     verify "$binary" "$build/extension"
     mv "$build/extension" "$file"
 done < duck-extensions.sha256
+
+# The tests need the PRQL compiler. The packages leave it out, as the app
+# downloads the same file when somebody writes the first PRQL query.
+read -r _ _ checksum binary asset < <(grep "^$platform"$'\t' app/prql_compiler.tsv)
+prqlc=$out/extensions/prqlc-0.13.14/prqlc
+if [[ $platform == windows_amd64* ]]; then prqlc=$prqlc.exe; fi
+if [[ ! -f "$prqlc" ]] || ! verify "$binary" "$prqlc"; then
+    curl -fsSL --retry 2 "$prql_url$asset" -o "$build/$asset"
+    verify "$checksum" "$build/$asset"
+    mkdir -p "$build/prqlc" "${prqlc%/*}"
+    if [[ $asset == *.zip ]]; then unzip -q "$build/$asset" -d "$build/prqlc"; else tar -xzf "$build/$asset" -C "$build/prqlc"; fi
+    verify "$binary" "$build/prqlc/${prqlc##*/}"
+    mv "$build/prqlc/${prqlc##*/}" "$prqlc"
+fi

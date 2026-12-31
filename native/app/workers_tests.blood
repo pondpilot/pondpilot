@@ -32,7 +32,7 @@ test "window workers deliver without parking the UI on a channel" {
 }
 
 test "a worker startup failure does not enter the window callback" {
-    provide { std.sys.Threads.Denied, std.sys.Stdio.Null } {
+    provide { std.sys.SystemProcess, std.sys.Threads.Denied, std.sys.Stdio.Null } {
         let code = with_editor_worker { _, _ => 0 }
         assert code == 2
     }

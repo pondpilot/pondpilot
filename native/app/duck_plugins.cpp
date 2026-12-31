@@ -14,15 +14,23 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <archive.h>
+#include <archive_entry.h>
 #include <zlib.h>
 
 using namespace duckdb;
 
 namespace {
-struct Pin { const char *name; uint64_t bytes; const char *download, *binary; };
+// An archive from another project holds a program instead of an extension.
+struct Pin { const char *name; uint64_t bytes; const char *download, *binary, *url = nullptr; };
 constexpr Pin pins[] = {
 #include "plugins.inc"
 };
+#ifdef _WIN32
+constexpr const char *program = "prqlc.exe";
+#else
+constexpr const char *program = "prqlc";
+#endif
 
 const Pin *find(const char *name) {
     for (const auto &pin : pins) if (!std::strcmp(pin.name, name)) return &pin;
@@ -105,6 +113,36 @@ uint64_t pond_plugin_download_bytes(const char *name) {
     return pin ? pin->bytes : 0;
 }
 
+const char *pond_plugin_url(const char *name) {
+    const auto pin = find(name);
+    return pin ? pin->url : nullptr;
+}
+
+// Take only the program out of the archive, whatever else is in there.
+static bool unpack_program(const char *archive, FILE *out, Sha256 &plain) {
+    std::unique_ptr<struct archive, int (*)(struct archive *)> in(archive_read_new(), archive_read_free);
+    archive_read_support_filter_gzip(in.get());
+    archive_read_support_format_tar(in.get());
+    archive_read_support_format_zip(in.get());
+    std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(archive, "rb"), std::fclose);
+    if (!file || archive_read_open_FILE(in.get(), file.get()) != ARCHIVE_OK) return false;
+    archive_entry *entry;
+    while (archive_read_next_header(in.get(), &entry) == ARCHIVE_OK) {
+        const char *path = archive_entry_pathname(entry);
+        if (!path) continue;
+        if (!std::strncmp(path, "./", 2)) path += 2;
+        if (std::strcmp(path, program)) continue;
+        std::array<uint8_t, 65536> buffer;
+        la_ssize_t n;
+        while ((n = archive_read_data(in.get(), buffer.data(), buffer.size())) > 0) {
+            plain.add(buffer.data(), size_t(n));
+            if (std::fwrite(buffer.data(), 1, size_t(n), out) != size_t(n)) return false;
+        }
+        return n == 0;
+    }
+    return false;
+}
+
 // Unpack a finished download next to its destination. Nothing appears under
 // the final name until both the archive and its contents match their pins.
 bool pond_plugin_unpack(const char *name, const char *archive, const char *staged) {
@@ -119,9 +157,11 @@ bool pond_plugin_unpack(const char *name, const char *archive, const char *stage
             while (const size_t n = std::fread(buffer.data(), 1, buffer.size(), in.get())) packed.add(buffer.data(), n);
             if (std::ferror(in.get()) || !packed.matches(pin->download)) return false;
         }
-        std::unique_ptr<gzFile_s, int (*)(gzFile)> in(gzopen(archive, "rb"), gzclose);
         File out(std::fopen(staged, "wb"), std::fclose);
-        if (!in || !out) return false;
+        if (!out) return false;
+        if (pin->url) return unpack_program(archive, out.get(), plain) && !std::fflush(out.get()) && plain.matches(pin->binary);
+        std::unique_ptr<gzFile_s, int (*)(gzFile)> in(gzopen(archive, "rb"), gzclose);
+        if (!in) return false;
         int n;
         while ((n = gzread(in.get(), buffer.data(), unsigned(buffer.size()))) > 0) {
             plain.add(buffer.data(), size_t(n));

@@ -139,10 +139,11 @@ priv fn navigate_tab(mut s: State, move t: Tab) needs { Duck, std.sys.Clock } {
     close_dialog(mut s)
 }
 
-priv fn new_script(mut s: State, name: str, sql: str) needs { Duck, std.sys.Clock } {
+priv fn new_script(mut s: State, name: str, sql: str, language: str = "") needs { Duck, std.sys.Clock } {
     let old = s.active
     let path = s.tabs[old].path.clone()
     let t = document_tab(mut s, path, sql, name)
+    set_language(mut t, language)
     t.meta.info.line_endings = script_endings(sql)
     t.meta.info.binding = s.tabs[old].meta.info.binding.clone()
     t.meta.info.defaults = s.tabs[old].meta.info.defaults.clone()
@@ -153,9 +154,10 @@ priv fn new_script(mut s: State, name: str, sql: str) needs { Duck, std.sys.Cloc
 priv fn import_script(mut s: State, item: SharedScript) needs { Duck, std.sys.Clock } {
     if item.content.contains("\0") { s.status = "SQL files cannot contain NUL characters"; return }
     let t = document_tab(mut s, "", item.content, item.name)
+    set_language(mut t, item.language)
     t.meta.info.line_endings = script_endings(item.content)
     navigate_tab(mut s, move t)
-    s.status = "Imported ${s.tabs[s.active].meta.info.name}.sql"
+    s.status = "Imported ${script_file(s.tabs[s.active].meta.info)}"
 }
 
 priv fn import_path(mut s: State, path: str, reveal: bool) needs { Duck, std.sys.Fs, std.sys.Clock } {
@@ -178,13 +180,13 @@ priv fn import_path(mut s: State, path: str, reveal: bool) needs { Duck, std.sys
     if !(stat.kind is .File) { s.status = "Choose a regular file or a folder"; return }
     if plugin_wants_sqlite(mut s, canonical) { return }
     match extension(canonical) {
-        "sql" => {
+        "sql" | "prql" => {
             let text = std.sys.Fs.read_text(canonical) catch {
-                std.sys.IoError { .. } => { s.status = "Could not read this SQL file"; return }
-                std.Malformed {} => { s.status = "SQL files must contain valid UTF-8"; return }
+                std.sys.IoError { .. } => { s.status = "Could not read this query"; return }
+                std.Malformed {} => { s.status = "Queries must contain valid UTF-8"; return }
             }
             let _ = s.script_inputs.insert(canonical.clone())
-            import_script(mut s, SharedScript { name: stem(canonical), content: script_without_bom(text) })
+            import_script(mut s, SharedScript { name: stem(canonical), content: script_without_bom(text), language: script_language(canonical) })
         }
         "zip" => {
             if stat.len > 268435456 { s.status = "Query archive exceeds the 256 MiB import limit"; return }
@@ -207,11 +209,11 @@ priv fn all_scripts(s: State, selected: bool) -> Vec<SharedScript> {
     let scripts: Vec<SharedScript> = []
     for t in s.tabs {
         if t.meta.info.kind != "script" || (selected && !s.tree.scripts.contains(t.meta.info.id)) { continue }
-        scripts.push(SharedScript { name: t.meta.info.name.clone(), content: external_sql(t.doc.to_str(), t.meta.info.line_endings) })
+        scripts.push(SharedScript { name: t.meta.info.name.clone(), content: external_sql(t.doc.to_str(), t.meta.info.line_endings), language: t.meta.info.language.clone() })
     }
     for item in s.closed {
         if item.info.kind != "script" || (selected && !s.tree.scripts.contains(item.info.id)) { continue }
-        scripts.push(SharedScript { name: item.info.name.clone(), content: external_sql(item.sql, item.info.line_endings) })
+        scripts.push(SharedScript { name: item.info.name.clone(), content: external_sql(item.sql, item.info.line_endings), language: item.info.language.clone() })
     }
     move scripts
 }
@@ -312,6 +314,7 @@ priv struct ScriptItem {
     name: str
     kind: str
     recent: i64
+    language: str = ""
     tab: Option<u64>
     sort_key: str
 }
@@ -347,8 +350,8 @@ priv fn script_order(a: str, b: str) -> std.Ordering {
 priv fn script_entry(mut list: Vec<ScriptItem>, info: TabInfo, needle: str, tab: Option<u64>) {
     if !(info.kind is "script" | "comparison") { return }
     let key = std.text.lower(info.name)
-    if !key.contains(needle) && (info.kind != "script" || !needle.contains(".") || !"$key.sql".contains(needle)) { return }
-    list.push(ScriptItem { id: info.id, name: info.name.clone(), kind: info.kind.clone(), recent: info.recent,
+    if !key.contains(needle) && (info.kind != "script" || !needle.contains(".") || !"$key${script_extension(info.language)}".contains(needle)) { return }
+    list.push(ScriptItem { id: info.id, name: info.name.clone(), kind: info.kind.clone(), language: info.language.clone(), recent: info.recent,
         tab, sort_key: move key })
 }
 
@@ -621,7 +624,7 @@ priv fn library_update(mut s: State, move action: LibraryAction)
                 if remote_sensitive_sql(script.content) { s.status = "Remove connection secrets from ${script.name} before export."; return }
             }
             if selected && scripts.len() == 1 && s.tree.scripts.len() == 1 {
-                write_export(mut s, script_filename(scripts[0].name), std.bytes.of_str(scripts[0].content))
+                write_export(mut s, script_filename(scripts[0].name, scripts[0].language), std.bytes.of_str(scripts[0].content))
             } else {
                 let archive = scripts_zip(scripts) ?? []
                 if archive.is_empty() { s.status = "Could not create query archive"; return }
@@ -631,7 +634,7 @@ priv fn library_update(mut s: State, move action: LibraryAction)
         .Share => {
             if kind != "script" { return }
             if remote_sensitive_sql(s.tabs[i].doc.text()) { s.status = "Remove connection secrets before sharing."; return }
-            let item = SharedScript { name: name.clone(), content: external_sql(s.tabs[i].doc.to_str(), s.tabs[i].meta.info.line_endings) }
+            let item = SharedScript { name: name.clone(), content: external_sql(s.tabs[i].doc.to_str(), s.tabs[i].meta.info.line_endings), language: s.tabs[i].meta.info.language.clone() }
             let link = script_link(item)
             if link.is_empty() { s.status = "Query is too large for a share link. Export a SQL file instead."; return }
             show_dialog(mut s, "share")

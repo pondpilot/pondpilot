@@ -5,7 +5,7 @@ priv enum Msg {
     Takeover, Checkpoint, RetryDatabase, ClearDatabase, ClearApp, RefreshCatalog, ComparisonSQL, ComparisonReport
     Tip { id: ui.Id }
     ShowTip
-    Dismiss, Confirm, PickerReplace, Toggle, Fullscreen, Welcome, Search, NewComparison, FilterFocus
+    Dismiss, Confirm, PickerReplace, Toggle, Fullscreen, Welcome, Search, NewComparison, NewPrql, PrqlSql, FilterFocus
     Switch { index: u64 }
     CancelTabDrag, ResumeTab
     Size { width: f32, height: f32 }
@@ -83,7 +83,7 @@ priv fn run_has_statement(t: Tab, span: flowscope.Span) -> bool {
     tokens.any { token => token.text != ";" }
 }
 
-priv fn run_editor(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.sys.Fs } {
+priv fn run_editor(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     if database_unavailable(s) {
         // Never queue the query. It may write, and the editor can still change.
         s.status = if s.catalog.opening { RUN_TOO_EARLY.clone() } else { s.catalog.open_error.clone() }
@@ -99,6 +99,7 @@ priv fn run_editor(mut s: State, current: bool) needs { Duck, std.sys.Clock, std
         return
     }
     if kind != "script" || s.history.open { return }
+    if is_prql(s.tabs[i]) { run_prql(mut s, current); return }
     let span = editor_query_span(s.tabs[i], current)
     if !run_has_statement(s.tabs[i], span) { s.status = "No SQL statements found"; return }
     let line_offset = line_at(s.tabs[i], span.start)
@@ -317,16 +318,16 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     }
     if (s.exporting.open || s.exporting.job != 0) && !(msg is .Export { .. } | .Quit | .Poll | .Tick | .Flush | .Size { .. }) { return }
     if s.chart.busy && !(msg is .Chart { .. } | .Quit | .Poll | .Tick | .Flush | .Size { .. } |
-        .Tab { .. } | .CancelTabDrag | .Explorer { .. } | .Switch { .. } | .Close | .New | .NewComparison | .NewSchema { .. } |
+        .Tab { .. } | .CancelTabDrag | .Explorer { .. } | .Switch { .. } | .Close | .New | .NewPrql | .NewComparison | .NewSchema { .. } |
         .Save | .Edit { .. } | .Complete | .Suggest { .. } | .OpenTable { .. } | .Convert { .. }) { return }
     if s.remote.busy && !(msg is .Remote { .. } | .Quit | .Poll | .Tick | .Flush | .Size { .. }) { return }
-    if msg is .New | .NewComparison | .NewSchema { .. } | .Open | .OpenTable { .. } |
+    if msg is .New | .NewPrql | .NewComparison | .NewSchema { .. } | .Open | .OpenTable { .. } |
         .Tab { .. } | .Switch { .. } | .Remote { action: .Open } | .Library { action: .Import | .ImportLink } {
         if s.settings.open { settings_leave(mut s, true) }
         if s.remote.open { remote_update(mut s, .Close) }
         close_dialog(mut s)
     }
-    if msg is .New | .NewComparison | .Library { action: .Import } { explorer_reveal(mut s, false) }
+    if msg is .New | .NewPrql | .NewComparison | .Library { action: .Import } { explorer_reveal(mut s, false) }
     if msg is .Open | .Files { action: .Open | .Folder } { explorer_reveal(mut s, true) }
     if menu_kind(s.dialog.kind) && !menu_background(msg) { close_dialog(mut s) }
     match move msg {
@@ -350,10 +351,13 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Suggest { index } => if index < s.tabs[i].suggestions.len() { accept(mut s.tabs[i], index) }
         .Edit { action } => {
             if s.tabs[i].meta.info.kind != "script" { return }
+            if action is .Format && is_prql(s.tabs[i]) { format_prql(mut s); editor_focus(s.tabs[i], mut cmds); return }
             if action is .Wrap | .Minimap | .DefaultRun | .Disable | .Zoom { .. } | .Resize { .. } { s.dirty = true }
             editor_update(mut s, move action, mut cmds)
         }
         .New => new_script(mut s, "", "")
+        .NewPrql => new_script(mut s, "", "", PRQL)
+        .PrqlSql => { close_dialog(mut s); show_prql_sql(mut s) }
         .NewComparison => open_comparison(mut s)
         .NewSchema { scope, objects } => open_diagram(mut s, scope, objects)
         .Open => file_update(mut s, .Wizard)
