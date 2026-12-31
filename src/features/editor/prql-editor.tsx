@@ -38,7 +38,8 @@ interface PrqlEditorProps {
   value: string;
   schema?: SchemaMetadata;
   path?: string;
-  /** Changes when the data may have changed. */
+  active: boolean;
+  /** Changes when the query may find other data than before. */
   dataVersion: unknown;
   isLive: boolean;
   remoteCatalogs: Set<string>;
@@ -46,6 +47,8 @@ interface PrqlEditorProps {
   onBlur: () => void;
   onRun: () => void;
   onRunToCursor: () => void;
+  /** The SQL of the result in the table. */
+  getShownSql: () => string | null;
   onLiveStep: (step: PrqlLiveStep) => void;
   onLiveStatus: (status: PrqlLiveStatus) => void;
   onKeyDown: (event: monaco.IKeyboardEvent) => void;
@@ -89,13 +92,17 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     [],
   );
 
-  const { isLive, remoteCatalogs, dataVersion } = props;
+  const { active, isLive, dataVersion } = props;
   useEffect(() => {
     liveRef.current?.setPool(pool);
   }, [pool]);
+  const knownVersionRef = useRef(dataVersion);
   useDidUpdate(() => {
+    // Hidden editors stay mounted. They catch up when somebody looks at them.
+    if (!active || knownVersionRef.current === dataVersion) return;
+    knownVersionRef.current = dataVersion;
     liveRef.current?.refresh();
-  }, [dataVersion, remoteCatalogs]);
+  }, [dataVersion, active]);
   useDidUpdate(() => {
     liveRef.current?.toggle();
   }, [isLive]);
@@ -120,6 +127,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
         isEnabled: latestRef.current.isLive,
         remoteCatalogs: latestRef.current.remoteCatalogs,
         currentCatalog: currentSchema?.defaultCatalog,
+        getShownSql: latestRef.current.getShownSql,
         onStep: onLiveStep,
         onStatus: onLiveStatus,
       };
@@ -168,7 +176,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       }),
       monaco.languages.registerCodeActionProvider(PRQL_LANGUAGE_ID, {
         provideCodeActions: (target, range) => {
-          const actions = target === model ? live.problems : [];
+          const actions = target === model ? live.getProblems() : [];
           return {
             dispose: () => undefined,
             actions: actions.flatMap(({ message, span, fixes }) => {

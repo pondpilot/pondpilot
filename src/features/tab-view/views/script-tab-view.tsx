@@ -13,6 +13,7 @@ import {
 import { useChartData, useSmallMultiplesData } from '@features/chart-view';
 import { useInitializedDuckDBConnectionPool } from '@features/duckdb-context/duckdb-context';
 import { PrqlDatabase } from '@features/editor/prql-database';
+import { checkIsRead } from '@features/editor/prql-safety';
 import { ScriptEditor } from '@features/script-editor';
 import { showGeneratedSql } from '@features/script-editor/components/generated-sql-modal';
 import { useEditorPreferences } from '@hooks/use-editor-preferences';
@@ -39,6 +40,7 @@ import {
   parseIcebergAttachStatement,
   parseMotherDuckAttachStatement,
 } from '@utils/attach-parser';
+import { markDataChanged } from '@utils/data-version';
 import { buildUseStatement, checkValidDuckDBIdentifer } from '@utils/duckdb/identifier';
 import {
   splitSQLByStats,
@@ -184,6 +186,13 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
             failed(describeCompilerError(query, compiled.errors[0]));
             return;
           }
+          // PRQL only reads data. Raw SQL inside of it must not get around that,
+          // so DuckDB has to agree that it is one statement that reads.
+          const safety = await checkIsRead(pool, compiled.output);
+          if (!safety.isSafe) {
+            failed('A PRQL query can only read data. Use a SQL query for other statements.');
+            return;
+          }
           queryToExecute = compiled.output;
         } catch (error) {
           failed(getErrorMessage(error));
@@ -212,24 +221,14 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         }
       }
       // Parse query into statements
-      const statements = await splitSQLByStats(queryToExecute);
+      // DuckDB said that PRQL is one statement. Another parser could disagree and
+      // find a second one inside of a string, which would run by itself then.
+      const statements = isPrql
+        ? [{ code: queryToExecute, lineNumber: 1, start: 0, end: queryToExecute.length }]
+        : await splitSQLByStats(queryToExecute);
 
       // Classify statements
       const classifiedStatements = classifySQLStatements(statements);
-
-      // PRQL only reads data. Raw SQL inside of it must not get around that.
-      if (
-        isPrql &&
-        (classifiedStatements.length !== 1 ||
-          !SelectableStatements.includes(classifiedStatements[0].type))
-      ) {
-        setScriptExecutionState('error');
-        showError({
-          title: 'Error in PRQL query',
-          message: 'A PRQL query can only read data. Use a SQL query for other statements.',
-        });
-        return;
-      }
 
       // Check if the statements are valid
       const errors = validateStatements(classifiedStatements, protectedViews);
@@ -646,6 +645,10 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
           await handleCreateSecretStatements(classifiedStatements);
         }
       } finally {
+        // Also after an error, as the statements before it may have run.
+        if (classifiedStatements.some(({ type }) => type !== SQLStatement.SELECT)) {
+          markDataChanged();
+        }
         await readBackSessionState();
         // Release the pooled connection
         await conn.close();
@@ -677,12 +680,13 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
   const addStep = useCallback((request: PrqlStepRequest) => addStepRef.current?.(request), []);
 
   const showLiveQuery = useCallback(
-    (sql: string) => {
+    (sql: string, isReload: boolean) => {
       setScriptExecutionState('idle');
       clearTabExecutionError(tabId);
-      updateScriptTabLastExecutedQuery({ tabId, lastExecutedQuery: sql, force: false });
+      if (isReload) incrementScriptVersion();
+      updateScriptTabLastExecutedQuery({ tabId, lastExecutedQuery: sql, force: isReload });
     },
-    [tabId],
+    [tabId, incrementScriptVersion],
   );
 
   const setPanelSize = ([editor, table]: number[]) => {

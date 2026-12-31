@@ -37,6 +37,7 @@ import { RunScriptMode, ScriptExecutionState, SQLScriptId } from '@models/sql-sc
 import { TabId } from '@models/tab';
 import { useAppStore, useDuckDBFunctions } from '@store/app-store';
 import { convertFunctionsToTooltips } from '@utils/convert-functions-to-tooltip';
+import { useDataVersion } from '@utils/data-version';
 import { KEY_BINDING } from '@utils/hotkey/key-matcher';
 import { describeCompilerError } from '@utils/prql/fixes';
 import { findPrqlStep, getPrqlUpToStep } from '@utils/prql/pipeline';
@@ -117,7 +118,7 @@ interface ScriptEditorProps {
 
   runScriptQuery: (query: string, isWholeScript: boolean) => Promise<void>;
   /** Shows the data of a query that is known to work and only reads. */
-  showLiveQuery?: (sql: string) => void;
+  showLiveQuery?: (sql: string, isReload: boolean) => void;
   /** Gets a function that adds a step to a PRQL query. */
   addStepRef?: RefObject<((request: PrqlStepRequest) => void) | null>;
 }
@@ -146,6 +147,12 @@ export const ScriptEditor = ({
     [dataSources, databaseMetadata],
   );
   const scriptSession = useAppStore((state) => state.sqlScriptSessions.get(scriptId));
+  const scriptsVersion = useDataVersion();
+  // Changes whenever a query may find other data than before.
+  const dataVersion = useMemo(
+    () => ({ databaseMetadata, remoteCatalogs, scriptSession, scriptsVersion }),
+    [databaseMetadata, remoteCatalogs, scriptSession, scriptsVersion],
+  );
   const iDbConn = useAppStore((state) => state._iDbConn);
 
   /**
@@ -378,8 +385,16 @@ export const ScriptEditor = ({
     }
     setRanUpToLine(lastLine);
     setLiveStep(null);
-    editorHandle?.live?.handleRun(shownEnd);
+    // The table belongs to this run until it has ended.
+    const endRun = editorHandle?.live?.startRun(shownEnd);
+    try {
+      await run(queryToRun, fullQuery);
+    } finally {
+      endRun?.();
+    }
+  };
 
+  const run = async (queryToRun: string, fullQuery: string) => {
     // Save what was just typed. Otherwise the delayed save would later undo the
     // formatting of "Format on run".
     handleEditorValueChange.cancel();
@@ -390,7 +405,7 @@ export const ScriptEditor = ({
 
     setLastExecutedContent(fullQuery);
     setDirty(false);
-    runScriptQuery(queryToRun, queryToRun === fullQuery);
+    await runScriptQuery(queryToRun, queryToRun === fullQuery);
   };
 
   useEffect(() => {
@@ -679,8 +694,16 @@ export const ScriptEditor = ({
   };
 
   useImperativeHandle(addStepRef, () => async (request: PrqlStepRequest) => {
-    const isFollowing = await editorRef.current?.live?.addStep(request);
-    if (isFollowing === false) runSelectionFromEditor();
+    const outcome = await editorRef.current?.live?.addStep(request);
+    if (outcome === 'needs-run') runSelectionFromEditor();
+    if (outcome === 'refused') {
+      showAlert({
+        title: 'No step added',
+        message: 'The query has changed since this result. Run it again first.',
+        color: 'yellow',
+        autoClose: ALERT_TIMING.LONG,
+      });
+    }
   });
 
   const handleEditorKeyDown = (e: monaco.IKeyboardEvent) => {
@@ -738,7 +761,7 @@ export const ScriptEditor = ({
             databaseReady
               ? {
                   isEnabled: preferences.prqlLive,
-                  isPaused: liveStatus === 'remote',
+                  status: liveStatus,
                   onToggle: () => {
                     updatePreference('prqlLive', !preferences.prqlLive);
                     setLiveStep(null);
@@ -779,13 +802,22 @@ export const ScriptEditor = ({
                   path={editorPath}
                   onRun={runFromEditor}
                   onRunToCursor={runSelectionFromEditor}
-                  dataVersion={databaseMetadata}
+                  active={active ?? true}
+                  dataVersion={dataVersion}
                   isLive={preferences.prqlLive && !!showLiveQuery}
                   remoteCatalogs={remoteCatalogs}
-                  onLiveStatus={setLiveStatus}
+                  getShownSql={() => {
+                    const tab = useAppStore.getState().tabs.get(tabId);
+                    return tab?.type === 'script' ? tab.lastExecutedQuery : null;
+                  }}
+                  onLiveStatus={(status) => {
+                    setLiveStatus(status);
+                    // The table still has the data of an older query then.
+                    if (status === 'remote' || status === 'unsafe') setLiveStep(null);
+                  }}
                   onLiveStep={(step) => {
                     setLiveStep(step);
-                    showLiveQuery?.(step.sql);
+                    showLiveQuery?.(step.sql, step.isReload);
                   }}
                   onKeyDown={handleEditorKeyDown}
                 />

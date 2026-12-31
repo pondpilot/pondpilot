@@ -2,7 +2,7 @@ import type { NormalizedSQLType } from '@models/db';
 
 import { quotePrqlName } from './completion';
 import { getExcludedColumns } from './fixes';
-import { PrqlStepPosition } from './pipeline';
+import { hasPrqlComments, PrqlStepPosition } from './pipeline';
 
 /** A column of a result. After a join, several can have the same name. */
 export type PrqlColumnRef = {
@@ -59,6 +59,8 @@ export function toPrqlLiteral(type: NormalizedSQLType, value: unknown): string |
       // Other control characters have no escape that DuckDB would get back.
       // eslint-disable-next-line no-control-regex
       if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) return null;
+      // prqlc 0.13 does not escape two quotes, so DuckDB would only read one.
+      if (value.includes("''")) return null;
       const escaped = value
         .replaceAll('\\', '\\\\')
         .replaceAll('"', '\\"')
@@ -193,8 +195,11 @@ export function addPrqlStep(
     cursor: last.end + (text.length - (step.end - step.start)),
   });
 
-  if (request.type === 'sort' && last.name === 'sort')
+  const hasComment = ({ start, end }: typeof last) => hasPrqlComments(source.slice(start, end));
+
+  if (request.type === 'sort' && last.name === 'sort' && !hasComment(last)) {
     return replace(last, writeStep(request, write));
+  }
 
   if (request.type === 'exclude') {
     // prqlc 0.13 forgets an earlier exclusion, see `findPrqlWarnings`.
@@ -203,18 +208,15 @@ export function addPrqlStep(
       const excluded = getExcludedColumns(source.slice(step.start, step.end));
       if (excluded) {
         const between = steps.slice(index + 1, position.index + 1);
-        if (between.some(({ name }) => !['filter', 'sort', 'take'].includes(name))) {
-          return insertAfter(
-            source,
-            position,
-            writeStep({ type: 'select', columns: request.remaining }, write),
+        // A step in between may change the columns, or still use this one.
+        const isInTheWay = between.some(({ name, start, end }) => {
+          const text = source.slice(start, end).toLowerCase();
+          return (
+            !['filter', 'sort', 'take'].includes(name) ||
+            request.columns.some((column) => text.includes(column.name.toLowerCase()))
           );
-        }
-        // A step in between may still use the column.
-        const uses = between.some(({ start, end }) =>
-          request.columns.some(({ name }) => source.slice(start, end).includes(name)),
-        );
-        if (uses) {
+        });
+        if (isInTheWay || hasComment(step)) {
           return insertAfter(
             source,
             position,

@@ -242,3 +242,38 @@ test('the bar with the column summary is visible in a query tab', async ({
   await page.getByTestId('data-table-header-cell-container-0_amount').click();
   await expect(page.getByText('SUM: 124,750')).toBeInViewport({ ratio: 1 });
 });
+
+test('goes behind the right step after a reload', async ({
+  startPrqlWith,
+  pick,
+  expectQuery,
+  activeScriptEditor,
+  reloadPage,
+  page,
+}) => {
+  await startPrqlWith(ORDERS, 'from orders\ntake 3');
+  await activeScriptEditor.locator('.view-line', { hasText: 'from' }).click();
+  await expect(activeScriptEditor.getByText('Live: after line 1')).toBeVisible();
+
+  await reloadPage();
+  await expect(page.getByTestId('data-table')).toBeVisible();
+  await pick('Sort ascending', 'region');
+  await expectQuery('from orders\nsort {region}\ntake 3');
+});
+
+test('adds nothing if the result belongs to another query', async ({
+  startPrqlWith,
+  pick,
+  expectQuery,
+  fillScript,
+  activeScriptEditor,
+  page,
+}) => {
+  await startPrqlWith(ORDERS, 'from orders\ntake 3');
+  await activeScriptEditor.getByTestId('prql-live-button').click();
+  await fillScript('from customers');
+  await expect(activeScriptEditor.locator('.squiggly-error')).toBeHidden();
+  await pick('Sort ascending', 'region');
+  await expect(page.getByText('The query has changed since this result.')).toBeVisible();
+  await expectQuery('from customers');
+});
