@@ -1286,7 +1286,7 @@ priv fn prql_followed(mut t: Tab, mut g: Grid) -> bool needs { Duck } {
     if g.error.is_empty() {
         t.meta.follow.good = t.meta.follow.run_sql.clone()
         t.meta.follow.lost = false
-        if !restoring && current { t.meta.follow.problem = "" }
+        if !restoring && current && t.meta.follow.problem != PRQL_EMPTY { t.meta.follow.problem = "" }
         return false
     }
     let error = g.error.clone()
