@@ -40,6 +40,7 @@ class SqlToPrql {
   constructor(
     private readonly pool: AsyncDuckDBConnectionPool,
     private readonly tabId: TabId,
+    private readonly isTrusted: boolean,
   ) {}
 
   /** Runs with the current database and schema of the tab. */
@@ -79,7 +80,9 @@ class SqlToPrql {
         .map((part: string) => `"${part.replaceAll('"', '""')}"`)
         .join('.');
       try {
-        const rows = await this.query(`DESCRIBE SELECT * FROM ${name}`);
+        const sql = `SELECT * FROM ${name}`;
+        // A table can be a file on a server. Its columns are not worth a visit.
+        const rows = (await this.mayRun(sql)) ? await this.query(`DESCRIBE ${sql}`) : null;
         if (rows) {
           columns.set(
             key,
@@ -93,10 +96,10 @@ class SqlToPrql {
     return columns;
   }
 
-  /** Whether both queries can run now without a cost or an effect. */
-  private async mayCompare(sql: string): Promise<boolean> {
+  /** Whether a query can run now without a cost or an effect. */
+  private async mayRun(sql: string): Promise<boolean> {
     const { isSafe, trees } = await inspectSql(this.pool, sql);
-    if (!isSafe) return false;
+    if (!isSafe || !this.isTrusted) return false;
     const { dataSources, databaseMetadata, sqlScriptSessions, tabs } = useAppStore.getState();
     const catalogs = getRemoteCatalogs(dataSources.values(), databaseMetadata.keys());
     const tab = tabs.get(this.tabId);
@@ -152,18 +155,17 @@ class SqlToPrql {
     };
 
     // The nicer text first. It only counts if it gives the same rows.
-    const canCompare = await this.mayCompare(sql).catch(() => false);
+    const canCompare = await this.mayRun(sql).catch(() => false);
     const nice = canCompare ? await write(false) : null;
     // The compiler wrote this one, so it needs a check of its own.
-    const mayRun = async (written: string) =>
-      canCompare && (await this.mayCompare(written).catch(() => false));
-    if (nice && (await mayRun(nice.sql)) && (await this.compare(sql, nice.sql)) === 'same') {
+    const mayRunToo = (written: string) => this.mayRun(written).catch(() => false);
+    if (nice && (await mayRunToo(nice.sql)) && (await this.compare(sql, nice.sql)) === 'same') {
       return { ...nice, isVerified: true };
     }
 
     const strict = await write(true);
     if (!strict) throw new Error('PRQL cannot express this query.');
-    if (canCompare && !(await mayRun(strict.sql))) {
+    if (canCompare && !(await mayRunToo(strict.sql))) {
       throw new Error('The PRQL query would do more than the SQL query.');
     }
     const comparison = canCompare ? await this.compare(sql, strict.sql) : 'unknown';
@@ -193,7 +195,11 @@ export async function convertScriptToPrql(
   // The names in the query depend on the database and schema of its tab.
   const tab = getOrCreateTabFromScript(scriptId, true);
   try {
-    const { prql, hasNewNames, isVerified } = await new SqlToPrql(pool, tab.id).convert(source);
+    const { prql, hasNewNames, isVerified } = await new SqlToPrql(
+      pool,
+      tab.id,
+      !script.isForeign,
+    ).convert(source);
     const content = `${[...getSqlComments(source), prql].join('\n')}\n`;
     const created = createSQLScript(script.name, content, 'prql', script.isForeign);
     const session = useAppStore.getState().sqlScriptSessions.get(scriptId);
