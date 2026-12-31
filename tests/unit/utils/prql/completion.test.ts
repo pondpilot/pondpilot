@@ -128,6 +128,13 @@ describe('PRQL completion', () => {
     expect(items).toContain('math.round');
   });
 
+  it('offers no name with a backtick, as PRQL would read another one', () => {
+    expect(inserts('from orders\nselect {¦', [{ name: 'a`b' }, { name: 'a b' }])).toEqual(
+      expect.arrayContaining(['`a b`']),
+    );
+    expect(inserts('from orders\nselect {¦', [{ name: 'a`b' }])).not.toContain('`ab`');
+  });
+
   it('qualifies columns after a join, until the query has new ones', () => {
     const joined = 'from o=orders\njoin c=shop.main.customers (==customer_id)\n';
     expect(inserts(`${joined}filter ¦`)).toEqual(

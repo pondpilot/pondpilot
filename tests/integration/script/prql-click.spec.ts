@@ -165,6 +165,24 @@ test('removing a value keeps empty ones', async ({
   await assertDataTableMatches({ data: [['south'], ['NULL']], columnNames: ['region'] });
 });
 
+test('offers no step for a name that PRQL cannot write', async ({ page, startPrqlWith, pick }) => {
+  await startPrqlWith(
+    'CREATE TABLE odd AS SELECT 1 AS "a`b", 2 AS "ab", 3 AS "q""q"',
+    'from odd\nselect {`q"q`, `ab`}',
+  );
+  await pick('Summarize', 'q"q');
+  await expect(page.getByTestId('data-table')).toContainText('filled');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('from odd');
+  const header = page
+    .getByTestId('data-table')
+    .getByTestId(/^data-table-header-cell-container-\d+_a`b$/);
+  await header.click({ button: 'right' });
+  await expect(page.getByTestId('prql-result-menu').getByRole('menuitem')).toHaveText([
+    'Copy name',
+  ]);
+});
+
 test('names the table of a column after a join', async ({
   startPrqlWith,
   pick,

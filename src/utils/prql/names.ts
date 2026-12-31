@@ -26,6 +26,9 @@ const isPlainName = (name: string) => /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name);
 export const quotePrqlName = (name: string): string =>
   isPlainName(name) && !KEYWORDS.has(name) ? name : `\`${name.replaceAll('`', '')}\``;
 
+/** PRQL cannot write a backtick. Without it, the name could be that of another column. */
+export const canWritePrqlName = (name: string): boolean => !name.includes('`');
+
 /** Whether PRQL takes the name for something of its own. */
 export const isPrqlLibraryName = (name: string): boolean => LIBRARY.has(name);
 

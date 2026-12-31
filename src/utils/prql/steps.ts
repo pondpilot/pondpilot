@@ -139,10 +139,12 @@ function writeStep(request: PrqlStepRequest, write: PrqlNameChoice): string {
     }
     case 'summarize': {
       const column = write(request.column);
+      const quote = column.includes('"') ? '"""' : '"';
       return [
         'aggregate {',
         '  rows = count this,',
-        `  filled = s"count({${column}})",`,
+        // The name can have a quote of its own.
+        `  filled = s${quote}count({${column}})${quote},`,
         `  minimum = min ${column},`,
         `  average = average ${column},`,
         `  maximum = max ${column},`,

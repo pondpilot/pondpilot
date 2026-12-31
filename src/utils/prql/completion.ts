@@ -1,7 +1,7 @@
 import type { SchemaMetadata, SchemaTable } from '@pondpilot/flowscope-core';
 
 import { maskPrqlText } from './fixes';
-import { isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
+import { canWritePrqlName, isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
 import {
   findPrqlStep,
   getPrqlUpToStep,
@@ -306,13 +306,15 @@ const TRANSFORM_COMPLETIONS = entriesOf('transform').map((entry): PrqlCompletion
 export function getPrqlCompletions(
   context: PrqlCompletionContext,
   /** What the query has in front of this step. */
-  columns: PrqlColumn[],
+  allColumns: PrqlColumn[],
   schema?: SchemaMetadata,
   /** Columns of tables that the schema does not know, by their name in the query. */
   otherColumns: Map<string, PrqlColumn[]> = new Map(),
 ): PrqlCompletion[] {
+  const writable = (list: PrqlColumn[]) => list.filter(({ name }) => canWritePrqlName(name));
+  const columns = writable(allColumns);
   const getColumns = (source: string) =>
-    otherColumns.get(source) ?? getRelationColumns(source, schema);
+    writable(otherColumns.get(source) ?? getRelationColumns(source, schema));
   const toColumn = (column: PrqlColumn, prefix = ''): PrqlCompletion => ({
     label: `${prefix}${column.name}`,
     insertText: prefix ? `${prefix}${quotePrqlName(column.name)}` : quotePrqlColumn(column.name),
@@ -330,7 +332,10 @@ export function getPrqlCompletions(
       kind: 'table',
       detail: 'let',
     }));
-    const tables = (schema?.tables ?? []).map((table) => {
+    const known = (schema?.tables ?? []).filter((table) =>
+      [table.catalog, table.schema, table.name].every((part) => canWritePrqlName(part ?? '')),
+    );
+    const tables = known.map((table) => {
       const name = getTableName(table, schema!);
       const tableColumns = (table.columns ?? []).map((column) => ({ name: column.name }));
       return { name, label: name.replaceAll('`', ''), tableColumns };
