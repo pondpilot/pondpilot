@@ -65,6 +65,8 @@ export type PrqlLiveOptions = {
   isTrusted: boolean;
   onStep: (step: PrqlLiveStep) => void;
   onStatus: (status: PrqlLiveStatus) => void;
+  /** The error in the query, with its line. */
+  onProblem: (problem: string | null) => void;
 };
 
 /**
@@ -297,6 +299,9 @@ export class PrqlLive {
     if (this.model.isDisposed()) return;
     this.problems = problems;
     this.problemsVersion = this.model.getVersionId();
+    const error = problems.find(({ isWarning }) => !isWarning);
+    const line = this.model.getPositionAt(error?.span?.start ?? 0).lineNumber;
+    this.getOptions().onProblem(error ? `Line ${line}: ${error.message}` : null);
     monaco.editor.setModelMarkers(
       this.model,
       MARKER_OWNER,

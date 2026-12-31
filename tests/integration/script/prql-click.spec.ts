@@ -148,7 +148,7 @@ test('goes behind the visible rows when the last step has an error', async ({
   await startPrqlWith(ORDERS, 'from orders');
   await page.keyboard.press('Enter');
   await page.keyboard.type('filter nothing == 1', { delay: 20 });
-  await expect(activeScriptEditor.getByText('as this step has an error')).toBeVisible();
+  await expect(activeScriptEditor.getByText('Last result. Line 2: ')).toBeVisible();
   await pick('Sort descending', 'amount');
   await expectQuery('from orders\nsort {-amount}\nfilter nothing == 1');
 });
