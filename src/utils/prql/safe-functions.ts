@@ -91,7 +91,7 @@ const VALUE_FUNCTIONS = `
   to_decades to_hex to_hours to_json to_microseconds to_millennia to_milliseconds to_minutes
   to_months to_quarters to_seconds to_timestamp to_weeks to_years today transaction_timestamp
   translate trim trunc try_strptime txid_current typeof ucase unbin unhex unicode union_extract
-  union_tag union_value unpivot_list upper url_decode url_encode user uuid
+  union_tag union_value unlist unnest unpivot_list upper url_decode url_encode user uuid
   uuid_extract_timestamp uuid_extract_version uuidv4 uuidv7 var_pop var_samp variance
   variant_extract variant_normalize variant_to_parquet_variant variant_typeof vector_type
   version wavg week weekday weekofyear weighted_avg xor year yearweek | || ~ ~~ ~~* ~~~
@@ -111,12 +111,12 @@ const TABLE_FUNCTIONS = `
 /** Options of these functions. The one that keeps bad lines creates a table. */
 const OPTIONS = `
   all_varchar allow_moved_paths allow_quoted_nulls auto_detect auto_type_candidates
-  binary_as_string buffer_size columns column_names column_types comment compression
+  binary_as_string buffer_size can_have_nan columns column_names column_types comment compression
   convert_strings_to_integers date_format dateformat decimal_separator delim delimiter dtypes
   empty_as_varchar encoding escape explicit_cardinality field_appearance_threshold
-  file_row_number filename force_not_null format header hive_partitioning hive_types
+  file_row_number filename files_to_sniff force_not_null format header hive_partitioning hive_types
   hive_types_autocast ignore_errors keep_even map_inference_threshold max_line_size
-  maximum_depth maximum_object_size maximum_sample_files names new_line normalize_names
+  maximum_depth maximum_line_size maximum_object_size maximum_sample_files names new_line normalize_names
   null_padding nullstr parallel quote range records recursive rfc_4180 sample_size sep sheet
   skip snapshot_from_id snapshot_from_timestamp stop_at_empty strict_mode thousands
   timestamp_format timestampformat types union_by_name version version_name_format
