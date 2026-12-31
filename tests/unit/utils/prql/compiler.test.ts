@@ -19,6 +19,16 @@ const failure = (source: string) => {
 };
 
 describe('PRQL compiler', () => {
+  it('leaves every text alone, also behind a backslash', () => {
+    const result = compile(
+      String.raw`from files
+filter folder == "C:\\" && (name == "a,b  c" || name == "x--y")`,
+    );
+    expect(result.ok && result.output).toContain(
+      String.raw`folder = 'C:\' AND (name = 'a,b  c' OR name = 'x--y')`,
+    );
+  });
+
   it('compiles for DuckDB, whatever target the query asks for', () => {
     expect(compiled('from sales\nfilter amount > 100\ntake 10')).toBe(
       'SELECT * FROM sales WHERE amount > 100 LIMIT 10',
