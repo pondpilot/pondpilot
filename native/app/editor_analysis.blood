@@ -470,6 +470,8 @@ priv fn accept(mut t: Tab, index: u64) {
     editor_replace(mut t, flowscope.Span { start, end }, text)
     place(mut t, if !function { last } else if next_is_open { last + 1 } else { last - 1 }, false)
     t.auto_open = function
+    // `filter ` goes on with the columns.
+    if is_prql(t) && text.ends_with(" ") { t.quick = true }
 }
 
 priv struct EditorSignature {
