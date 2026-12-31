@@ -53,3 +53,22 @@ test('Shortcuts belong to the editor that has the focus', async ({
   await switchToTab('query_1');
   await expect(await getScriptEditorContent()).toContainText('select 2 as second_tab');
 });
+
+test('Shortcuts of the SQL editor use the current values', async ({
+  page,
+  createScriptAndSwitchToItsTab,
+  fillScript,
+  scriptEditorContent,
+}) => {
+  await createScriptAndSwitchToItsTab();
+  await fillScript('select 1');
+  const getFontSize = () =>
+    scriptEditorContent
+      .locator('.view-lines')
+      .evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+  const before = await getFontSize();
+  for (let index = 1; index <= 3; index += 1) {
+    await page.keyboard.press('ControlOrMeta+=');
+    await expect.poll(getFontSize).toBeCloseTo(before + index * 1.6, 1);
+  }
+});
