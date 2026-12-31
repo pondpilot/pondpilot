@@ -209,7 +209,15 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
         }
       }
       // Parse query into statements
-      const statements = await splitSQLByStats(queryToExecute);
+      let statements: Awaited<ReturnType<typeof splitSQLByStats>>;
+      try {
+        statements = await splitSQLByStats(queryToExecute);
+      } catch (error) {
+        console.error('Could not read the statements of a script:', error);
+        setScriptExecutionState('error');
+        showError({ title: 'Could not run the query', message: getErrorMessage(error) });
+        return;
+      }
 
       // Classify statements
       const classifiedStatements = classifySQLStatements(statements);

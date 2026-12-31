@@ -23,6 +23,7 @@ test('Create and run simple script', async ({
   });
 });
 
+// Also a guard for a run that never ended: the editor of the other tab cancelled it.
 test('Shortcuts belong to the editor that has the focus', async ({
   page,
   createScriptAndSwitchToItsTab,
