@@ -574,9 +574,11 @@ priv fn run_prql(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.s
     if !(s.tabs[i].tokens.any { token => token.kind != "comment" }) { s.status = "The query is empty"; return }
     let source = s.tabs[i].doc.to_str()
     let line: u64 = 0
+    let at = prql_last_step(s.tabs[i])
     if current && prql_up_to(s.tabs[i], s.tabs[i].selection.caret) is .Some(range) {
         source = range.text.clone()
         line = line_at(s.tabs[i], range.step.end) + 1
+        at = range.step.end
     }
     let program = prql_wanted(mut s, if current { "step" } else { "run" })
     if program.is_empty() { return }
@@ -595,7 +597,8 @@ priv fn run_prql(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.s
     // From now on the user has seen what it does. The result stays until the
     // cursor goes to another step.
     let labels = std.mem.replace(mut s.tabs[i].meta.follow.labels, [])
-    s.tabs[i].meta.follow = PrqlFollow { ready: true, good: result.sql.clone(), caret: s.tabs[i].selection.caret, rev: s.tabs[i].doc.rev() + 1, labels: move labels }
+    s.tabs[i].meta.follow = PrqlFollow { ready: true, good: result.sql.clone(), caret: s.tabs[i].selection.caret, rev: s.tabs[i].doc.rev() + 1, labels: move labels, at,
+        at_rev: s.tabs[i].doc.rev() + 1 }
     s.tabs[i].dirty = true
     s.counter.known.clear()
     s.tabs[i].meta.kept = .None
@@ -1014,6 +1017,10 @@ priv struct PrqlFollow {
     // session still has them. A step that fails halfway takes them away.
     run: str = ""
     run_sql: str = ""
+    end_rev: u64 = 0
+    run_end: u64 = 0
+    run_rev: u64 = 0
+    rows_of: str = ""
     good: str = ""
     lost: bool = false
     restoring: bool = false
@@ -1026,6 +1033,10 @@ priv struct PrqlFollow {
     problem: str = ""
     // The cursor is in a list without anything in it.
     empty: bool = false
+    // Where the step ends whose rows are on screen, and the text that is for.
+    at: u64 = 0
+    at_rev: u64 = 0
+    end: u64 = 0
     // The steps to count, the next one of them, and what to show for them.
     counted: Vec<PrqlCount> = []
     next: u64 = 0
@@ -1194,6 +1205,15 @@ priv fn prql_follow_due(s: State) -> bool {
     f.lost || f.later.is_some() || f.caret != t.selection.caret || f.rev != t.doc.rev() + 1 || f.wanted != f.shown
 }
 
+// Where these steps end in the text of now, if the rows on screen or the ones to
+// come are from them.
+priv fn prql_note_place(mut t: Tab, text: str, end: u64) {
+    if text.is_empty() { return }
+    let rev = t.doc.rev() + 1
+    if text == t.meta.follow.rows_of { t.meta.follow.at = end; t.meta.follow.at_rev = rev }
+    if text == t.meta.follow.run { t.meta.follow.run_end = end; t.meta.follow.run_rev = rev }
+}
+
 // Looks which step the cursor is in, and has it compiled if it is another one.
 priv fn prql_follow_cursor(mut s: State, i: u64) {
     if !prql_follows(s, i) || s.tabs[i].selection.anchor != s.tabs[i].selection.caret { return }
@@ -1206,7 +1226,14 @@ priv fn prql_follow_cursor(mut s: State, i: u64) {
     // `select {}` is only on its way to be a step. DuckDB would show a column of NULL.
     let step = s.tabs[i].doc.text()[range.step.start..range.step.end].clone().replace(" ", "")
     s.tabs[i].meta.follow.empty = step.replace("\n", "") is "select{}" | "aggregate{}"
-    if s.tabs[i].meta.follow.empty { return }
+    if s.tabs[i].meta.follow.empty {
+        // The rows on screen are from the steps in front of it.
+        if range.step.start > 0 && prql_up_to(s.tabs[i], range.step.start - 1) is .Some(before) { prql_note_place(mut s.tabs[i], before.text, before.step.end) }
+        return
+    }
+    prql_note_place(mut s.tabs[i], range.text, range.step.end)
+    s.tabs[i].meta.follow.end = range.step.end
+    s.tabs[i].meta.follow.end_rev = rev
     s.tabs[i].meta.follow.line = line_at(s.tabs[i], range.step.end) + 1
     s.tabs[i].meta.follow.whole = prql_last_step(s.tabs[i]) == range.step.end
     if range.text == s.tabs[i].meta.follow.wanted { return }
@@ -1244,6 +1271,8 @@ priv fn prql_follow_run(mut s: State) needs { Duck, std.sys.Clock } {
     s.tabs[i].meta.follow.shown = f.wanted.clone()
     s.tabs[i].meta.sensitive = remote_sensitive_sql(f.sql)
     s.tabs[i].meta.follow.run = f.wanted.clone()
+    s.tabs[i].meta.follow.run_end = f.end
+    s.tabs[i].meta.follow.run_rev = f.end_rev
     prql_follow_start(mut s, f.sql, false)
 }
 
@@ -1285,7 +1314,12 @@ priv fn prql_followed(mut t: Tab, mut g: Grid) -> bool needs { Duck } {
     if g.error.is_empty() {
         t.meta.follow.good = t.meta.follow.run_sql.clone()
         t.meta.follow.lost = false
-        if !restoring && current { t.meta.follow.problem = "" }
+        if restoring { return false }
+        t.meta.follow.rows_of = t.meta.follow.run.clone()
+        // The cursor can be in another step by now, and the text can be another.
+        t.meta.follow.at = t.meta.follow.run_end
+        t.meta.follow.at_rev = t.meta.follow.run_rev
+        if current { t.meta.follow.problem = "" }
         return false
     }
     let error = g.error.clone()

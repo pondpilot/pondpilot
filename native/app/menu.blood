@@ -30,6 +30,8 @@ priv enum MenuTarget {
     Tab { index: u64 }
     Source { key: str }
     Schema { catalog: str, schema: str }
+    // A cell of a PRQL result, or a heading without a row.
+    Step { row: Option<u64>, col: u64 }
 }
 
 priv enum MenuAction {
@@ -54,7 +56,7 @@ priv struct MenuItem {
     checked: bool = false
 }
 
-priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" | "results" | "editor" }
+priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" | "results" | "editor" | "step" }
 
 priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group: bool = false, danger: bool = false) -> MenuItem {
     MenuItem { key: key.clone(), label: label.clone(), hint: shortcut_label(hint), msg: .Some(move msg), group, danger }
@@ -87,6 +89,7 @@ priv fn open_menu(mut s: State, move target: MenuTarget, at: MenuAnchor) needs {
             let many = s.tree.selected.len() > 1 && s.tree.selected.contains(key)
             source_dialog(mut s, if many { "multiple" } else { "source" }, key)
         }
+        .Step { row, col } => { prql_open_menu(mut s, row, col); if s.dialog.kind != "step" { return } }
         .Selected => show_dialog(mut s, "multiple")
         .Results => show_dialog(mut s, "results")
         .Editor => show_dialog(mut s, "editor")
@@ -324,6 +327,7 @@ priv fn menu_items(s: State) -> Vec<MenuItem> {
         "source" => source_menu(s)
         "types" => type_menu(s)
         "editor" => editor_menu(s)
+        "step" => prql_menu(s)
         "results" => [
             menu_command("csv", "CSV", .Export { action: .QuickCsv }),
             menu_command("advanced", "Advanced…", .Export { action: .Open }, "", true)

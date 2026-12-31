@@ -387,6 +387,12 @@ priv fn grid_table(s: State, p: Palette, w: f32, h: f32, mut v: ui.View<Msg>) {
     v.on_input { move e =>
         match e.kind {
             .Cancel | .Focus | .Blur => .Send(.Grid { action: .Input { event: move e } })
+            .Down { button: .Right, .. } if !s.grid.view.detail && prql_result_menu(s) => {
+                let hit = grid_hit(s.grid, e.x, e.y, w, h)
+                let head = hit.kind is "column" | "sort" | "resize"
+                if !head && hit.kind != "cell" { return .Pass }
+                .Send(.Popup { target: .Step { row: if head { .None } else { .Some(hit.row) }, col: hit.col }, at: menu_point(e) })
+            }
             .Down { .. } | .Move | .Up { .. } | .Leave | .Wheel { .. } if !s.grid.view.detail && !loading =>
                 .Send(.Grid { action: .Input { event: move e } })
             .Key { key, .. } if grid_accept_key(key, e.mods) => {

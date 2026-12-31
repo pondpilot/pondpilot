@@ -179,6 +179,13 @@ priv fn state_prql(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Window
         prql_complete(mut s.tabs[0], [], false)
     }
     if c.panel == "menu" { gallery_menu(mut s, editor_id().child("actions").child("more").child("button")) }
+    if c.panel == "step" {
+        run_query(mut s.grid, "", "SELECT 'North ' || i AS region, i * 1000 AS revenue, DATE '2026-01-02' AS day FROM range(8) t(i)")
+        grid_test_poll(mut s.grid)
+        s.tabs[0].meta.follow = PrqlFollow { ready: true, at: 9, labels: [PrqlLabel { end: 51, text: "8 rows", growing: false }] }
+        prql_open_menu(mut s, .Some(2), if c.text == "problem" { 1 } else { 0 })
+        s.dialog.menu.place = .Some(ui.Rect.new(s.sidebar + 120.0, 400.0, 0.0, 0.0))
+    }
     if c.panel == "download" {
         s.plugin.next = .Query { task: PrqlTask {} }
         s.plugin.needed = 4577838

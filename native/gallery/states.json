@@ -44,7 +44,7 @@
     "prql": {
       "axes": {
         "text": ["short", "problem"],
-        "panel": ["none", "suggest", "menu", "download"],
+        "panel": ["none", "suggest", "menu", "step", "download"],
         "sidebar": ["open", "rail"]
       }
     },

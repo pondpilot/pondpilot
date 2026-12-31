@@ -309,6 +309,101 @@ test "the results of a PRQL query follow the cursor, but nothing else happens by
     }
 }
 
+priv fn prql_test_ran(mut s: State) needs { Duck, std.sys.Clock, std.sys.Process } {
+    for _ in 0..4 { let at = s.tabs[s.active].selection.caret; prql_test_follow(mut s, at) }
+    assert s.grid.error.is_empty() && !s.grid.busy
+}
+
+priv fn prql_test_click(mut s: State, step: PrqlStep, col: u64, row: u64 = 0) needs { Duck, std.sys.Clock, std.sys.Process } {
+    let value = s.grid.rows[row][col].clone()
+    prql_add_step(mut s, step, col, value)
+    prql_test_ran(mut s)
+}
+
+test "clicks in the results add PRQL steps" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        new_script(mut s, "setup", "CREATE TABLE orders AS SELECT * FROM (VALUES (1, 'north', 10), (2, 'south', 200), (1, 'north', 300), (3, NULL, 40)) t(id, region, amount); CREATE TABLE customers AS SELECT * FROM (VALUES (1, 'Ann'), (2, 'Bob')) t(id, name)")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        // Give the editor the schema, as the explorer has it.
+        for (name, columns) in [("orders", ["id", "region", "amount"]), ("customers", ["id", "name", ""])] {
+            let list: Vec<flowscope.ColumnSchema> = []
+            for column in columns { if !column.is_empty() { list.push(flowscope.ColumnSchema { name: column.clone() }) } }
+            s.tables.push(CatalogTable { qualified: "pondpilot.main.$name", catalog: "pondpilot", schema: "main", name: name.clone(), kind: "TABLE", columns: move list })
+        }
+
+        new_script(mut s, "clicks", "from orders # all of them\ntake 100", PRQL)
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert prql_result_menu(s)
+        prql_test_follow(mut s, 2)
+        let i = s.active
+        prql_test_click(mut s, .Filter { op: "!=" }, 1)
+        assert s.tabs[i].doc.text() == "from orders # all of them\nfilter region != \"north\" || region == null\ntake 100"
+        assert s.grid.total == 2
+        prql_test_click(mut s, .Sort { down: true }, 2)
+        prql_test_click(mut s, .Sort { down: false }, 2)
+        assert s.tabs[i].doc.text().contains("== null\nsort {amount}\ntake 100") && s.grid.rows[0][2] == .Some("40")
+        prql_test_click(mut s, .Count, 1)
+        assert s.tabs[i].doc.text().contains("sort {amount}\ngroup {region} (\n  aggregate {rows = count this}\n)\nsort {-rows}\ntake 100")
+        assert s.grid.headers == ["region", "rows"] && s.grid.total == 2
+        edit(mut s.tabs[i], .Undo)
+        assert s.tabs[i].doc.text().contains("sort {amount}\ntake 100")
+
+        // After a join the table comes along, also for columns with one name.
+        new_script(mut s, "join", "from o=orders\njoin c=customers (==id)", PRQL)
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        prql_test_click(mut s, .Filter { op: "==" }, 4, 1)
+        assert s.tabs[s.active].doc.text().ends_with("\nfilter c.name == \"Bob\"") && s.grid.total == 1
+        prql_test_click(mut s, .Remove, 1)
+        assert s.tabs[s.active].doc.text().ends_with("\nselect {o.id, o.amount, id_2 = c.id, c.name}")
+        assert s.grid.headers.len() == 4 && s.grid.rows[0][3] == .Some("Bob")
+        prql_test_click(mut s, .Summarize, 1)
+        assert s.grid.rows[0][5] == .Some("200")
+
+        // The result belongs to another text now.
+        let j = s.active
+        editor_replace(mut s.tabs[j], flowscope.Span { start: 0, end: 4 }, "FROM")
+        prql_add_step(mut s, .Count, 0, .None)
+        assert s.status == PRQL_REFUSED
+    }
+}
+
+test "every kind of value finds its row again" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        let values = ["42::INTEGER", "-9007199254740993::BIGINT", "18446744073709551615::UBIGINT", "12.50::DECIMAL(9,2)", "0.1::DOUBLE", "1e-7::DOUBLE", "1e300::DOUBLE",
+            "true", "DATE '2026-01-02'", "'say \"hi\" it''s'", "'a\\b'", "'x' || chr(10) || 'y'", "'{x} # | ( 鴨'", "NULL::VARCHAR", "''"]
+        for value in values {
+            new_script(mut s, "setup", "CREATE OR REPLACE TABLE one AS SELECT $value AS v UNION ALL SELECT NULL")
+            run_editor(mut s, false)
+            Duck.wait(s.grid.id)
+            poll_tabs(mut s)
+            new_script(mut s, "value", "from one", PRQL)
+            run_editor(mut s, false)
+            Duck.wait(s.grid.id)
+            poll_tabs(mut s)
+            let row: u64 = if s.grid.rows[0][0].is_some() { 0 } else { 1 }
+            let before = s.grid.rows[row][0].clone()
+            prql_test_click(mut s, .Filter { op: "==" }, 0, row)
+            assert s.grid.total == if value.starts_with("NULL") { 2 } else { 1 }
+            assert s.grid.rows[0][0] == before
+        }
+        assert prql_literal("VARCHAR", .Some("\\'||nextval('s') --")).is_none()
+        assert prql_literal("VARCHAR", .Some("it''s")).is_none()
+        assert prql_literal("DOUBLE", .Some("nan")).is_none() && prql_literal("STRUCT(a INTEGER)", .Some("{'a': 1}")).is_none()
+    }
+}
+
 priv fn prql_test_state(setup: str) -> State needs { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
     let s = restore("", "")
     s.db = open_database("")
@@ -584,6 +679,71 @@ test "the table does not change below an open export" {
     }
 }
 
+test "a click adds its step behind the rows on screen" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state(PRQL_TEST_ORDERS)
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        prql_test_run(mut s)
+        let i = s.active
+        prql_test_write(mut s, "from orders\nfilter amount > 50\nselect {zz = nope.x.y.z +}")
+        prql_test_start(mut s, 14)
+        assert s.grid.busy
+        // The cursor goes on to a broken step while the filter runs.
+        prql_test_start(mut s, 40)
+        prql_test_wait(mut s)
+        assert s.grid.total == 2 && s.tabs[i].meta.follow.at == 30
+        // A space at the end changes no step.
+        let end = s.tabs[i].doc.len()
+        editor_replace(mut s.tabs[i], flowscope.Span { start: end, end }, " ")
+        prql_test_follow(mut s, 14)
+        assert s.tabs[i].meta.follow.at_rev == s.tabs[i].doc.rev() + 1
+
+        // The rows of an earlier step stay when a later one fails halfway.
+        prql_test_write(mut s, PRQL_TEST_CAST)
+        prql_test_follow(mut s, 2)
+        prql_test_follow(mut s, 14)
+        assert prql_state(s).starts_with("Last result. Line 2: Could not convert")
+        prql_open_menu(mut s, .Some(1), 1)
+        assert s.dialog.kind == "step" && s.dialog.value == "south"
+        prql_add_step(mut s, .Filter { op: "==" }, 1, .Some("south"))
+        assert s.tabs[i].doc.text() == "from orders\nfilter region == \"south\"\nderive x = s\"CAST(region AS INTEGER)\""
+    }
+}
+
+test "a new step keeps values and names as they are" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE one AS SELECT 'a  b' AS v, 1 AS \"q\"\"q\", 2 AS \"a`b\" UNION ALL SELECT 'a b', NULL, 3")
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from one | sort v | take 100", PRQL)
+        prql_test_run(mut s)
+        prql_test_follow(mut s, 2)
+        let i = s.active
+        prql_add_step(mut s, .Filter { op: "==" }, 0, .Some("a  b"))
+        assert s.tabs[i].doc.text() == "from one | filter v == \"a  b\" | sort v | take 100"
+        prql_test_write(mut s, "from one | take 100")
+        prql_test_follow(mut s, 2)
+        prql_add_step(mut s, .Count, 0, .None)
+        assert s.tabs[i].doc.text() == "from one | group {v} ( aggregate {rows = count this} ) | sort {-rows} | take 100"
+        assert prql_reflow("a \"\\\"  \n\"\n  b", .Some("  ")) == "a \"\\\"  \n\"\n    b"
+
+        prql_test_write(mut s, "from one")
+        prql_test_follow(mut s, 2)
+        // A backtick would be lost, and `ab` could be another column.
+        for step in [PrqlStep.Count, .Summarize, .Keep, .Sort { down: true }] { assert prql_step_text(s, step, 2, .None).is_none() }
+        assert prql_step_text(s, .Remove, 0, .None).is_none()
+        prql_open_menu(mut s, .None, 2)
+        assert prql_menu(s).len() == 1
+        prql_test_click(mut s, .Summarize, 1)
+        assert s.grid.rows[0][1] == .Some("1")
+        assert prql_literal("DATE", .Some("0044-03-15 (BC)")).is_none() && prql_literal("TIMESTAMP", .Some("0044-03-15 12:00:00 (BC)")).is_none()
+        new_script(mut s, "b", "from s\"SELECT TIMESTAMP_NS '2026-01-02 03:04:05.123456789' AS t\"", PRQL)
+        prql_test_run(mut s)
+        prql_test_click(mut s, .Filter { op: ">=" }, 0)
+        assert s.grid.total == 1 && s.tabs[s.active].doc.text().contains(">=")
+    }
+}
+
 test "PRQL says when its compiler would change a query" {
     provide { Duck, std.sys.Host } {
         let program = prql_test_program()
@@ -798,5 +958,36 @@ test "what a step may do says nothing about the next run" {
         run_query(mut s.grid, "alias:", "SELECT random() < 2 AS fine")
         prql_test_wait(mut s)
         assert s.grid.error == "" && s.grid.rows[0][0] == .Some("true")
+    }
+}
+
+test "Summarize works for any name, and a step goes in front of an empty list" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE odd AS SELECT 5 AS \"rows\", 7 AS \"a\\b\", 9 AS filled UNION ALL SELECT 6, 8, NULL; $PRQL_TEST_ORDERS")
+        defer release_grids(mut s)
+        for (col, minimum) in [(0u64, "5"), (1u64, "7"), (2u64, "9")] {
+            new_script(mut s, "a", "from odd", PRQL)
+            prql_test_run(mut s)
+            prql_test_click(mut s, .Summarize, col)
+            assert s.grid.rows[0][0] == .Some("2") && s.grid.rows[0][2] == .Some(minimum.clone())
+            assert s.grid.rows[0][1] == .Some(if col == 2 { "1" } else { "2" })
+        }
+        new_script(mut s, "b", "from orders\nfilter amount > 50", PRQL)
+        prql_test_run(mut s)
+        let i = s.active
+        prql_test_follow(mut s, 2)
+        prql_test_start(mut s, 14)
+        assert s.grid.busy
+        prql_test_write(mut s, "from orders\nfilter amount > 50\nselect {}")
+        prql_test_start(mut s, 38)
+        for _ in 0..3 { prql_test_wait(mut s); prql_follow_run(mut s) }
+        assert s.grid.total == 2 && prql_state(s) == PRQL_EMPTY
+        prql_add_step(mut s, .Sort { down: true }, 2, .None)
+        assert s.tabs[i].doc.text() == "from orders\nfilter amount > 50\nsort {-amount}\nselect {}"
+        // A change in front of the list makes the rows on screen those of another query.
+        prql_test_write(mut s, "from orders # all\nfilter amount > 5\nselect {}")
+        prql_test_start(mut s, 44)
+        prql_add_step(mut s, .Sort { down: true }, 2, .None)
+        assert s.status == PRQL_REFUSED
     }
 }

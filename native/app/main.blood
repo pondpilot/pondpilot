@@ -1,6 +1,7 @@
 namespace pond
 
 priv enum Msg {
+    PrqlStep { step: PrqlStep }
     Open, New, Close, Quit, Save, Theme, Run, RunCurrent, ErrorSource, Cancel, Poll, Tick, Flush, Complete
     Takeover, Checkpoint, RetryDatabase, ClearDatabase, ClearApp, RefreshCatalog, ComparisonSQL, ComparisonReport
     Tip { id: ui.Id }
@@ -330,6 +331,9 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     }
     if msg is .New | .NewPrql | .NewComparison | .Library { action: .Import } { explorer_reveal(mut s, false) }
     if msg is .Open | .Files { action: .Open | .Folder } { explorer_reveal(mut s, true) }
+    // Closing the menu forgets which cell it was for.
+    let step_col = s.dialog.choice
+    let step_value: Option<str> = if s.dialog.flag { .None } else { .Some(s.dialog.value.clone()) }
     if menu_kind(s.dialog.kind) && !menu_background(msg) { close_dialog(mut s) }
     match move msg {
         .Quit => quit_window(mut s, mut cmds)
@@ -359,6 +363,10 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .New => new_script(mut s, "", "")
         .NewPrql => { new_script(mut s, "", "", PRQL); let i = s.active; s.tabs[i].meta.follow.ready = true }
         .PrqlLive => prql_toggle_live(mut s)
+        .PrqlStep { step } => {
+            prql_add_step(mut s, step, step_col, step_value)
+            focus_script(mut s, mut cmds)
+        }
         .PrqlSql => { close_dialog(mut s); show_prql_sql(mut s) }
         .NewComparison => open_comparison(mut s)
         .NewSchema { scope, objects } => open_diagram(mut s, scope, objects)

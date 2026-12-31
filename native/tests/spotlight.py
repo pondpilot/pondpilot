@@ -570,6 +570,22 @@ def exercise(mode, stack):
         key("Up")
         key("ctrl+shift+Return")
         persisted("run up to the cursor", lambda state, tab: len(tab["cache"]["rows"]) == 3)
+        # A right click on a value adds a step behind the one on screen.
+        grid = next(node for node in nodes() if (node.get_description() or node.get_name() or "").startswith("Result grid."))
+        rect = grid.get_extents(Atspi.CoordType.WINDOW)
+        x, y = str(rect.x + 90), str(rect.y + 40 + 14)
+        if mode == "x11":
+            run("xdotool", "mousemove", "--window", wid, x, y, "click", "3")
+        else:
+            run("swaymsg", "-q", "seat", "seat0", "cursor", "set", x, y)
+            run("swaymsg", "-q", "seat", "seat0", "cursor", "press", "button3")
+            run("swaymsg", "-q", "seat", "seat0", "cursor", "release", "button3")
+        find("button", 'Keep only "north"')
+        screenshot("prql-click")
+        click('Remove "north"')
+        entry("SQL editor", query.replace("sales\n", 'sales\nfilter region != "north" || region == null\n', 1))
+        persisted("step from a click", lambda state, tab: [row[0] for row in tab["cache"]["rows"]] == ["south"])
+        screenshot("prql-clicked")
         key("ctrl+a")
         text("from sales")
         key("Return")
