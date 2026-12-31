@@ -180,3 +180,131 @@ test "the first PRQL query asks for its compiler" {
         assert plugin_location(PRQL, 0).starts_with("https://github.com/PRQL/prql/releases/download/0.13.14/")
     }
 }
+
+// Does what the editor's timer and its worker do, without a window.
+priv fn prql_test_follow(mut s: State, at: u64) needs { Duck, std.sys.Clock, std.sys.Process } {
+    let i = s.active
+    place(mut s.tabs[i], at, false)
+    for _ in 0..8 {
+        prql_follow_cursor(mut s, i)
+        if s.tabs[i].dirty {
+            let job = EditorJob { ticket: 1, sql: s.tabs[i].doc.to_str(), program: prql_program(), part: s.tabs[i].meta.follow.wanted.clone(),
+                counted: if prql_follows(s, i) && s.tabs[i].meta.follow.counted.is_empty() { prql_counted_steps(s.tabs[i]) } else { [] } }
+            s.tabs[i].dirty = false
+            s.tabs[i].ticket = 1
+            let _ = editor_deliver(mut s, analyze_prql(job))
+        }
+        prql_follow_run(mut s)
+        if s.grid.busy { Duck.wait(s.grid.id) }
+        poll_tabs(mut s)
+    }
+    for _ in 0..40 {
+        if !prql_count_due(s) { break }
+        prql_count_poll(mut s)
+        if s.counter.busy { Duck.wait(s.counter.id) }
+    }
+}
+
+priv fn prql_test_labels(t: Tab) -> str {
+    let texts: Vec<str> = []
+    for line in 0..t.starts.len() { if prql_label(t, line) is .Some(label) { texts.push("${line + 1}: ${label.text}${if label.growing { "!" } else { "" }}") } }
+    std.text.join(texts, ", ")
+}
+
+test "PRQL steps show their rows, and follow changes of the data" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        new_script(mut s, "setup", "CREATE TABLE orders AS SELECT i AS id, i % 3 AS customer, i % 100 AS amount FROM range(12000) t(i); CREATE TABLE visits AS SELECT i % 3 AS customer FROM range(6) t(i)")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        let source = "from o=orders\nfilter o.amount >= 50\nderive net = o.amount * 2\njoin v=visits (==customer)\ntake 7"
+        new_script(mut s, "sales", source, PRQL)
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        prql_test_follow(mut s, 3)
+        assert prql_test_labels(s.tabs[s.active]) == "1: 12,000 rows, 2: 12,000 → 6,000 rows, 4: 6,000 → 12,000 rows!, 5: 12,000 → 7 rows"
+
+        // Typing at the end keeps the numbers above.
+        let i = s.active
+        let end = s.tabs[i].doc.len()
+        editor_replace(mut s.tabs[i], flowscope.Span { start: end - 1, end }, "3")
+        assert prql_test_labels(s.tabs[i]) == "1: 12,000 rows, 2: 12,000 → 6,000 rows, 4: 6,000 → 12,000 rows!"
+        prql_test_follow(mut s, end)
+        assert prql_test_labels(s.tabs[i]).ends_with("5: 12,000 → 3 rows") && s.grid.total == 3
+
+        new_script(mut s, "change", "DELETE FROM orders WHERE id >= 600")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        switch_to(mut s, i)
+        prql_test_follow(mut s, 5)
+        assert prql_test_labels(s.tabs[i]).starts_with("1: 600 rows, 2: 600 → 300 rows") && s.grid.total == 600
+    }
+}
+
+test "the results of a PRQL query follow the cursor, but nothing else happens by itself" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        new_script(mut s, "setup", "CREATE TABLE orders AS SELECT * FROM (VALUES (1, 'north', 10), (2, 'south', 200), (1, 'north', 300)) t(id, region, amount); CREATE SEQUENCE ticks")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+
+        // A file waits for the first run.
+        let source = "from orders\nfilter amount > 50\naggregate {total = sum amount}"
+        new_script(mut s, "sales", source, PRQL)
+        prql_test_follow(mut s, 3)
+        assert s.grid.headers.is_empty() && !prql_follow_due(s)
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some("500")
+
+        // The cursor has not moved, so the result of the run stays.
+        prql_test_follow(mut s, 3)
+        assert s.grid.rows[0][0] == .Some("500")
+        prql_test_follow(mut s, 4)
+        assert s.grid.total == 3 && s.grid.headers.len() == 3
+        assert prql_state(s) == "Live: after line 1" && !prql_follow_due(s)
+        prql_test_follow(mut s, 15)
+        assert s.grid.total == 2 && prql_state(s) == "Live: after line 2"
+        prql_test_follow(mut s, source.len())
+        assert s.grid.rows[0][0] == .Some("500") && prql_state(s) == "Live: all steps"
+
+        // An error keeps the rows and marks the name.
+        let i = s.active
+        let all = flowscope.Span { start: 0, end: s.tabs[i].doc.len() }
+        editor_replace(mut s.tabs[i], all, "from orders\nfilter amuont > 50")
+        prql_test_follow(mut s, 20)
+        assert s.grid.rows[0][0] == .Some("500") && s.grid.error.is_empty()
+        assert prql_state(s).contains("has an error") && s.tabs[i].issues.len() == 1
+        assert s.tabs[i].issues[0].span is .Some(span) && s.tabs[i].doc.text()[span.start..span.end] == "amuont"
+
+        // Neither writes nor side effects, however they are written.
+        for step in ["derive n = s\"nextval('ticks')\"", "derive n = s\"random()\""] {
+            let end = flowscope.Span { start: 0, end: s.tabs[i].doc.len() }
+            editor_replace(mut s.tabs[i], end, "from orders\n$step")
+            prql_test_follow(mut s, 20)
+            assert prql_state(s).starts_with("Live is paused") && s.grid.rows[0][0] == .Some("500")
+        }
+        let whole = flowscope.Span { start: 0, end: s.tabs[i].doc.len() }
+        editor_replace(mut s.tabs[i], whole, "from s\"SELECT 1 AS id) DELETE FROM orders --\"")
+        prql_test_follow(mut s, 5)
+        assert s.grid.rows[0][0] == .Some("500")
+        new_script(mut s, "check", "SELECT count(*), nextval('ticks') FROM orders")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some("3") && s.grid.rows[0][1] == .Some("1")
+
+        switch_to(mut s, i)
+        prql_toggle_live(mut s)
+        assert !prql_follow_due(s) && prql_state(s) == "PRQL, 1 step"
+    }
+}

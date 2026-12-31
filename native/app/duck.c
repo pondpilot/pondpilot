@@ -186,6 +186,7 @@ typedef struct {
     char *indexed; // the filter and order that pond_rows was built for
     PondLocation failure;
     bool used_session_state;
+    bool follow; // see pond_follow
     char error[4096];
 } Query;
 
@@ -480,6 +481,11 @@ static char *extension_file(const char *name) {
     if (file && !extension_access(file)) return file;
     free(file);
     return NULL;
+}
+
+void pond_follow(uint64_t id) {
+    Query *q = (Query *)(uintptr_t)id;
+    if (q && !q->running) q->follow = true;
 }
 
 bool pond_reads(uint64_t id, const char *sql) {

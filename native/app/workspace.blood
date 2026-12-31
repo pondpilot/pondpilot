@@ -108,6 +108,7 @@ priv struct TabMeta {
     transient: bool = false
     pending_preview: bool = false
     pending_restore: bool = false
+    follow: PrqlFollow = PrqlFollow {}
 }
 
 priv struct CatalogTable {
@@ -196,6 +197,9 @@ priv struct State {
     titlebar: Vec<f32> = []
     cancel_key: bool = false
     leaving: Option<Grid> = .None
+    // The result from before a step that follows the cursor, until that one is there.
+    followed: Option<Grid> = .None
+    counter: PrqlCounter = PrqlCounter {}
     focused: bool = false
     editor_cursor_pending: bool = false
     dragging: bool = false

@@ -166,7 +166,7 @@ priv fn spotlight_desktop_actions(s: State, mut entries: Vec<Command>, term: str
             command(mut edit, "Run all statements", "Ctrl Enter", .Play, .Run)
             command(mut edit, "Run selection or current statement", "Ctrl Shift Enter", .Play, .RunCurrent)
         }
-        if is_prql(s.tabs[s.active]) { command(mut edit, "Show generated SQL", "", .Code, .PrqlSql) }
+        if is_prql(s.tabs[s.active]) { command(mut edit, "Show generated SQL", "", .Code, .PrqlSql); command(mut edit, "Toggle Live results", "", .Bolt, .PrqlLive) }
         command(mut edit, "Editor commands", "F1", .Keyboard, .Edit { action: .Open { panel: .Commands } })
         command(mut edit, "Find in editor", "Ctrl F", .Search, .Edit { action: .Open { panel: .Find } })
         command(mut edit, "Find and replace", "Ctrl H", .Search, .Edit { action: .Open { panel: .Replace } })

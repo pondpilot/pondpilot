@@ -52,6 +52,8 @@ void pond_resume(uint64_t id);
 // approval. A negative count means review failed. Approval covers only the
 // next run of exactly this SQL on this tab. Clear on dismissal or edit.
 int64_t pond_review_attachments(uint64_t id, const char *sql);
+// The next run only starts a query that reads local data and has no effects.
+void pond_follow(uint64_t id);
 bool pond_reads(uint64_t id, const char *sql); // idle tab: one statement, and it changes nothing
 bool pond_approve_attachments(uint64_t id);
 void pond_clear_attachments(uint64_t id);

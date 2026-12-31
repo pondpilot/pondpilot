@@ -11,6 +11,10 @@ priv struct EditorJob {
     fix: bool = false
     // The PRQL compiler, for a query in PRQL.
     program: str = ""
+    // The steps up to the cursor, if their data should follow it.
+    part: str = ""
+    // Steps whose rows are counted. The compiler makes a query of each.
+    counted: Vec<PrqlCount> = []
 }
 
 priv struct EditorReport {
@@ -21,6 +25,9 @@ priv struct EditorReport {
     source_hint: str = ""
     joins: Vec<flowscope.Edge> = []
     fixed: Option<str> = .None
+    part: str = ""
+    part_sql: str = ""
+    counted: Vec<PrqlCount> = []
 }
 
 priv fn editor_user_table(table: flowscope.SchemaTable) -> bool {
@@ -113,7 +120,11 @@ priv fn analyze_sql(move job: EditorJob) -> EditorReport {
 
 priv fn analyze_prql(job: EditorJob) -> EditorReport needs { std.sys.Process } {
     let result = prql_compile(job.program, job.sql)
-    EditorReport { ticket: job.ticket, issues: if result.error.is_empty() { [] } else { [prql_issue(result)] } }
+    let sql = if job.part.is_empty() { "" } else if job.part == job.sql { result.sql.clone() } else { prql_compile(job.program, job.part).sql }
+    let counted = job.counted.clone()
+    for step in mut counted { step.sql = prql_compile(job.program, step.text).sql }
+    EditorReport { ticket: job.ticket, part: job.part.clone(), part_sql: move sql, counted: move counted,
+        issues: if result.error.is_empty() { [] } else { [prql_issue(result)] } }
 }
 
 priv fn analyze_jobs(move worker: Worker<EditorJob, EditorReport>) needs { std.sys.Process } {
@@ -149,7 +160,7 @@ test "editor uses bounded background analysis" {
 priv fn editor_pending(s: State) -> bool {
     if s.active >= s.tabs.len() { return false }
     let t = s.tabs[s.active]
-    t.problem_move.is_some() || t.quick || t.dirty || t.ticket != 0 || t.fix_wanted || (s.tabs.any { other => other.fix_ticket != 0 }) || t.hover_wait != 0 || t.search.history_at != 0 || (s.dragging && t.drag_step != 0)
+    prql_follow_due(s) || t.problem_move.is_some() || t.quick || t.dirty || t.ticket != 0 || t.fix_wanted || (s.tabs.any { other => other.fix_ticket != 0 }) || t.hover_wait != 0 || t.search.history_at != 0 || (s.dragging && t.drag_step != 0)
 }
 
 priv fn editor_refresh_tab(mut t: Tab) {
@@ -192,6 +203,12 @@ priv fn editor_deliver(mut s: State, move report: EditorReport) -> Option<u64> {
         t.nodes = move report.nodes
         t.source_hint = move report.source_hint
         t.joins = move report.joins
+        t.meta.follow.part = move report.part
+        t.meta.follow.sql = move report.part_sql
+        if !report.counted.is_empty() {
+            t.meta.follow.counted = move report.counted
+            t.meta.follow.next = 0
+        }
         return .None
     }
     .None
@@ -227,6 +244,7 @@ priv fn editor_poll(mut s: State, jobs: std.sync.Channel<EditorJob>, reports: st
             return
         }
     }
+    prql_follow_run(mut s)
     if s.tabs[i].analysis_wait > 0 { s.tabs[i].analysis_wait -= 1; return }
     editor_analyze_tab(mut s, i, jobs)
 }
@@ -260,6 +278,7 @@ priv fn editor_analyze_tab(mut s: State, i: u64, jobs: std.sync.Channel<EditorJo
 
 priv fn editor_analyze_prql(mut s: State, i: u64, jobs: std.sync.Channel<EditorJob>) needs { Duck } {
     s.tabs[i].fix_wanted = false
+    prql_follow_cursor(mut s, i)
     if !s.tabs[i].dirty { return }
     let program = prql_program()
     if program.is_empty() || !(s.tabs[i].tokens.any { token => token.kind != "comment" }) {
@@ -268,7 +287,9 @@ priv fn editor_analyze_prql(mut s: State, i: u64, jobs: std.sync.Channel<EditorJ
         return
     }
     s.editor_ticket += 1
-    let job = EditorJob { ticket: s.editor_ticket, sql: s.tabs[i].doc.to_str(), program: move program }
+    let job = EditorJob { ticket: s.editor_ticket, sql: s.tabs[i].doc.to_str(), program: move program, part: s.tabs[i].meta.follow.wanted.clone(),
+        // An edit clears them. Moving the cursor alone changes no step.
+        counted: if prql_follows(s, i) && s.tabs[i].meta.follow.counted.is_empty() { prql_counted_steps(s.tabs[i]) } else { [] } }
     if jobs.try_send(move job) is .Ok(_) {
         s.tabs[i].ticket = s.editor_ticket
         s.tabs[i].dirty = false

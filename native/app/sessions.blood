@@ -15,6 +15,8 @@ priv fn release_grids(mut s: State) needs { Duck } {
         t.meta.parked.busy = false
         t.meta.parked_chart = ChartState {}
     }
+    Duck.close(s.counter.id)
+    s.counter = PrqlCounter {}
     Duck.close(s.functions_job)
     s.functions_job = 0
     Duck.close(s.db)
@@ -205,6 +207,7 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
     if !s.grid.busy { return }
     poll(mut s.grid)
     if s.grid.busy { return }
+    if s.followed.is_some() && s.grid.job == "query" && prql_followed(mut s) { return }
     if s.grid.job == "query" {
         let i = s.active
         read_defaults(mut s.tabs[i], s.grid.id, s.grid.error.is_empty() && s.grid.origin.length > 0)

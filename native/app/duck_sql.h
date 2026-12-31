@@ -317,6 +317,11 @@ static bool drop_index(Query *q) {
 }
 
 static bool materialize(Query *q) {
+    // Look before the previous result goes away. It stays if this one fails.
+    const bool follow = q->follow;
+    q->follow = false;
+    if (follow && (!restore_session(q) || !pond_statement_reads(q->conn, q->sql) ||
+                   !pond_statement_follows(q->conn, q->sql, q->error, sizeof(q->error)))) return false;
     free_labels(q);
     q->has_result = false;
     q->counted = false;

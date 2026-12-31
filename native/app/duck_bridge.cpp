@@ -1253,6 +1253,59 @@ static void inspect_plan(ClientContext &ctx, LogicalOperator &op, LivePlan &plan
     }
 }
 
+// A step of a PRQL query runs while somebody moves the cursor. So it has to
+// give the same rows each time, and read nothing over the network.
+static bool follows(ClientContext &ctx, LogicalOperator &op) {
+    if (op.type == LogicalOperatorType::LOGICAL_GET) {
+        static const char *const local[] = {"range", "generate_series", "unnest", "repeat", "repeat_row", "json_each",
+            "json_tree", "read_parquet", "parquet_scan", "read_csv", "read_csv_auto", "read_json", "read_json_auto",
+            "read_ndjson", "read_ndjson_auto", "read_json_objects", "read_ndjson_objects", "read_xlsx", "read_stat",
+            "read_avro", "sqlite_scan", "pandas_scan"};
+        auto &get = op.Cast<LogicalGet>();
+        if (const auto table = get.GetTable()) {
+            auto &catalog = Catalog::GetCatalog(ctx, table->ParentCatalog().GetName());
+            const auto type = catalog.GetCatalogType();
+            if (type != "duckdb" && type != "sqlite") return false;
+            if (!catalog.InMemory() && FileSystem::IsRemoteFile(catalog.GetDBPath())) return false;
+        } else {
+            const auto name = get.function.GetName().GetIdentifierName();
+            if (std::none_of(std::begin(local), std::end(local), [&](const char *known) { return name == known; })) return false;
+            for (const auto &value : get.parameters) {
+                const auto text = value.ToString();
+                if (text.find("://") != string::npos) return false;
+            }
+        }
+    }
+    bool same = true;
+    LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
+        if ((*expr)->IsVolatile()) same = false;
+    });
+    for (auto &child : op.children) if (!same || !follows(ctx, *child)) return false;
+    return same;
+}
+
+bool pond_statement_follows(duckdb_connection conn, const char *sql, char *error, size_t size) {
+    const char *refused = "This step cannot follow the cursor. Run it to see its data.";
+    try {
+        auto &connection = *reinterpret_cast<Connection *>(conn);
+        auto &ctx = *connection.context;
+        auto statements = connection.ExtractStatements(sql);
+        bool ok = false;
+        ctx.RunFunctionInTransaction([&] {
+            Planner planner(ctx);
+            planner.CreatePlan(std::move(statements[0]));
+            ok = follows(ctx, *planner.plan);
+        });
+        if (ok) return true;
+        std::snprintf(error, size, "%s", refused);
+    } catch (const std::exception &e) {
+        std::snprintf(error, size, "%s", ErrorData(e).Message().c_str());
+    } catch (...) {
+        std::snprintf(error, size, "%s", refused);
+    }
+    return false;
+}
+
 // Equal sort keys can change places between two pages. End every sort with
 // the row number of a table, or with all of the columns for other sources.
 static bool live_query(Connection &connection, const char *sql, PondLive &live, LivePlan &plan) {

@@ -21,6 +21,7 @@ const icons = {
   ArrowsMaximize: '',
   ArrowsMinimize: '',
   ArrowsSort: '',
+  Bolt: '',
   Books: '',
   Brackets: '',
   Bug: '',

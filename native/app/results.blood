@@ -37,6 +37,7 @@ priv extern service Duck {
     fn remove_workbook(id: u64, alias: std.ffi.CStr) -> bool = "pond_remove_workbook"
     fn workbook(id: u64, old: std.ffi.CStr, path: std.ffi.CStr) -> bool = "pond_workbook"
     fn named_workbook(id: u64, old: std.ffi.CStr, path: std.ffi.CStr, prefix: std.ffi.CStr) -> bool = "pond_named_workbook"
+    fn follow(id: u64) = "pond_follow"
     fn reads(id: u64, sql: std.ffi.CStr) -> bool = "pond_reads"
     fn review_attachments(id: u64, sql: std.ffi.CStr) -> i64 = "pond_review_attachments"
     fn approve_attachments(id: u64) -> bool = "pond_approve_attachments"
