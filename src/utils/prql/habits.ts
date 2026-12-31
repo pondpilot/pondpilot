@@ -2,7 +2,8 @@
  * SQL that people write in a PRQL query out of habit, and how PRQL says it.
  * This only looks at steps that the compiler has refused.
  */
-import { maskPrqlText } from './pipeline';
+import { getPrqlComments, maskPrqlText } from './pipeline';
+import { PRQL_REFERENCE } from './reference';
 
 export type SqlHabit = {
   message: string;
@@ -10,6 +11,14 @@ export type SqlHabit = {
   span: { start: number; end: number };
   /** The whole step, corrected. Null if only a person can do that. */
   text: string | null;
+};
+
+/** What a correction depends on, apart from the text of the step. */
+export type SqlHabitContext = {
+  previousStep?: string;
+  nextStep?: string;
+  /** Names from `let`, which are no mistake. */
+  variables?: string[];
 };
 
 const NAME = '(?:[\\p{L}_][\\p{L}\\p{N}_]*|`[^`]*`)';
@@ -61,16 +70,29 @@ function findClosing(masked: string, open: number): number {
   return -1;
 }
 
-/** SQL for the inside of an s-string: columns in braces, texts in single quotes. */
-function toRawSql(text: string): string {
-  const pattern = new RegExp(
-    `"((?:[^"\\\\]|\\\\.)*)"|'(?:[^'\\\\]|\\\\.)*'|(${COLUMN})(?!\\s*\\()|[{}]`,
-    'gu',
-  );
-  return text.replace(pattern, (part, quoted, column) => {
-    if (quoted !== undefined) return `'${quoted.replaceAll("'", "''")}'`;
-    if (column) return /^(?:null|true|false|and|or|not|as)$/i.test(column) ? column : `{${column}}`;
-    return part === '{' || part === '}' ? part + part : part;
+/** Words that only SQL knows. In braces, they would turn into columns. */
+const SQL_WORDS =
+  /\b(?:interval|distinct|is|from|for|over|filter|order|partition|by|as|at|like|ilike|in|between|case|when|then|else|end|exists|select|array|cast|using|within)\b/i;
+
+/**
+ * SQL for the inside of an s-string: columns in braces, texts in single quotes.
+ * Null if that could mean something else than what was written.
+ */
+function toRawSql(text: string): string | null {
+  const masked = maskPrqlText(text);
+  // Texts with a prefix, dates, and operators that only PRQL has.
+  if (/(?<![\p{L}\p{N}_])[a-z]["']|@|\?\?|&&|\|\||==|~=|#|\\/u.test(text)) return null;
+  if (SQL_WORDS.test(masked.replace(/x{2,}/g, ''))) return null;
+  const pattern = new RegExp(`"([^"]*)"|'([^']*)'|(${COLUMN})(\\s*\\()?|[{}]`, 'gu');
+  return text.replace(pattern, (part, double, single, column, call) => {
+    const quoted = double ?? single;
+    if (quoted !== undefined) {
+      return `'${quoted.replaceAll("'", "''").replace(/[{}]/g, '$&$&')}'`;
+    }
+    if (column) {
+      return call || /^(?:null|true|false|and|or|not)$/i.test(column) ? part : `{${column}}`;
+    }
+    return part + part;
   });
 }
 
@@ -88,19 +110,15 @@ function findJoin(text: string, masked: string): SqlHabit | null {
       `(?:\\s+(?:as\\s+)?(?!on\\b|using\\b)(${NAME}))?(\\s*\\(.*\\)|\\s+on\\s+.+|\\s+using\\s*\\(.*\\))?$`,
     'isu',
   );
-  const match = pattern.exec(masked);
-  if (!match) return null;
+  // Names in backticks are only in the text itself.
+  const match = getPrqlComments(text).length > 0 ? null : pattern.exec(text);
+  if (!match || !masked) return null;
   const [, side, given, alias = match[5], , , rest = ''] = match;
   const isSql = side || match[5] || /^\s+(?:on|using)\b/i.test(rest);
   if (!isSql) return null;
 
-  // The names in backticks are only in the original text.
-  const tableStart = match[0].indexOf(
-    match[4],
-    match[0].search(/join/i) + 4 + (given?.length ?? 0),
-  );
-  const table = text.slice(tableStart, tableStart + match[4].length);
-  const restText = text.slice(text.length - rest.length).trim();
+  const table = match[4];
+  const restText = rest.trim();
   let condition = restText;
   const using = /^using\s*\(([\s\S]*)\)$/i.exec(restText);
   const on = /^on\s+([\s\S]+)$/i.exec(restText);
@@ -117,11 +135,17 @@ function findJoin(text: string, masked: string): SqlHabit | null {
       if (new RegExp(`^${NAME}$`, 'u').test(part.trim())) return `==${part.trim()}`;
       if (!equal) return null;
       const [left, right] = [equal[1], equal[2]];
-      const [leftName, rightName] = [left, right].map((name) => name.split('.').at(-1));
-      if (leftName === rightName) return `==${leftName}`;
-      return `${left.includes('.') ? left : `this.${left}`} == ${
-        right.includes('.') ? right : `that.${right}`
-      }`;
+      const nameOf = (column: string) => column.match(new RegExp(NAME, 'gu'))!.at(-1)!;
+      if (nameOf(left) === nameOf(right)) return `==${nameOf(left)}`;
+      // `that` is the table that comes in. Without any table, nobody knows which one is meant.
+      const newTable = alias ?? nameOf(table);
+      const owners = [left, right].map((column) =>
+        column.includes('.') ? (column.split('.')[0] === newTable ? 'that' : 'this') : null,
+      );
+      if (!owners[0] && !owners[1]) return null;
+      const write = (column: string, other: string | null) =>
+        column.includes('.') ? column : `${other === 'that' ? 'this' : 'that'}.${column}`;
+      return `${write(left, owners[1])} == ${write(right, owners[0])}`;
     });
     if (parts.includes(null)) {
       return {
@@ -146,7 +170,7 @@ function findJoin(text: string, masked: string): SqlHabit | null {
 }
 
 /** Whole steps that PRQL does in another way. */
-function findStep(text: string, masked: string): SqlHabit | null {
+function findStep(text: string, masked: string, context: SqlHabitContext): SqlHabit | null {
   const word = /^\w+/.exec(masked)?.[0].toLowerCase() ?? '';
   const span = { start: 0, end: word.length };
 
@@ -196,7 +220,10 @@ function findStep(text: string, masked: string): SqlHabit | null {
     return {
       message: 'PRQL takes a range of rows: take 11..20.',
       span: { start: 0, end: text.length },
-      text: `take ${first}..${limited[1] ? first + Number(limited[1]) - 1 : ''}`,
+      // Two steps for one range would start to count again.
+      text: ['take', 'limit'].includes(context.previousStep ?? '')
+        ? null
+        : `take ${first}..${limited[1] ? first + Number(limited[1]) - 1 : ''}`,
     };
   }
 
@@ -205,7 +232,38 @@ function findStep(text: string, masked: string): SqlHabit | null {
     return {
       message: 'PRQL groups with braces, and the steps for each group follow in parentheses.',
       span: { start: 0, end: groupBy[0].trimEnd().length },
-      text: `group ${toList(text.slice(groupBy[0].length))} (\n  aggregate {rows = count this}\n)`,
+      // `group by 1` means a column by its place, which PRQL does not know.
+      text:
+        /^\s*\{?\s*\d/.test(text.slice(groupBy[0].length)) || context.nextStep === 'aggregate'
+          ? null
+          : `group ${toList(text.slice(groupBy[0].length))} (\n  aggregate {rows = count this}\n)`,
+    };
+  }
+
+  const aggregate = /\b(?:count|sum|avg|min|max|median)\s*\(/i;
+  const having = /^(?:having|filter)\s/i.test(masked) && aggregate.exec(masked);
+  if (having) {
+    return {
+      message:
+        'First give the number a name in aggregate {rows = count this}, and then filter rows > 5.',
+      span: { start: having.index, end: having.index + having[0].length - 1 },
+      text: null,
+    };
+  }
+  const selected = /^select\s/i.test(masked) && aggregate.exec(masked);
+  if (selected) {
+    const body = /^select\s+(\{?)/i.exec(masked)!;
+    const end = body[1] ? findClosing(masked, body[0].length - 1) : masked.length;
+    const isOnlyNumbers = splitList(masked, body[0].length, end).every((part) =>
+      /^\s*(?:[\w]+\s*=\s*)?(?:count|sum|avg|min|max|median)\s*\([^()]*\)\s*(?:as\s+\w+\s*)?$/i.test(
+        masked.slice(part.start, part.end),
+      ),
+    );
+    return {
+      message:
+        'select keeps every row. For one row, use aggregate {rows = count this}. For one per value, put that into group {region} (…).',
+      span: { start: 0, end: 6 },
+      text: isOnlyNumbers ? `aggregate ${toList(text.slice(6))}` : null,
     };
   }
   return null;
@@ -236,7 +294,7 @@ function findAlias(text: string, masked: string): SqlHabit | null {
       const from = part.start + alias[1].length;
       const value = text.slice(from, from + alias[2].length);
       const to = part.end - alias[4].length;
-      const name = text.slice(to - alias[3].length, to);
+      const name = text.slice(to - alias[3].length, to).replace(/^"(.*)"$/, '`$1`');
       changed = replace(changed, { start: from, end: to }, `${name} = ${value}`);
       found = { start: from + alias[2].length, end: to };
     }
@@ -253,6 +311,8 @@ function findAlias(text: string, masked: string): SqlHabit | null {
 function findCase(text: string, masked: string): SqlHabit | null {
   const match = /\bcase\s+when\b([\s\S]*?)\bend\b/i.exec(masked);
   if (!match) return null;
+  const message = 'PRQL writes case [condition => value, true => other].';
+  if (/\bcase\b/i.test(match[0].slice(4))) return { message, span: spanOf(match), text: null };
   const branches: string[] = [];
   const body = text.slice(match.index, match.index + match[0].length);
   const maskedBody = match[0];
@@ -270,7 +330,7 @@ function findCase(text: string, masked: string): SqlHabit | null {
     branches.push(`true => ${body.slice(at, at + other[1].length).trim()}`);
   }
   return {
-    message: 'PRQL writes case [condition => value, true => other].',
+    message,
     span: spanOf(match),
     text: replace(text, spanOf(match), `case [${branches.join(', ')}]`),
   };
@@ -295,6 +355,10 @@ const outsideOfTexts = (text: string, change: (part: string) => string) =>
     .join('');
 
 /** `in`, `between`, `like` and `not`, which are functions in PRQL. */
+/** Whether the name at the index is only the end of `a * b` or `f(a)`. */
+const isPartOfMore = (masked: string, index: number) =>
+  /[-+*/%)\].]\s*$/.test(masked.slice(0, index));
+
 function findCondition(text: string, masked: string): SqlHabit | null {
   const operand = `(?<![\\p{L}\\p{N}_.|])(${COLUMN})\\s+(not\\s+)?`;
   const list = new RegExp(`${operand}in\\s*([([])`, 'iu').exec(masked);
@@ -308,31 +372,37 @@ function findCondition(text: string, masked: string): SqlHabit | null {
       return {
         message: 'In PRQL, in is a function: (region | in ["north", "south"]).',
         span: { start: list.index, end: close + 1 },
-        text: /^select\b/i.test(values)
-          ? null
-          : replace(text, { start: list.index, end: close + 1 }, call),
+        text:
+          /^select\b/i.test(values) || isPartOfMore(masked, list.index)
+            ? null
+            : replace(text, { start: list.index, end: close + 1 }, call),
       };
     }
   }
 
-  const range = new RegExp(`${operand}between\\s+(\\S+)\\s+(?:and|&&)\\s+(\\S+)`, 'iu').exec(
-    masked,
-  );
+  const range = new RegExp(
+    `${operand}between\\s+(\\S+)\\s+(?:and|&&)\\s+([^\\s,)}\\]]+)`,
+    'iu',
+  ).exec(masked);
   if (range) {
     const at = range.index + range[0].length;
     const upper = text.slice(at - range[4].length, at);
     const lowerAt = masked.indexOf(range[3], range.index + range[1].length + 8);
     const lower = text.slice(lowerAt, lowerAt + range[3].length);
     const toBound = (value: string) =>
-      /^["']\d{4}-\d\d-\d\d["']$/.test(value) ? `@${value.slice(1, -1)}` : value;
+      /^["']\d{4}-\d\d-\d\d["']$/.test(value)
+        ? `@${value.slice(1, -1)}`
+        : value.replace(/^-[\d.]+$/, '($&)');
     return {
       message: 'PRQL checks a range with in: (amount | in 10..20).',
       span: spanOf(range),
-      text: replace(
-        text,
-        spanOf(range),
-        `${range[2] ? '!' : ''}(${pick(range)} | in ${toBound(lower)}..${toBound(upper)})`,
-      ),
+      text: isPartOfMore(masked, range.index)
+        ? null
+        : replace(
+            text,
+            spanOf(range),
+            `${range[2] ? '!' : ''}(${pick(range)} | in ${toBound(lower)}..${toBound(upper)})`,
+          ),
     };
   }
 
@@ -349,11 +419,16 @@ function findCondition(text: string, masked: string): SqlHabit | null {
     const isSimple = name && plain && !/[%_]/.test(plain) && like[3].toLowerCase() === 'like';
     const call = isSimple
       ? `(${pick(like)} | text.${name} "${plain.replaceAll('"', '\\"')}")`
-      : `s"${`{${pick(like)}} ${like[3].toUpperCase()} '${inner.replaceAll("'", "''")}'`.replaceAll('"', '\\"')}"`;
+      : `s"${`{${pick(like)}} ${like[3].toUpperCase()} '${inner
+          .replaceAll("'", "''")
+          .replace(/[{}]/g, '$&$&')}'`.replaceAll('"', '\\"')}"`;
     return {
       message: 'PRQL has functions for this: text.contains, text.starts_with and text.ends_with.',
       span,
-      text: quoted ? replace(text, span, `${like[2] ? '!' : ''}${call}`) : null,
+      text:
+        quoted && !isPartOfMore(masked, like.index)
+          ? replace(text, span, `${like[2] ? '!' : ''}${call}`)
+          : null,
     };
   }
 
@@ -371,7 +446,7 @@ function findCondition(text: string, masked: string): SqlHabit | null {
 }
 
 /** Calls and casts, such as `round(a, 2)` and `a::int`. */
-function findCall(text: string, masked: string): SqlHabit | null {
+function findCall(text: string, masked: string, context: SqlHabitContext): SqlHabit | null {
   const cast = new RegExp(`(?<![\\p{L}\\p{N}_.])(${COLUMN})::(\\w+)`, 'u').exec(masked);
   const castMessage = 'PRQL changes a type with as: (amount | as int).';
   if (cast) {
@@ -383,13 +458,20 @@ function findCall(text: string, masked: string): SqlHabit | null {
     };
   }
 
-  // The innermost call first, as the others can contain it.
-  const calls = [...masked.matchAll(/(?<![\p{L}\p{N}_.])([a-z_]\w*)\(/giu)].reverse();
-  for (const call of calls) {
+  // The innermost call first, as the others can contain it. But raw SQL has to take all of it.
+  const calls = [...masked.matchAll(/(?<![\p{L}\p{N}_.])([a-z_]\w*)\(/giu)].filter(
+    (call) => text[call.index] !== '`',
+  );
+  const isRaw = (name: string) => !isKnownFunction(name) && !SQL_FUNCTIONS.has(name);
+  const ordered = [
+    ...calls.filter((call) => isRaw(call[1].toLowerCase())),
+    ...calls.filter((call) => !isRaw(call[1].toLowerCase())).reverse(),
+  ];
+  for (const call of ordered) {
     const open = call.index + call[0].length - 1;
     const close = findClosing(masked, open);
     const name = call[1].toLowerCase();
-    if (close > 0) {
+    if (close > 0 && !context.variables?.includes(call[1])) {
       const span = { start: call.index, end: close + 1 };
       const args = splitList(masked, open + 1, close).map((part) =>
         text.slice(part.start, part.end).trim(),
@@ -399,14 +481,24 @@ function findCall(text: string, masked: string): SqlHabit | null {
       const isAlone =
         /(?:^\w+\s+|[={,(]\s*)$/.test(masked.slice(0, span.start)) &&
         /^\s*(?:$|[,})])/.test(masked.slice(span.end));
-      if (written) {
-        const isWrapped = /^(?:\(|s")/.test(written) || isAlone;
+      if (written === null) {
         return {
-          message: written.startsWith('s"')
-            ? `PRQL has no ${name}, but an s-string can hold any SQL.`
-            : `In PRQL, this is ${written}.`,
+          message: `PRQL has no ${name}, but an s-string can hold any SQL: s"${name}({column})".`,
           span,
-          text: replace(text, span, isWrapped ? written : `(${written})`),
+          text: null,
+        };
+      }
+      // `sum(a) / 2` is the sum of `(a) / 2`.
+      const same = SAME_FUNCTIONS.has(name) && !isAlone ? `${name} ${wrap(args[0] ?? '')}` : null;
+      const by = written ?? same;
+      if (by) {
+        const isWrapped = /^(?:\(|s")/.test(by) || isAlone;
+        return {
+          message: by.startsWith('s"')
+            ? `PRQL has no ${name}, but an s-string can hold any SQL.`
+            : `In PRQL, this is ${by}.`,
+          span,
+          text: replace(text, span, isWrapped ? by : `(${by})`),
         };
       }
     }
@@ -428,26 +520,43 @@ function findCall(text: string, masked: string): SqlHabit | null {
   return null;
 }
 
-function writeCall(name: string, args: string[], inner: string): string | null {
+/** The call in PRQL. Undefined if it is fine, and null if nobody can say it for sure. */
+function writeCall(name: string, args: string[], inner: string): string | null | undefined {
   if (name === 'cast') {
     const cast = /^([\s\S]+?)\s+as\s+(\w+)$/i.exec(inner.trim());
-    return cast && `(${cast[1]} | as ${cast[2]})`;
+    return cast ? `(${cast[1]} | as ${cast[2]})` : null;
   }
   if (name === 'count') {
+    if (inner.trim() === 'this') return undefined;
     if (!inner.trim() || inner.trim() === '*') return 'count this';
     const distinct = /^distinct\s+([\s\S]+)$/i.exec(inner.trim());
-    return distinct ? `count_distinct ${distinct[1]}` : `s"count(${escape(toRawSql(inner))})"`;
+    if (distinct) return args.length === 1 ? `count_distinct ${wrap(distinct[1])}` : null;
+    return writeRaw(name, inner);
   }
-  if (name === 'coalesce' && args.length > 1) return `(${args.join(' ?? ')})`;
-  if (name === 'round' && args.length < 3) return `math.round ${args[1] ?? 0} ${wrap(args[0])}`;
+  if (name === 'coalesce' && args.length > 1) return `(${args.map(wrap).join(' ?? ')})`;
+  if (name === 'round' && args.length > 0 && args.length < 3) {
+    return `math.round ${wrap(args[1] ?? '0')} ${wrap(args[0])}`;
+  }
   if (args.length === 1 && FUNCTIONS[name]) return `${FUNCTIONS[name]} ${wrap(args[0])}`;
-  if (SAME_FUNCTIONS.has(name) || /^(?:in|case|and|or|not|join|group|filter)$/.test(name))
-    return null;
-  return `s"${name}(${escape(toRawSql(inner))})"`;
+  return isKnownFunction(name) ? undefined : writeRaw(name, inner);
 }
 
-const escape = (sql: string) => sql.replaceAll('"', '\\"');
-const wrap = (value: string) => (/^[\w.`]+$/.test(value) ? value : `(${value})`);
+const isKnownFunction = (name: string) =>
+  SAME_FUNCTIONS.has(name) ||
+  PRQL_REFERENCE.has(name) ||
+  /^(?:in|case|and|or|not|as|func)$/.test(name);
+
+const SQL_FUNCTIONS = new Set(['cast', 'count', 'coalesce', 'round', ...Object.keys(FUNCTIONS)]);
+
+function writeRaw(name: string, inner: string): string | null {
+  const sql = toRawSql(inner);
+  return sql === null ? null : `s"${name}(${sql})"`;
+}
+
+const wrap = (value: string) =>
+  new RegExp(`^(?:${COLUMN}|[\\d.]+|"[^"]*"|'[^']*'|\\([^()]*\\))$`, 'u').test(value)
+    ? value
+    : `(${value})`;
 
 /** `derive x = sum a` takes `a` for an argument of derive. */
 function findBareCall(text: string, masked: string): SqlHabit | null {
@@ -465,11 +574,13 @@ function findBareCall(text: string, masked: string): SqlHabit | null {
 }
 
 /** The first habit in the text of a step. */
-export function findSqlHabit(text: string): SqlHabit | null {
+export function findSqlHabit(text: string, context: SqlHabitContext = {}): SqlHabit | null {
+  // Nobody types that much by hand, and the rules read the text again and again.
+  if (text.length > 20_000) return null;
   const masked = maskPrqlText(text);
   if (masked.length !== text.length) return null;
   for (const find of [findStep, findCase, findAlias, findCondition, findCall, findBareCall]) {
-    const habit = find(text, masked);
+    const habit = find(text, masked, context);
     if (habit) return habit;
   }
   return null;

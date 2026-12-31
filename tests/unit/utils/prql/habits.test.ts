@@ -29,9 +29,11 @@ describe('SQL in PRQL', () => {
     ['inner join customers using (id, region)', 'join customers (==id && ==region)'],
     ['join customers c on orders.customer = c.id', 'join c=customers (orders.customer == c.id)'],
     [
-      'join customers on customer = id and a = a',
-      'join customers (this.customer == that.id && ==a)',
+      'left join customers c on c.id = customer and a = a',
+      'join side:left c=customers (c.id == this.customer && ==a)',
     ],
+    ['join customers on customer = customers.id', 'join customers (this.customer == customers.id)'],
+    ['left join customers `my c` using (id)', 'join side:left `my c`=customers (==id)'],
     ['full join `my table` using (id)', 'join side:full `my table` (==id)'],
     ['union all old_orders', 'append old_orders'],
     ['select distinct region, year', 'select {region, year}\ngroup this (take 1)'],
@@ -73,12 +75,64 @@ describe('SQL in PRQL', () => {
     ],
     ['filter region ilike "n_r%"', `filter s"{region} ILIKE 'n_r%'"`],
     ['where region is not null and not (amount = 1)', 'filter region != null && !(amount == 1)'],
-    ['having count(*) > 5', 'filter (count this) > 5'],
+    ['aggregate {x = coalesce(max(a), 0)}', 'aggregate {x = ((max(a)) ?? 0)}'],
+    ['aggregate {x = coalesce(avg(a), 0)}', 'aggregate {x = ((average a) ?? 0)}'],
+    ['aggregate {x = sum(a) / count(*)}', 'aggregate {x = (sum a) / (count this)}'],
+    ['aggregate {n = sum(a) + 1, m = avg(b)}', 'aggregate {n = (sum a) + 1, m = average b}'],
+    ['derive x = coalesce(a && b, false)', 'derive x = ((a && b) ?? false)'],
+    ['select count(*)', 'aggregate {count this}'],
+    ['select {count(*) as n, sum(a) as s}', 'aggregate {n = count this, s = sum(a)}'],
+    ['filter region like "{x}_"', `filter s"{region} LIKE '{{x}}_'"`],
+    ['derive x = concat(a, "{b}")', `derive x = s"concat({a}, '{{b}}')"`],
+    [
+      'derive x = regexp_matches(region, "^[0-9]{4}$")',
+      `derive x = s"regexp_matches({region}, '^[0-9]{{4}}$')"`,
+    ],
+    [
+      'derive x = date_trunc("month", to_timestamp(a))',
+      `derive x = s"date_trunc('month', to_timestamp({a}))"`,
+    ],
+    ['order by a + b desc', 'sort {-(a + b)}'],
+    ['select a as "My Col"', 'select `My Col` = a'],
+    ['filter a between -5 and 5', 'filter (a | in (-5)..5)'],
+    ['derive {x = a between 1 and 2, y = 3}', 'derive {x = (a | in 1..2), y = 3}'],
+    ['derive {x = round(a, -1)}', 'derive {x = math.round (-1) a}'],
   ])('corrects %j', (step, corrected) => {
     const { source, fixes } = explain(step);
     expect(fixes.map((fix) => apply(source, fix))).toEqual([`from orders\n${corrected}`]);
     const result = compilePrqlSource(bindings, `from orders\n${corrected}`);
     expect(result.ok ? '' : result.errors[0].message).toBe('');
+  });
+
+  // The compiler refuses these, and any correction could mean something else.
+  it.each([
+    'filter a * b not between 1 and 5',
+    'filter a + b in (1, 2)',
+    'derive x = date_trunc("month", a + interval 1 month)',
+    'derive x = list_filter(a, b is null)',
+    'derive x = foo(@2026-01-01)',
+    'derive x = foo(f"{a}", b)',
+    'aggregate {n = count(distinct a, b)}',
+    'group by 1',
+    'having count(*) > 5',
+    'select region, count(*)',
+    'join customers on customer = id',
+    'derive x = case when a then case when b then 1 end end',
+  ])('offers nothing for %j', (step) => {
+    expect(explain(step).fixes).toEqual([]);
+  });
+
+  it('knows the steps around it', () => {
+    expect(findSqlHabit('offset 10', { previousStep: 'take' })?.text).toBeNull();
+    expect(findSqlHabit('group by a', { nextStep: 'aggregate' })?.text).toBeNull();
+    expect(findSqlHabit('derive x = twice(a)', { variables: ['twice'] })).toBeNull();
+  });
+
+  it('is fast for a long step', () => {
+    const step = `filter ${Array.from({ length: 300 }, (_, i) => `a like "%${i}%"`).join(' and ')}`;
+    const start = performance.now();
+    explain(step);
+    expect(performance.now() - start).toBeLessThan(1500);
   });
 
   it.each([
@@ -104,6 +158,8 @@ describe('SQL in PRQL', () => {
       'filter (region | in ["a"]) && !(region | text.contains "not in (1)")',
       'aggregate {n = count this, s = sum amount}',
       'derive x = case [a > 1 => 2, true => 3]',
+      'aggregate {n = count(this), f = first(a), s = sum(a)}',
+      'take(1)',
       'filter region != null # is not null',
     ]) {
       expect([step, findSqlHabit(step)]).toEqual([step, null]);

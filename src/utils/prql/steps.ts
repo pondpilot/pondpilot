@@ -140,14 +140,17 @@ function writeStep(request: PrqlStepRequest, write: PrqlNameChoice): string {
     case 'summarize': {
       const column = write(request.column);
       const quote = column.includes('"') ? '"""' : '"';
+      // A result would take the place of a column with the same name.
+      const nameOf = (name: string) =>
+        request.column.name.toLowerCase() === name ? `${name}_2` : name;
       return [
         'aggregate {',
-        '  rows = count this,',
+        `  ${nameOf('rows')} = count this,`,
         // The name can have a quote of its own.
-        `  filled = s${quote}count({${column}})${quote},`,
-        `  minimum = min ${column},`,
-        `  average = average ${column},`,
-        `  maximum = max ${column},`,
+        `  ${nameOf('filled')} = s${quote}count({${column.replaceAll('\\', '\\\\')}})${quote},`,
+        `  ${nameOf('minimum')} = min ${column},`,
+        `  ${nameOf('average')} = average ${column},`,
+        `  ${nameOf('maximum')} = max ${column},`,
         `  total = sum ${column},`,
         '}',
       ].join('\n');
@@ -236,7 +239,7 @@ export function addPrqlStep(
   return insertAfter(source, position, writeStep(request, write));
 }
 
-export const applyEdits = (source: string, { edits }: PrqlEdit): string =>
+export const applyEdits = (source: string, { edits }: Pick<PrqlEdit, 'edits'>): string =>
   [...edits]
     .sort((left, right) => right.start - left.start)
     .reduce(

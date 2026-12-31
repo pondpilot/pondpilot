@@ -109,6 +109,13 @@ describe('PRQL steps from clicks', () => {
     expect(sql(add('from a¦', { type: 'summarize', column: column('b c') }).text)).toContain(
       'AVG("b c") AS average',
     );
+    // A result with the name of the column would take its place.
+    for (const name of ['rows', 'filled', 'minimum', 'maximum', 'total', 'a\\b']) {
+      const output = sql(add('from a¦', { type: 'summarize', column: column(name) }).text);
+      expect(output).not.toMatch(/^WITH/);
+      expect(output).toMatch(/MIN\("?([^)]*?)"?\) AS .*MAX\("?\1"?\) AS /);
+      expect(output).toContain(name === 'a\\b' ? 'count("a\\b")' : 'count(');
+    }
   });
 
   describe('excluding columns', () => {

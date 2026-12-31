@@ -101,7 +101,7 @@ function isInList(typed: string): boolean {
   if (last.text !== '(') return true;
   const masked = maskPrqlText(typed);
   // `(amount | ` goes on with a function, and then with steps, like any pipe.
-  if (/\|\s*[\p{L}_]*$/u.test(masked)) return false;
+  if (/(?<!\|)\|\s*[\p{L}_]*$/u.test(masked)) return false;
   // `group {a} (` has steps in its brackets, `filter (` a condition.
   let before = masked.slice(0, last.at);
   for (let shorter = ''; shorter !== before;) {
@@ -130,7 +130,7 @@ export function getPrqlCompletionContext(source: string, offset: number): PrqlCo
   const context: PrqlCompletionContext = {
     value: compared && { column: compared[1], start: offset - compared[2].length },
     joinSource: null,
-    atStepStart: /(?:^|[|(])\s*[\p{L}_]*$/u.test(beforeCursor),
+    atStepStart: /(?:^|(?<!\|)\||\()\s*[\p{L}_]*$/u.test(beforeCursor),
     wantsTable: false,
     isJoin: false,
     qualifier: qualifier ?? null,
@@ -280,6 +280,39 @@ export function getSharedColumns(left: PrqlColumn[], right: PrqlColumn[]): strin
     .sort((a, b) => Number(isKey(b)) - Number(isKey(a)));
 }
 
+/** `customer` for `customers`. */
+const toSingular = (name: string) => name.replace(/ies$/, 'y').replace(/(?<!s)s$/, '');
+
+/**
+ * What two tables most likely have in common: a key of one that names the
+ * other, or a shared column. Two columns `id` mean two different things.
+ */
+function getJoinCondition(
+  relations: PrqlRelation[],
+  left: PrqlColumn[],
+  source: string,
+  right: PrqlColumn[],
+  getColumns: (source: string) => PrqlColumn[],
+): string | null {
+  const find = (columns: PrqlColumn[], name: string) =>
+    columns.find((column) => column.name.toLowerCase() === name)?.name;
+  const keyOf = (table: string) =>
+    `${toSingular(table.split('.').at(-1)!.replaceAll('`', '').toLowerCase())}_id`;
+
+  const id = find(right, 'id');
+  const key = find(left, keyOf(source));
+  if (id && key) return `this.${quotePrqlName(key)} == that.${quotePrqlName(id)}`;
+  for (const relation of relations) {
+    const ownId = find(getColumns(relation.source), 'id');
+    const otherKey = find(right, keyOf(relation.source));
+    if (ownId && otherKey) {
+      return `${relation.alias}.${quotePrqlName(ownId)} == that.${quotePrqlName(otherKey)}`;
+    }
+  }
+  const shared = getSharedColumns(left, right).find((name) => name.toLowerCase() !== 'id');
+  return shared ? `==${quotePrqlName(shared)}` : null;
+}
+
 const entriesOf = (kind: PrqlReferenceEntry['kind']) =>
   [...PRQL_REFERENCE.values()].filter((entry) => entry.kind === kind);
 
@@ -344,9 +377,15 @@ export function getPrqlCompletions(
     const used = new Set(context.relations.map(({ source }) => source));
     const joins = context.isJoin
       ? tables.flatMap(({ name, label, tableColumns }): PrqlCompletion[] => {
-          const [shared] = getSharedColumns(columns, tableColumns);
-          if (!shared || used.has(name)) return [];
-          const condition = `(==${quotePrqlName(shared)})`;
+          const found = getJoinCondition(
+            context.relations,
+            columns,
+            name,
+            tableColumns,
+            getColumns,
+          );
+          if (!found || used.has(name)) return [];
+          const condition = `(${found})`;
           return [
             { label: `${label} ${condition}`, insertText: `${name} ${condition}`, kind: 'table' },
           ];

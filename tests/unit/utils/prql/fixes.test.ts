@@ -266,6 +266,10 @@ describe('PRQL warnings', () => {
     expect(sql(apply(source, count.fixes[0]))).toContain('COUNT(*)');
     expect(sql(apply(source, count.fixes[1]))).toContain('count("net b")');
 
+    const sum = 'from a\naggregate {n = sum(b) + 1}';
+    expect(sql(sum)).toContain('SUM(b + 1)');
+    expect(sql(apply(sum, findPrqlWarnings(sum)[0].fixes[0]))).toMatch(/SUM\(b\), 0\) \+ 1/);
+
     for (const step of [
       'aggregate {n = count this}',
       'filter (count this) > 1',
