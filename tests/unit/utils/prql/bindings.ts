@@ -1,14 +1,10 @@
-import type { PrqlBindings } from '@utils/prql/compiler';
+import { PRQL_COMPILE_OPTIONS, PrqlBindings } from '@utils/prql/compiler';
 import * as prqlc from 'prqlc';
 
 /** The real compiler, in its build for Node. */
 export const bindings: PrqlBindings = {
-  compile: (source) => {
-    const options = new prqlc.CompileOptions();
-    options.target = 'sql.duckdb';
-    options.signature_comment = false;
-    return prqlc.compile(source, options);
-  },
+  compile: (source) =>
+    prqlc.compile(source, Object.assign(new prqlc.CompileOptions(), PRQL_COMPILE_OPTIONS)),
   parse: prqlc.prql_to_pl,
   print: prqlc.pl_to_prql,
 };
