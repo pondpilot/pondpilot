@@ -7,10 +7,16 @@ import { monaco } from './monaco-setup';
 import { PRQL_LANGUAGE_ID } from './prql-language';
 import type { PrqlLive } from './prql-live';
 
-const code = (text: string) => `\`\`\`prql\n${text}\n\`\`\``;
+/** A block that the text in it cannot end, as it could go on with an image from the web. */
+const code = (text: string) => {
+  const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), ([run]) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  return `${fence}prql\n${text}\n${fence}`;
+};
 
 /** Text that Markdown shows as it is. */
-const plain = (text: string) => text.replace(/[\\`*_{}[\]()#+\-.!<>|~]/g, '\\$&');
+const plain = (text: string) =>
+  text.replace(/[\\`*_{}[\]()#+\-.!<>|~&:]/g, '\\$&').replace(/\s+/g, ' ');
 
 /** Hover, parameter hints and "go to definition" for one PRQL editor. */
 export function registerPrqlExplanations(
@@ -44,7 +50,7 @@ export function registerPrqlExplanations(
     const column = columns.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
     if (!column) return null;
 
-    const parts = [`**${plain(column.name)}** \`${column.type}\``];
+    const parts = [`**${plain(column.name)}** ${plain(column.type ?? '')}`];
     const origin = qualifier ? [] : findPrqlOrigin(source, pipeline, upTo, name);
     if (origin.length > 0) {
       parts.push(
@@ -101,7 +107,7 @@ export function registerPrqlExplanations(
               `**${plain(token.text)}** ${tableColumns.length} columns`,
               tableColumns
                 .slice(0, 30)
-                .map(({ name, type }) => `- ${plain(name)} \`${type}\``)
+                .map(({ name, type }) => `- ${plain(name)} ${plain(type ?? '')}`)
                 .join('\n'),
             ])
           : null;

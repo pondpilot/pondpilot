@@ -173,6 +173,7 @@ describe('PRQL steps from clicks', () => {
     ['float', Number.NaN],
     ['string', 'a\u0000b'],
     ['string', "it''s"],
+    ['string', "\\'||nextval('s') --"],
     ['object', { a: 1 }],
     ['bytes', new Uint8Array([1])],
     ['date', 8.64e15 + 1],

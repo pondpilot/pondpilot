@@ -59,8 +59,9 @@ export function toPrqlLiteral(type: NormalizedSQLType, value: unknown): string |
       // Other control characters have no escape that DuckDB would get back.
       // eslint-disable-next-line no-control-regex
       if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) return null;
-      // prqlc 0.13 does not escape two quotes, so DuckDB would only read one.
-      if (value.includes("''")) return null;
+      // prqlc 0.13 only escapes a quote on its own. Behind another quote or a
+      // backslash it would end the text for DuckDB, and the rest would be SQL.
+      if (/['\\]'/.test(value)) return null;
       const escaped = value
         .replaceAll('\\', '\\\\')
         .replaceAll('"', '\\"')

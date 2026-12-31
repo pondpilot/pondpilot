@@ -88,6 +88,7 @@ function createScriptFromShared(sharedScript: SharedScript): ScriptImportResult 
       sharedScript.name,
       sharedScript.content,
       sharedScript.language,
+      true,
     );
 
     getOrCreateTabFromScript(newScript.id, true);

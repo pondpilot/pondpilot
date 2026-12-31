@@ -481,6 +481,7 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
               const { name } = useAppStore.getState().sqlScripts.get(tab.sqlScriptId)!;
               const problem = await new PrqlDatabase(pool, tab.id, () => ({
                 remoteCatalogs: new Set(),
+                isTrusted: true,
               }))
                 .findProblem(query, new AbortController().signal, true)
                 .catch(() => null);

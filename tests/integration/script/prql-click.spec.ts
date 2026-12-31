@@ -277,3 +277,29 @@ test('adds nothing if the result belongs to another query', async ({
   await expect(page.getByText('The query has changed since this result.')).toBeVisible();
   await expectQuery('from customers');
 });
+
+test('a value of the data cannot run anything', async ({
+  startPrqlWith,
+  pick,
+  expectQuery,
+  assertDataTableMatches,
+  page,
+}) => {
+  const value = String.raw`\'||nextval(chr(115)) --`;
+  await startPrqlWith(
+    "CREATE SEQUENCE s; CREATE TABLE notes AS SELECT chr(92) || '''||nextval(chr(115)) --' AS note, 1 AS id",
+    'from notes',
+  );
+  // PRQL cannot write this text, so the menu only has the actions of the column.
+  await page
+    .getByTestId('data-table')
+    .getByTestId(/^data-table-cell-container-\d+_note-0$/)
+    .click({ button: 'right' });
+  const menu = page.getByTestId('prql-result-menu');
+  await expect(menu.getByRole('menuitem', { name: 'Sort ascending' })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /^Keep only "/ })).toBeHidden();
+  await page.keyboard.press('Escape');
+  await pick('Keep only 1', 'id', 0);
+  await expectQuery('from notes\nfilter id == 1');
+  await assertDataTableMatches({ data: [[value, 1]], columnNames: ['note', 'id'] });
+});

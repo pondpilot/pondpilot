@@ -1,3 +1,5 @@
+import { gzipSync } from 'node:zlib';
+
 import { expect, mergeTests } from '@playwright/test';
 
 import { test as dataViewTest } from '../fixtures/data-view';
@@ -272,4 +274,46 @@ CREATE MACRO outer_tick() AS inner_tick();`);
   await fillScript('from ticking');
   await activeScriptEditor.getByTestId('run-query-button').click();
   await assertDataTableMatches({ data: [[1]], columnNames: ['n'] });
+});
+
+test('a query from a link does nothing until the user decides so', async ({
+  activeScriptEditor,
+  scriptEditorContent,
+  assertDataTableMatches,
+  closeAllTabsViaSpotlight,
+  openImportSharedScriptModalViaSpotlight,
+  page,
+}) => {
+  const open = async (content: string) => {
+    const script = JSON.stringify({ name: 'shared', content, language: 'prql' });
+    await openImportSharedScriptModalViaSpotlight();
+    await page
+      .getByTestId('import-script-url-input')
+      .fill(`http://localhost/shared-script/${gzipSync(script).toString('base64url')}`);
+    await page.getByTestId('import-script-url-submit-button').click();
+    await expect(scriptEditorContent).toContainText('from orders');
+    // Clicks and keys are not enough.
+    await scriptEditorContent.locator('.view-line').first().click();
+    await page.keyboard.press('End');
+    await expect(activeScriptEditor.getByText(/^Live/)).toBeHidden();
+    await activeScriptEditor.getByTestId('prql-live-button').hover();
+    await expect(page.getByText(/This query came from a link or a file/)).toBeVisible();
+    // Longer than the check and the counts take.
+    // eslint-disable-next-line playwright/no-wait-for-timeout
+    await page.waitForTimeout(1500);
+    await expect(activeScriptEditor.getByText(/rows?$/)).toBeHidden();
+    await expect(page.getByTestId('data-table')).toBeHidden();
+  };
+
+  await open('from orders\ntake 1\nselect region');
+  await activeScriptEditor.getByTestId('prql-live-button').click();
+  await expect(activeScriptEditor.getByText('Live: after line 1')).toBeVisible();
+  await expect(scriptEditorContent.getByText('3 rows', { exact: true })).toBeVisible();
+
+  await closeAllTabsViaSpotlight();
+  await open('from orders\ntake 1\nselect amount');
+  await activeScriptEditor.getByTestId('run-query-button').click();
+  await expect(activeScriptEditor.getByText('Query ran successfully')).toBeVisible();
+  await expect(scriptEditorContent.getByText('3 → 1 row')).toBeVisible();
+  await assertDataTableMatches({ data: [[10]], columnNames: ['amount'] });
 });
