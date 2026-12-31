@@ -8,14 +8,19 @@ priv shareable extern service PluginInstaller {
 
 priv const SQLITE_PLUGIN: str = "sqlite_scanner"
 priv const SQLITE_MISSING: str = "SQLite support isn't installed"
-priv const PLUGINS: [str; 5] = ["iceberg", "ducklake", "motherduck", "quack", "sqlite_scanner"]
+priv const PLUGINS: [str; 6] = ["iceberg", "ducklake", "motherduck", "quack", "sqlite_scanner", "prql"]
 
 // What the download was for. It continues as soon as the extension is there.
 priv enum PluginNext {
     Nothing
     Remote { op: str }
     Files
+    Query { task: PrqlTask }
 }
+
+// What somebody asked for before the compiler was there. It only goes on with
+// that text in that tab: another one may come from a link.
+priv struct PrqlTask { kind: str = "run", tab: u64 = 0, rev: u64 = 0 }
 
 priv struct PluginState {
     name: str = ""
@@ -40,7 +45,7 @@ priv enum PluginAction {
 priv struct PluginJob { name: str = "", url: str = "", file: str = "", total: u64 = 0 }
 priv struct PluginReply { name: str, received: u64, done: bool = false, ok: bool = false }
 
-priv fn plugin_title(name: str) -> str { if name == SQLITE_PLUGIN { "SQLite" } else { remote_title(name) } }
+priv fn plugin_title(name: str) -> str { if name == SQLITE_PLUGIN { "SQLite" } else if name == PRQL { "PRQL" } else { remote_title(name) } }
 
 priv fn plugin_about(name: str) -> str {
     match name {
@@ -48,6 +53,7 @@ priv fn plugin_about(name: str) -> str {
         "ducklake" => "DuckLake catalogs"
         "motherduck" => "Cloud DuckDB, under MotherDuck's own terms"
         "quack" => "Live DuckDB servers"
+        "prql" => "Queries in PRQL, with the compiler of its project"
         _ => "SQLite database files"
     }
 }
@@ -130,7 +136,8 @@ priv fn plugin_update(mut s: State, move action: PluginAction) needs { Duck } {
         }
         .Accept => {
             let total = s.plugin.needed
-            plugin_queue(mut s, SQLITE_PLUGIN, total, .Files)
+            if s.plugin.next is .Query { task } { let wanted = task.clone(); plugin_queue(mut s, PRQL, total, .Query { task: move wanted }) }
+            else { plugin_queue(mut s, SQLITE_PLUGIN, total, .Files) }
         }
         .Cancel => if plugin_running(s) { s.plugin.cancelled = true }
     }
@@ -160,7 +167,7 @@ priv fn plugin_poll(mut s: State, jobs: std.sync.Channel<PluginJob>, replies: st
     done
 }
 
-priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, std.sys.Fs } {
+priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let finished = std.mem.replace(mut s.plugin, PluginState {})
     let title = plugin_title(finished.name)
     s.settings.plugins = plugin_sizes()
@@ -171,6 +178,11 @@ priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, s
             .Files => {
                 // Keep the files, so that the open dialog can try again.
                 s.plugin.files = finished.files.clone()
+                s.plugin.needed = finished.needed
+                if s.dialog.kind == "plugin" { s.dialog.error = finished.failed.clone() }
+            }
+            .Query { task } => {
+                s.plugin.next = .Query { task: task.clone() }
                 s.plugin.needed = finished.needed
                 if s.dialog.kind == "plugin" { s.dialog.error = finished.failed.clone() }
             }
@@ -185,6 +197,18 @@ priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, s
             if s.remote.open { remote_start(mut s, op) }
         }
         .Files => if s.dialog.kind == "plugin" { close_dialog(mut s) }
+        .Query { task } => {
+            if s.dialog.kind == "plugin" { close_dialog(mut s) }
+            editor_refresh(mut s)
+            let t = s.tabs[s.active]
+            if is_prql(t) && t.meta.info.id == task.tab && t.doc.rev() == task.rev {
+                match task.kind {
+                    "sql" => show_prql_sql(mut s)
+                    "format" => format_prql(mut s)
+                    _ => run_prql(mut s, task.kind == "step")
+                }
+            }
+        }
         .Nothing => s.settings.notice = "$title support installed."
     }
     for i in 0..finished.files.len() { import_path(mut s, finished.files[i], i + 1 == finished.files.len()) }
@@ -200,11 +224,14 @@ priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, s
 priv fn plugin_message(move action: PluginAction) -> Msg { .Plugin { action: move action } }
 
 priv fn plugin_dialog(s: State, p: Palette, mut v: ui.View<Msg>) {
-    dialog_title(mut v, p, "Open SQLite files")
+    let query = s.plugin.next is .Query { .. }
+    let runs = s.plugin.next is .Query { task } && task.kind is "run" | "step"
+    dialog_title(mut v, p, if query { "Use PRQL" } else { "Open SQLite files" })
     if plugin_running(s) {
         v.text("progress", plugin_progress(s.plugin), v.style(ink(p.accent, 14.0, ui.FACE_MEDIUM)))
     } else {
-        help_line(mut v, p, "about", "PondPilot needs a one-time ${plugin_size(s.plugin.needed)} download from DuckDB to read SQLite databases.")
+        help_line(mut v, p, "about", if query { "PondPilot needs a one-time ${plugin_size(s.plugin.needed)} download, the compiler of the PRQL project. Your queries stay on this computer." }
+            else { "PondPilot needs a one-time ${plugin_size(s.plugin.needed)} download from DuckDB to read SQLite databases." })
         for path in s.plugin.files { help_line(mut v, p, path, short(filename(path), 72)) }
         if !s.dialog.error.is_empty() {
             v.text_box("error", s.dialog.error, .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
@@ -214,14 +241,14 @@ priv fn plugin_dialog(s: State, p: Palette, mut v: ui.View<Msg>) {
         if plugin_running(s) { v.button_styled("stop", "Cancel", v.style(button(p, false)), plugin_message(.Cancel)) }
         else {
             v.button_styled("cancel", "Cancel", v.style(button(p, false)), .Dismiss)
-            v.button_styled("confirm", "Download and open", v.style(primary(p)), plugin_message(.Accept))
+            v.button_styled("confirm", if runs { "Download and run" } else if query { "Download" } else { "Download and open" }, v.style(primary(p)), plugin_message(.Accept))
         }
     }
 }
 
 priv fn plugin_settings(s: State, p: Palette, mut v: ui.View<Msg>) {
     settings_title("extensions", "Extensions", 17.0, p, mut v)
-    settings_hint("extensionsHint", "PondPilot downloads these from DuckDB the first time you need them.", p, mut v)
+    settings_hint("extensionsHint", "PondPilot downloads these the first time you need them.", p, mut v)
     for i in 0..PLUGINS.len() {
         let name = PLUGINS[i]
         let missing = s.settings.plugins.get_cloned(i) ?? 0
@@ -252,6 +279,8 @@ priv fn plugin_command(job: PluginJob) -> std.sys.Command {
     let cmd = std.sys.command(if std.os.target_os() == 2 { "curl.exe" } else { "curl" })
     cmd.args = ["--disable", "--silent", "--globoff", "--fail", "--proto", "=https", "--connect-timeout", "15",
         "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "${job.total}", "--url", job.url.clone()]
+    // Only GitHub sends a download to another address. The pin covers the content.
+    if job.name == PRQL { cmd.args.push("--location"); cmd.args.push("--proto-redir"); cmd.args.push("=https") }
     cmd.timeout_ns = 3_600_000_000_000
     move cmd
 }

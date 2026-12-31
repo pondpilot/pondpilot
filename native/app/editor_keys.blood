@@ -14,16 +14,19 @@ priv fn editor_line_range(t: Tab) -> (u64, u64) {
     (first, last)
 }
 
+priv fn comment_mark(t: Tab) -> str { if is_prql(t) { "#" } else { "--" } }
+
 priv fn change_indent(mut t: Tab, outdent: bool, comment: bool) {
     let (first, last) = editor_line_range(t)
     let start = t.starts[first]
     let end = line_end(t, last)
     let uncomment = comment
+    let mark = comment_mark(t)
     if comment {
         for i in first..=last {
             let line = t.doc.text()[t.starts[i]..line_end(t, i)]
             let at = indentation(line)
-            if at != line.len() && !line[at..line.len()].starts_with("--") { uncomment = false; break }
+            if at != line.len() && !line[at..line.len()].starts_with(mark) { uncomment = false; break }
         }
     }
     let out = ""
@@ -34,10 +37,10 @@ priv fn change_indent(mut t: Tab, outdent: bool, comment: bool) {
         if comment {
             out.push(line[0..n])
             if uncomment {
-                let head = if line[n..line.len()].starts_with("-- ") { 3 } else { 2 }
+                let head = if line[n..line.len()].starts_with("$mark ") { mark.len() + 1 } else { mark.len() }
                 out.push(line[std.num.min(n + head, line.len())..line.len()])
             } else {
-                out.push("-- ")
+                out.push("$mark ")
                 out.push(line[n..line.len()])
             }
         } else if outdent {
@@ -124,8 +127,8 @@ priv fn editor_newline(mut t: Tab) {
     let line = line_at(t, pos)
     let chars = t.doc.text()[t.starts[line]..pos]
     let padding = chars[0..indentation(chars)].clone()
-    let inner = chars.ends_with("(")
-    let close = inner && pos < t.doc.len() && t.doc.text().byte(pos) == ')'
+    let inner = chars.ends_with("(") || (is_prql(t) && (chars.ends_with("{") || chars.ends_with("[")))
+    let close = inner && pos < t.doc.len() && t.doc.text().byte(pos) == editor_pair(chars[chars.len() - 1..chars.len()]).byte(0)
     let content = if inner { "\n$padding    " } else { "\n$padding" }
     let value = if close { "$content\n$padding" } else { content.clone() }
     insert(mut t, value)
@@ -189,7 +192,7 @@ priv fn editor_type(mut t: Tab, text: str, time_ns: u64) {
         let last = t.undo.len() - 1
         t.undo[last].count += 1
     }
-    t.quick = text.len() == 1 && text != " " && text != "\n" && !composing
+    t.quick = text.len() == 1 && (text != " " || is_prql(t)) && text != "\n" && !composing
     if t.quick { t.last_key = time_ns }
 }
 
@@ -370,7 +373,7 @@ priv fn edit_key(mut t: Tab, key: ui.KeyIn, mods: ui.Mods, host: u64) needs { ui
     }
     match key {
         .Enter => editor_newline(mut t)
-        .Space => insert(mut t, " ")
+        .Space => { insert(mut t, " "); if is_prql(t) { t.quick = true } }
         .Tab => if mods.shift || t.selection.caret != t.selection.anchor {
             change_indent(mut t, mods.shift, false)
         } else { insert(mut t, "    ") }

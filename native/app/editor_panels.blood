@@ -207,6 +207,7 @@ priv fn editor_relation_tip(t: Tab, name: str, at: u64, tokens: Vec<u64>) -> str
 
 priv fn editor_hover(s: State, offset: u64) -> str {
     let t = s.tabs[s.active]
+    if is_prql(t) { return prql_hover(t, editor_schema(s), offset) }
     let .Some(word) = editor_word(t, offset) else { return "" }
     let name = editor_id_name(t.doc.text()[word.start..word.end].clone())
     for f in s.functions {
@@ -276,9 +277,9 @@ priv fn editor_hint(s: State, signature: EditorSignature) -> str {
     }
     if chosen { return "${std.text.grapheme_count(selected(t))} selected" }
     if t.overwrite { return "Overwrite" }
-    if t.ticket != 0 { return "Checking SQL…" }
+    if t.ticket != 0 { return if is_prql(t) { prql_summary(t) } else { "Checking SQL…" } }
     if !t.source_hint.is_empty() { return t.source_hint.clone() }
-    if t.statements.len() == 1 { "DuckDB SQL" } else { "${t.statements.len()} statements" }
+    if is_prql(t) { prql_summary(t) } else if t.statements.len() == 1 { "DuckDB SQL" } else { "${t.statements.len()} statements" }
 }
 
 // If a floating completion cannot fit above or below the caret, use the
@@ -388,7 +389,7 @@ priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) 
     let t = s.tabs[s.active]
     let area = v.width() - s.sidebar
     let btn = v.style(editor_button(p, false))
-    let run = if t.selection.anchor != t.selection.caret { "Run selection" } else { "Run current" }
+    let run = if is_prql(t) { "Run up to cursor" } else if t.selection.anchor != t.selection.caret { "Run selection" } else { "Run current" }
     let current = s.prefs.run_current
     let busy = grid_long(s.grid) || s.chart.busy
     v.row("actions", ui.Box { h: .Fixed { pt: EDITOR_BAR }, align: .Center,

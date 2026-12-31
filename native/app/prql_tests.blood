@@ -1,0 +1,402 @@
+namespace pond
+
+priv fn prql_test_spans(source: str) -> str {
+    let t = tab("", source, PRQL)
+    let parts: Vec<str> = []
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        let steps: Vec<str> = []
+        for span in pipeline.steps { steps.push(source[span.start..span.end].clone()) }
+        parts.push(std.text.join(steps, " > "))
+    }
+    std.text.join(parts, " || ")
+}
+
+test "PRQL steps end at line breaks and pipes outside of brackets" {
+    assert prql_test_spans("from a | take 5\ngroup {b, c} (\n  aggregate {n = count this}\n)\nsort n") ==
+        "from a > take 5 > group {b, c} (\n  aggregate {n = count this}\n) > sort n"
+    assert prql_test_spans("from `a|b` # x | y (\nfilter c == \"| # (\" || d\nderive {e = s\"\"\"\n|\"\"\"}") ==
+        "from `a|b` > filter c == \"| # (\" || d > derive {e = s\"\"\"\n|\"\"\"}"
+    assert prql_test_spans("from a\nfilter b == r\"C:\\\"\ntake 1") == "from a > filter b == r\"C:\\\" > take 1"
+    assert prql_test_spans("from a\nfilter b == \"x | y\n# z\"\ntake 1") == "from a > filter b == \"x | y\n# z\" > take 1"
+    assert prql_test_spans("from a\nfilter b > 1\n\\ && c > 2\ntake 1") == "from a > filter b > 1\n\\ && c > 2 > take 1"
+    assert prql_test_spans("from a\nfilter b == \"open\ntake 1") == "from a > filter b == \"open > take 1"
+    assert prql_test_spans("prql target:sql.duckdb\nlet f = x -> x + 1\nlet a = (from b | take 1)\n\nfrom a\ntake 2") ==
+        "from b > take 1 || from a > take 2"
+}
+
+// `^` marks the cursor.
+priv fn prql_test_up_to(marked: str) -> str {
+    let at = std.text.find(marked, "^") ?? 0
+    let t = tab("", marked.replace("^", ""), PRQL)
+    if prql_up_to(t, at) is .Some(range) { range.text.clone() } else { "" }
+}
+
+test "a PRQL query runs up to the step at the cursor" {
+    assert prql_test_up_to("from a\nfil^ter b > 1\ntake 5") == "from a\nfilter b > 1"
+    assert prql_test_up_to("from a\nfilter b > 1^\ntake 5") == "from a\nfilter b > 1"
+    assert prql_test_up_to("from a\n\n^\ntake 5") == "from a"
+    assert prql_test_up_to("from a | ta^ke 5 | sort b") == "from a | take 5"
+    assert prql_test_up_to("let x = (\n  from a\n  take^ 5\n  sort b\n)\nfrom x") == "         \n  from a\n  take 5"
+}
+
+priv fn prql_test_program() -> str needs { Duck } {
+    let program = prql_program()
+    assert !program.is_empty()
+    move program
+}
+
+priv fn prql_test_error(program: str, source: str) -> str needs { std.sys.Process } {
+    let r = prql_compile(program, source)
+    "${source[r.start..r.end]}: ${r.error}"
+}
+
+test "the PRQL compiler reports its errors in words and at the right place" {
+    provide { Duck, std.sys.Host } {
+        let program = prql_test_program()
+        assert prql_compile(program, "from a | take 5").sql.contains("LIMIT")
+        assert prql_compile(program, "from f\nfilter a == \"C:\\\\\" && b == \"x,y  z\"").sql.contains("'x,y  z'")
+        assert prql_test_error(program, "from a\nselect {x}\nfilter yy > 1") == "yy: There is no column \"yy\" at this step. It has a.x."
+        assert prql_test_error(program, "from a\nwhere b > 1") == "where: PRQL has no \"where\". The step is called filter."
+        assert prql_test_error(program, "from a\nfilter b = 1").contains("PRQL compares with ==")
+        assert prql_test_error(program, "from o=orders\njoin c=customers (==id)\nfilter amount > 1") ==
+            "amount: Several tables have this column. Write c.amount or o.amount."
+        // Positions count letters, also behind ones that need several bytes.
+        assert prql_test_error(program, "from ä\nselect {x}\nfilter `ü ö` > 1 && yy == \"é\"").starts_with("`ü ö`: There is no column")
+        assert prql_test_error(program, "from ä # 🦆\nselect {x}\nfilter yy > 1").starts_with("yy: ")
+        assert !prql_compile(program, "let x = 5").error.is_empty()
+    }
+}
+
+test "PRQL runs, stops at the cursor, and only reads" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        new_script(mut s, "setup", "CREATE TABLE orders AS SELECT * FROM (VALUES (1, 'north', 10), (2, 'south', 200), (1, 'north', 300)) t(id, region, amount)")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        new_script(mut s, "sales", "from orders\nfilter amount > 50\naggregate {total = sum amount}", PRQL)
+        assert script_file(s.tabs[s.active].meta.info) == "sales.prql"
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("500")
+
+        place(mut s.tabs[s.active], 15, false)
+        run_editor(mut s, true)
+        assert s.status == "Showing the data after line 2"
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.total == 2 && s.grid.headers.len() == 3
+
+        for source in ["from s\"SELECT 1) t; DROP TABLE orders; --\"", "from s\"SELECT 1 AS id) DELETE FROM orders --\""] {
+            let i = s.active
+            let all = flowscope.Span { start: 0, end: s.tabs[i].doc.len() }
+            editor_replace(mut s.tabs[i], all, source)
+            run_editor(mut s, false)
+            assert !s.grid.busy && s.grid.error.contains("can only read")
+        }
+        let i = s.active
+        let all = flowscope.Span { start: 0, end: s.tabs[i].doc.len() }
+        editor_replace(mut s.tabs[i], all, "from orders\nwhere amount > 50")
+        run_editor(mut s, false)
+        assert s.status == "Line 2: PRQL has no \"where\". The step is called filter."
+        assert error_source_available(s) && s.tabs[i].issues.len() == 1
+        editor_replace(mut s.tabs[i], flowscope.Span { start: 12, end: 17 }, "filter")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && s.grid.total == 2
+    }
+}
+
+priv fn prql_test_schema() -> Vec<flowscope.SchemaTable> {
+    [
+        flowscope.SchemaTable { name: "orders", columns: [flowscope.ColumnSchema { name: "amount", data_type: .Some("INTEGER") }, flowscope.ColumnSchema { name: "customer id" }] },
+        flowscope.SchemaTable { name: "customers", columns: [flowscope.ColumnSchema { name: "name" }] },
+        flowscope.SchemaTable { name: "items", schema: .Some("shop") }
+    ]
+}
+
+priv fn prql_test_offer(source: str) -> str {
+    let t = tab("", source, PRQL)
+    let end = t.doc.len()
+    place(mut t, end, false)
+    prql_complete(mut t, prql_test_schema(), false)
+    let labels: Vec<str> = []
+    for item in t.suggestions { labels.push(item.insert_text.clone()) }
+    std.text.join(labels, ", ")
+}
+
+test "PRQL suggestions follow the steps" {
+    assert prql_test_offer("").starts_with("from , select ")
+    assert prql_test_offer("from ") == "orders, customers, shop.items"
+    assert prql_test_offer("from orders\nfi") == "filter "
+    assert prql_test_offer("from orders\nfilter ").starts_with("amount, `customer id`, sum ")
+    assert prql_test_offer("from orders\nderive net = amount * 2\nfilter ne").starts_with("net, ")
+    assert prql_test_offer("from orders\nselect {total = amount}\nsort ").starts_with("total, sum ")
+    assert prql_test_offer("from orders\ngroup {amount} (\n  agg") == "aggregate "
+    assert prql_test_offer("from orders\ngroup {amount} (aggregate {n = count this})\nsort ").starts_with("amount, n, sum ")
+    assert prql_test_offer("from o=orders\njoin c=customers (==id)\nfilter c.") == "name"
+    assert prql_test_offer("from o=orders\njoin c=customers (==id)\nfilter ").starts_with("o.amount, o.`customer id`, c.name")
+    assert prql_test_offer("from orders\nfilter name == \"am").is_empty()
+    assert prql_test_offer("from orders\nderive {x = math.r").starts_with("round")
+}
+
+test "PRQL tooltips explain steps, functions and where a column comes from" {
+    let source = "from orders\nderive net = amount * 2\nderive {half = net / 2, other = 1}\ngroup {half} (\n  aggregate {total = sum net}\n)\nsort {-total}"
+    let t = tab("", source, PRQL)
+    assert prql_hover(t, prql_test_schema(), 2).starts_with("from   ")
+    assert prql_hover(t, prql_test_schema(), (std.text.find(source, "amount") ?? 0) + 1) == "amount   INTEGER"
+    assert prql_hover(t, prql_test_schema(), (std.text.find(source, "net / 2") ?? 0) + 1) == "net\nnet = amount * 2"
+    assert prql_hover(t, prql_test_schema(), (std.text.rfind(source, "total") ?? 0) + 1) == "total\ntotal = sum net"
+    assert prql_hover(t, prql_test_schema(), (std.text.find(source, "sum net") ?? 0) + 1) == "sum column"
+    assert prql_hover(t, prql_test_schema(), (std.text.find(source, "half}") ?? 0) + 1) == "half\nhalf = net / 2"
+    assert prql_summary(t) == "PRQL, 5 steps"
+}
+
+test "PRQL queries keep their language in links, files and archives" {
+    let item = SharedScript { name: "a", content: "from t", language: PRQL }
+    let same = script_from_link(script_link(item))
+    assert same is .Some(s) && s.language == PRQL && s.content == "from t"
+    assert !std.json.encode(SharedScript { name: "a", content: "SELECT 1" }).contains("language")
+    let items = load_zip(scripts_zip([item.clone(), SharedScript { name: "a", content: "SELECT 1" }])?)?
+    assert items.len() == 2 && items[0].language == PRQL && items[0].name == "a" && items[1].language.is_empty()
+}
+
+test "the first PRQL query asks for its compiler" {
+    provide { Duck, std.sys.Host, RemoteDriver } {
+        let s = State {}
+        s.plugin.next = .Query { task: PrqlTask { kind: "step" } }
+        s.plugin.needed = 4577838
+        show_dialog(mut s, "plugin")
+        plugin_update(mut s, .Accept)
+        assert plugin_running(s) && s.plugin.name == PRQL && s.plugin.total == 4577838
+        assert plugin_progress(s.plugin).starts_with("Downloading PRQL support")
+        s.plugin.failed = "Download cancelled."
+        plugin_finish(mut s)
+        assert s.dialog.kind == "plugin" && s.dialog.error == "Download cancelled." && s.plugin.next is .Query { .. }
+        assert plugin_location(PRQL, 0).starts_with("https://github.com/PRQL/prql/releases/download/0.13.14/")
+    }
+}
+
+priv fn prql_test_state(setup: str) -> State needs { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+    let s = restore("", "")
+    s.db = open_database("")
+    new_script(mut s, "setup", setup)
+    prql_test_run(mut s)
+    assert s.grid.error == ""
+    move s
+}
+
+priv fn prql_test_sql(mut s: State, sql: str) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    new_script(mut s, "sql", sql)
+    prql_test_run(mut s)
+    assert s.grid.error == ""
+}
+
+priv fn prql_test_run(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    run_editor(mut s, false)
+    if s.grid.busy { Duck.wait(s.grid.id) }
+    poll_tabs(mut s)
+}
+
+test "after the download, only the query that asked for it goes on" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE SEQUENCE ticks")
+        defer release_grids(mut s)
+        new_script(mut s, "mine", "from s\"SELECT 7 AS n\"", PRQL)
+        let t = s.tabs[s.active]
+        let task = PrqlTask { tab: t.meta.info.id, rev: t.doc.rev() }
+        s.plugin.next = .Query { task: task.clone() }
+        plugin_finish(mut s)
+        assert s.grid.busy
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some("7")
+        // The query of a link opens while the download goes on.
+        import_script(mut s, SharedScript { name: "link", content: "from s\"SELECT 8 AS n\"", language: PRQL })
+        s.plugin.next = .Query { task: task.clone() }
+        plugin_finish(mut s)
+        assert !s.grid.busy && s.grid.id == 0
+        // The same tab, but another text.
+        let mine = s.tabs.len() - 2
+        activate(mut s, mine)
+        editor_replace(mut s.tabs[mine], flowscope.Span { start: 0, end: 0 }, "# new\n")
+        s.plugin.next = .Query { task }
+        plugin_finish(mut s)
+        assert !s.grid.busy
+    }
+}
+
+test "every PRQL command asks for the compiler, not for something else" {
+    provide { Duck, std.sys.Host, RemoteDriver } {
+        for kind in ["run", "step", "sql", "format"] {
+            let s = State {}
+            let t = document_tab(mut s, "", "from a", "q")
+            set_language(mut t, PRQL)
+            push_tab(mut s, move t)
+            prql_ask(mut s, kind, 4577838)
+            assert s.dialog.kind == "plugin"
+            plugin_update(mut s, .Accept)
+            assert s.plugin.name == PRQL && s.plugin.next is .Query { task } && task.kind == kind
+        }
+        // Another download goes on, and keeps what it was for.
+        let s = State {}
+        let t = document_tab(mut s, "", "from a", "q")
+        push_tab(mut s, move t)
+        plugin_queue(mut s, SQLITE_PLUGIN, 10, .Files)
+        prql_ask(mut s, "run", 4577838)
+        assert s.plugin.name == SQLITE_PLUGIN && s.plugin.next is .Files && !s.status.is_empty()
+    }
+}
+
+test "a PRQL query calls no functions that change data" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE t AS SELECT 1 AS nextval; CREATE SEQUENCE ticks")
+        defer release_grids(mut s)
+        for sql in ["SELECT nextval('ticks')", "SELECT \"NextVal\" ('ticks')", "SELECT * FROM ducklake_expire_snapshots('lake')",
+            "SELECT * FROM postgres_execute('db', 'DROP TABLE a')", "SELECT nextval/**/('ticks')", "SELECT nextval -- x\n('ticks')",
+            "SELECT 1 FROM t WHERE 1 IN (SELECT nextval('ticks'))", "WITH x AS (SELECT nextval('ticks')) SELECT * FROM x", "SELECT * FROM postgres_execute/**/('db', 'x')", "SELECT 1; SELECT 2", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"] {
+            assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql false"
+        }
+        // Only the plan shows what these do.
+        prql_test_sql(mut s, "CREATE MACRO tick() AS nextval('ticks'); CREATE VIEW ticking AS SELECT nextval('ticks') AS n")
+        for source in ["from s\"SELECT tick() AS n\"", "from ticking", "from s\"SELECT * FROM query('SELECT nextval(''ticks'')')\""] {
+            new_script(mut s, "a", source, PRQL)
+            prql_test_run(mut s)
+            assert "$source ${s.grid.error}".contains("can only read data")
+        }
+        new_script(mut s, "b", "SELECT nextval('ticks')")
+        prql_test_run(mut s)
+        assert s.grid.error == "" && s.grid.rows[0][0] == .Some("1")
+        for sql in ["SELECT \"nextval('ticks')\" FROM (SELECT 1 AS \"nextval('ticks')\")", "SELECT nextval FROM t", "SELECT * FROM ducklake_snapshots('lake')", "SELECT 'nextval(1)', count(*) FROM t"] {
+            assert "$sql ${prql_reads(s.grid.id, sql)}" == "$sql true"
+        }
+    }
+}
+
+test "a duplicate of a PRQL query is one too" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("SELECT 1")
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from orders", PRQL)
+        library_update(mut s, .Duplicate)
+        assert is_prql(s.tabs[s.active]) && s.tabs[s.active].doc.text() == "from orders"
+    }
+}
+
+test "a name that PRQL cannot write is not suggested" {
+    let schema: Vec<flowscope.SchemaTable> = [flowscope.SchemaTable { name: "odd", columns: [flowscope.ColumnSchema { name: "a`b" }, flowscope.ColumnSchema { name: "a c" }] }]
+    let t = tab("", "from odd\nselect a", PRQL)
+    place(mut t, 17, false)
+    prql_complete(mut t, schema, false)
+    let labels: Vec<str> = []
+    for item in t.suggestions { if item.kind == "column" { labels.push(item.label.clone()) } }
+    assert labels == ["a c"]
+}
+
+test "PRQL says when its compiler would change a query" {
+    provide { Duck, std.sys.Host } {
+        let program = prql_test_program()
+        // If one of the first assertions fails, the compiler is fixed and its warning can go.
+        for (text, literal) in [("\"it''s\"", "'it''''s'"), ("\"a\\\\'b\"", "'a\\''b'"), ("\"x''{y} \\\"z\\\"\"", "'x''''{y} \"z\"'"), ("'\\'\\''", "''''''")] {
+            let source = "from a\nfilter b == $text"
+            assert !prql_compile(program, source).sql.contains(literal)
+            let issues = prql_warnings(source)
+            assert issues.len() == 1 && issues[0].severity == "warning" && issues[0].span is .Some(span) && source[span.start..span.end] == text
+            let better = issues[0].message.split("Write it in SQL: ")[1].clone()
+            assert prql_compile(program, "from a\nfilter b == $better").sql.contains(literal)
+        }
+        assert prql_compile(program, "from a\nfilter b = null").sql.contains("WHERE NULL") && prql_compile(program, "from a\naggregate {n = count b}").sql.contains("COUNT(*)")
+        for (step, message) in [("filter b = null", "compares with =="), ("aggregate {n = count b}", "s\"count({b})\"")] {
+            let issues = prql_warnings("from a\n$step")
+            assert issues.len() == 1 && issues[0].message.contains(message)
+        }
+        for step in ["filter b == null", "filter b != 1 && c >= 2 && d ~= \"x\"", "aggregate {n = count this}", "aggregate {count = sum b}", "filter (count this) > 1"] {
+            assert prql_warnings("from a\n$step").is_empty()
+        }
+        let twice = "from a\nselect !{b}\nsort d\nselect !{c}"
+        assert !prql_compile(program, twice).sql.contains("b")
+        assert prql_warnings(twice).len() == 1
+        for source in ["from a\nfilter b == \"it's\" # it''s", "from a\nfilter b == s\"'it''s'\"", "from a\nselect !{b, c}",
+            "from a\nselect {b, c, d}\nselect !{b}\nselect !{c}", "from a\nselect !{b}\naggregate {n = count this}\nselect !{n}"] {
+            assert prql_warnings(source).is_empty()
+        }
+    }
+}
+
+test "PRQL explains SQL habits in its own words" {
+    provide { Duck, std.sys.Host } {
+        let program = prql_test_program()
+        let cases = [("filter", "written as: filter condition"), ("join customers", "join side:inner table (condition)"), ("group {a}", "group {columns} (steps)"),
+            ("filter a >", "missing at the end"), ("derive {x = (a + )}", "missing in front of it"), ("left join c (==id)", "join side:left"),
+            ("join c on a.id = c.id", "condition in parentheses"), ("union b", "with append"), ("select distinct a", "group this (take 1)"),
+            ("select *", "all columns without a select"), ("take 5 offset 5", "take 11..20"), ("group by a", "groups with braces"),
+            ("derive x = case when a then 1 end", "case [condition"), ("filter a like \"x%\"", "text.contains"), ("filter a between 1 and 2", "in 10..20"),
+            ("filter a in (1, 2)", "in is a function"), ("filter not a > 1", "\"not\" as !"), ("select {a as b}", "new name first"),
+            ("aggregate {n = count(*)}", "count this"), ("derive x = coalesce(a, 0)", "s\"coalesce("), ("derive x = a::int", "as int"),
+            ("aggregate {n = avg a}", "average"), ("derive {x = lower a}", "text.lower"), ("aggregate x = sum a", "needs braces around it")]
+        for (step, message) in cases {
+            let r = prql_compile(program, "from orders\n$step")
+            assert "$step: ${r.error} ${r.error.contains(message)}" == "$step: ${r.error} true"
+        }
+        // Neither is a word that the compiler knows, or that only has the name of one.
+        for (step, name) in [("aggregate {avg = average amoun}", "amoun"), ("filter length > 90 && titel == \"x\"", "titel"), ("aggregate {x = sum(amoun)}", "amoun"),
+            ("derive {offset = 1, y = titel}", "titel")] {
+            assert "$step: ${prql_compile(program, "from [{length = 1, a = 2}]\n$step").error}".contains("There is no column \"$name\"")
+        }
+        assert prql_warnings("from [{a = 1, b = 2, c = 3}]\nselect !{a}\nselect !{b}").is_empty()
+        assert prql_text_value("\"\"\"aéb\"").is_none()
+        // The word in a text or a comment is no habit.
+        assert prql_test_error(program, "from a\nselect {x}\nfilter yy == \"like in between\" # not as").contains("There is no column \"yy\"")
+    }
+}
+
+test "PRQL suggestions open where something can follow" {
+    let schema: Vec<flowscope.SchemaTable> = [
+        flowscope.SchemaTable { name: "data", columns: [flowscope.ColumnSchema { name: "customer_id" }] },
+        flowscope.SchemaTable { name: "orders", columns: [flowscope.ColumnSchema { name: "region" }, flowscope.ColumnSchema { name: "customer_id" }] },
+        flowscope.SchemaTable { name: "customers", columns: [flowscope.ColumnSchema { name: "region" }, flowscope.ColumnSchema { name: "customer_id" }] },
+        flowscope.SchemaTable { name: "other", columns: [flowscope.ColumnSchema { name: "x" }] }]
+    for (source, first) in [("from ", "orders"), ("from orders\njoin ", "customers (==customer_id)"), ("from orders\nfilter ", "region"),
+        ("from orders\ntake ", ""), ("from orders\nfilter region ", ""), ("from orders ", "")] {
+        let t = tab("", source, PRQL)
+        place(mut t, source.len(), false)
+        prql_complete(mut t, schema, true)
+        let label = if t.suggestions.is_empty() { "" } else { t.suggestions[0].label.clone() }
+        assert "$source: $label" == "$source: $first"
+    }
+    let t = tab("", "from orders\nselect ", PRQL)
+    place(mut t, 19, false)
+    editor_type(mut t, "{", 1)
+    editor_newline(mut t)
+    assert t.doc.text() == "from orders\nselect {\n    \n}" && t.selection.caret == 25
+}
+
+test "PRQL joins two tables by the key that names the other one" {
+    let schema: Vec<flowscope.SchemaTable> = [
+        flowscope.SchemaTable { name: "orders", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "customer_id" }] },
+        flowscope.SchemaTable { name: "customers", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "name" }] },
+        flowscope.SchemaTable { name: "refunds", columns: [flowscope.ColumnSchema { name: "id" }, flowscope.ColumnSchema { name: "order_id" }] },
+        flowscope.SchemaTable { name: "notes", columns: [flowscope.ColumnSchema { name: "id" }] }]
+    let t = tab("", "from o=orders\njoin ", PRQL)
+    place(mut t, 19, false)
+    prql_complete(mut t, schema, true)
+    let labels: Vec<str> = []
+    for item in t.suggestions { if item.label.contains("(") { labels.push(item.label.clone()) } }
+    assert labels == ["customers (this.customer_id == that.id)", "refunds (o.id == that.order_id)"]
+}
+
+test "typing inside of an operator offers nothing" {
+    for text in ["from a\nfilter b = 1", "from a\nfilter b >= 1", "from a\nfilter b != 1"] {
+        for at in 0..text.len() + 1 {
+            let t = tab("", text, PRQL)
+            place(mut t, at, false)
+            prql_complete(mut t, [], true)
+            prql_complete(mut t, [], false)
+            assert t.doc.text() == text && t.prefix <= at
+        }
+    }
+}

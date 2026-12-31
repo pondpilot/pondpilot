@@ -52,6 +52,7 @@ priv fn editor_id_name(text: str) -> str {
 }
 
 priv fn editor_navigate(mut t: Tab, definitions: bool) {
+    if is_prql(t) { t.message = "This is only available for SQL"; return }
     let refs = editor_refs(t, t.selection.caret, definitions, !definitions)
     editor_dismiss(mut t)
     if refs.is_empty() {

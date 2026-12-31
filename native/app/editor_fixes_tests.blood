@@ -197,7 +197,7 @@ test "Fix all resolves overlapping findings as one undo step and drops a reply t
 }
 
 test "Fix all saves the query it changed, even after switching to another tab" {
-    provide { std.sys.Host, ui.WindowHost, std.sys.Threads.Live } {
+    provide { Duck, std.sys.Host, ui.WindowHost, std.sys.Threads.Live } {
         let s = State { tabs: [tab("", "SELECT a,b FROM t"), tab("", "SELECT 2")] }
         s.tabs[0].issues = analyze_sql(EditorJob { ticket: 1, sql: "SELECT a,b FROM t" }).issues
         editor_fix(mut s.tabs[0], true)

@@ -62,6 +62,8 @@ After a restart, inspect the saved preview and rerun a script when you want fres
 
 Remote connections use session-only authentication. Reconnect after restart. Use the connection forms for private values and review what you include in SQL, exports, shared links and reports. Arbitrary extension installation is restricted. The optional MotherDuck extension has separate licensing and availability requirements. On its first connection the plug-in downloads a companion library from MotherDuck into `~/.duckdb`. PondPilot attaches your own databases and shares sent to you, and never changes which databases are attached in your MotherDuck account. Reopen the workspace to switch accounts. Polly, external AI integrations and credential management are outside this port.
 
+**New PRQL Query** in the command palette opens a query in [PRQL](https://prql-lang.org), a language of steps. PondPilot compiles it to SQL with the compiler of the PRQL project, which it downloads once (5 MB) when you first run such a query. **Run up to cursor** shows the data after the step at the caret. **Show generated SQL** opens the SQL as a query of its own. A PRQL query only reads data. Files end in `.prql`.
+
 For Quack, use a server with **protocol 3**. The extension packaged with DuckDB 2.0.1 and the desktop client both use it. DuckDB 1.5.x servers use protocol 1 and are not supported. The older release in the web client's DuckDB 1.5.2 test fixture cannot accept protocol 3 connections. When a local connection fails, check the address, server extension version and TLS setting.
 
 ## Build requirements

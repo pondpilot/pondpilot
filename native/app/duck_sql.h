@@ -317,6 +317,7 @@ static bool drop_index(Query *q) {
 }
 
 static bool materialize(Query *q) {
+    if (q->must_read && (!restore_session(q) || !pond_statement_harmless(q->conn, q->sql, q->error, sizeof(q->error)))) return false;
     free_labels(q);
     q->has_result = false;
     q->counted = false;

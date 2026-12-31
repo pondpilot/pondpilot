@@ -161,8 +161,9 @@ priv fn spotlight_update(mut s: State, move action: SpotlightAction, mut cmds: u
                 return
             }
             if s.settings.open { settings_leave(mut s, true) }
-            let title = std.text.strip_suffix(name, ".sql") ?? name.clone()
-            new_script(mut s, title, "")
+            let language = script_language(name)
+            let title = std.text.strip_suffix(name, script_extension(language)) ?? name.clone()
+            new_script(mut s, title, "", language)
             return
         }
         .Step { by } => {

@@ -74,7 +74,7 @@ priv fn spotlight_rank(label: str, query: str) -> f64 {
 }
 
 priv fn spotlight_title(item: Command) -> str {
-    if item.script { "${item.label}.sql" } else { item.label.clone() }
+    if item.script { "${item.label}${script_extension(item.language)}" } else { item.label.clone() }
 }
 
 priv fn spotlight_sort(mut items: Vec<Command>, by_recent: bool) {

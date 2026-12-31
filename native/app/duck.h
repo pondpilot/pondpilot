@@ -28,6 +28,7 @@ void pond_let_go(uint64_t id);
 bool pond_sqlite_file(const char *path);
 uint64_t pond_plugin_bytes(const char *name); // 0 when installed or not published
 bool pond_plugin_installed(const char *name);
+// The address (0), the unfinished download (1) or the installed file (2).
 int64_t pond_plugin_location(const char *name, uint32_t kind, char *dst, size_t cap);
 bool pond_plugin_install(const char *name);
 bool pond_plugin_remove(const char *name);
@@ -51,6 +52,9 @@ void pond_resume(uint64_t id);
 // approval. A negative count means review failed. Approval covers only the
 // next run of exactly this SQL on this tab. Clear on dismissal or edit.
 int64_t pond_review_attachments(uint64_t id, const char *sql);
+// One statement that reads. The next run, if this is true, also looks at its
+// plan, for what a macro or a view hides. Ask right before that run.
+bool pond_reads(uint64_t id, const char *sql);
 bool pond_approve_attachments(uint64_t id);
 void pond_clear_attachments(uint64_t id);
 // path = approved local path, "alias:NAME", "alias:" to unbind, or "" to

@@ -9,10 +9,13 @@
 #include <duckdb/parser/expression/constant_expression.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
+#include <duckdb/parser/expression/subquery_expression.hpp>
+#include <duckdb/parser/parsed_expression_iterator.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/result_modifier.hpp>
 #include <duckdb/parser/tableref/basetableref.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/planner.hpp>
@@ -42,6 +45,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -745,6 +749,63 @@ PondStatement pond_statement(duckdb_extracted_statements extracted, uint64_t ind
     }
 }
 
+// Functions that change something, although a SELECT calls them.
+static bool changes_data(const string &word) {
+    static const char *const reads[] = {"ducklake_snapshots", "ducklake_current_snapshot", "ducklake_last_committed_snapshot",
+        "ducklake_table_info", "ducklake_table_insertions", "ducklake_table_deletions", "ducklake_table_changes",
+        "ducklake_list_files", "ducklake_options", "ducklake_settings"};
+    const auto name = StringUtil::Lower(word);
+    if (name == "nextval" || name == "setval") return true;
+    if (StringUtil::EndsWith(name, "_execute") || StringUtil::EndsWith(name, "_attach")) return true;
+    return StringUtil::StartsWith(name, "ducklake_") &&
+           std::none_of(std::begin(reads), std::end(reads), [&](const char *known) { return name == known; });
+}
+
+// Looks at every function that the statement names, also inside of subqueries.
+static bool names_change(QueryNode &node);
+
+static bool names_change(ParsedExpression &expr) {
+    if (expr.GetExpressionClass() == ExpressionClass::FUNCTION &&
+        changes_data(expr.Cast<FunctionExpression>().FunctionName().GetIdentifierName())) return true;
+    if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY &&
+        names_change(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node)) return true;
+    bool found = false;
+    ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { found = found || names_change(child); });
+    return found;
+}
+
+static bool names_change(QueryNode &node) {
+    bool found = false;
+    ParsedExpressionIterator::EnumerateQueryNodeChildren(node, [&](unique_ptr<ParsedExpression> &child) {
+        found = found || (child && names_change(*child));
+    });
+    for (auto &part : node.cte_map.map) found = found || (part.second->query_node && names_change(*part.second->query_node));
+    return found;
+}
+
+// One statement that only reads. A WITH can hold a DELETE, but only at the top.
+bool pond_statement_reads(duckdb_connection conn, const char *sql) {
+    try {
+        const auto statements = reinterpret_cast<Connection *>(conn)->ExtractStatements(sql);
+        if (statements.size() != 1 || statements[0]->type != StatementType::SELECT_STATEMENT) return false;
+        auto &select = *statements[0]->Cast<SelectStatement>().node;
+        for (const auto &part : select.cte_map.map) {
+            const auto &node = part.second->query_node;
+            if (!node) return false;
+            switch (node->type) {
+            case QueryNodeType::SELECT_NODE:
+            case QueryNodeType::SET_OPERATION_NODE:
+            case QueryNodeType::RECURSIVE_CTE_NODE:
+            case QueryNodeType::CTE_NODE: break;
+            default: return false;
+            }
+        }
+        return !names_change(select);
+    } catch (...) {
+        return false;
+    }
+}
+
 // A syntax error makes duckdb_extract_statements discard every statement.
 // On that error path only, locate the failing statement by parsing each
 // token-delimited span. No statement is bound or executed here.
@@ -1229,6 +1290,39 @@ static void inspect_plan(ClientContext &ctx, LogicalOperator &op, LivePlan &plan
     for (auto &child : op.children) {
         if (plan.direct) inspect_plan(ctx, *child, plan);
     }
+}
+
+// The plan also has what macros, views and query('...') stand for.
+static bool plan_changes(LogicalOperator &op) {
+    if (op.type == LogicalOperatorType::LOGICAL_GET &&
+        changes_data(op.Cast<LogicalGet>().function.GetName().GetIdentifierName())) return true;
+    bool found = false;
+    std::function<void(Expression &)> look = [&](Expression &expr) {
+        if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+            changes_data(expr.Cast<BoundFunctionExpression>().Function().GetName().GetIdentifierName())) found = true;
+        ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { look(child); });
+    };
+    LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) { look(**expr); });
+    for (auto &child : op.children) found = found || plan_changes(*child);
+    return found;
+}
+
+bool pond_statement_harmless(duckdb_connection conn, const char *sql, char *error, size_t size) {
+    bool changes = false;
+    try {
+        auto &connection = *reinterpret_cast<Connection *>(conn);
+        auto &ctx = *connection.context;
+        auto statements = connection.ExtractStatements(sql);
+        ctx.RunFunctionInTransaction([&] {
+            Planner planner(ctx);
+            planner.CreatePlan(std::move(statements[0]));
+            changes = plan_changes(*planner.plan);
+        });
+    } catch (...) {
+        // Running the query reports what is wrong with it.
+    }
+    if (changes) std::snprintf(error, size, "%s", POND_ONLY_READS);
+    return !changes;
 }
 
 // Equal sort keys can change places between two pages. End every sort with

@@ -9,6 +9,8 @@ priv struct EditorJob {
     severity: u64 = 2
     disabled: Vec<str> = []
     fix: bool = false
+    // The PRQL compiler, for a query in PRQL.
+    program: str = ""
 }
 
 priv struct EditorReport {
@@ -21,14 +23,16 @@ priv struct EditorReport {
     fixed: Option<str> = .None
 }
 
+priv fn editor_user_table(table: flowscope.SchemaTable) -> bool {
+    if table.catalog is .Some(db) && db is "temp" | "system" { return false }
+    if table.schema is .Some(name) && name is "information_schema" | "pg_catalog" | "pg_toast" | "pg_temp_1" | "pg_toast_temp_1" { return false }
+    !(table.name.starts_with("duckdb_") || table.name.starts_with("sqlite_") || table.name.starts_with("pragma_"))
+}
+
 priv fn editor_schema_metadata(move tables: Vec<flowscope.SchemaTable>, defaults: SessionDefaults) -> flowscope.SchemaMetadata {
     let catalog = if defaults.catalog.is_empty() { "pondpilot" } else { defaults.catalog.clone() }
     let schema = if defaults.schema.is_empty() { "main" } else { defaults.schema.clone() }
-    tables.retain { table =>
-        if table.catalog is .Some(db) && db is "temp" | "system" { return false }
-        if table.schema is .Some(name) && name is "information_schema" | "pg_catalog" | "pg_toast" | "pg_temp_1" | "pg_toast_temp_1" { return false }
-        !(table.name.starts_with("duckdb_") || table.name.starts_with("sqlite_") || table.name.starts_with("pragma_"))
-    }
+    tables.retain { table => editor_user_table(table) }
     flowscope.SchemaMetadata { tables: move tables,
         default_catalog: .Some(catalog.clone()), default_schema: .Some(schema.clone()),
         search_path: .Some([flowscope.SchemaNamespaceHint { catalog: .Some(move catalog), schema: move schema }]) }
@@ -107,24 +111,30 @@ priv fn analyze_sql(move job: EditorJob) -> EditorReport {
 }
 
 
-priv fn analyze_jobs(move worker: Worker<EditorJob, EditorReport>) {
+priv fn analyze_prql(job: EditorJob) -> EditorReport needs { std.sys.Process } {
+    let result = prql_compile(job.program, job.sql)
+    EditorReport { ticket: job.ticket, issues: if result.error.is_empty() { prql_warnings(job.sql) } else { [prql_issue(result)] } }
+}
+
+priv fn analyze_jobs(move worker: Worker<EditorJob, EditorReport>) needs { std.sys.Process } {
     defer release_worker(move worker)
     loop {
         let job = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
-        if worker.replies.send(analyze_sql(move job)) is .Err(_) { return }
+        let report = if job.program.is_empty() { analyze_sql(move job) } else { analyze_prql(job) }
+        if worker.replies.send(move report) is .Err(_) { return }
     }
 }
 
 @inline
 priv fn with_editor_worker(body: |std.sync.Channel<EditorJob>, std.sync.Channel<EditorReport>| -> u8) -> u8
-    needs { std.sys.Threads, std.sys.Stdio } {
+    needs { std.sys.Threads, std.sys.Stdio, std.sys.Process } {
     let .Some(worker) = start_worker<EditorJob, EditorReport>("editor", analyze_jobs) else { return 2 }
     defer finish_worker(move worker)
     body(worker.jobs, worker.replies)
 }
 
 test "editor uses bounded background analysis" {
-    provide { std.sys.Threads.Live, std.sys.Stdio.Null } {
+    provide { std.sys.Threads.Live, std.sys.Stdio.Null, std.sys.SystemProcess } {
         let code = with_editor_worker { jobs, reports =>
             assert jobs.try_send(EditorJob { ticket: 1, sql: "select 1,2+3 from test" }) is .Ok(_)
             let report = reports.recv() catch { std.sync.ChannelClosed {} => return 1 }
@@ -188,7 +198,7 @@ priv fn editor_deliver(mut s: State, move report: EditorReport) -> Option<u64> {
 }
 
 priv fn editor_poll(mut s: State, jobs: std.sync.Channel<EditorJob>, reports: std.sync.Channel<EditorReport>,
-    mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, ui.WindowHost } {
+    mut cmds: ui.Cmds<Msg>) needs { Duck, std.sys.Clock, ui.WindowHost } {
     let i = s.active
     loop {
         let .Ok(report) = reports.try_recv() else { break }
@@ -221,8 +231,9 @@ priv fn editor_poll(mut s: State, jobs: std.sync.Channel<EditorJob>, reports: st
     editor_analyze_tab(mut s, i, jobs)
 }
 
-priv fn editor_analyze_tab(mut s: State, i: u64, jobs: std.sync.Channel<EditorJob>) {
+priv fn editor_analyze_tab(mut s: State, i: u64, jobs: std.sync.Channel<EditorJob>) needs { Duck } {
     if jobs.len() != 0 { return }
+    if is_prql(s.tabs[i]) { editor_analyze_prql(mut s, i, jobs); return }
     if s.tabs[i].fix_wanted {
         s.editor_ticket += 1
         let job = EditorJob { ticket: s.editor_ticket, sql: s.tabs[i].doc.to_str(), disabled: s.prefs.disabled.clone(), fix: true }
@@ -247,9 +258,31 @@ priv fn editor_analyze_tab(mut s: State, i: u64, jobs: std.sync.Channel<EditorJo
     }
 }
 
+priv fn editor_analyze_prql(mut s: State, i: u64, jobs: std.sync.Channel<EditorJob>) needs { Duck } {
+    s.tabs[i].fix_wanted = false
+    if !s.tabs[i].dirty { return }
+    let program = prql_program()
+    if program.is_empty() || !(s.tabs[i].tokens.any { token => token.kind != "comment" }) {
+        s.tabs[i].dirty = false
+        if program.is_empty() { s.tabs[i].source_hint = "Run the query to add PRQL support" }
+        return
+    }
+    s.editor_ticket += 1
+    let job = EditorJob { ticket: s.editor_ticket, sql: s.tabs[i].doc.to_str(), program: move program }
+    if jobs.try_send(move job) is .Ok(_) {
+        s.tabs[i].ticket = s.editor_ticket
+        s.tabs[i].dirty = false
+    }
+}
+
 priv fn editor_suggest(mut s: State, automatic: bool) {
     let schema = editor_schema(s)
     let i = s.active
+    if is_prql(s.tabs[i]) {
+        schema.retain { table => editor_user_table(table) }
+        prql_complete(mut s.tabs[i], schema, automatic)
+        return
+    }
     complete_schema(mut s.tabs[i], move schema, s.functions, automatic)
 }
 
@@ -416,6 +449,8 @@ priv fn accept(mut t: Tab, index: u64) {
     editor_replace(mut t, flowscope.Span { start, end }, text)
     place(mut t, if !function { last } else if next_is_open { last + 1 } else { last - 1 }, false)
     t.auto_open = function
+    // `filter ` goes on with the columns.
+    if is_prql(t) && text.ends_with(" ") { t.quick = true }
 }
 
 priv struct EditorSignature {
@@ -446,6 +481,7 @@ priv fn editor_signature(t: Tab, functions: Vec<SqlFunction>, at: u64) -> str {
 }
 
 priv fn editor_signature_info(t: Tab, functions: Vec<SqlFunction>, at: u64) -> EditorSignature {
+    if is_prql(t) { return EditorSignature {} }
     let cursor = token_at(t, at)
     let level: u64 = 0
     let param: u64 = 0
@@ -600,7 +636,7 @@ test "lint patches preserve UTF-8, undo as one operation and reject invalid span
     assert filtered.issues.is_empty()
 }
 test "large scripts debounce diagnostics and always submit the latest revision" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { Duck, std.sys.Host, ui.WindowHost } {
         let sql = "select 1; "
         for _ in 0..13 { sql.push(sql.clone()) }
         let s = State { tabs: [tab("", sql)] }

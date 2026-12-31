@@ -25,6 +25,7 @@ priv struct Command {
     icon: AppIcon = .Table
     shortcut: bool = false
     script: bool = false
+    language: str = ""
     recent: i64 = 0
     rank: f64 = 0.0
     order: str = ""
@@ -93,6 +94,7 @@ priv fn spotlight_quick(quick: SpotlightQuick) -> Msg {
 
 priv fn spotlight_query_actions(mut items: Vec<Command>) {
     command(mut items, "New Query", "Ctrl Alt N", .Plus, spotlight_quick(.Query))
+    command(mut items, "New PRQL Query", "", .Plus, .NewPrql)
     command(mut items, "New Comparison", "Ctrl Alt C", .Compare, spotlight_quick(.Comparison))
     command(mut items, "Import Queries", "Ctrl I", .FileImport, spotlight_quick(.Import))
     command(mut items, "Import From URL", "", .Link, .Library { action: .ImportLink })
@@ -164,6 +166,7 @@ priv fn spotlight_desktop_actions(s: State, mut entries: Vec<Command>, term: str
             command(mut edit, "Run all statements", "Ctrl Enter", .Play, .Run)
             command(mut edit, "Run selection or current statement", "Ctrl Shift Enter", .Play, .RunCurrent)
         }
+        if is_prql(s.tabs[s.active]) { command(mut edit, "Show generated SQL", "", .Code, .PrqlSql) }
         command(mut edit, "Editor commands", "F1", .Keyboard, .Edit { action: .Open { panel: .Commands } })
         command(mut edit, "Find in editor", "Ctrl F", .Search, .Edit { action: .Open { panel: .Find } })
         command(mut edit, "Find and replace", "Ctrl H", .Search, .Edit { action: .Open { panel: .Replace } })
@@ -201,7 +204,7 @@ priv fn spotlight_modes() -> Vec<Command> {
 priv fn spotlight_document(mut queries: Vec<Command>, mut comparisons: Vec<Command>, info: TabInfo) {
     if info.kind != "script" && info.kind != "comparison" { return }
     let query = info.kind == "script"
-    let item = Command { label: info.name.clone(), script: query, recent: info.recent, icon: if query { .Code } else { .Compare },
+    let item = Command { label: info.name.clone(), script: query, language: info.language.clone(), recent: info.recent, icon: if query { .Code } else { .Compare },
         msg: .Library { action: .PinScript { id: info.id } } }
     if query { queries.push(move item) } else { comparisons.push(move item) }
 }

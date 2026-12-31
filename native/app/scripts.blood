@@ -2,7 +2,14 @@ namespace pond
 
 // This wire format is also consumed by the web shared-script route.
 @derive(std.Json)
-priv struct SharedScript { name: str, content: str }
+priv struct SharedScript {
+    name: str
+    content: str
+    // Links to SQL queries leave it out, as before there was another language.
+    @std.Json(omit_empty: true) language: str = ""
+}
+
+priv fn script_language(path: str) -> str { if std.text.lower(path).ends_with(".prql") { PRQL } else { "" } }
 
 @derive(std.Json)
 priv struct Version {
@@ -133,7 +140,8 @@ priv fn script_from_link(link: str) -> Option<SharedScript> {
 }
 
 // Only archive leaf names are imported. No entry is ever extracted to a path.
-priv fn script_filename(name: str) -> str {
+priv fn script_filename(name: str, language: str = "") -> str {
+    let ending = script_extension(language)
     let safe = ""
     let space = false
     let start: u64 = 0
@@ -152,18 +160,18 @@ priv fn script_filename(name: str) -> str {
         if space { safe.push(" ") }
         safe.push("_")
     }
-    if safe.is_empty() { return "query.sql" }
-    "$safe.sql"
+    if safe.is_empty() { return "query$ending" }
+    "$safe$ending"
 }
 
 priv fn scripts_zip(scripts: [SharedScript]) -> Vec<u8> fails { zip.Error } {
     let archive = zip.Archive.new()
     let names = Map.new<str, bool>()
     for script in scripts {
-        let filename = script_filename(script.name)
+        let filename = script_filename(script.name, script.language)
         let n: u64 = 1
         while names.contains(std.text.lower(filename)) {
-            filename = script_filename("${script.name}_$n")
+            filename = script_filename("${script.name}_$n", script.language)
             n += 1
         }
         names.insert(std.text.lower(filename), true)
@@ -184,11 +192,13 @@ priv fn load_zip(bytes: [u8]) -> Vec<SharedScript> fails { zip.Error, std.Malfor
     let scripts: Vec<SharedScript> = []
     for item in archive.entries() {
         let name = filename(item.path)
-        if !std.text.lower(name).ends_with(".sql") || name.len() <= 4 { continue }
+        let language = script_language(name)
+        let ending = script_extension(language)
+        if !std.text.lower(name).ends_with(ending) || name.len() <= ending.len() { continue }
         let sql = std.text.from_utf8(archive.bytes(item.path, zip.Options.default())?)?
         let nul = std.text.find(sql, "\0") ?? sql.len()
         if nul != sql.len() { fail std.Malformed { at: nul } }
-        scripts.push(SharedScript { name: name[0..name.len() - 4].clone(), content: script_without_bom(sql) })
+        scripts.push(SharedScript { name: name[0..name.len() - ending.len()].clone(), content: script_without_bom(sql), language: move language })
     }
     move scripts
 }

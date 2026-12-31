@@ -37,24 +37,25 @@ test "spotlight home, search modes and pages keep their own actions and fallback
         let s = restore("", "")
         let home = spotlight_entries(s)
         assert home[0].label == "New Query" && home[0].msg is .New
-        assert home[1].msg is .NewComparison
-        assert home[2].msg is .Library { action: .Import }
-        assert home[3].msg is .Library { action: .ImportLink }
-        assert home[4].msg is .Edit { action: .Format }
-        assert home[5].msg is .Files { action: .Open }
-        assert home[6].msg is .Files { action: .Folder }
-        assert home[7].msg is .Remote { action: .Open }
-        assert home[5].hint == shortcut_label("Ctrl D")
-        assert home[7].hint == shortcut_label("Ctrl Alt D")
-        assert home[8].msg is .Tab { action: .CloseAll }
-        assert home[9].msg is .Tab { action: .CloseOthers }
-        assert home[10].msg is .Settings { action: .Toggle { setting: .Minimap, enabled: true } }
-        assert home[11].msg is .SpotlightNav { action: .Page { page: .Sources } }
-        assert home[12].msg is .SpotlightNav { action: .Page { page: .Queries } }
-        assert home[13].msg is .Settings { action: .Open }
-        assert home[14].msg is .Settings { action: .Docs }
-        assert home[15].msg is .Settings { action: .Issues }
-        assert home[16].msg is .SpotlightNav { action: .Page { page: .Shortcuts } }
+        assert home[1].msg is .NewPrql
+        assert home[2].msg is .NewComparison
+        assert home[3].msg is .Library { action: .Import }
+        assert home[4].msg is .Library { action: .ImportLink }
+        assert home[5].msg is .Edit { action: .Format }
+        assert home[6].msg is .Files { action: .Open }
+        assert home[7].msg is .Files { action: .Folder }
+        assert home[8].msg is .Remote { action: .Open }
+        assert home[6].hint == shortcut_label("Ctrl D")
+        assert home[8].hint == shortcut_label("Ctrl Alt D")
+        assert home[9].msg is .Tab { action: .CloseAll }
+        assert home[10].msg is .Tab { action: .CloseOthers }
+        assert home[11].msg is .Settings { action: .Toggle { setting: .Minimap, enabled: true } }
+        assert home[12].msg is .SpotlightNav { action: .Page { page: .Sources } }
+        assert home[13].msg is .SpotlightNav { action: .Page { page: .Queries } }
+        assert home[14].msg is .Settings { action: .Open }
+        assert home[15].msg is .Settings { action: .Docs }
+        assert home[16].msg is .Settings { action: .Issues }
+        assert home[17].msg is .SpotlightNav { action: .Page { page: .Shortcuts } }
         s.dialog.value = "&"
         let blank = spotlight_entries(s)
         assert blank.len() == 1 && blank[0].label == "Create new query"
@@ -76,8 +77,8 @@ test "spotlight home, search modes and pages keep their own actions and fallback
         assert !(spotlight_entries(s).any { item => item.script || item.group == "Comparisons" })
         s.dialog.spotlight.page = .Queries
         let page = spotlight_entries(s)
-        assert page.len() == 7 && page[5].group == "Recent Queries" && page[6].group == "Comparisons"
-        assert spotlight_title(page[5]) == "Revenue.sql"
+        assert page.len() == 8 && page[6].group == "Recent Queries" && page[7].group == "Comparisons"
+        assert spotlight_title(page[6]) == "Revenue.sql"
         s.dialog.value = "&"
         let scripts = spotlight_entries(s)
         assert scripts.len() == 1 && scripts[0].script

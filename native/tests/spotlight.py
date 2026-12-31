@@ -297,7 +297,7 @@ def exercise(mode, stack):
         entry("SQL editor", second)
         saved(["query", "query_1"], 1)
         open_menu()
-        for _ in range(8):
+        for _ in range(9):
             key("Down")
         find("button", "Close All Tabs", selected=True)
         screenshot("close")
@@ -537,6 +537,46 @@ def exercise(mode, stack):
         key("Return")
         entry("SQL editor", "select 0")
         assert all(path.read_text() == f"select {i}" for i, path in enumerate(files))
+        quit_app()
+
+        # A PRQL query, from the palette to a restart. It is typed like a user
+        # would, so the suggestions must not get in the way.
+        state_file.unlink()
+        csv.write_text("region,amount\nnorth,10\nsouth,200\nnorth,300\n")
+        start("prql", str(csv))
+        persisted("sales registration", lambda state, tab: len(tab["cache"]["rows"]) == 3)
+        action("New PRQL Query")
+        entry("SQL editor", "")
+        for i, step in enumerate(("from sales", "filter amount > 50", "derive net = amount / 2", "sort net")):
+            if i:
+                key("Return")
+            text(step)
+            key("Escape")
+        query = "from sales\nfilter amount > 50\nderive net = amount / 2\nsort net"
+        entry("SQL editor", query)
+        key("ctrl+Return")
+        state = persisted("PRQL result", lambda state, tab: tab["cache"]["headers"] == ["region", "amount", "net"])
+        tab = state["tabs"][state["active"]]
+        assert tab["cache"]["rows"] == [["south", "200", "100.0"], ["north", "300", "150.0"]]
+        assert tab["info"]["language"] == "prql" and tab["sql"] == query
+        screenshot("prql")
+        for _ in range(2):
+            key("Up")
+        key("ctrl+shift+Return")
+        persisted("rows up to the cursor", lambda state, tab: tab["cache"]["headers"] == ["region", "amount"]
+                  and len(tab["cache"]["rows"]) == 2)
+        key("ctrl+a")
+        text("from sales")
+        key("Return")
+        text("where amount > 50")
+        key("Escape")
+        key("ctrl+Return")
+        wait_for("PRQL error", lambda: any('The step is called filter.' in (node.get_name() or "") for node in nodes()))
+        screenshot("prql-error")
+        key("ctrl+z")
+        quit_app()
+        start("prql-restored")
+        wait_for("PRQL title", lambda: any((node.get_name() or "").endswith(".prql") for node in nodes()))
     except Exception:
         if app.poll() is None:
             screenshot("failure")

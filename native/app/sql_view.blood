@@ -30,7 +30,7 @@ priv fn editor_token_color(t: Tab, index: u64, p: Palette) -> ui.Color {
         "string" | "quoted" => p.green
         "comment" => p.muted
         _ => {
-            if sql_keyword(token.upper) { return p.accent }
+            if if is_prql(t) { prql_keyword(token.text) } else { sql_keyword(token.upper) } { return p.accent }
             if token.ident() && index + 1 < t.tokens.len() && t.tokens[index + 1].text == "(" { return p.gold }
             if token.text is "(" | ")" | "[" | "]" | "{" | "}" {
                 return match token.depth % 3 { 0 => p.muted, 1 => p.green, _ => p.gold }

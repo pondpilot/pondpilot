@@ -106,9 +106,9 @@ test "spotlight handles click and keyboard close all and preserves either first 
                 scene_test_click(mut scene, mut s, spotlight_result_id(0))
             } else {
                 spotlight_test_search(mut scene, mut s, "")
-                for i in 0..8 { spotlight_test_key(mut scene, mut s, .Down) }
-                assert s.dialog.choice == 8 && s.dialog.spotlight.list.offset() > 0
-                let .Some(row) = scene.rect_of(spotlight_result_id(8)) else { assert false; return }
+                for i in 0..9 { spotlight_test_key(mut scene, mut s, .Down) }
+                assert s.dialog.choice == 9 && s.dialog.spotlight.list.offset() > 0
+                let .Some(row) = scene.rect_of(spotlight_result_id(9)) else { assert false; return }
                 let .Some(footer) = scene.rect_of(spotlight_panel_id().child("footer")) else { assert false; return }
                 assert row.y + row.h <= footer.y
                 spotlight_test_key(mut scene, mut s, .Enter)
