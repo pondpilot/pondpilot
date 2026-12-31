@@ -483,6 +483,19 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
     const mountedRef = useRef(true);
     const [assistantVisible, setAssistantVisible] = useState(false);
     const [structuredResponseVisible, setStructuredResponseVisible] = useState(false);
+    // Monaco keeps the callbacks from the first render.
+    const latest = {
+      onKeyDown,
+      onCursorChange,
+      onRun,
+      onRunSelection,
+      onBlur,
+      preferences,
+      updatePreference,
+      isAssistantOpen: assistantVisible || structuredResponseVisible,
+    };
+    const latestRef = useRef(latest);
+    latestRef.current = latest;
 
     const schemaCacheKey = useMemo(() => (schema ? JSON.stringify(schema) : ''), [schema]);
 
@@ -1158,7 +1171,11 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       disposablesRef.current.push(
         editor.onDidChangeCursorPosition((event: monaco.editor.ICursorPositionChangedEvent) => {
           const offset = editorModel ? editorModel.getOffsetAt(event.position) : 0;
-          onCursorChange?.(offset, event.position.lineNumber, event.position.column);
+          latestRef.current.onCursorChange?.(
+            offset,
+            event.position.lineNumber,
+            event.position.column,
+          );
           if (editorModel) {
             cursorOffsetRef.current = offset;
             updateStatementHighlight(editorModel, offset);
@@ -1168,7 +1185,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
 
       disposablesRef.current.push(
         editor.onDidBlurEditorText(() => {
-          onBlur();
+          latestRef.current.onBlur();
         }),
       );
 
@@ -1209,11 +1226,9 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         }),
       );
 
-      if (onKeyDown) {
-        disposablesRef.current.push(
-          editor.onKeyDown((event: monaco.IKeyboardEvent) => onKeyDown(event)),
-        );
-      }
+      disposablesRef.current.push(
+        editor.onKeyDown((event: monaco.IKeyboardEvent) => latestRef.current.onKeyDown?.(event)),
+      );
 
       addEditorCommand(editor, monacoInstance.KeyCode.Tab, () => {
         const controller = editor.getContribution('editor.contrib.suggestController') as {
@@ -1231,25 +1246,25 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       });
 
       addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Enter, () => {
-        onRun?.();
+        latestRef.current.onRun?.();
       });
 
       addEditorCommand(
         editor,
         monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyMod.Shift | monacoInstance.KeyCode.Enter,
         () => {
-          onRunSelection?.();
+          latestRef.current.onRunSelection?.();
         },
       );
 
       addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Equal, () => {
-        const newFontSize = Math.min(2, preferences.fontSize + 0.1);
-        updatePreference('fontSize', newFontSize);
+        const newFontSize = Math.min(2, latestRef.current.preferences.fontSize + 0.1);
+        latestRef.current.updatePreference('fontSize', newFontSize);
       });
 
       addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Minus, () => {
-        const newFontSize = Math.max(0.4, preferences.fontSize - 0.1);
-        updatePreference('fontSize', newFontSize);
+        const newFontSize = Math.max(0.4, latestRef.current.preferences.fontSize - 0.1);
+        latestRef.current.updatePreference('fontSize', newFontSize);
       });
 
       addEditorCommand(
@@ -1264,7 +1279,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
 
       addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyI, () => {
         if (editorRef.current) {
-          if (assistantVisible || structuredResponseVisible) {
+          if (latestRef.current.isAssistantOpen) {
             hideAIAssistant(editorRef.current);
           } else {
             showAIAssistant(editorRef.current);

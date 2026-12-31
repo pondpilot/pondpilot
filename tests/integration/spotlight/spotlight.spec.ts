@@ -122,3 +122,17 @@ test('A command comes before a new script with its name', async ({ page, openSpo
   await page.getByTestId('spotlight-search').fill('monthly report');
   await expect(actions).toHaveText([/Create "monthly report" query/]);
 });
+
+test('Ctrl+K opens the menu from the comparison of versions', async ({
+  page,
+  createScriptViaSpotlight,
+  fillScript,
+}) => {
+  await createScriptViaSpotlight();
+  await fillScript('select 1');
+  await page.keyboard.press('ControlOrMeta+s');
+  await page.getByTestId('version-history-button').click();
+  await page.locator('.monaco-diff-editor .editor.modified').click();
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.getByTestId('spotlight-search')).toBeFocused();
+});

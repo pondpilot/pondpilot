@@ -1,3 +1,4 @@
+import { Spotlight } from '@mantine/spotlight';
 import { loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
 
@@ -18,11 +19,12 @@ import 'monaco-editor/esm/vs/editor/contrib/wordHighlighter/browser/wordHighligh
 
 loader.config({ monaco });
 
-// Ctrl+K opens the command palette. Monaco has shortcuts that start with the same key, so it would
-// also wait for a second one, and swallow the next letter in any editor.
+// Monaco has shortcuts that start with Ctrl+K, so it would wait for a second key and swallow the
+// next letter in any editor. In this app, the keys open the command palette.
+monaco.editor.registerCommand('pondpilot.openPalette', () => Spotlight.open());
 monaco.editor.addKeybindingRule({
   keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK,
-  command: null,
+  command: 'pondpilot.openPalette',
 });
 
 export { monaco };
