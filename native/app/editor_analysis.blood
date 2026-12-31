@@ -124,7 +124,7 @@ priv fn analyze_prql(job: EditorJob) -> EditorReport needs { std.sys.Process } {
     let counted = job.counted.clone()
     for step in mut counted { step.sql = prql_compile(job.program, step.text).sql }
     EditorReport { ticket: job.ticket, part: job.part.clone(), part_sql: move sql, counted: move counted,
-        issues: if result.error.is_empty() { [] } else { [prql_issue(result)] } }
+        issues: if result.error.is_empty() { prql_warnings(job.sql) } else { [prql_issue(result)] } }
 }
 
 priv fn analyze_jobs(move worker: Worker<EditorJob, EditorReport>) needs { std.sys.Process } {

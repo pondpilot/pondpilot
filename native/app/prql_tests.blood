@@ -566,3 +566,25 @@ test "the table does not change below an open export" {
         assert s.grid.busy
     }
 }
+
+test "PRQL says when its compiler would change a query" {
+    provide { Duck, std.sys.Host } {
+        let program = prql_test_program()
+        // If one of the first assertions fails, the compiler is fixed and its warning can go.
+        for (text, literal) in [("\"it''s\"", "'it''''s'"), ("\"a\\\\'b\"", "'a\\''b'"), ("\"x''{y} \\\"z\\\"\"", "'x''''{y} \"z\"'"), ("'\\'\\''", "''''''")] {
+            let source = "from a\nfilter b == $text"
+            assert !prql_compile(program, source).sql.contains(literal)
+            let issues = prql_warnings(source)
+            assert issues.len() == 1 && issues[0].severity == "warning" && issues[0].span is .Some(span) && source[span.start..span.end] == text
+            let better = issues[0].message.split("Write it in SQL: ")[1].clone()
+            assert prql_compile(program, "from a\nfilter b == $better").sql.contains(literal)
+        }
+        let twice = "from a\nselect !{b}\nsort d\nselect !{c}"
+        assert !prql_compile(program, twice).sql.contains("b")
+        assert prql_warnings(twice).len() == 1
+        for source in ["from a\nfilter b == \"it's\" # it''s", "from a\nfilter b == s\"'it''s'\"", "from a\nselect !{b, c}",
+            "from a\nselect {b, c, d}\nselect !{b}\nselect !{c}", "from a\nselect !{b}\naggregate {n = count this}\nselect !{n}"] {
+            assert prql_warnings(source).is_empty()
+        }
+    }
+}
