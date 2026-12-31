@@ -5,6 +5,7 @@ import { getPrqlCompletionContext, PrqlColumn } from '@utils/prql/completion';
 import {
   explainCompilerError,
   findPrqlWarnings,
+  PrqlFix,
   PrqlProblem,
   PrqlWarning,
 } from '@utils/prql/fixes';
@@ -233,7 +234,10 @@ export class PrqlLive {
     }
     if (!result.ok) {
       const [error] = result.errors;
-      this.setProblems([explainCompilerError(source, error)]);
+      const problem = explainCompilerError(source, error);
+      const fixes = await this.keepReadable(source, problem.fixes);
+      if (signal.aborted) return;
+      this.setProblems([{ ...problem, fixes }]);
       onStatus(isTrusted ? 'on' : 'foreign');
       if (showsStep) await this.showStep();
       if (isTrusted && /^ambiguous name/i.test(error.message)) {
@@ -537,6 +541,21 @@ export class PrqlLive {
     return rows.flatMap(([value, count]) =>
       value === null ? [] : [{ value, count: Number(count) }],
     );
+  }
+
+  /** Without the corrections that the compiler cannot even read. */
+  private async keepReadable(source: string, fixes: PrqlFix[]): Promise<PrqlFix[]> {
+    const checks = fixes.map(async ({ edits }) => {
+      const result = await compilePrql(applyEdits(source, { edits })).catch(() => null);
+      if (!result || result.ok) return true;
+      // The next error can be in another step, or be the next thing to correct.
+      const [{ message, span }] = result.errors;
+      const [{ start, text }] = edits;
+      const isHere = !!span && span.start >= start && span.start <= start + text.length;
+      return !(isHere && /^(?:expected one of|unexpected)/i.test(message));
+    });
+    const areReadable = await Promise.all(checks);
+    return fixes.filter((_, index) => areReadable[index]);
   }
 
   /** Leaves out the tables that do not have the column of an error. */

@@ -128,6 +128,33 @@ describe('PRQL completion', () => {
     expect(items).toContain('math.round');
   });
 
+  it('joins two tables by the key that names the other one', () => {
+    const table = (name: string, columns: string[]) => ({
+      catalog: 'pondpilot',
+      schema: 'main',
+      name,
+      columns: columns.map((column) => ({ name: column })),
+    });
+    const shop: SchemaMetadata = {
+      ...schema,
+      tables: [
+        table('orders', ['id', 'customer_id']),
+        table('customers', ['id', 'name']),
+        table('refunds', ['id', 'order_id']),
+        table('notes', ['id']),
+      ],
+    };
+    const labels = getPrqlCompletions(
+      contextOf('from o=orders\njoin ¦'),
+      [{ name: 'id' }, { name: 'customer_id' }],
+      shop,
+    ).map(({ label }) => label);
+    expect(labels.filter((label) => label.includes('('))).toEqual([
+      'customers (this.customer_id == that.id)',
+      'refunds (o.id == that.order_id)',
+    ]);
+  });
+
   it('offers no name with a backtick, as PRQL would read another one', () => {
     expect(inserts('from orders\nselect {¦', [{ name: 'a`b' }, { name: 'a b' }])).toEqual(
       expect.arrayContaining(['`a b`']),

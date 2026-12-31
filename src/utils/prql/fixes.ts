@@ -3,7 +3,7 @@
  * PRQL are SQL habits, and the compiler reports them in terms of its own types.
  */
 import type { PrqlError } from './compiler';
-import { findSqlHabit } from './habits';
+import { findSqlHabit, SqlHabitContext } from './habits';
 import { isPrqlLibraryName, quotePrqlColumn, quotePrqlName } from './names';
 import {
   findPrqlStep,
@@ -191,14 +191,14 @@ function getFixTitle(text: string): string {
 }
 
 /** Corrects everything in a step, as one habit seldom comes alone. */
-function correctStep(text: string): string {
+function correctStep(text: string, context: SqlHabitContext): string {
   let corrected = text;
   for (let round = 0; round < 10; round += 1) {
     const [name] = /^[\p{L}_]*/u.exec(corrected)!;
     // Some corrections add a step of their own.
     const end = corrected.search(/\n(?=group this)/);
     const first = end < 0 ? corrected : corrected.slice(0, end);
-    const problem = explainStep(first, { name, start: 0, end: first.length });
+    const problem = explainStep(first, { name, start: 0, end: first.length }, context);
     if (problem?.fixes.length !== 1) break;
     const next = applyFix(first, problem.fixes[0]) + corrected.slice(first.length);
     if (next === corrected) break;
@@ -207,16 +207,18 @@ function correctStep(text: string): string {
   return corrected;
 }
 
-function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
+function explainStep(source: string, step: PrqlStep, context: SqlHabitContext): PrqlProblem | null {
   const text = source.slice(step.start, step.end);
   const nameSpan = { start: step.start, end: step.start + step.name.length };
   const rest = text.slice(step.name.length).trim();
 
+  const habit = findSqlHabit(text, context);
   const clause = CLAUSES[step.name.toLowerCase()];
-  if (clause) {
+  // `having count(*) > 5` needs more than another name.
+  if (clause && !(habit?.text === null && /^having$/i.test(step.name))) {
     const newRest = clause.rest ? clause.rest(rest) : rest;
     const renamed = `${clause.step} ${newRest}`.trim();
-    const corrected = correctStep(renamed);
+    const corrected = correctStep(renamed, context);
     return {
       message: `PRQL has no "${step.name}". The step is called ${clause.step}.`,
       span: nameSpan,
@@ -229,10 +231,9 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
     };
   }
 
-  const habit = findSqlHabit(text);
   if (habit) {
     const { message, span } = habit;
-    const corrected = habit.text === null ? null : correctStep(habit.text);
+    const corrected = habit.text === null ? null : correctStep(habit.text, context);
     return {
       message,
       span: { start: step.start + span.start, end: step.start + span.end },
@@ -259,7 +260,9 @@ function explainStep(source: string, step: PrqlStep): PrqlProblem | null {
       const start = masked.length - list[2].length - list[3].length;
       const columns = splitAtCommas(text, masked, start, start + list[2].length).map((column) => {
         const [, name, order] = /^(.+?)(?:\s+(asc|desc))?$/is.exec(column)!;
-        return order?.toLowerCase() === 'desc' ? `-${name}` : name;
+        const isName = /^[\w.`]+$/.test(name) || /^`[^`]*`$/.test(name);
+        if (order?.toLowerCase() !== 'desc') return name;
+        return isName ? `-${name}` : `-(${name})`;
       });
       return {
         message: 'PRQL sorts in descending order with a minus: sort {-column}.',
@@ -405,7 +408,11 @@ function explainError(
     }
   }
 
-  const explained = explainStep(source, step);
+  const explained = explainStep(source, step, {
+    previousStep: steps[position.index - 1]?.name.toLowerCase(),
+    nextStep: steps[position.index + 1]?.name.toLowerCase(),
+    variables: Array.from(source.matchAll(/^let\s+(\w+)/gm), (match) => match[1]),
+  });
   if (explained) return explained;
 
   const text = source.slice(step.start, step.end);
@@ -707,6 +714,20 @@ function findSilentSteps(source: string): PrqlWarning[] {
       const problem = applyRules(step, source, FILTER_RULES.slice(0, 1));
       if (problem) warnings.push({ ...problem, isWarning: true });
     }
+    // `sum(a) + 1` adds one to every value, and then sums.
+    const call =
+      /(?<![\p{L}\p{N}_.])((?:sum|average|min|max|stddev|count_distinct)\([^()]*\))\s*[-+*/%]/gu;
+    for (const match of masked.matchAll(call)) {
+      const start = step.start + match.index;
+      const span = { start, end: start + match[1].length };
+      const written = source.slice(span.start, span.end);
+      warnings.push({
+        isWarning: true,
+        message: `PRQL calculates what follows ${written} first, for each row.`,
+        span,
+        fixes: [{ title: `Replace with (${written})`, edits: [{ ...span, text: `(${written})` }] }],
+      });
+    }
     const count = new RegExp(`(?<![\\p{L}\\p{N}_.])count\\s+(?!this\\b)(${COLUMN})`, 'gu');
     for (const match of masked.matchAll(count)) {
       const start = step.start + match.index;
@@ -720,7 +741,7 @@ function findSilentSteps(source: string): PrqlWarning[] {
           { title: 'Count all rows: count this', edits: [{ ...span, text: 'count this' }] },
           {
             title: `Count only the rows with a value in ${column}`,
-            edits: [{ ...span, text: `s"count({${column}})"` }],
+            edits: [{ ...span, text: `s"count({${column.replaceAll('\\', '\\\\')}})"` }],
           },
         ],
       });
