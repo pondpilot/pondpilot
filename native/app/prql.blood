@@ -994,6 +994,7 @@ priv fn prql_calculation(t: Tab, name: str, offset: u64, here: bool) -> str {
 priv const PRQL_EMPTY: str = "Last result. This list is still empty."
 priv const PRQL_BROKEN: str = "Last result. This step has an error."
 
+@derive(Copy)
 priv struct PrqlLater { current: bool, rev: u64 }
 
 priv struct PrqlFollow {
