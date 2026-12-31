@@ -12,6 +12,7 @@ import {
 } from '@utils/prql/completion';
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 
+import { addEditorCommand } from './editor-commands';
 import {
   createSqlEditorOptions,
   FontWeight,
@@ -147,13 +148,13 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     };
 
     const { KeyCode, KeyMod } = monaco;
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Space, () =>
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Space, () =>
       editor.trigger('keyboard', 'editor.action.triggerSuggest', {}),
     );
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Enter, () => latestRef.current.onRun());
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Equal, () => changeFontSize(0.1));
-    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Minus, () => changeFontSize(-0.1));
-    editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () =>
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Enter, () => latestRef.current.onRun());
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Equal, () => changeFontSize(0.1));
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyCode.Minus, () => changeFontSize(-0.1));
+    addEditorCommand(editor, KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, () =>
       formatPrqlInEditor(editor),
     );
 
