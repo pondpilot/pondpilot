@@ -1,0 +1,124 @@
+namespace pond
+
+priv const SETTINGS_REPORT_SENT: str = "Bug report submitted. Thank you for your feedback!"
+
+priv enum SettingsRequest {
+    Test { base: str }
+    Releases { base: str }
+    Report { review: SettingsReview }
+}
+
+priv struct SettingsJob { ticket: u64, request: SettingsRequest }
+priv struct SettingsResult { ticket: u64, ok: bool, releases: Vec<SettingsRelease> = [] }
+
+// At most one request per workspace. A running send may finish after closing
+// its form. A late result must never close a new draft or bless a changed URL.
+priv struct SettingsTransfer {
+    queued: Option<SettingsJob> = .None
+    running: Option<u64> = .None
+    submitting: bool = false
+    loading: bool = false
+    detached: bool = false
+}
+
+priv fn settings_pending(s: State) -> bool {
+    s.settings.transfer.queued.is_some() || s.settings.transfer.running.is_some()
+}
+
+priv fn settings_submitting(s: State) -> bool {
+    s.settings.transfer.submitting && !s.settings.transfer.detached
+}
+
+priv fn settings_loading_releases(s: State) -> bool {
+    s.settings.transfer.loading && !s.settings.transfer.detached
+}
+
+priv fn settings_queue(mut s: State, move request: SettingsRequest) needs { std.sys.Clock } {
+    if settings_pending(s) { return }
+    let submitting = request is .Report { .. }
+    let loading = request is .Releases { .. }
+    s.settings.transfer = SettingsTransfer {
+        submitting, loading, queued: .Some(SettingsJob { ticket: std.sys.Clock.now(), request: move request })
+    }
+}
+
+priv fn settings_detach(mut s: State) {
+    if !settings_pending(s) { return }
+    // Closing the form after an explicit submit must not drop an authorized
+    // report between ticks. A proxy test for a discarded URL can be skipped.
+    if !s.settings.transfer.submitting { s.settings.transfer.queued = .None }
+    s.settings.transfer.detached = true
+}
+
+priv fn settings_finish(mut s: State, result: SettingsResult) {
+    if s.settings.transfer.running != .Some(result.ticket) { return }
+    let transfer = std.mem.replace(mut s.settings.transfer, SettingsTransfer {})
+    if transfer.submitting {
+        if transfer.detached {
+            s.status = if result.ok { SETTINGS_REPORT_SENT } else { "Bug report delivery could not be confirmed." }
+        } else if result.ok {
+            // A submitted review has already blurred the editable document.
+            settings_exit(mut s, false)
+            s.status = SETTINGS_REPORT_SENT
+            if s.settings.open { s.settings.notice = s.status.clone() }
+        } else {
+            s.settings.report.error = "Delivery could not be confirmed. Check the connection or copy the report."
+        }
+    } else if transfer.loading {
+        if transfer.detached || !s.settings.open || s.settings.page != .WhatsNew { return }
+        s.settings.feed.failed = !result.ok || result.releases.is_empty()
+        if s.settings.feed.failed {
+            s.settings.notice = "Could not load releases. Previous notes are still available. Check your connection and try again."
+        } else {
+            s.settings.feed.items = result.releases.clone()
+            s.settings.release = 0
+            s.settings.notice = ""
+        }
+    } else if !transfer.detached {
+        s.settings.proxy_ok = result.ok
+        s.settings.proxy_status = if result.ok { "Proxy is healthy" }
+            else { "Proxy is not responding. Check the URL, connection and curl installation." }
+    }
+}
+
+priv fn settings_poll(mut s: State, jobs: std.sync.Channel<SettingsJob>, results: std.sync.Channel<SettingsResult>) {
+    loop {
+        let .Ok(result) = results.try_recv() else { break }
+        settings_finish(mut s, result)
+    }
+    let .Some(job) = s.settings.transfer.queued.take() else { return }
+    let ticket = job.ticket
+    match jobs.try_send(move job) {
+        .Ok(_) => s.settings.transfer.running = .Some(ticket)
+        .Err(.Full { item }) => s.settings.transfer.queued = .Some(move item)
+        .Err(.Closed { .. }) => {
+            s.settings.transfer.running = .Some(ticket)
+            settings_finish(mut s, SettingsResult { ticket, ok: false })
+        }
+    }
+}
+
+priv fn settings_worker(move worker: Worker<SettingsJob, SettingsResult>) needs { std.sys.Process } {
+    defer release_worker(move worker)
+    loop {
+        let job = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let ticket = job.ticket
+        let result = match job.request {
+            .Test { base } => SettingsResult { ticket, ok: settings_health(base) }
+            .Report { review } => SettingsResult { ticket, ok: settings_send(review) }
+            .Releases { base } => {
+                let releases = settings_fetch_releases(base)
+                SettingsResult { ticket, ok: !releases.is_empty(), releases: move releases }
+            }
+        }
+        if worker.replies.send(move result) is .Err(_) { return }
+    }
+}
+
+@inline
+priv fn with_settings_worker(body: |std.sync.Channel<SettingsJob>, std.sync.Channel<SettingsResult>| -> u8) -> u8
+    needs { std.sys.Threads, std.sys.Stdio, std.sys.Process } {
+    let .Some(worker) = start_worker<SettingsJob, SettingsResult>("settings", settings_worker) else { return 2 }
+    defer finish_worker(move worker)
+    body(worker.jobs, worker.replies)
+}

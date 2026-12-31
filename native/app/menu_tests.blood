@@ -1,0 +1,226 @@
+namespace pond
+
+priv fn menu_item(key: str) -> ui.Id { menu_panel("main").child(key) }
+
+priv fn menu_subitem(key: str) -> ui.Id { menu_panel("sub").child(key) }
+
+priv fn menu_inside(scene: ui.Scene<Msg>, r: ui.Rect) -> bool {
+    r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= scene.vp().w && r.y + r.h <= scene.vp().h
+}
+
+// A menu belongs to its control: it touches one side and never covers it.
+priv fn menu_beside(scene: ui.Scene<Msg>, opener: ui.Id) -> bool {
+    let .Some(at) = scene.rect_of(opener) else { return false }
+    let .Some(panel) = scene.rect_of(menu_panel("main")) else { return false }
+    let across = panel.x < at.x + at.w && panel.x + panel.w > at.x
+    let along = panel.y < at.y + at.h && panel.y + panel.h > at.y
+    let below = std.f32.abs(panel.y - at.y - at.h) <= 4.0
+    let above = std.f32.abs(panel.y + panel.h - at.y) <= 4.0
+    let left = std.f32.abs(panel.x + panel.w - at.x) <= 4.0
+    let right = std.f32.abs(panel.x - at.x - at.w) <= 4.0
+    menu_inside(scene, panel) && !(across && along) && (across && (below || above) || along && (left || right))
+}
+
+priv fn menu_state(folder: str) -> State needs { std.sys.Fs, Duck, ui.WindowHost } {
+    let s = restore(folder, "")
+    s.onboarded = true
+    move s
+}
+
+test "menus stay beside the control or pointer and inside the window" {
+    let view_w: f32 = 1000.0
+    let view_h: f32 = 700.0
+    let under = menu_place(ui.Rect.new(240.0, 100.0, 24.0, 24.0), 160.0, 200.0, view_w, view_h)
+    assert under.x == 104.0 && under.y == 126.0
+    let above = menu_place(ui.Rect.new(240.0, 640.0, 24.0, 24.0), 160.0, 200.0, view_w, view_h)
+    assert above.y == 438.0
+    let short = menu_place(ui.Rect.new(240.0, 340.0, 24.0, 24.0), 160.0, 400.0, view_w, view_h)
+    assert short.x == 78.0 && short.y == 292.0
+    let left = menu_place(ui.Rect.new(20.0, 100.0, 60.0, 24.0), 160.0, 200.0, view_w, view_h)
+    assert left.x == 8.0
+    let pointer = menu_place(ui.Rect.new(300.0, 300.0, 0.0, 0.0), 160.0, 200.0, view_w, view_h)
+    assert pointer.x == 300.0 && pointer.y == 302.0
+    let corner = menu_place(ui.Rect.new(990.0, 690.0, 0.0, 0.0), 160.0, 200.0, view_w, view_h)
+    assert corner.x == 830.0 && corner.y == 488.0
+    let right = submenu_place(under, 100.0, 120.0, 150.0, view_w, view_h)
+    assert right.x == 267.0 && right.y == 221.0
+    let flipped = submenu_place(corner, 100.0, 120.0, 150.0, view_w, view_h)
+    assert flipped.x == 707.0 && flipped.y == 542.0
+}
+
+test "the query toolbar and explorer menus open beside their buttons, and a press outside only closes them" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = menu_state("")
+        new_script(mut s, "first", "select  1")
+        new_script(mut s, "second", "select  2")
+        let scene = source_scene(mut s)
+        let body = ui.key("root").child("body")
+        let more = body.child("workspace").child("session").child("more")
+        scene_test_click(mut scene, mut s, more)
+        assert s.dialog.kind == "query" && menu_beside(scene, more)
+        assert scene.rect_of(menu_item("format")).is_some() && scene.rect_of(menu_item("history")).is_some()
+        // The workspace accepts no input while the menu is open.
+        assert scene.a11y.node(more).is_none()
+        let row = body.child("explorer").child("queries").child("list").child("nodes").child("query${s.tabs[0].meta.info.id}")
+        let .Some(title) = scene.rect_of(row.child("title")) else { assert false; return }
+        let active = s.active
+        scene_test_input(mut scene, mut s, .Down { x: title.x + 20.0, y: title.y + 8.0 })
+        scene_test_input(mut scene, mut s, .Up { x: title.x + 20.0, y: title.y + 8.0 })
+        assert s.dialog.kind.is_empty() && s.active == active
+        scene_test_click(mut scene, mut s, row.child("menu"))
+        assert s.dialog.kind == "script" && s.active != active && menu_beside(scene, row.child("menu"))
+        assert scene.rect_of(menu_item("format")).is_none() && scene.rect_of(menu_item("share")).is_some()
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.dialog.kind.is_empty() && scene.rect_of(menu_panel("main")).is_none()
+        let tabs = body.child("workspace").child("tabs").child("more")
+        scene_test_click(mut scene, mut s, tabs)
+        assert s.dialog.kind == "tab" && menu_beside(scene, tabs)
+        // The first tab has nothing on its left. The entry stays, disabled.
+        let .Some(off) = scene.a11y.node(menu_item("left")) else { assert false; return }
+        assert off.flags & ui.DISABLED != 0
+        scene_test_click(mut scene, mut s, menu_item("left"))
+        assert s.dialog.kind == "tab" && s.tabs.len() > 1
+        scene_test_click(mut scene, mut s, menu_item("others"))
+        assert s.dialog.kind.is_empty() && s.tabs.len() == 1
+    }
+}
+
+test "background updates and resizing never leave a menu detached from its control" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = menu_state("")
+        new_script(mut s, "menu", "select  1")
+        let scene = source_scene(mut s)
+        let more = ui.key("root").child("body").child("workspace").child("session").child("more")
+        scene_test_click(mut scene, mut s, more)
+        let cmds = ui.Cmds.new<Msg>()
+        cmds = scene_test_dispatch(mut s, .Edit { action: .SyncCursor }, move cmds)
+        cmds = scene_test_dispatch(mut s, .Edit { action: .Tick }, move cmds)
+        cmds = scene_test_dispatch(mut s, .Size { width: s.live_width, height: s.live_height }, move cmds)
+        assert s.dialog.kind == "query"
+        cmds = scene_test_dispatch(mut s, .Size { width: s.live_width - 40.0, height: s.live_height }, move cmds)
+        assert s.dialog.kind.is_empty()
+        cmds = scene_test_dispatch(mut s, .Popup { target: .Query, at: MenuAnchor { x: 300.0, y: 200.0 } }, move cmds)
+        assert s.dialog.kind == "query" && !menu_unplaced(s)
+        let _ = scene_test_dispatch(mut s, .Edit { action: .Format }, move cmds)
+        assert s.dialog.kind.is_empty()
+    }
+}
+
+test "arrow keys walk a source menu and its submenus, and Enter runs the choice" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-menu")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let file = temp.join("orders.csv")?
+        std.sys.write_text(file, "id\n11\n")?
+        let s = menu_state(temp.path())
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, file, true)
+        wait_sources(mut s)
+        let scene = source_scene(mut s)
+        let opener = source_nodes().child("obj_orders").child("row").child("menu")
+        scene_test_click(mut scene, mut s, opener)
+        assert s.dialog.kind == "source" && menu_beside(scene, opener)
+        scene_test_input(mut scene, mut s, .Key { key: .Down })
+        let first = scene.focused()
+        scene_test_input(mut scene, mut s, .Key { key: .Up })
+        assert scene.focused() != first
+        scene_test_input(mut scene, mut s, .Key { key: .Home })
+        assert scene.focused() == menu_item("open")
+        for _ in 0..7 { scene_test_input(mut scene, mut s, .Key { key: .Down }) }
+        assert scene.focused() == menu_item("convert") && scene.rect_of(menu_panel("sub")).is_none()
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.dialog.menu.open == "convert" && scene.focused() == menu_subitem("tsv")
+        let .Some(main) = scene.rect_of(menu_panel("main")) else { assert false; return }
+        let .Some(sub) = scene.rect_of(menu_panel("sub")) else { assert false; return }
+        let .Some(row) = scene.rect_of(menu_item("convert")) else { assert false; return }
+        let .Some(choice) = scene.rect_of(menu_subitem("tsv")) else { assert false; return }
+        assert sub.x >= main.x + main.w && sub.x <= main.x + main.w + 4.0 && std.f32.abs(choice.y - row.y) <= 1.0
+        // The file is already CSV.
+        assert scene.rect_of(menu_subitem("csv")).is_none()
+        scene_test_input(mut scene, mut s, .Key { key: .Left })
+        assert s.dialog.menu.open.is_empty() && scene.focused() == menu_item("convert")
+        // Pointing at a row opens its submenu. Another row closes it.
+        scene_test_input(mut scene, mut s, .Move { x: row.x + 30.0, y: row.y + 10.0 })
+        assert s.dialog.menu.open == "convert"
+        scene_test_input(mut scene, mut s, .Move { x: row.x + 30.0, y: row.y - 20.0 })
+        assert s.dialog.menu.open == "comparison"
+        scene_test_input(mut scene, mut s, .Move { x: row.x + 30.0, y: main.y + 12.0 })
+        assert s.dialog.menu.open.is_empty()
+        scene_test_input(mut scene, mut s, .Key { key: .Right })
+        scene_test_input(mut scene, mut s, .Key { key: .Down })
+        assert scene.focused() == menu_subitem("xlsx")
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert s.dialog.kind.is_empty() && s.exporting.open && s.exporting.format == "xlsx"
+    }
+}
+
+test "a secondary press outside closes the menu before it is sent again" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { tabs: [tab("query", "SELECT 1")] }
+        let cmds = scene_test_dispatch(mut s, .Popup { target: .Editor, at: MenuAnchor { x: 300.0, y: 200.0 } }, ui.Cmds.new<Msg>())
+        assert s.dialog.kind == "editor"
+        let _ = scene_test_dispatch(mut s, menu_action(.Again), move cmds)
+        assert s.dialog.kind.is_empty()
+    }
+}
+
+test "every menu choice closes the menu or opens the dialog it names" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-choices")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        for name in ["a", "b"] { std.sys.write_text(temp.join("$name.csv")?, "id\n1\n")? }
+        let targets: Vec<MenuTarget> = [.Query, .Tab { index: 0 }, .Source { key: "a" }, .Selected, .Results, .Editor,
+            .Schema { catalog: "pondpilot", schema: "main" }]
+        for target in targets {
+            let count: u64 = 1
+            let i: u64 = 0
+            while i < count {
+                let s = menu_state(temp.path())
+                start_catalog(mut s)
+                for name in ["a", "b"] { import_path(mut s, temp.join("$name.csv")?, false) }
+                wait_sources(mut s)
+                new_script(mut s, "query", "SELECT 1")
+                s.tree.selected = ["a", "b"]
+                let at = MenuAnchor { x: 300.0, y: 200.0 }
+                if target is .Source { .. } { s.tree.selected = ["a"] }
+                let cmds = scene_test_dispatch(mut s, .Popup { target: target.clone(), at }, ui.Cmds.new<Msg>())
+                let choices: Vec<Msg> = []
+                for item in menu_items(s) {
+                    if item.msg is .Some(msg) { choices.push(msg.clone()) }
+                    for inner in item.items { if inner.msg is .Some(msg) { choices.push(msg.clone()) } }
+                }
+                count = choices.len()
+                assert count > 0
+                let _ = scene_test_dispatch(mut s, choices[i].clone(), move cmds)
+                assert !menu_kind(s.dialog.kind) && s.dialog.error.is_empty()
+                close_dialog(mut s)
+                picker_cancel(mut s)
+                export_finish(mut s.exporting)
+                wait_sources(mut s)
+                release_grids(mut s)
+                i += 1
+            }
+        }
+    }
+}
+
+test "a database menu acts on the whole database, not its first table" {
+    let s = State {}
+    s.tabs.push(tab("", ""))
+    s.sources = [LocalSource { path: "/files/shop.duckdb", alias: "shop" }, LocalSource { path: "/files/rates.csv", alias: "rates" }]
+    s.tables = [
+        CatalogTable { qualified: "shop.main.users", catalog: "shop", schema: "main", name: "users", kind: "TABLE", path: "/files/shop.duckdb" },
+        CatalogTable { qualified: "pondpilot.main.rates", catalog: "pondpilot", schema: "main", name: "rates", kind: "VIEW", path: "/files/rates.csv" }
+    ]
+    s.catalog.registered.insert("shop", "shop.main.users")
+    s.catalog.registered.insert("rates", "pondpilot.main.rates")
+    s.dialog = Dialog { kind: "source", key: "shop" }
+    let items = menu_items(s)
+    assert items.any { item => item.key == "schema" && item.msg is .Some(.NewSchema { scope, .. }) && scope == "shop" }
+    assert !(items.any { item => item.key is "open" | "query" | "convert" | "comparison" })
+    s.dialog = Dialog { kind: "source", key: "rates" }
+    items = menu_items(s)
+    assert items.any { item => item.key == "schema" && item.msg is .Some(.NewSchema { scope, .. }) && scope == "pondpilot.main.rates" }
+    assert items.any { item => item.key == "convert" }
+}

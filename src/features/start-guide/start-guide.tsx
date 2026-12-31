@@ -48,6 +48,15 @@ export const StartGuide = () => {
       },
     },
     {
+      key: 'create-new-prql-script',
+      label: `New PRQL ${SCRIPT_DISPLAY_NAME}`,
+      icon: <IconPlus size={20} className={ICON_CLASSES} />,
+      hotkey: [],
+      handler: () => {
+        getOrCreateTabFromScript(createSQLScript('query', '', 'prql'), true);
+      },
+    },
+    {
       key: 'create-new-comparison',
       label: 'New Comparison',
       icon: <IconScale size={20} className={ICON_CLASSES} />,
@@ -183,7 +192,7 @@ export const StartGuide = () => {
                       'dark:bg-backgroundSecondary-dark',
                       'dark:group-hover:bg-backgroundSecondary-dark',
                       'dark:group-focus:bg-backgroundSecondary-dark',
-                      'flex items-center justify-center gap-1 font-mono px-4 py-1 rounded-full',
+                      'flex items-center justify-center gap-1 font-mono px-4 py-1 min-h-7 rounded-full',
                     )}
                   >
                     {item.hotkey?.map((hk, index) => (

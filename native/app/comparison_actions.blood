@@ -1,0 +1,375 @@
+namespace pond
+
+priv fn cmp_toggle_name(mut names: Vec<str>, name: str) {
+    for i in 0..names.len() {
+        if names[i] == name { let _ = names.try_remove(i); return }
+    }
+    names.push(name.clone())
+}
+
+priv fn cmp_forget_source(mut c: ComparisonConfig, right: bool) {
+    if right { c.columns_b.clear(); c.count_b = .None }
+    else { c.columns_a.clear(); c.count_a = .None }
+    c.manual_keys = false
+    c.keys.clear()
+    c.mappings.clear()
+    c.excluded.clear()
+}
+
+priv fn cmp_set_mapping(mut c: ComparisonConfig, from: str, to: str) {
+    if comparison_column(c.columns_a, from).is_none() { return }
+    if !to.is_empty() && comparison_column(c.columns_b, to).is_none() { return }
+    let mappings: Vec<ComparisonMapping> = []
+    for pair in c.mappings {
+        if pair.a != from && pair.b != to { mappings.push(pair.clone()) }
+    }
+    if !to.is_empty() && to != from {
+        mappings.push(ComparisonMapping { a: from.clone(), b: to.clone() })
+    }
+    c.mappings = move mappings
+    if c.excluded.contains(from) { cmp_toggle_name(mut c.excluded, from) }
+}
+
+priv fn cmp_settings(c: ComparisonConfig, st: ComparisonState) -> ComparisonConfig {
+    let next = c.clone()
+    if st.edits.active {
+        next.separate = st.edits.separate
+        next.common_filter = st.edits.common.clone()
+        next.filter_a = st.edits.a.clone()
+        next.filter_b = st.edits.b.clone()
+    }
+    move next
+}
+
+priv fn cmp_filter_edit(action: ComparisonAction) -> bool {
+    if action is .Input { field, .. } { return field is "common" | "filter_a" | "filter_b" }
+    action is .Separate
+}
+
+priv fn cmp_change(mut c: ComparisonConfig, mut st: ComparisonState, tables: Vec<CatalogTable>, move action: ComparisonAction) {
+    match move action {
+        .Source { right, qualified } => {
+            if comparison_catalog(tables, qualified).is_none() { st.error = "Table no longer available."; return }
+            cmp_forget_source(mut c, right)
+            if right { c.query_b = false; c.right = move qualified; c.data_b = "" }
+            else { c.query_a = false; c.left = move qualified; c.data_a = "" }
+            st.pane = "config"
+            st.search = ""
+        }
+        .Query { right } => {
+            let table = if right { c.right } else { c.left }
+            let is_query = if right { c.query_b } else { c.query_a }
+            if is_query { st.pane = "config"; st.search = ""; return }
+            let sql = if comparison_catalog(tables, table).is_some() { "SELECT * FROM $table" } else { "" }
+            cmp_forget_source(mut c, right)
+            if right { c.query_b = true; c.right = move sql }
+            else { c.query_a = true; c.left = move sql }
+            st.pane = "config"
+            st.search = ""
+        }
+        .Input { field, text } => match field {
+            "query_a" => { cmp_forget_source(mut c, false); c.left = move text }
+            "query_b" => { cmp_forget_source(mut c, true); c.right = move text }
+            "alias_a" => c.alias_a = move text
+            "alias_b" => c.alias_b = move text
+            "common" => c.common_filter = move text
+            "filter_a" => c.filter_a = move text
+            "filter_b" => c.filter_b = move text
+            _ => return
+        }
+        .Detect => {
+            c.keys = comparison_suggestions(c)
+            c.manual_keys = false
+        }
+        .Key { name } => {
+            if comparison_column(c.columns_a, name).is_none() { return }
+            c.manual_keys = true
+            cmp_toggle_name(mut c.keys, name)
+            if c.excluded.contains(name) { cmp_toggle_name(mut c.excluded, name) }
+            if c.keys.contains(name) && comparison_target(c, name).is_empty() {
+                st.mapping = move name
+                st.pane = "mapping"
+                st.search = ""
+            }
+        }
+        .Exclude { name } => {
+            if !c.keys.contains(name) && comparison_column(c.columns_a, name).is_some() {
+                cmp_toggle_name(mut c.excluded, name)
+            }
+        }
+        .Target { name } => {
+            let to = if name.is_empty() && comparison_column(c.columns_b, st.mapping).is_some() { st.mapping.clone() } else { move name }
+            cmp_set_mapping(mut c, st.mapping, to)
+            st.mapping = ""
+            st.pane = "config"
+            st.search = ""
+        }
+        .ResetMappings => { c.mappings.clear(); c.excluded.clear() }
+        .Separate => c.separate = !c.separate
+        .Differences => c.differences = !c.differences
+        .Coerce => c.coerce = !c.coerce
+        .Method { name } => c.algorithm = move name
+        _ => return
+    }
+    c.summary = ComparisonSummary {}
+    comparison_defaults(mut c, tables)
+}
+
+// Hidden pairs must not keep silently filtering the visible rows. The
+// display uses one logical index per pair, filters use separate A/B indices.
+priv fn cmp_reconcile_filters(c: ComparisonConfig, mut d: ComparisonDisplay) {
+    let keys = c.keys.len()
+    for i in 0..d.filters.len() {
+        let group = if i < keys { i } else { keys + (i - keys) / 2 }
+        if d.hidden.contains(group) || d.filters[i].trim().is_empty() || d.filters[i].contains("\0") { d.filters[i] = "" }
+    }
+    while !d.filters.is_empty() && d.filters[d.filters.len() - 1].is_empty() { let _ = d.filters.pop() ?? "" }
+}
+
+priv fn cmp_result_action(c: ComparisonConfig, mut st: ComparisonState, move action: ComparisonAction) -> str {
+    if st.live == 0 || !c.summary.available || (c.summary.display.raw && !(action is .Table)) { return "" }
+    if action is .Apply && st.pane != "columns" && !st.filtering { return "" }
+    if action is .Table | .Reset || (!st.filtering && action is .Status { .. } | .Columns | .QuickFilter { .. } | .RemoveFilter { .. }) {
+        st.draft = c.summary.display.clone()
+    }
+    let quick = action is .QuickFilter { .. }
+    match move action {
+        .DiscardFilters => {
+            st.filtering = false
+            st.draft = ComparisonDisplay {}
+            return ""
+        }
+        .RemoveFilter { index } => {
+            if index >= st.draft.filters.len() { return "" }
+            st.draft.filters[index] = ""
+        }
+        .Columns => {
+            st.filtering = false
+            st.search = ""
+            st.pane = "columns"
+            return ""
+        }
+        .Visible { index } => {
+            for i in 0..st.draft.hidden.len() {
+                if st.draft.hidden[i] == index { let _ = st.draft.hidden.try_remove(i); return "" }
+            }
+            st.draft.hidden.push(index)
+            return ""
+        }
+        .AllVisible { show } => {
+            st.draft.hidden.clear()
+            if !show {
+                let f = comparison_fields(c)
+                for i in 0..f.keys.len() + f.values.len() { st.draft.hidden.push(i) }
+            }
+            return ""
+        }
+        .Filter { index, text } | .QuickFilter { index, text } => {
+            let f = comparison_fields(c)
+            if index >= f.keys.len() + 2 * f.values.len() { return "" }
+            if text.contains("\0") { st.error = "A filter cannot contain a NUL character."; return "" }
+            if st.draft.filters.len() <= index {
+                st.draft.filters.reserve(index + 1 - st.draft.filters.len())
+                while st.draft.filters.len() <= index { st.draft.filters.push("") }
+            }
+            st.draft.filters[index] = move text
+            if quick { st.filtering = st.draft != c.summary.display }
+            return ""
+        }
+        .Status { index } => {
+            if index >= 4 { return "" }
+            if st.draft.statuses.len() != 4 { st.draft.statuses = [true, true, true, false] }
+            st.draft.statuses[index] = !st.draft.statuses[index]
+        }
+        .Table => st.draft.raw = !st.draft.raw
+        .Reset => {
+            st.draft.filters.clear()
+            st.draft.statuses = [true, true, true, false]
+        }
+        .Apply => {
+            st.search = ""
+            st.pane = ""
+        }
+        _ => return ""
+    }
+    st.filtering = false
+    cmp_reconcile_filters(c, mut st.draft)
+    cmp_display(c, mut st, "")
+}
+
+priv fn cmp_reduce(mut c: ComparisonConfig, mut st: ComparisonState, tables: Vec<CatalogTable>, move action: ComparisonAction) -> str needs { std.sys.Clock } {
+    if st.phase is .Paused {
+        if !(action is .Confirm | .Dismiss) { return "" }
+        let pending = std.mem.replace(mut st.confirm, "")
+        if action is .Confirm {
+            if pending == "stop" { return cmp_failure(c, mut st, "Comparison cancelled.") }
+            st.finish = pending == "finish"
+        }
+        return cmp_next_bucket(mut st)
+    }
+    if st.phase is .Bucket && action is .Confirm && st.confirm == "finish" {
+        st.confirm = ""
+        st.finish = true
+        return ""
+    }
+    if !(st.phase is .Idle) {
+        if st.phase is .Bucket && action is .FinishEarly { st.confirm = "finish" }
+        if action is .Stop { st.confirm = "stop" }
+        if action is .Dismiss { st.confirm = "" }
+        return ""
+    }
+    if action is .ErrorDetails {
+        st.details = !st.details
+        return ""
+    }
+    comparison_defaults(mut c, tables)
+    st.details = false
+    st.error = ""
+    st.notice = ""
+    if !(action is .Confirm) { st.confirm = "" }
+    if action is .Status { .. } | .Columns | .Table | .Apply | .Reset | .Visible { .. } | .AllVisible { .. } |
+        .Filter { .. } | .QuickFilter { .. } | .RemoveFilter { .. } | .DiscardFilters {
+        return cmp_result_action(c, mut st, move action)
+    }
+    if action is .Method { name } && name == c.algorithm { return "" }
+    let inspect = action is .Inspect
+    let validate = action is .Validate
+    match move action {
+        .Dismiss | .FinishEarly | .Stop | .Script { .. } => ()
+        .Page { index } => st.page = index
+        .SchemaDetails => {
+            st.schema_from_results = c.summary.available && st.pane != "config"
+            st.pane = "schema"
+            st.search = ""
+            st.page = 0
+        }
+        .Pick { right } => { st.pane = if right { "pick_b" } else { "pick_a" }; st.search = "" }
+        .Search { text } => { st.search = move text; st.page = 0 }
+        .MapColumn { name } => { st.pane = "mapping"; st.mapping = move name; st.search = "" }
+        .Back => {
+            st.pane = if st.pane == "columns" || (st.pane == "schema" && st.schema_from_results) { "" } else { "config" }
+            st.schema_from_results = false
+            st.search = ""
+            st.mapping = ""
+        }
+        .Configure => { st.pane = "config"; st.search = "" }
+        .Return => st.pane = ""
+        .Inspect | .Validate | .Run => {
+            let settings = cmp_settings(c, st)
+            if inspect { return cmp_begin(settings, mut st, tables, false, false) }
+            if validate { return cmp_begin(settings, mut st, tables, false, true) }
+            st.error = cmp_source_problem(settings, tables, true)
+            if !st.error.is_empty() { return "" }
+            if !settings.columns_a.is_empty() && !settings.columns_b.is_empty() {
+                st.error = comparison_fields(settings).problem
+                if !st.error.is_empty() { return "" }
+            }
+            if cmp_filter(settings, false).is_empty() && cmp_filter(settings, true).is_empty() { st.confirm = "run" }
+            else { return cmp_begin(settings, mut st, tables, true, false) }
+        }
+        .Refresh => st.confirm = "refresh"
+        .Clear => st.confirm = "clear"
+        .Confirm => {
+            let pending = std.mem.replace(mut st.confirm, "")
+            if pending == "clear" {
+                let drop = cmp_drop(st.live, false)
+                st = ComparisonState { pane: "config" }
+                c.summary = ComparisonSummary {}
+                return cmp_reload(c, mut st, drop)
+            }
+            if pending == "run" {
+                let settings = cmp_settings(c, st)
+                return cmp_begin(settings, mut st, tables, true, false)
+            }
+            if pending == "refresh" { return cmp_begin(c, mut st, tables, true, false) }
+        }
+        change => {
+            if c.summary.available && cmp_filter_edit(change) {
+                let next = cmp_settings(c, st)
+                cmp_change(mut next, mut st, tables, move change)
+                st.edits = ComparisonWhere { active: true, separate: next.separate,
+                    common: move next.common_filter, a: move next.filter_a, b: move next.filter_b }
+            } else {
+                if st.edits.active { c = cmp_settings(c, st); st.edits = ComparisonWhere {} }
+                cmp_change(mut c, mut st, tables, move change)
+            }
+        }
+    }
+    ""
+}
+
+priv fn comparison_update(mut s: State, move action: ComparisonAction) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    if i >= s.tabs.len() || (s.grid.busy && s.tabs[i].meta.compare.phase is .Idle) { return }
+    if s.grid.busy && action is .Confirm && s.tabs[i].meta.compare.confirm == "stop" {
+        // The current worker may already be done when the button is pressed.
+        // Remember the request so the next stage cannot start in that gap.
+        s.tabs[i].meta.compare.cancelled = true
+        s.tabs[i].meta.compare.confirm = ""
+        Duck.cancel(s.grid.id)
+        return
+    }
+    if action is .OpenSource { right } && !s.grid.busy {
+        let source = s.tabs[i].meta.info.comparison
+        let table = if right { !source.query_b } else { !source.query_a }
+        if table {
+            let qualified = if right { source.right.clone() } else { source.left.clone() }
+            open_object(mut s, qualified, true)
+        } else {
+            let sql = if right { source.right.clone() } else { source.left.clone() }
+            let title = comparison_label(source, right)
+            let bound = if right { source.data_b.clone() } else { source.data_a.clone() }
+            new_script(mut s, title, sql)
+            if !bound.is_empty() {
+                let active = s.active
+                for file in s.sources {
+                    if s.catalog.registered.lookup(file.alias) is .Some(table_name) && table_name == bound {
+                        s.tabs[active].meta.info.binding = file.alias.clone()
+                        s.tabs[active].path = file.path.clone()
+                        break
+                    }
+                }
+            }
+            s.status = "Select this script in the comparison source picker to use the edited SQL."
+        }
+        return
+    }
+    let st = std.mem.replace(mut s.tabs[i].meta.compare, ComparisonState {})
+    if s.grid.stale { st.live = 0 }
+    if action is .Pick { .. } | .Back | .MapColumn { .. } | .Columns | .Source { .. } | .Target { .. } { st.page = 0 }
+    if action is .Script { right, index } && st.phase is .Idle && index < s.tabs.len() && s.tabs[index].meta.info.kind == "script" {
+        let sql = s.tabs[index].doc.to_str()
+        let alias = s.tabs[index].meta.info.name.clone()
+        let binding = s.tabs[index].meta.info.binding
+        let bound = s.catalog.registered.get(binding) ?? ""
+        if !binding.is_empty() && bound.is_empty() {
+            st.error = "Reconnect the file bound to this script before comparing it."
+            st.pane = "config"
+            s.tabs[i].meta.compare = move st
+            return
+        }
+        let c = cmp_settings(s.tabs[i].meta.info.comparison, st)
+        st.edits = ComparisonWhere {}
+        cmp_forget_source(mut c, right)
+        if right { c.right = move sql; c.query_b = true; c.alias_b = move alias; c.data_b = move bound }
+        else { c.left = move sql; c.query_a = true; c.alias_a = move alias; c.data_a = move bound }
+        c.summary = ComparisonSummary {}
+        s.tabs[i].meta.info.comparison = move c
+        st.pane = "config"
+        st.search = ""
+        st.page = 0
+    }
+    let reset_filter = action is .Reset
+    let sql = cmp_reduce(mut s.tabs[i].meta.info.comparison, mut st, s.tables, move action)
+    if st.phase is .Display | .Schema | .Validate && !sql.is_empty() && s.tabs[i].meta.info.comparison.summary.available &&
+        !s.grid.headers.is_empty() {
+        let pos = ComparisonPosition { left: s.grid.left, widths: s.grid.widths.clone(),
+            order: ReloadOrder { headers: s.grid.headers.clone(), order: s.grid.order.clone(),
+                filter: if reset_filter || s.grid.applied.contains("\0") { "" } else { s.grid.applied.clone() } } }
+        if s.tabs[i].meta.info.comparison.summary.display.raw { st.raw_view = move pos }
+        else { st.formatted_view = move pos }
+    }
+    s.tabs[i].meta.compare = move st
+    s.dirty = true
+    cmp_submit(mut s, sql)
+}

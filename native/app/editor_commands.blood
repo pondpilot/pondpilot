@@ -1,0 +1,568 @@
+namespace pond
+
+@derive(Copy, Eq)
+priv enum EditorCommand {
+    AddComment, RemoveComment, BlockComment, RemoveBrackets, SelectBracket, MatchBracket
+    ColumnMode, AddAbove, AddBelow, AddTop, AddBottom, LineEnds, NextCaret, PrevCaret
+    ChangeAll, NextOccurrence, PrevOccurrence, AllMatches, MatchAfter, MatchBefore
+    FoldAll, UnfoldAll, FoldRest, UnfoldRest, FoldComments, FoldRegions, UnfoldRegions
+    FoldTree, UnfoldTree, ToggleFold, ToggleTree, NextFold, PrevFold, ParentFold
+    ManualFold, RemoveManual, FoldLevel { level: u64 }
+    Hint, Signature, Definition, References, DefinitionPreview
+    QuickFix, AutoFix, FixAll, DisableRule, Refactor, Source, NextIssue, PrevIssue, NextIssueFiles, PrevIssueFiles
+    ToggleComment, Fold, Unfold, Highlight, Menu, Format, Suggest, ResetSuggest, RichCopy
+    Find, FindArgs, FindSelection, Replace, GoToMatch, FindNext, FindPrev, FindNextSelection, FindPrevSelection, AddNext, AddPrev
+}
+
+priv struct EditorCommandItem {
+    command: EditorCommand
+    label: str
+    shortcut: str = ""
+}
+
+priv fn editor_command_items(filter: str) -> Vec<EditorCommandItem> {
+    let items: Vec<EditorCommandItem> = [
+        EditorCommandItem { command: .Find, label: "Find", shortcut: "Ctrl+F" }
+        EditorCommandItem { command: .FindArgs, label: "Find with arguments" }
+        EditorCommandItem { command: .FindSelection, label: "Find with selection" }
+        EditorCommandItem { command: .Replace, label: "Replace", shortcut: "Ctrl+H" }
+        EditorCommandItem { command: .FindNext, label: "Find next", shortcut: "F3" }
+        EditorCommandItem { command: .FindPrev, label: "Find previous", shortcut: "Shift+F3" }
+        EditorCommandItem { command: .GoToMatch, label: "Go to match" }
+        EditorCommandItem { command: .AddNext, label: "Add selection to next find match", shortcut: "Ctrl+D" }
+        EditorCommandItem { command: .AddPrev, label: "Add selection to previous find match" }
+        EditorCommandItem { command: .AllMatches, label: "Select all occurrences of find match", shortcut: "Alt+Enter" }
+        EditorCommandItem { command: .Format, label: "Format SQL", shortcut: "Ctrl+Shift+F" }
+        EditorCommandItem { command: .RichCopy, label: "Copy with syntax highlighting" }
+        EditorCommandItem { command: .ToggleComment, label: "Toggle line comment", shortcut: "Ctrl+/" }
+        EditorCommandItem { command: .AddComment, label: "Add line comment" }
+        EditorCommandItem { command: .RemoveComment, label: "Remove line comment" }
+        EditorCommandItem { command: .BlockComment, label: "Toggle block comment", shortcut: "Ctrl+Shift+A" }
+        EditorCommandItem { command: .SelectBracket, label: "Select to bracket" }
+        EditorCommandItem { command: .MatchBracket, label: "Jump to bracket", shortcut: "Ctrl+Shift+\\" }
+        EditorCommandItem { command: .RemoveBrackets, label: "Remove brackets", shortcut: "Ctrl+Alt+Backspace" }
+        EditorCommandItem { command: .ColumnMode, label: "Toggle column selection" }
+        EditorCommandItem { command: .AddAbove, label: "Add cursor above", shortcut: "Ctrl+Shift+Up" }
+        EditorCommandItem { command: .AddBelow, label: "Add cursor below", shortcut: "Ctrl+Shift+Down" }
+        EditorCommandItem { command: .AddTop, label: "Add cursors to top" }
+        EditorCommandItem { command: .AddBottom, label: "Add cursors to bottom" }
+        EditorCommandItem { command: .LineEnds, label: "Add cursors at line ends", shortcut: "Alt+Shift+I" }
+        EditorCommandItem { command: .NextCaret, label: "Focus next cursor" }
+        EditorCommandItem { command: .PrevCaret, label: "Focus previous cursor" }
+        EditorCommandItem { command: .ChangeAll, label: "Change all occurrences", shortcut: "Ctrl+F2" }
+        EditorCommandItem { command: .NextOccurrence, label: "Next occurrence", shortcut: "F7" }
+        EditorCommandItem { command: .PrevOccurrence, label: "Previous occurrence", shortcut: "Shift+F7" }
+        EditorCommandItem { command: .MatchAfter, label: "Move selection to next match" }
+        EditorCommandItem { command: .MatchBefore, label: "Move selection to previous match" }
+        EditorCommandItem { command: .Fold, label: "Fold", shortcut: "Ctrl+Shift+[" }
+        EditorCommandItem { command: .Unfold, label: "Unfold", shortcut: "Ctrl+Shift+]" }
+        EditorCommandItem { command: .FoldAll, label: "Fold all" }
+        EditorCommandItem { command: .UnfoldAll, label: "Unfold all" }
+        EditorCommandItem { command: .FoldRest, label: "Fold all except selection" }
+        EditorCommandItem { command: .UnfoldRest, label: "Unfold all except selection" }
+        EditorCommandItem { command: .ToggleFold, label: "Toggle fold" }
+        EditorCommandItem { command: .FoldTree, label: "Fold recursively" }
+        EditorCommandItem { command: .UnfoldTree, label: "Unfold recursively" }
+        EditorCommandItem { command: .ToggleTree, label: "Toggle fold recursively" }
+        EditorCommandItem { command: .FoldComments, label: "Fold block comments" }
+        EditorCommandItem { command: .FoldRegions, label: "Fold marker regions" }
+        EditorCommandItem { command: .UnfoldRegions, label: "Unfold marker regions" }
+        EditorCommandItem { command: .NextFold, label: "Go to next fold" }
+        EditorCommandItem { command: .PrevFold, label: "Go to previous fold" }
+        EditorCommandItem { command: .ParentFold, label: "Go to parent fold" }
+        EditorCommandItem { command: .ManualFold, label: "Create folding range from selection" }
+        EditorCommandItem { command: .RemoveManual, label: "Remove manual folding ranges" }
+    ]
+    for level in 1..=7 {
+        items.push(EditorCommandItem { command: .FoldLevel { level }, label: "Fold level $level" })
+    }
+    items.append_move([
+        EditorCommandItem { command: .Menu, label: "Show editor context menu", shortcut: "Shift+F10" }
+        EditorCommandItem { command: .Highlight, label: "Trigger symbol highlight" }
+        EditorCommandItem { command: .DefinitionPreview, label: "Show definition preview hover", shortcut: "Ctrl+Shift+F10" }
+        EditorCommandItem { command: .ResetSuggest, label: "Reset suggestion widget size" }
+        EditorCommandItem { command: .Suggest, label: "Trigger suggestions", shortcut: "Ctrl+Space" }
+        EditorCommandItem { command: .Hint, label: "Show hover" }
+        EditorCommandItem { command: .Signature, label: "Trigger parameter hints", shortcut: "Ctrl+Shift+Space" }
+        EditorCommandItem { command: .Definition, label: "Go to definition", shortcut: "F12" }
+        EditorCommandItem { command: .References, label: "Find references", shortcut: "Shift+F12" }
+        EditorCommandItem { command: .NextIssue, label: "Go to next problem", shortcut: "Alt+F8" }
+        EditorCommandItem { command: .PrevIssue, label: "Go to previous problem", shortcut: "Alt+Shift+F8" }
+        EditorCommandItem { command: .NextIssueFiles, label: "Go to next problem in files", shortcut: "F8" }
+        EditorCommandItem { command: .PrevIssueFiles, label: "Go to previous problem in files", shortcut: "Shift+F8" }
+        EditorCommandItem { command: .Source, label: "Source actions" }
+        EditorCommandItem { command: .Refactor, label: "Refactor", shortcut: "Ctrl+Shift+R" }
+        EditorCommandItem { command: .QuickFix, label: "Quick fix", shortcut: "Ctrl+." }
+        EditorCommandItem { command: .AutoFix, label: "Auto fix", shortcut: "Alt+Shift+." }
+        EditorCommandItem { command: .FixAll, label: "Fix all lint issues" }
+        EditorCommandItem { command: .DisableRule, label: "Disable lint rule" }
+    ])
+    let query = flowscope.lower(filter.trim())
+    if !query.is_empty() { items.retain { item => flowscope.lower(item.label).contains(query) } }
+    move items
+}
+
+priv fn editor_comments(mut t: Tab, add: bool) {
+    let mark = comment_mark(t)
+    let (first, last) = editor_line_range(t)
+    let edits: Vec<flowscope.IssuePatchEdit> = []
+    for i in first..=last {
+        let text = t.doc.text()[t.starts[i]..line_end(t, i)]
+        let n = indentation(text)
+        let start = t.starts[i] + n
+        if !add && !text[n..text.len()].starts_with(mark) { continue }
+        let count: u64 = if add { 0 } else if text[n..text.len()].starts_with("$mark ") { mark.len() + 1 } else { mark.len() }
+        edits.push(flowscope.IssuePatchEdit { span: flowscope.Span { start, end: start + count }, replacement: if add { "$mark " } else { "" } })
+    }
+    if editor_patch(mut t, move edits) {
+        let start = t.starts[first]
+        let end = line_end(t, last)
+        editor_select(mut t, start, end)
+    }
+}
+
+priv fn editor_block_comment(mut t: Tab) {
+    if is_prql(t) { change_indent(mut t, false, true); return }
+    let sql = t.doc.text()
+    let span = selected_span(t.selection)
+    let value = sql[span.start..span.end]
+    let index = token_at(t, span.start)
+    if index < t.tokens.len() {
+        let tok = t.tokens[index]
+        if tok.kind == "comment" && tok.text.starts_with("/*") && tok.text.ends_with("*/") &&
+            span.start >= tok.start && span.end <= tok.end {
+            let start = tok.start
+            let body = tok.text[2..tok.text.len() - 2].clone()
+            if body.starts_with(" ") && body.ends_with(" ") && body.len() >= 2 { body = body[1..body.len() - 1].clone() }
+            let range = tok.span()
+            editor_replace(mut t, range, body)
+            editor_select(mut t, start, start + body.len())
+            return
+        }
+    }
+    let text = "/* $value */"
+    let end = span.start + 3 + value.len()
+    editor_replace(mut t, span, text)
+    editor_select(mut t, span.start + 3, end)
+}
+
+priv fn editor_brackets(mut t: Tab, command: EditorCommand) {
+    let at = t.selection.caret
+    let pair = editor_match_bracket(t, at)
+    if pair is .None {
+        let i = token_at(t, at)
+        let closed: u64 = 0
+        while i > 0 {
+            i -= 1
+            let text = t.tokens[i].text
+            if text == ";" { break }
+            if text is ")" | "]" | "}" { closed += 1 }
+            if text is "(" | "[" | "{" {
+                if closed > 0 { closed -= 1; continue }
+                pair = editor_match_bracket(t, t.tokens[i].start)
+                break
+            }
+        }
+    }
+    let .Some(pos) = pair else { t.message = "No matching bracket"; return }
+    let first = std.num.min(pos.0, pos.1)
+    let last = std.num.max(pos.0, pos.1)
+    if command == .SelectBracket { editor_select(mut t, first + 1, last); return }
+    if command == .MatchBracket { place(mut t, pos.1, false); return }
+    let body = t.doc.text()[first + 1..last].clone()
+    editor_replace(mut t, flowscope.Span { start: first, end: last + 1 }, body)
+    place(mut t, std.num.clamp(at - std.num.min(at, 1), first, first + body.len()), false)
+}
+
+
+priv fn editor_folding(mut t: Tab, command: EditorCommand) {
+    let active = line_at(t, t.selection.caret)
+    let (first, last) = editor_line_range(t)
+    if command == .ManualFold {
+        if first == last { t.message = "Select multiple lines to fold"; return }
+        add_fold(mut t.folds, first, last, .Manual)
+        editor_sort_folds(mut t.folds)
+        if !t.hidden.contains(first) { editor_toggle_fold(mut t, first) }
+        return
+    }
+    if command == .RemoveManual {
+        let manual: Vec<u64> = []
+        for fold in t.folds { if fold.kind == .Manual { manual.push(fold.line) } }
+        t.hidden.retain { line => !manual.contains(line) }
+        t.folds.retain { fold => fold.kind != .Manual }
+        editor_sort_folds(mut t.folds)
+        return
+    }
+    let parent: Option<u64> = .None
+    let previous: Option<u64> = .None
+    let next: Option<u64> = .None
+    for fold in t.folds {
+        if fold.line < active { previous = .Some(fold.line) }
+        if fold.line > active && next is .None { next = .Some(fold.line) }
+        if fold.line < active && active <= fold.last { parent = .Some(fold.line) }
+    }
+    if command is .NextFold | .PrevFold | .ParentFold {
+        let target = if command == .NextFold { next } else if command == .PrevFold { previous } else { parent }
+        if target is .Some(line) {
+            let start = t.starts[line]
+            place(mut t, start, false)
+        }
+        return
+    }
+    let root = if editor_fold_end(t, active) > active { active } else { parent ?? active }
+    let end = editor_fold_end(t, root)
+    if command is .ToggleFold | .Fold | .Unfold {
+        if command == .ToggleFold || t.hidden.contains(root) == (command == .Unfold) { editor_toggle_fold(mut t, root) }
+        return
+    }
+    if command == .UnfoldAll { t.hidden.clear(); return }
+    let expand = command is .UnfoldRest | .UnfoldRegions | .UnfoldTree || (command == .ToggleTree && t.hidden.contains(root))
+    let lines: Set<u64> = Set.new()
+    let cursor = active
+    for fold in t.folds {
+        let apply = match command {
+            .FoldTree | .UnfoldTree | .ToggleTree => fold.line >= root && fold.last <= end
+            .FoldRest | .UnfoldRest => fold.last < first || fold.line > last
+            .FoldComments => fold.kind == .Comment
+            .FoldRegions | .UnfoldRegions => fold.kind == .Region
+            .FoldLevel { level } => fold.depth == level
+            _ => true
+        }
+        if !apply { continue }
+        lines.insert(fold.line)
+        if !expand && fold.line < cursor && cursor <= fold.last { cursor = fold.line }
+    }
+    if expand { t.hidden.retain { line => !lines.contains(line) }; return }
+    if cursor != active {
+        let anchor = line_end(t, cursor)
+        editor_select(mut t, anchor, anchor)
+    }
+    for hidden in t.hidden { lines.insert(hidden) }
+    t.hidden.clear()
+    for fold in t.folds {
+        if lines.contains(fold.line) && (t.hidden.is_empty() || t.hidden[t.hidden.len() - 1] != fold.line) { t.hidden.push(fold.line) }
+    }
+}
+
+priv fn editor_caret_command(mut t: Tab, command: EditorCommand) {
+    if command is .NextCaret | .PrevCaret {
+        if t.extra.is_empty() { return }
+        // Monaco rotates in insertion order, even after crossing the end of the document.
+        if command == .NextCaret {
+            t.extra.push(t.selection)
+            t.selection = t.extra.remove(0) ?? t.selection
+        } else {
+            let previous = t.extra.pop() ?? t.selection
+            let rest = std.mem.replace(mut t.extra, [t.selection])
+            t.extra.append_move(move rest)
+            t.selection = previous
+        }
+        t.match_word = false
+        t.linked = false
+        editor_reveal(mut t)
+        return
+    }
+    if command == .LineEnds {
+        let cursors: Vec<ui.doc.Selection> = []
+        let seen = Set.new<u64>()
+        for i in 0..=t.extra.len() {
+            let span = selected_span(if i == 0 { t.selection } else { t.extra[i - 1] })
+            if span.start == span.end { continue }
+            let last = line_at(t, span.end)
+            for line in line_at(t, span.start)..=last {
+                if line == last && span.end == t.starts[line] { break }
+                let p = if line == last { span.end } else { line_end(t, line) }
+                if seen.insert(p) { cursors.push(ui.doc.Selection { caret: p, anchor: p }) }
+            }
+        }
+        if cursors.is_empty() { return }
+        let main = cursors.remove(0) ?? t.selection
+        place(mut t, main.caret, false)
+        t.extra = move cursors
+        return
+    }
+    let span = selected_span(t.selection)
+    let active = line_at(t, span.start)
+    let from = column_at(t, active, span.start)
+    let to = column_at(t, line_at(t, span.end), span.end)
+    let above = command is .AddAbove | .AddTop
+    let count = if above { active } else { t.starts.len() - active - 1 }
+    if command is .AddAbove | .AddBelow {
+        let last = if t.extra.is_empty() { t.selection } else { t.extra[t.extra.len() - 1] }
+        let line = line_at(t, last.caret)
+        if (above && line == 0) || (!above && line + 1 == t.starts.len()) { return }
+        let target = if above { line - 1 } else { line + 1 }
+        let caret = offset_at(t, target, to)
+        if t.selection.caret != caret && !(t.extra.any { cursor => cursor.caret == caret }) {
+            t.extra.push(ui.doc.Selection { anchor: offset_at(t, target, from), caret })
+        }
+    } else {
+        let cursors: Vec<ui.doc.Selection> = []
+        for delta in 0..=count {
+            let line = if above { active - delta } else { active + delta }
+            cursors.push(ui.doc.Selection { anchor: offset_at(t, line, from), caret: offset_at(t, line, to) })
+        }
+        t.selection = cursors.remove(0) ?? t.selection
+        t.extra = move cursors
+    }
+    t.match_word = false
+    t.linked = false
+    t.rectangle = .None
+    editor_reveal(mut t, true)
+}
+
+priv fn editor_selection_match(mut t: Tab, back: bool) {
+    let scope = t.search.in_selection
+    let marked = t.mark
+    let _ = editor_seed_search(mut t, true, false)
+    if editor_searching(t) {
+        t.search.in_selection = scope
+        t.mark = marked
+    } else {
+        editor_dismiss(mut t)
+        t.panel = .Find
+    }
+    find_editor_matches(mut t)
+    find_match(mut t, back, false)
+}
+
+priv fn editor_match_selections(mut t: Tab, from_find: bool = false) {
+    if t.search.matches.is_empty() { return }
+    // Alt+Enter preserves an exact selection and leaves the others in
+    // document order. Ctrl+Shift+L swaps the first intersecting match to front.
+    let original = selected_span(t.selection)
+    let primary: u64 = 0
+    for i in 0..t.search.matches.len() {
+        let hit = t.search.matches[i]
+        let keep = if from_find { hit == original } else { hit.start <= original.end && original.start <= hit.end }
+        if keep { primary = i; break }
+    }
+    let selected = t.search.matches[primary]
+    let cursors: Vec<ui.doc.Selection> = []
+    for i in 1..t.search.matches.len() {
+        let slot = if from_find && i <= primary { i - 1 } else if i == primary { 0 } else { i }
+        let span = t.search.matches[slot]
+        cursors.push(ui.doc.Selection { anchor: span.start, caret: span.end })
+    }
+    if from_find && selected == original && t.selection.caret < t.selection.anchor {
+        editor_select(mut t, selected.end, selected.start)
+    } else { editor_select(mut t, selected.start, selected.end) }
+    t.extra = move cursors
+    if !editor_searching(t) { editor_dismiss(mut t) }
+}
+
+// Match from the last added selection. Moving onto an existing range merges
+// those cursors while retaining the original primary and insertion order.
+priv fn editor_step_match(mut t: Tab, back: bool, add: bool) {
+    let n = t.search.matches.len()
+    if n == 0 { return }
+    let tail = selected_span(if t.extra.is_empty() { t.selection } else { t.extra[t.extra.len() - 1] })
+    let target = if back { n - 1 } else { 0 }
+    for i in 0..n {
+        let ix = if back { n - i - 1 } else { i }
+        let span = t.search.matches[ix]
+        if (back && span.end <= tail.start) || (!back && span.start >= tail.end) {
+            target = ix
+            break
+        }
+    }
+    let hit = t.search.matches[target]
+    if !add && t.extra.is_empty() {
+        editor_select(mut t, hit.start, hit.end)
+        return
+    }
+    if !add { let _ = t.extra.pop() ?? t.selection }
+    let main = selected_span(t.selection)
+    if (main.start < hit.end && hit.start < main.end) || (t.extra.any { sel =>
+        let span = selected_span(sel)
+        span.start < hit.end && hit.start < span.end
+    }) {
+        editor_reveal(mut t)
+        return
+    }
+    t.extra.push(ui.doc.Selection { anchor: hit.start, caret: hit.end })
+    t.linked = false
+    t.rectangle = .None
+    editor_reveal(mut t, true)
+}
+
+priv fn editor_expand_word(t: Tab, selection: ui.doc.Selection) -> ui.doc.Selection {
+    if selection.anchor == selection.caret && editor_find_word_at(t, selection.caret) is .Some(word) {
+        return ui.doc.Selection { anchor: word.start, caret: word.end }
+    }
+    selection
+}
+
+priv fn editor_match_command(mut t: Tab, back: bool, add: bool, all: bool = false) {
+    if all && editor_searching(t) && t.search.pattern && !t.search.text.value.is_empty() {
+        editor_match_selections(mut t)
+        return
+    }
+    if t.selection.anchor == t.selection.caret {
+        if !t.extra.is_empty() && !all {
+            let cursors: Vec<ui.doc.Selection> = []
+            for other in t.extra { cursors.push(editor_expand_word(t, other)) }
+            t.selection = editor_expand_word(t, t.selection)
+            t.extra = move cursors
+            return
+        }
+        let .Some(word) = editor_find_word_span(t) else { return }
+        editor_select(mut t, word.start, word.end)
+        t.match_word = true
+        if !all {
+            let value = selected(t)
+            editor_set_find(mut t.search, value)
+            return
+        }
+    }
+    let value = selected(t)
+    if value.is_empty() { return }
+    // Selection matching always uses literal text. It inherits Find's case
+    // and word flags unless this session began with an empty selection.
+    let word = t.match_word
+    let lookup = EditorSearch { exact: word || t.search.exact, whole: word || t.search.whole }
+    if all && editor_searching(t) { lookup.in_selection = t.search.in_selection }
+    editor_set_find(mut lookup, value)
+    let previous = std.mem.replace(mut t.search, move lookup)
+    find_editor_matches(mut t)
+    if all { editor_match_selections(mut t) } else { editor_step_match(mut t, back, add) }
+    t.match_word = word
+    t.search = move previous
+    editor_set_find(mut t.search, value)
+    if editor_searching(t) { find_editor_matches(mut t) } else { t.search.matches.clear() }
+}
+
+priv fn editor_go_to_match(mut t: Tab) {
+    let n = t.search.matches.len()
+    let input = t.query.value.trim()
+    let back = input.starts_with("-")
+    let pos = if back { std.num.parse_u64(input[1..input.len()]) ?? 0 }
+        else { std.num.parse_u64(input) ?? 0 }
+    if pos == 0 || pos > n {
+        t.message = if n == 0 { "No matches" } else { "Enter a match from 1 to $n" }
+        return
+    }
+    let sel = t.search.matches[if back { n - pos } else { pos - 1 }]
+    editor_select(mut t, sel.start, sel.end)
+    t.panel = .Find
+    t.message = ""
+}
+
+priv fn editor_document_command(mut t: Tab, command: EditorCommand, mut cmds: ui.Cmds<Msg>) {
+    if command is .FindNextSelection | .FindPrevSelection {
+        editor_selection_match(mut t, command == .FindPrevSelection)
+        editor_focus(t, mut cmds)
+        return
+    }
+    if command == .AllMatches {
+        if !editor_searching(t) { find_editor_matches(mut t) }
+        editor_match_selections(mut t, true)
+        editor_focus(t, mut cmds)
+        return
+    }
+    editor_dismiss(mut t)
+    match command {
+        .Find | .FindArgs | .FindSelection | .Replace | .GoToMatch | .Menu => {
+            let panel: EditorPanel = match command {
+                .Replace => .Replace, .GoToMatch => .GoToMatch, .Menu => .Actions
+                _ => .Find
+            }
+            if command == .FindSelection { editor_find_selection(mut t, mut cmds); return }
+            if command == .GoToMatch { find_editor_matches(mut t) }
+            editor_open(mut t, panel, mut cmds, command == .FindArgs)
+            return
+        }
+        .FindNext | .FindPrev => { find_editor_matches(mut t); find_match(mut t, command == .FindPrev, false) }
+        .AddNext | .AddPrev | .MatchAfter | .MatchBefore =>
+            editor_match_command(mut t, command is .AddPrev | .MatchBefore, command is .AddNext | .AddPrev)
+        .AddComment | .RemoveComment => editor_comments(mut t, command == .AddComment)
+        .ToggleComment => change_indent(mut t, false, true)
+        .BlockComment => editor_block_comment(mut t)
+        .SelectBracket | .MatchBracket | .RemoveBrackets => editor_brackets(mut t, command)
+        .ColumnMode => { t.column_mode = !t.column_mode; t.rectangle = .None }
+        .AddAbove | .AddBelow | .AddTop | .AddBottom | .LineEnds | .PrevCaret | .NextCaret => editor_caret_command(mut t, command)
+        .ChangeAll => editor_multi(mut t, true)
+        .FindNextSelection | .FindPrevSelection => ()
+        .NextOccurrence | .PrevOccurrence => editor_symbol_jump(mut t, command == .PrevOccurrence)
+        // Restoring editor focus paints the current word's highlights without moving the caret.
+        .Highlight => { editor_focus(t, mut cmds); return }
+        .Hint | .DefinitionPreview => {
+            t.hover = .Some(t.selection.caret)
+            t.hover_wait = 0
+            t.hint_open = true
+            t.tip = EditorTipState { focused: true }
+            t.preview = command == .DefinitionPreview
+        }
+        .Signature => t.signature = true
+        .Definition | .References => editor_navigate(mut t, command == .Definition)
+        .FixAll => editor_fix(mut t, true)
+        .QuickFix | .AutoFix => editor_quick_fix(mut t, command == .AutoFix)
+        .Refactor => t.message = "No SQL refactorings are available here"
+        .Source => t.message = "No SQL source actions are available here"
+        .Format => if is_prql(t) { t.message = "Format PRQL with the wand above the editor." } else { format_editor(mut t) }
+        .ResetSuggest => { t.suggest_width = 360.0; t.suggest_rows = 8; t.suggest_resize = .None }
+        .AllMatches | .RichCopy | .Suggest | .DisableRule | .NextIssue | .PrevIssue | .NextIssueFiles | .PrevIssueFiles => ()
+        _ => editor_folding(mut t, command)
+    }
+    editor_focus(t, mut cmds)
+}
+
+// Vertical multi-cursor commands operate on logical SQL lines. Shape the
+// source and destination in unwrapped mode to account for tabs and emoji.
+priv fn editor_translate_cursor(t: Tab, at: u64, down: bool, m: EditorMetrics, host: u64) -> u64 needs { ui.WindowHost } {
+    let line = line_at(t, at)
+    if (down && line + 1 == t.starts.len()) || (!down && line == 0) { return at }
+    let to = if down { line + 1 } else { line - 1 }
+    let metrics = m
+    metrics.wrap = false
+    let x = editor_prefix_width(t, EditorPosition { line }, at, metrics, host)
+    let row = editor_row_till(t, EditorPosition { line: to }, x, metrics, host)
+    editor_nearest(row, x)
+}
+
+priv fn editor_add_line_cursors(mut t: Tab, down: bool, m: EditorMetrics, host: u64) needs { ui.WindowHost } {
+    let taken = Set.new<u64>()
+    let cursors: Vec<ui.doc.Selection> = []
+    let count = t.extra.len()
+    for i in 0..=count {
+        let original = if i == 0 { t.selection } else { t.extra[i - 1] }
+        if taken.insert(original.caret) && i > 0 { cursors.push(original) }
+        let caret = editor_translate_cursor(t, original.caret, down, m, host)
+        if !taken.insert(caret) { continue }
+        let anchor = if original.anchor == original.caret { caret } else { editor_translate_cursor(t, original.anchor, down, m, host) }
+        cursors.push(ui.doc.Selection { anchor, caret })
+    }
+    t.extra = move cursors
+    t.linked = false
+    t.match_word = false
+    t.rectangle = .None
+    editor_reveal(mut t, true)
+}
+
+priv fn editor_invoke(mut s: State, command: EditorCommand, mut cmds: ui.Cmds<Msg>) needs { Duck, ui.WindowHost } {
+    let i = s.active
+    if command is .NextIssue | .PrevIssue | .NextIssueFiles | .PrevIssueFiles {
+        editor_problem_command(mut s, command, mut cmds)
+    } else if command is .AddAbove | .AddBelow && s.tabs[i].metrics is .Some(m) {
+        editor_dismiss(mut s.tabs[i])
+        editor_add_line_cursors(mut s.tabs[i], command == .AddBelow, m, s.host)
+        editor_focus(s.tabs[i], mut cmds)
+    } else if command == .DisableRule {
+        editor_dismiss(mut s.tabs[i])
+        if editor_lint_at(s.tabs[i], s.tabs[i].selection.caret).is_some() {
+            editor_disable_rule(mut s)
+            s.dirty = true
+        } else { s.tabs[i].message = "No lint rule here" }
+        editor_focus(s.tabs[i], mut cmds)
+    } else if command == .RichCopy {
+        let html = editor_copy_html(s.tabs[i], editor_palette(s.light, s.prefs.high_contrast))
+        let copied = editor_send_html(s.host, html, editor_copy_text(s.tabs[i]))
+        editor_dismiss(mut s.tabs[i])
+        s.tabs[i].message = if copied { "Copied SQL with syntax highlighting" } else { "HTML clipboard unavailable" }
+        editor_focus(s.tabs[i], mut cmds)
+    } else if command == .Suggest {
+        editor_dismiss(mut s.tabs[i])
+        editor_complete(mut s)
+        editor_focus(s.tabs[i], mut cmds)
+    } else { editor_document_command(mut s.tabs[i], command, mut cmds) }
+}

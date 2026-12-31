@@ -1,0 +1,382 @@
+namespace pond
+
+// The last position is just beyond the newest entry. Advancing to it
+// clears the input, while going backwards stops on the oldest entry.
+priv fn editor_remember(mut terms: EditorTerms, value: str) {
+    if value.is_empty() { return }
+    let n = terms.values.len()
+    if n > 0 && terms.values[std.num.min(terms.cursor, n - 1)] == value { return }
+    terms.values.retain { term => term != value }
+    if terms.values.len() >= 100 { let _ = terms.values.remove(0) ?? "" }
+    terms.values.push(value.clone())
+    terms.cursor = terms.values.len()
+}
+
+priv fn editor_recall(mut terms: EditorTerms, value: str, back: bool) -> str {
+    if !terms.values.contains(value) { editor_remember(mut terms, value) }
+    let n = terms.values.len()
+    for _ in 0..2 {
+        if back {
+            if terms.cursor == 0 { break }
+            terms.cursor -= 1
+        } else {
+            if terms.cursor < n { terms.cursor += 1 }
+            if terms.cursor == n { break }
+        }
+        if terms.values[terms.cursor] != value { break }
+    }
+    if terms.cursor < n { terms.values[terms.cursor].clone() } else { "" }
+}
+
+// A selected SQL fragment can contain tabs or line breaks. The compact
+// field renders these as spaces, but searching and recall use the original
+// bytes until the first user edit.
+priv fn editor_find_term(search: EditorSearch) -> str {
+    if search.source is .Some(value) { return value.clone() }
+    search.text.value.clone()
+}
+
+priv fn editor_set_find(mut search: EditorSearch, value: str) {
+    search.text.set(value)
+    search.source = if search.text.value == value { .None } else { .Some(value.clone()) }
+}
+
+// Monaco's default word separators are ASCII punctuation except '_'. A
+// decimal number, including a leading minus, is treated as a single word.
+priv fn editor_find_word_span(t: Tab) -> Option<flowscope.Span> {
+    editor_find_word_at(t, t.selection.caret)
+}
+
+priv fn editor_find_word_at(t: Tab, at: u64) -> Option<flowscope.Span> {
+    let line = line_at(t, at)
+    let left = std.num.max(t.starts[line], at - std.num.min(at, 2000))
+    let right = std.num.min(line_end(t, line), at + 2000)
+    let sql = t.doc.text()
+    while !sql.is_char_boundary(left) { left += 1 }
+    while !sql.is_char_boundary(right) { right -= 1 }
+    let text = sql[left..right].clone()
+    let pattern = r"-?[0-9]*\.[0-9][A-Za-z0-9_]*|[^\x21-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7e\s]+"
+    let matcher = regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime, ucp: true }) catch { regex.Refused { .. } => return .None }
+    let words = regex.find_all(matcher, text)
+    for i in 0..words.len() {
+        let word = words.get(i)
+        if word.lo + left <= at && at <= word.hi + left {
+            return .Some(flowscope.Span { start: left + word.lo, end: left + word.hi })
+        }
+    }
+    .None
+}
+
+priv fn editor_find_word(t: Tab) -> str {
+    let .Some(word) = editor_find_word_span(t) else { return "" }
+    t.doc.text()[word.start..word.end].clone()
+}
+
+// Monaco's textual provider uses case-sensitive word matches throughout
+// the document, including strings and comments, independently of SQL scope.
+priv fn editor_symbol_word(t: Tab) -> Option<flowscope.Span> {
+    let sel = selected_span(t.selection)
+    let sql = t.doc.text()
+    // Most cursor moves land on a complete identifier already indexed by
+    // the lexer. Quoted text and numbers use the same word matcher as Find.
+    if editor_word(t, t.selection.caret) is .Some(token) && token.end - token.start <= 128 &&
+        editor_simple_word(sql[token.start..token.end]) && editor_symbol_bounds(sql, token.start, token.end) {
+        if sel.start < token.start || sel.end > token.end { return .None }
+        return .Some(token)
+    }
+    let .Some(word) = editor_find_word_span(t) else { return .None }
+    if sel.start < word.start || sel.end > word.end || !editor_symbol_bounds(sql, word.start, word.end) { return .None }
+    .Some(word)
+}
+
+priv fn editor_symbol_separator(b: u8) -> bool {
+    b is '\t' | '\n' | '\r' || (b >= 32 && b <= 126 && b != '_' && !std.text.is_ascii_alnum(b))
+}
+
+priv fn editor_symbol_bounds(sql: view str, start: u64, end: u64) -> bool {
+    // A separator just inside a non-empty match also counts. All separators
+    // are ASCII, so testing the adjacent UTF-8 bytes is sufficient.
+    (start == 0 || editor_symbol_separator(sql.byte(start - 1)) ||
+        (start < end && editor_symbol_separator(sql.byte(start)))) &&
+        (end == sql.len() || editor_symbol_separator(sql.byte(end)) ||
+            (start < end && editor_symbol_separator(sql.byte(end - 1))))
+}
+
+priv fn editor_symbol_hit(sql: view str, word: flowscope.Span, start: u64, end: u64) -> Option<flowscope.Span> {
+    let pattern = sql[word.start..word.end]
+    let cursor = start
+    while cursor < end {
+        let at = sql[0..end].find_from(pattern, cursor) ?? end
+        if at == end { break }
+        cursor = at + pattern.len()
+        if !editor_symbol_bounds(sql, at, cursor) { continue }
+        return .Some(flowscope.Span { start: at, end: cursor })
+    }
+    .None
+}
+
+priv fn editor_symbol_jump(mut t: Tab, back: bool) {
+    let .Some(word) = editor_symbol_word(t) else { return }
+    let sql = t.doc.text()
+    let target = word.start
+    if back {
+        let cursor: u64 = 0
+        loop {
+            let .Some(hit) = editor_symbol_hit(sql, word, cursor, sql.len()) else { break }
+            if hit.start == word.start && target != word.start { break }
+            target = hit.start
+            cursor = hit.end
+        }
+    } else if editor_symbol_hit(sql, word, word.end, sql.len()) is .Some(next) {
+        target = next.start
+    } else if editor_symbol_hit(sql, word, 0, word.end) is .Some(first) {
+        target = first.start
+    }
+    t.extra.clear()
+    place(mut t, target, false)
+}
+
+priv fn editor_seed_search(mut t: Tab, word: bool, multiline: bool) -> bool {
+    let sel = selected_span(t.selection)
+    t.mark = if sel.start < sel.end { .Some(sel) } else { .None }
+    t.search.in_selection = .None
+    if !multiline && line_at(t, sel.start) != line_at(t, sel.end) { return false }
+    if editor_units(t, sel.end) - editor_units(t, sel.start) >= 524288 { return false }
+    let value = if sel.start < sel.end { selected(t) } else if word { editor_find_word(t) } else { "" }
+    if value.is_empty() { return false }
+    if t.search.pattern && !multiline { value = editor_regex_literal(value) }
+    editor_set_find(mut t.search, value)
+    true
+}
+
+priv fn editor_find_selection(mut t: Tab, mut cmds: ui.Cmds<Msg>) {
+    t.panel = .Find
+    let _ = editor_seed_search(mut t, true, true)
+    find_editor_matches(mut t)
+    editor_focus(t, mut cmds)
+}
+
+// Timers can be coalesced during an expensive redraw. Check the deadline
+// before the next edit too, while the preceding text is still available.
+priv fn editor_history_poll(mut search: EditorSearch, now: u64) {
+    if search.history_at == 0 || now < search.history_at { return }
+    search.history_at = 0
+    let term = editor_find_term(search)
+    editor_remember(mut search.queries, term)
+    editor_remember(mut search.replacements, search.replace.value)
+}
+
+priv fn editor_search_history(mut t: Tab, replacement: bool, back: bool) {
+    if replacement {
+        let value = editor_recall(mut t.search.replacements, t.search.replace.value, back)
+        if value != t.search.replace.value { t.search.replace.set(value) }
+    } else {
+        let term = editor_find_term(t.search)
+        let value = editor_recall(mut t.search.queries, term, back)
+        if value != term {
+            editor_set_find(mut t.search, value)
+            editor_find(mut t, true)
+        }
+    }
+}
+
+priv fn editor_regex_literal(text: str) -> str {
+    let escaped = ""
+    for c in text.chars() {
+        if c is '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '\\' | '|' {
+            escaped.push("\\")
+        }
+        std.text.push_char(mut escaped, c)
+    }
+    move escaped
+}
+
+priv fn editor_regex(search: EditorSearch) -> regex.Matcher fails { regex.Refused } {
+    let pattern = if search.exact { "(?m)" } else { "(?im)" }
+    let term = editor_find_term(search)
+    if search.pattern { pattern.push(term) }
+    else { pattern.push(editor_regex_literal(term)) }
+    regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime, ucp: true })?
+}
+
+priv fn find_editor_matches(mut t: Tab) {
+    t.search.matches.clear()
+    t.search.error = ""
+    if t.search.text.value.is_empty() { return }
+    let matcher = editor_regex(t.search) catch { regex.Refused { .. } => {
+        t.search.error = "Invalid expression"
+        return
+    } }
+    let sql = t.doc.text()
+    let bounds = t.search.in_selection ?? flowscope.Span { start: 0, end: t.doc.len() }
+    let matches = regex.find_all(matcher, sql)
+    for i in 0..matches.len() {
+        let span = matches.get(i)
+        if span.lo < bounds.start || span.hi > bounds.end { continue }
+        if !sql.is_char_boundary(span.lo) || !sql.is_char_boundary(span.hi) { continue }
+        // Match Monaco's post-filter for words ending in punctuation or emoji.
+        if t.search.whole && !editor_symbol_bounds(sql, span.lo, span.hi) { continue }
+        t.search.matches.push(flowscope.Span { start: span.lo, end: span.hi })
+    }
+}
+
+priv fn current_match(t: Tab) -> Option<u64> {
+    let sel = selected_span(t.selection)
+    for i in 0..t.search.matches.len() {
+        if sel == t.search.matches[i] { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_match(mut t: Tab, back: bool, keep: bool) {
+    let count = t.search.matches.len()
+    if count == 0 { return }
+    let sel = selected_span(t.selection)
+    let target = if back { count - 1 } else { 0 }
+    for i in 0..count {
+        let ix = if back { count - i - 1 } else { i }
+        let span = t.search.matches[ix]
+        if !keep && span == sel { continue }
+        if (back && span.end <= sel.start) || (!back && span.start >= sel.start) {
+            target = ix
+            break
+        }
+    }
+    let hit = t.search.matches[target]
+    editor_select(mut t, hit.start, hit.end)
+}
+
+priv fn editor_find(mut t: Tab, reset: bool) {
+    find_editor_matches(mut t)
+    if reset { find_match(mut t, false, true) }
+}
+
+priv fn replace_matches(mut t: Tab, all: bool) {
+    if t.search.matches.is_empty() { return }
+    let matcher = editor_regex(t.search) catch { regex.Refused { .. } => return }
+    let sel = selected_span(t.selection)
+    let patches: Vec<flowscope.IssuePatchEdit> = []
+    let bounds = t.search.in_selection
+    let old_len = t.doc.len()
+    for span in t.search.matches {
+        if !all && span != sel { continue }
+        let replacement = if t.search.pattern && t.search.replace.value.contains("$") {
+            let .Some(caps) = matcher.captures_at(t.doc.text(), span.start) else { continue }
+            regex.expand_template(t.search.replace.value, t.doc.text(), caps).to_str() ?? ""
+        } else { t.search.replace.value.clone() }
+        if t.search.preserve { replacement = editor_case(t.doc.text()[span.start..span.end].clone(), replacement) }
+        patches.push(flowscope.IssuePatchEdit { span, replacement: move replacement })
+    }
+    if !patches.is_empty() {
+        let _ = editor_patch(mut t, move patches)
+        if bounds is .Some(range) {
+            let tail = old_len - range.end
+            t.search.in_selection = .Some(flowscope.Span { start: range.start, end: t.doc.len() - tail })
+            t.mark = t.search.in_selection
+        }
+        find_editor_matches(mut t)
+    }
+    if !all { find_match(mut t, false, true) }
+}
+
+priv fn editor_add_caret(mut t: Tab, at: u64) {
+    let cursor = ui.doc.boundary(t.doc.text(), at, .Before)
+    for span in editor_carets(t) {
+        if cursor >= span.start && cursor <= span.end { return }
+    }
+    t.extra.push(t.selection)
+    place(mut t, cursor, false)
+}
+
+priv fn editor_multi(mut t: Tab, all: bool) {
+    editor_match_command(mut t, false, true, all)
+}
+
+test "find literal punctuation, regex capture groups, restricted replace and undo" {
+    let t = tab("", "SELECT a.b, A.B FROM axb")
+    t.search.text.set("a.b")
+    editor_find(mut t, true)
+    assert t.search.matches.len() == 2
+    assert selected(t) == "a.b"
+    find_match(mut t, true, false)
+    assert selected(t) == "A.B"
+    t.search.in_selection = .Some(selected_span(t.selection))
+    t.search.replace.set("id")
+    find_editor_matches(mut t)
+    assert t.search.matches.len() == 1
+    replace_matches(mut t, true)
+    assert t.doc.text() == "SELECT a.b, id FROM axb"
+    edit(mut t, .Undo)
+    t.search.pattern = true
+    t.search.text.set(r"(a)\.(b)")
+    t.search.replace.set(r"$2.$1")
+    find_editor_matches(mut t)
+    replace_matches(mut t, true)
+    assert t.doc.text() == "SELECT b.a, B.A FROM axb"
+    edit(mut t, .Undo)
+    assert t.doc.text() == "SELECT a.b, A.B FROM axb"
+    t.search.text.set("(")
+    find_editor_matches(mut t)
+    assert !t.search.error.is_empty()
+}
+
+test "select next occurrence wraps and selects all non-overlapping matches" {
+    let t = tab("", "select id, id, id")
+    place(mut t, t.doc.len(), false)
+    editor_multi(mut t, false)
+    editor_multi(mut t, false)
+    assert t.extra.len() == 1 && t.selection.caret == t.doc.len() && t.extra[0].caret == 9
+    editor_multi(mut t, true)
+    assert t.extra.len() == 2
+    insert(mut t, "name")
+    assert t.doc.text() == "select name, name, name"
+}
+
+priv fn editor_case(source: str, value: str) -> str {
+    if source.is_empty() || value.is_empty() { return value.clone() }
+    let upper = flowscope.upper(source)
+    let lower = flowscope.lower(source)
+    if upper == lower { return value.clone() }
+    if upper == source { return flowscope.upper(value) }
+    if lower == source { return flowscope.lower(value) }
+    let first = std.text.next_grapheme(source, 0)
+    let at = std.text.next_grapheme(value, 0)
+    let prefix = value[0..at].clone()
+    if source[0..first] == flowscope.upper(source[0..first].clone()) { prefix = flowscope.upper(prefix) }
+    else { prefix = flowscope.lower(prefix) }
+    prefix.push(value[at..value.len()])
+    move prefix
+}
+
+test "replace all can preserve matching case while staying one undo group" {
+    let t = tab("", "Region, region, REGION")
+    t.search.text.set("region")
+    t.search.replace.set("country")
+    t.search.preserve = true
+    find_editor_matches(mut t)
+    replace_matches(mut t, true)
+    assert t.doc.text() == "Country, country, COUNTRY"
+    edit(mut t, .Undo)
+    assert t.doc.text() == "Region, region, REGION"
+}
+
+test "whole-word Find and Ctrl D agree on emoji, punctuation and empty regex boundaries" {
+    let sql = "é🦆, é🦆_2, xé🦆, 'é🦆', x,y, x,y, ax,y"
+    let t = tab("", sql)
+    place(mut t, 0, false)
+    editor_multi(mut t, true)
+    assert selected(t) == "é🦆" && t.extra.len() == 1 && editor_copy_text(t) == "é🦆\né🦆"
+    t.search.whole = true
+    find_editor_matches(mut t)
+    assert t.search.matches.len() == 2 && t.search.matches[1] == selected_span(t.extra[0])
+    editor_set_find(mut t.search, "x,")
+    find_editor_matches(mut t)
+    assert t.search.matches.len() == 2
+    t.search.replace.set("z,")
+    replace_matches(mut t, true)
+    assert t.doc.text() == "é🦆, é🦆_2, xé🦆, 'é🦆', z,y, z,y, ax,y"
+    edit(mut t, .Undo)
+    assert t.doc.text() == sql
+    assert !editor_symbol_bounds("x", 0, 0) && !editor_symbol_bounds("x", 1, 1)
+    assert editor_symbol_bounds(" ", 0, 0) && editor_symbol_bounds(" ", 1, 1)
+}

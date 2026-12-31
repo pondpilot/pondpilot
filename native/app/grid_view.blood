@@ -1,0 +1,445 @@
+namespace pond
+
+// Header, tabs and app status occupy the same room across all result views.
+priv const GRID_FRAME: f32 = 128.0
+priv const GRID_SCRIPT_BAR: f32 = 32.0
+priv const GRID_TOOLS: f32 = 42.0
+priv const GRID_FOOT: f32 = 38.0
+
+@derive(Copy)
+priv struct GridLayout { width: f32, body: f32, tools: f32 }
+
+priv fn grid_kind(s: State) -> str {
+    if s.active < s.tabs.len() { s.tabs[s.active].meta.info.kind.clone() } else { "" }
+}
+
+priv fn grid_workspace_width(s: State, width: f32) -> f32 {
+    let divider = if s.sidebar > 0.0 { 4.0 } else { 0.0 }
+    std.num.max(50.0, width - s.sidebar - divider)
+}
+
+priv fn grid_layout(s: State, viewport: f32, height: f32) -> GridLayout {
+    let width = grid_workspace_width(s, viewport)
+    let above = match grid_kind(s) {
+        "script" => editor_height(s, height) + GRID_SCRIPT_BAR
+        "comparison" => comparison_height(s) + cmp_grid_band_height(s)
+        _ => 0.0
+    }
+    let room = height - GRID_FRAME - above
+    grid_layout_for_room(width, room)
+}
+
+// Shared with the editor's row calculation so the compact toolbar reserves
+// exactly the same space in layout and in hit testing.
+priv fn grid_layout_for_room(width: f32, room: f32) -> GridLayout {
+    let minimum = GRID_HEADER + GRID_BAR + GRID_ROW
+    let tools = if room < GRID_TOOLS + minimum + GRID_ROW { 36.0 } else { GRID_TOOLS }
+    GridLayout { width, body: std.num.max(minimum, room - tools), tools }
+}
+
+priv fn grid_clean(text: str) -> str {
+    text.replace("\n", " ").replace("\r", " ").replace("\t", " ").replace("\0", "\\0")
+}
+
+// Format just the integral digits. Floating-point conversion would round
+// 128-bit integers and erase the stored scale on DECIMAL columns.
+priv fn grid_number(raw: str) -> str {
+    let first: u64 = if raw.starts_with("-") { 1 } else { 0 }
+    let dot = raw.find(".") ?? raw.len()
+    if dot <= first + 3 || raw.contains("e") || raw.contains("E") { return raw.clone() }
+    for i in first..dot {
+        if raw.byte(i) < 48 || raw.byte(i) > 57 { return raw.clone() }
+    }
+    let text = raw[0..first].clone()
+    for i in first..dot {
+        if i > first && (dot - i) % 3 == 0 { text.push(",") }
+        text.push(raw[i..i + 1])
+    }
+    text.push(raw[dot..raw.len()])
+    move text
+}
+
+priv fn grid_fit(text: str, width: f32, font: ui.Font, mut v: ui.View<Msg>) -> str {
+    if width <= 0.0 { return "" }
+    if v.measure_text(text, font) <= width { return text.clone() }
+    let room = width - v.measure_text("…", font)
+    if room <= 0.0 { return "" }
+    let lo: u64 = 0
+    let hi = text.len()
+    while hi > lo + 1 {
+        let mid = (lo + hi) / 2
+        let end = text.floor_char_boundary(mid)
+        if v.measure_text(text[0..end], font) <= room { lo = mid } else { hi = mid }
+    }
+    let at = ui.snap_utf8_cluster(text, 0, text.len(), lo)
+    "${text[0..at]}…"
+}
+
+priv fn grid_font(fonts: EditorFonts, text: str, size: f32, face: u8) -> ui.Font {
+    ui.Font.sized(size, text_face(fonts, text, face))
+}
+
+priv fn grid_label(mut v: ui.View<Msg>, key: str, value: str, w: f32, h: f32, color: ui.Color, font: ui.Font, right: bool) {
+    let width = std.num.max(0.0, w)
+    let style = v.style(ui.Style { color: .Some(color), font, skip_text_measure: true,
+        text_trim: .Cap, text_align: .Some(if right { .Right } else { .Left }) })
+    let text = grid_fit(value, width, font, mut v)
+    v.text_box(key, text, .Fixed { pt: width }, .Fixed { pt: h }, style)
+}
+
+priv fn grid_order(g: Grid, col: u64) -> str {
+    let id = (col + 1).to_i64()
+    for i in 0..g.order.len() {
+        let suffix = if g.order.len() > 1 { "${i + 1}" } else { "" }
+        if g.order[i] == id { return "↑$suffix" }
+        if g.order[i] == -id { return "↓$suffix" }
+    }
+    "↕"
+}
+
+@derive(Copy)
+priv struct GridColumn { col: u64, x: f32, width: f32, full: f32, numeric: bool }
+
+// Too little of the last column is visible for its controls. Lay out its text
+// at the real width and let the cell clip it, instead of fitting an ellipsis.
+priv fn grid_sliver(c: GridColumn) -> bool { c.width < c.full && !grid_header_controls(c.width) }
+
+priv fn grid_columns(g: Grid, width: f32) -> Vec<GridColumn> {
+    let columns: Vec<GridColumn> = []
+    let x = grid_index_width(g)
+    for col in std.num.min(g.left, grid_max_left(g, width))..g.headers.len() {
+        if x >= width - GRID_BAR { break }
+        let full = grid_width(g, col)
+        let w = std.num.min(full, width - GRID_BAR - x)
+        columns.push(GridColumn { col, x, width: w, full, numeric: grid_numeric(grid_type(g, col)) })
+        x += w
+    }
+    move columns
+}
+
+// A signed BIGINT with group separators needs up to 26 mono glyphs.
+// Keep its low-order digits visible at the default 200-point column width.
+priv fn grid_cell_font(fonts: EditorFonts, c: GridColumn, text: str, mut v: ui.View<Msg>) -> ui.Font {
+    let regular = grid_font(fonts, text, 13.0, ui.FACE_MONO)
+    let width = c.width - 20.0
+    if c.numeric && text.len() >= 16 && v.measure_text(text, regular) > width {
+        let small = ui.Font.sized(11.0, regular.face)
+        if v.measure_text(text, small) <= width { return small }
+    }
+    regular
+}
+
+priv fn grid_header_cell(s: State, p: Palette, c: GridColumn, mut v: ui.View<Msg>) {
+    let g = s.grid
+    let col = c.col
+    let selected = g.selection.kind == "all" || (g.selection.kind == "column" && grid_selected(g.selection, 0, col))
+    let full = grid_clean(g.headers[col])
+    let formatted = cmp_formatted(s)
+    let name = if formatted { cmp_grid_heading(full) } else { full.clone() }
+    let data_type = grid_type(g, col)
+    let kind = if formatted && col == 0 && data_type.starts_with("ENUM(") { "ENUM" } else { move data_type }
+    let order = grid_order(g, col)
+    let hot = g.view.hover_col == col
+    let line = g.resizing == col + 1 || (hot && g.view.hover_kind == "resize")
+    let color = if selected { p.accent } else { p.ink }
+    let quiet = if selected { ui.Color.mix_srgb(p.muted, p.ink, 0.4) } else { p.muted }
+    let accent = if order != "↕" || (hot && g.view.hover_kind == "sort") { p.accent } else { quiet }
+    let bg = if selected { p.active } else if hot && g.view.hover_kind == "column" { p.border } else { p.panel }
+    v.row_ix(col, ui.Box { w: .Fixed { pt: c.width }, h: .Fill, align: .Center,
+        pad: ui.Insets { left: 10.0 }, style: v.style(ui.Style { clip_children: true, ..background(bg) }) }) { mut v =>
+        v.describe(if selected { ui.SELECTED } else { 0 }, "$full, $kind, column ${col + 1}")
+        let label_width = if grid_sliver(c) { c.full } else { grid_heading_width(c.width) }
+        v.col("labels", ui.Box { gap: 1.0 }) { mut v =>
+            grid_label(mut v, "name", name, label_width, 17.0, color, grid_font(s.fonts, name, 13.0, ui.FACE_SEMIBOLD), false)
+            v.row("kind", ui.Box { w: .Fixed { pt: std.num.max(0.0, label_width) }, h: .Fixed { pt: 14.0 }, align: .Center, gap: 4.0,
+                style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                // In a narrow column the name of the type says more than its icon.
+                let font = grid_font(s.fonts, kind, 10.5, ui.FACE_MONO)
+                let size = v.measure_text(kind, font)
+                let icon = size <= label_width - 18.0 || size > label_width
+                if icon { sized_icon(mut v, "icon", type_icon(kind), quiet, 13.0) }
+                grid_label(mut v, "type", kind, label_width - if icon { 17.0 } else { 0.0 }, 14.0, quiet, font, false)
+            }
+        }
+        if !grid_header_controls(c.width) { return }
+        v.text_box("order", order, .Fixed { pt: 34.0 }, .Hug, v.style(ui.Style {
+            text_align: .Some(.Center), ..ink(accent, 13.0, ui.FACE_SEMIBOLD) }))
+        v.rect("handle", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 20.0 },
+            style: v.style(background(if line { p.accent } else { p.border })) })
+        v.spacer("grip", .Fixed { pt: 6.0 }, .Hug)
+    }
+}
+
+priv fn grid_cell(s: State, p: Palette, c: GridColumn, row: u64, status: ComparisonMark, mut v: ui.View<Msg>) {
+    let g = s.grid
+    let col = c.col
+    let sel = grid_selected(g.selection, row, col)
+    let edge = g.selection.kind == "cell" && g.selection.row == row && g.selection.col == col
+    let hover = g.view.hover_kind == "cell" && g.view.hover_row == row && g.view.hover_col == col
+    let comparison = !(status is .None)
+    let mark = if comparison { cmp_value_mark(g, row, col) } else { ComparisonMark.None }
+    let bg = if comparison {
+        let shade = cmp_cell_bg(status, mark, p, s.light)
+        if sel { ui.Color.mix_srgb(shade, p.active, 0.45) }
+        else if hover { ui.Color.mix_srgb(shade, p.border, 0.25) } else { shade }
+    } else if sel { p.active } else if hover { p.border } else if row % 2 == 0 { p.surface } else { p.panel }
+    let border: f32 = if edge { 1.5 } else if comparison && sel { 1.0 } else { 0.0 }
+    let box = v.style(ui.Style { bg: .Some(bg), border_w: border,
+        border: .Some(p.accent), clip_children: true })
+    v.row_ix(col, ui.Box { w: .Fixed { pt: c.width }, h: .Fill, style: box, align: .Center,
+        pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        let value = g.rows[row - g.offset][col]
+        let text = if value is .Some(raw) {
+            if raw.is_empty() { "\"\"" } else if c.numeric { grid_number(raw) } else { grid_clean(raw) }
+        } else { "NULL" }
+        let dim = value.is_none() || value == .Some("")
+        let color = if comparison && dim { ui.Color.mix_srgb(p.ink, p.muted, 0.45) }
+            else if dim { p.muted } else if sel && !comparison { p.accent } else { p.ink }
+        if comparison {
+            let value_name = if value.is_none() { "SQL NULL" } else if dim { "Empty string" } else { text.clone() }
+            let desc = cmp_cell_description(g, row, col)
+            v.describe(if sel { ui.SELECTED } else { 0 }, "Row ${row + 1}, ${grid_clean(g.headers[col])}, $value_name. $desc")
+            if col == 0 { cmp_status_badge(status, p, c.width, mut v); return }
+        } else if sel { v.describe(ui.SELECTED, text) }
+        let font = grid_cell_font(s.fonts, c, text, mut v)
+        let room = c.width - 20.0
+        if !grid_sliver(c) { grid_label(mut v, "value", text, room, 18.0, color, font, c.numeric) }
+        // Part of a number would read as a different number.
+        else if !c.numeric { grid_label(mut v, "value", text, c.full - 20.0, 18.0, color, font, false) }
+        else if v.measure_text(text, font) <= room { grid_label(mut v, "value", text, room, 18.0, color, font, true) }
+    }
+}
+
+priv fn grid_index(g: Grid, p: Palette, head: bool, row: u64, status: ComparisonMark, light: bool, mut v: ui.View<Msg>) {
+    let sel = g.selection.kind == "all" || (!head && g.selection.kind == "row" && grid_selected(g.selection, row, 0))
+    let label = if head { "#" } else { "${row + 1}" }
+    let comparison = !(status is .None)
+    let color = if sel { p.accent } else if comparison { p.ink } else { p.muted }
+    let bg = if sel { p.active } else if comparison { cmp_row_bg(status, p, light) } else { p.panel }
+    v.row("index", ui.Box { w: .Fixed { pt: grid_index_width(g) }, h: .Fill, align: .Center,
+        pad: if comparison { ui.Insets { right: 8.0 } } else { ui.Insets.xy(8.0, 0.0) }, style: v.style(background(bg)) }) { mut v =>
+        if comparison { v.rect("accent", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: v.style(background(cmp_mark_color(status, p))) }) }
+        v.text_box("number", label, .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Right), ..ink(color, 12.0, ui.FACE_MONO) }))
+    }
+}
+
+priv fn grid_draw_track(t: GridTrack, vertical: bool, p: Palette, mut v: ui.View<Msg>) {
+    let thumb = v.style(ui.Style { bg: .Some(p.muted.with_alpha(0.52)), radius: 4.0 })
+    if vertical {
+        v.col("vertical", ui.Box { w: .Fixed { pt: GRID_BAR }, h: .Fill, style: v.style(background(p.panel)),
+            pad: ui.Insets { left: 3.0, right: 3.0, top: t.start + t.offset } }) { mut v =>
+            if t.limit > 0 { v.rect("thumb", ui.Box { h: .Fixed { pt: t.thumb }, style: thumb }) }
+        }
+    } else {
+        v.row("horizontal", ui.Box { h: .Fixed { pt: GRID_BAR }, style: v.style(background(p.panel)),
+            pad: ui.Insets { top: 3.0, bottom: 3.0, left: t.start + t.offset } }) { mut v =>
+            if t.limit > 0 { v.rect("thumb", ui.Box { w: .Fixed { pt: t.thumb }, h: .Fill, style: thumb }) }
+        }
+    }
+}
+
+priv fn grid_body(s: State, p: Palette, w: f32, h: f32, columns: Vec<GridColumn>, mut v: ui.View<Msg>) {
+    let g = s.grid
+    let visible = grid_visible(h)
+    let top = grid_top(g, visible)
+    let last = std.num.min(g.offset + grid_size(g), top + visible)
+    v.col("data", ui.Box { h: .Fill }) { mut v =>
+        v.row("viewport", ui.Box { h: .Fill }) { mut v =>
+            v.col("rows", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: GRID_HEADER }, style: v.style(background(p.panel)) }) { mut v =>
+                    grid_index(g, p, true, 0, .None, s.light, mut v)
+                    for c in columns { grid_header_cell(s, p, c, mut v) }
+                }
+                let comparison = cmp_formatted(s)
+                for row in top..last {
+                    let status = if comparison { cmp_mark(g.rows[row - g.offset], 0) } else { ComparisonMark.None }
+                    v.row_ix(row, ui.Box { h: .Fixed { pt: GRID_ROW } }) { mut v =>
+                        grid_index(g, p, false, row, status, s.light, mut v)
+                        for c in columns { grid_cell(s, p, c, row, status, mut v) }
+                    }
+                }
+                if last == top {
+                    let reason = if g.stale && grid_kind(s) == "script" { "Run the script to load the full result." }
+                        else if g.stale { "Refresh to load the full result." }
+                        else if comparison { cmp_empty_message(s) }
+                        else if !g.applied.is_empty() { "No rows match the filter." } else { "No rows" }
+                    v.row("empty", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("message", reason, v.style(ink(p.muted, 14.0, ui.FACE_MEDIUM)))
+                    }
+                }
+            }
+            grid_draw_track(grid_vertical(g, h), true, p, mut v)
+        }
+        grid_draw_track(grid_horizontal(g, w), false, p, mut v)
+    }
+}
+
+priv fn grid_tooltip(s: State, p: Palette, w: f32, h: f32, columns: Vec<GridColumn>, mut v: ui.View<Msg>) {
+    let g = s.grid
+    if g.view.hover_kind.is_empty() || !g.view.drag.is_empty() { return }
+    let index = g.view.hover_col
+    let row = g.view.hover_row
+    let label = ""
+    let x: f32 = 0.0
+    let y: f32 = GRID_HEADER
+    for c in columns {
+        if c.col != index { continue }
+        x = c.x + 4.0
+        match g.view.hover_kind {
+            "sort" => label = "Sort   ·   Shift adds a sort column"
+            "resize" => label = "Drag to resize   ·   Double-click to reset"
+            "column" => {
+                let name = g.headers[index]
+                let kind = grid_type(g, index)
+                let room = grid_heading_width(c.width)
+                if v.measure_text(name, grid_font(s.fonts, name, 13.0, ui.FACE_SEMIBOLD)) > room ||
+                    v.measure_text(kind, grid_font(s.fonts, kind, 10.5, ui.FACE_MONO)) > room {
+                    label = "$name   ·   $kind"
+                }
+            }
+            "cell" => {
+                let top = grid_top(g, grid_visible(h))
+                if row < top || row >= top + grid_visible(h) || row >= g.offset + grid_size(g) { return }
+                let .Some(raw) = g.rows[row - g.offset][index] else { return }
+                let display = if c.numeric { grid_number(raw) } else { raw.clone() }
+                let font = grid_cell_font(s.fonts, c, display, mut v)
+                if raw.contains("\n") || raw.contains("\r") || raw.contains("\t") || g.hover.len() > raw.len() ||
+                    v.measure_text(display, font) > c.width - 20.0 {
+                    label = if g.hover.is_empty() { display.clone() } else { g.hover.clone() }
+                    y += (row - top + 1).to_f32() * GRID_ROW
+                }
+            }
+            _ => ()
+        }
+        break
+    }
+    if label.is_empty() { return }
+    let width = std.num.max(30.0, std.num.min(480.0, w - 20.0))
+    let height = std.num.min(112.0, std.num.max(22.0, h - 12.0))
+    let left = std.num.max(0.0, std.num.min(w - width - 8.0, x))
+    let top = if y + height < h { y } else { std.num.max(0.0, y - GRID_ROW - height) }
+    let tip = v.style(ui.Style { overlay: true, blocks_input: false, clip_children: true,
+        bg: .Some(p.ink), border_w: 1.0, border: .Some(p.muted), radius: 6.0,
+        shadow_alpha: 0.22, shadow_dy: 2.0, shadow_blur: 8.0 })
+    v.col("tooltip", ui.Box { pad: ui.Insets { left, top } }) { mut v =>
+        v.col("tip", ui.Box { w: .Fixed { pt: width }, max_h: height, pad: ui.Insets.xy(10.0, 7.0), style: tip }) { mut v =>
+            v.describe(0, label)
+            let text = short(label, 280)
+            v.text_box("value", text, .Fill, .Hug, v.style(ink(p.surface, 12.0, text_face(s.fonts, text, ui.FACE_MONO))))
+        }
+    }
+}
+
+priv fn grid_accept_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    match key {
+        .Char { ch } => (mods.cmd || mods.ctrl) && !mods.opt && !mods.shift && (ch == 'a' || ch == 'c')
+        .PageUp | .PageDown => !mods.cmd && !mods.ctrl
+        .Home | .End | .Up | .Down | .Left | .Right | .Escape | .F { n: 2 } => true
+        .Enter => !mods.cmd && !mods.ctrl
+        .Space => mods.shift || mods.cmd || mods.ctrl
+        _ => false
+    }
+}
+
+// Keyboard focus stays on the viewport as virtual rows enter and leave.
+// Give that node the active cell's coordinates, type and unformatted value.
+priv fn grid_description(g: Grid) -> str {
+    let columns = if g.headers.len() == 1 { "1 column" } else { "${g.headers.len()} columns" }
+    let text = "Result grid. ${grid_count(g)}. $columns."
+    let sel = g.selection
+    if sel.kind.is_empty() { return "$text Use arrow keys to select a cell." }
+    text.push(" ${grid_selection_label(sel)}.")
+    if grid_one_cell(sel) && sel.row >= g.offset && sel.row - g.offset < g.rows.len() && sel.col < g.headers.len() {
+        let row = g.rows[sel.row - g.offset]
+        if sel.col < row.len() {
+            let value = match row[sel.col] {
+                .None => "SQL NULL"
+                .Some(raw) => if raw.is_empty() { "Empty string" } else { grid_clean(raw) }
+            }
+            text.push(" ${grid_clean(g.headers[sel.col])}, ${grid_type(g, sel.col)}. $value")
+        }
+    } else if !g.summary.is_empty() && !g.view.summarize {
+        text.push(" ${grid_clean(short(g.summary, 256))}")
+    }
+    move text
+}
+
+priv fn grid_table(s: State, p: Palette, w: f32, h: f32, mut v: ui.View<Msg>) {
+    // Keep one focus target while a new page is being fetched and while
+    // inspecting a cell. A replacement node loses subsequent keyboard input.
+    let loading = s.grid.busy && (s.grid.job == "page" || s.grid.job == "sort")
+    let columns = grid_columns(s.grid, w)
+    let band = cmp_grid_band_height(s)
+    if band > 0.0 { cmp_grid_band(s, p, columns, band, mut v) }
+    v.stack("grid", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        if s.grid.view.detail { grid_detail(s, p, w, mut v); return }
+        let held = grid_held(s.grid) && s.grid.job != "summary"
+        if loading && !held && !s.grid.streaming { grid_message(s, p, mut v); return }
+        // Assistive tools wait for the new rows.
+        if !held {
+            let description = if cmp_formatted(s) { cmp_grid_description(s.grid) } else { grid_description(s.grid) }
+            v.describe(ui.READ_ONLY | ui.SELECTABLE, description)
+        }
+        grid_body(s, p, w, h, columns, mut v)
+        if held { v.decorative() }
+        grid_tooltip(s, p, w, h, columns, mut v)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Cancel | .Focus | .Blur => .Send(.Grid { action: .Input { event: move e } })
+            .Down { button: .Right, .. } if !s.grid.view.detail && prql_result_menu(s) => {
+                let hit = grid_hit(s.grid, e.x, e.y, w, h)
+                let head = hit.kind is "column" | "sort" | "resize"
+                if !head && hit.kind != "cell" { return .Pass }
+                .Send(.Popup { target: .Step { row: if head { .None } else { .Some(hit.row) }, col: hit.col }, at: menu_point(e) })
+            }
+            .Down { .. } | .Move | .Up { .. } | .Leave | .Wheel { .. } if !s.grid.view.detail && !loading =>
+                .Send(.Grid { action: .Input { event: move e } })
+            .Key { key, .. } if grid_accept_key(key, e.mods) => {
+                if key is .Escape && s.grid.busy && s.grid.job != "summary" { .Send(.Cancel) }
+                else { .Send(.Grid { action: .Key { key, mods: e.mods } }) }
+            }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn grid_detail(s: State, p: Palette, w: f32, mut v: ui.View<Msg>) {
+    let g = s.grid
+    let col = g.selection.col
+    let summary = !grid_one_cell(g.selection)
+    let name = if summary { "${grid_selection_label(g.selection)} summary" }
+        else if col < g.headers.len() { g.headers[col].clone() } else { "" }
+    let from = ui.snap_utf8_cluster(g.view.text, 0, g.view.text.len(), g.view.part * CELL_BYTES)
+    let end = ui.snap_utf8_cluster(g.view.text, 0, g.view.text.len(), (g.view.part + 1) * CELL_BYTES)
+    let action = v.style(button(p, false))
+    let subdued = v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))
+    let whole = from == 0 && end == g.view.text.len()
+    let size = if !whole { "Bytes ${from + 1}–$end of ${g.view.text.len()}" } else if end == 1 { "1 byte" } else { "$end bytes" }
+    v.col("detail", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        v.row("toolbar", ui.Box { h: .Fixed { pt: GRID_TOOLS }, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            grid_label(mut v, "column", name, std.num.max(40.0, w - if w > 560.0 { 420.0 } else { 308.0 }), 18.0, p.ink, grid_font(s.fonts, name, 14.0, ui.FACE_SEMIBOLD), false)
+            if !summary && w > 380.0 { v.text("row", "Row ${g.selection.row + 1}", subdued) }
+            if (!summary && w > 560.0) || !whole { v.text("size", size, subdued) }
+            stretch(mut v)
+            v.button_styled("copy", if summary { "Copy selection" } else { "Copy value" }, action, .Grid { action: .Copy })
+            v.button_styled("close", "Close", v.style(button(p, true)), .Grid { action: .Close })
+        }
+        rule(mut v, "line", p)
+        v.scroll("text$from", ui.Box { h: .Fill }) { mut v =>
+            let value = g.view.text[from..end]
+            let text = if value.is_empty() { "Empty string" } else { value.clone().replace("\0", "\\0") }
+            v.col("pad", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+                v.text_box("value", text, .Fill, .Hug, v.style(ink(p.ink, 14.0, text_face(s.fonts, text, ui.FACE_MONO))))
+            }
+        }
+        // Only a long value has more to page through.
+        if whole { return }
+        v.row("foot", ui.Box { h: .Fixed { pt: GRID_FOOT }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0),
+            style: v.style(background(p.panel)) }) { mut v =>
+            stretch(mut v)
+            if from > 0 { v.button_styled("back", "Previous", action, .Grid { action: .DetailPage { next: false } }) }
+            if end < g.view.text.len() { v.button_styled("more", "Next", action, .Grid { action: .DetailPage { next: true } }) }
+        }
+    }
+}

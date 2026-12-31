@@ -1,0 +1,301 @@
+namespace pond
+
+priv enum FeedbackAction {
+    Category { index: u64 }
+    Description { event: ui.InputEvent, at: u64, rect: ui.Rect }
+    Email { text: str }
+    Context { enabled: bool }
+    Review, Copy, Submit
+    Consent { enabled: bool }
+}
+
+priv struct SettingsReport {
+    category: u64 = 0
+    description: ReportText = ReportText {}
+    email: str = ""
+    include_context: bool = true
+    endpoint: str = ""
+    error: str = ""
+    review: Option<SettingsReview> = .None
+    consent: bool = false
+}
+
+// The proxy accepts Slack Block Kit. Use plain text for all user content,
+// and show these very same strings in the review before authorizing a send.
+@derive(std.Json)
+priv struct ReportTextBlock {
+    @std.Json(rename: "type") kind: str = "plain_text"
+    text: str
+}
+
+@derive(std.Json)
+priv struct ReportBlock {
+    @std.Json(rename: "type") kind: str = "section"
+    text: ReportTextBlock
+}
+
+@derive(std.Json)
+priv struct ReportBlocks { blocks: Vec<ReportBlock> = [] }
+
+@derive(std.Json)
+priv struct ReportPayload {
+    @std.Json(rename: "slackPayload") message: ReportBlocks = ReportBlocks {}
+}
+
+priv struct SettingsReview { endpoint: str, payload: ReportPayload = ReportPayload {} }
+
+priv fn settings_categories() -> Vec<str> {
+    ["UI Bug", "Crash / Error", "Performance", "Feature Request", "Data Issue", "Other"]
+}
+
+priv fn settings_email_valid(email: str) -> bool {
+    if email.is_empty() { return true }
+    if email.len() > 254 { return false }
+    let parts = email.split("@")
+    if parts.len() != 2 || !parts[1].contains(".") { return false }
+    let local = parts[0]
+    if local.is_empty() || local.len() > 64 || local.starts_with(".") || local.ends_with(".") || local.contains("..") { return false }
+    for c in local.chars() {
+        if !std.text.is_alphanumeric(std.text.Char(c)) && !(c is '.' | '-' | '_' | '+' | '%' | '\'') { return false }
+    }
+    for label in parts[1].split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for c in label.chars() {
+            if c != '-' && !std.text.is_alphanumeric(std.text.Char(c)) { return false }
+        }
+    }
+    true
+}
+
+priv fn settings_report_error(description: str, email: str) -> str {
+    let text = description.trim()
+    if text.is_empty() { return "Description is required" }
+    let n = std.text.char_count(text)
+    if n < 10 { return "Please provide a more detailed description (at least 10 characters)" }
+    if n > 3000 { return "Shorten the description to 3,000 characters or fewer." }
+    if !settings_email_valid(email) { return "Please enter a valid email address" }
+    // Block common accidental pastes. This is deliberately in addition to
+    // showing every transmitted field and requiring explicit consent.
+    let pattern = r#"(?i)create\s+(or\s+replace\s+)?(temporary\s+|persistent\s+)?secret\b|bearer\s+\S+|(?:token|password|passwd|secret|key_id|api[_-]?key|authorization|signature)["']?\s*(?:[:=]|\s+['"])|://[^\s/]*@|://\S*\?\S+=|-----begin [^\n]*private key"#
+    let credentials = regex.Matcher.compile_with_unicode(pattern, regex.ascii(), regex.CompileOptions {}) catch {
+        regex.Refused { .. } => return "Could not check this description for credentials."
+    }
+    if regex.is_match(credentials, text) {
+        return "Remove credentials and private links from the description before sharing."
+    }
+    ""
+}
+
+// Build technical context from an allowlist. Error strings can contain SQL,
+// file names, URLs and literal values, even after the query has finished.
+priv fn settings_report_context(s: State) -> str {
+    let platform = match std.os.target_os() { 1 => "macOS", 2 => "Windows", _ => "Linux" }
+    let scripts: u64 = 0
+    let errors: u64 = 0
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].meta.info.kind == "script" { scripts += 1 }
+        if i == s.active {
+            if !s.grid.error.is_empty() { errors += 1 }
+        } else if !s.tabs[i].meta.parked.error.is_empty() { errors += 1 }
+    }
+    for script in s.closed { if script.info.kind == "script" { scripts += 1 } }
+    let text = "PondPilot $SETTINGS_VERSION · Desktop · $platform\n"
+    text.push("Window  ${s.live_width.to_u64()} × ${s.live_height.to_u64()}\n")
+    text.push("Tabs  ${s.tabs.len()}     Scripts  $scripts     Tabs with errors  $errors")
+    text.push("\nData sources  ${s.sources.len() + s.remotes.len()}")
+    let types: Map<str, u64> = Map.new()
+    for item in s.sources {
+        let ext = extension(item.path)
+        let kind = match ext {
+            "csv" | "tsv" | "json" | "parquet" | "xlsx" | "db" | "duckdb" | "dta" | "sav" |
+            "zsav" | "por" | "sas7bdat" | "xpt" => ext.clone()
+            _ => "other"
+        }
+        let connection = if s.catalog.errors.contains(item.alias) { "error" }
+            else if s.catalog.registered.contains(item.alias) { "connected" } else { "unavailable" }
+        let key = "$kind ($connection)"
+        let count = types.lookup(key) ?? 0
+        types.insert(move key, count + 1)
+    }
+    for item in s.remotes {
+        let connection = if remote_connected(s.remote, item.alias) { "connected" } else { "disconnected" }
+        let key = "remote · ${remote_title(item.kind)} ($connection)"
+        let count = types.lookup(key) ?? 0
+        types.insert(move key, count + 1)
+    }
+    for key in types.keys_view() { text.push("\n$key  ${types.lookup(key) ?? 0}") }
+    move text
+}
+
+priv fn settings_review(s: State) -> SettingsReview {
+    let form = s.settings.report
+    let label = settings_categories()[form.category]
+    let contact = if form.email.is_empty() { "Anonymous" } else { form.email.clone() }
+    let blocks: Vec<ReportBlock> = [
+        ReportBlock { kind: "header", text: ReportTextBlock { text: label.clone() } }
+        ReportBlock { text: ReportTextBlock { text: "Reporter\n$contact" } }
+        ReportBlock { text: ReportTextBlock { text: form.description.doc.text().trim() } }
+    ]
+    if form.include_context {
+        blocks.push(ReportBlock { text: ReportTextBlock { text: "Technical context\n${settings_report_context(s)}" } })
+    }
+    SettingsReview { endpoint: form.endpoint.clone(), payload: ReportPayload { message: ReportBlocks { blocks: move blocks } } }
+}
+
+priv fn settings_report_text(review: SettingsReview) -> str {
+    let lines: Vec<str> = []
+    for block in review.payload.message.blocks { lines.push(block.text.text.clone()) }
+    std.text.join(lines, "\n\n")
+}
+
+priv fn settings_feedback(mut s: State, move action: FeedbackAction) needs { ui.WindowHost, std.sys.Clock } {
+    if settings_submitting(s) { return }
+    // Ignore delayed field changes while a frozen review is open.
+    if s.settings.report.review.is_some() && !(action is .Copy | .Submit | .Consent { .. }) { return }
+    s.settings.notice = ""
+    if !(action is .Description { .. }) { s.settings.report.error = "" }
+    match move action {
+        .Copy => if s.settings.report.review is .Some(review) {
+            let ok = ui.engine.host_clipboard_write(s.host, settings_report_text(review))
+            s.settings.notice = if ok { "Report copied" } else { "Clipboard unavailable" }
+        }
+        .Consent { enabled } => {
+            s.settings.report.consent = enabled && s.settings.report.review.is_some()
+        }
+        .Submit => {
+            if !s.settings.report.consent || settings_pending(s) { return }
+            s.settings.report.consent = false
+            let .Some(review) = s.settings.report.review else { return }
+            if review.endpoint.is_empty() { s.settings.report.error = "Bug reporting is not configured."; return }
+            let snapshot = review.clone()
+            settings_queue(mut s, .Report { review: move snapshot })
+        }
+        .Review => {
+            let error = settings_report_error(s.settings.report.description.doc.text(), s.settings.report.email)
+            s.settings.report.consent = false
+            if !error.is_empty() { s.settings.report.error = move error; return }
+            if s.settings.report.description.focused { report_blur(mut s.settings.report.description, s.host) }
+            s.settings.report.review = .Some(settings_review(s))
+        }
+        .Category { index } => if index < settings_categories().len() { s.settings.report.category = index }
+        .Description { event, at, rect } => {
+            let before = s.settings.report.description.doc.rev()
+            report_input(mut s.settings.report.description, move event, at, rect, s.host)
+            if s.settings.report.description.oversized {
+                s.settings.report.error = "That text is too long. Limit the description to 3,000 characters."
+                s.settings.report.description.oversized = false
+            } else if s.settings.report.description.doc.rev() != before { s.settings.report.error = "" }
+        }
+        .Email { text } => s.settings.report.email = move text
+        .Context { enabled } => s.settings.report.include_context = enabled
+    }
+}
+
+priv fn settings_report_form(form: SettingsReport, width: f32, fonts: EditorFonts, p: Palette, mut v: ui.View<Msg>) {
+    v.col("form", ui.Box { gap: 10.0, pad: ui.Insets.xy(6.0, 5.0) }) { mut v =>
+        settings_title("category", "Category", 14.0, p, mut v)
+        let categories = settings_categories()
+        v.row("categories", ui.Box { gap: 5.0 }) { mut v =>
+            for i in 0..categories.len() {
+                settings_choice("category$i", categories[i], form.category == i,
+                    .Feedback { action: .Category { index: i } }, p, mut v)
+            }
+        }
+        v.row("descriptionHeading", ui.Box { align: .Center }) { mut v =>
+            settings_title("title", "Description", 14.0, p, mut v)
+            stretch(mut v)
+            v.text("count", "${std.text.char_count(form.description.doc.text())} / 3000",
+                v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+        }
+        report_description(form.description, width - 12.0, fonts, p, mut v)
+        v.row("contact", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("label", "Email (optional)", v.style(ink(p.ink, 13.0, ui.FACE_MEDIUM)))
+            let spec = settings_field(p, .Fill, mut v)
+            v.field("email", "Email for follow-up", form.email, spec) { move text =>
+                settings_message(.Feedback { action: .Email { text: move text } })
+            }
+        }
+        v.row("context", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            settings_toggle_button("include", "Include technical context", form.include_context,
+                .Feedback { action: .Context { enabled: !form.include_context } }, p, mut v)
+            settings_hint("privacy", "Version, platform, window size, tab and error counts, source types and connection states.", p, mut v)
+        }
+        settings_hint("sensitive", "Leave out passwords, private links, file paths and sensitive data. You can review every field before sending.", p, mut v)
+        if form.endpoint.is_empty() {
+            settings_hint("missing", "Bug reporting is not configured. You can still review and copy your report.", p, mut v)
+        }
+    }
+}
+
+priv fn settings_report_review(review: SettingsReview, width: f32, fonts: EditorFonts, p: Palette, mut v: ui.View<Msg>) {
+    v.col("review", ui.Box { gap: 14.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        if review.endpoint.is_empty() {
+            settings_hint("offline", "Sending is unavailable. Set POND_BUG_REPORT_PROXY_URL to a trusted HTTPS endpoint or copy your report.", p, mut v)
+        } else {
+            settings_hint("endpoint", "The following report will go to ${review.endpoint}", p, mut v)
+        }
+        let blocks = review.payload.message.blocks
+        for i in 0..blocks.len() {
+            if i == 2 { report_preview(blocks[i].text.text, width - 16.0, fonts, p, mut v); continue }
+            v.text_box("block$i", blocks[i].text.text, .Fill, .Hug,
+                v.style(ink(p.ink, if i == 0 { 18.0 } else { 14.0 }, if i == 0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })))
+        }
+    }
+}
+
+priv fn settings_report_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let form = s.settings.report
+    let reviewing = form.review.is_some()
+    let sending = settings_submitting(s)
+    let inset = std.num.max(24.0, (v.width() - 770.0) / 2.0)
+    let width = v.width() - 2.0 * inset
+    v.col("feedback", ui.Box { gap: 11.0, h: .Fill, pad: ui.Insets.xy(inset, 14.0) }) { mut v =>
+        v.describe_dialog()
+        v.row("heading", ui.Box { align: .Center }) { mut v =>
+            settings_title("title", if reviewing { "Review your report" } else { "Report a Bug or Request a Feature" }, 22.0, p, mut v)
+            stretch(mut v)
+            settings_action("close", if sending { "Close   Esc" } else if reviewing { "Edit   Esc" } else { "Cancel   Esc" }, false, .Back, p, mut v)
+            settings_dialog_tab(mut v, true)
+        }
+        rule(mut v, "divider", p)
+        if form.review is .Some(review) {
+            v.scroll("preview", ui.Box { h: .Fill }) { mut v => settings_report_review(review, width, s.fonts, p, mut v) }
+            if sending {
+                settings_hint("submitting", "Sending your report… You can close this view while delivery finishes.", p, mut v)
+            } else if !review.endpoint.is_empty() {
+                settings_toggle_button("consent", "I agree to send this report", form.consent,
+                    .Feedback { action: .Consent { enabled: !form.consent } }, p, mut v)
+            }
+        } else {
+            v.scroll("body", ui.Box { h: .Fill }) { mut v => settings_report_form(form, width, s.fonts, p, mut v) }
+        }
+        if !form.error.is_empty() {
+            v.text_box("error", form.error, .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_MEDIUM)))
+        } else if !s.settings.notice.is_empty() { settings_hint("notice", s.settings.notice, p, mut v) }
+        v.row("actions", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+            if sending {
+                stretch(mut v)
+                settings_action("hide", "Close", false, .Back, p, mut v)
+                settings_dialog_tab(mut v, false)
+            } else if reviewing {
+                settings_action("edit", "Edit report", false, .Back, p, mut v)
+                stretch(mut v)
+                settings_action("copy", "Copy report", true, .Feedback { action: .Copy }, p, mut v)
+                if form.endpoint.is_empty() || !form.consent || settings_pending(s) {
+                    settings_dialog_tab(mut v, false)
+                    if !form.endpoint.is_empty() {
+                        settings_disabled("submit", "Submit Bug Report", settings_message(.Feedback { action: .Submit }), p, mut v)
+                    }
+                } else {
+                    settings_primary("submit", "Submit Bug Report", .Feedback { action: .Submit }, p, mut v)
+                    settings_dialog_tab(mut v, false)
+                }
+            } else {
+                settings_action("images", "For images or video, open GitHub Issues", false, .Issues, p, mut v)
+                stretch(mut v)
+                settings_primary("review", "Review report", .Feedback { action: .Review }, p, mut v)
+                settings_dialog_tab(mut v, false)
+            }
+        }
+    }
+}

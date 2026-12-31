@@ -1,0 +1,224 @@
+namespace pond
+
+priv const CHART_DRAWER: f32 = 230.0
+priv fn chart_control(p: Palette, active: bool, align: ui.TextAlign) -> ui.Style {
+    ui.Style {
+        bg: .Some(if active { p.active } else { p.surface })
+        border: .Some(if active { p.accent } else { p.border }), border_w: 1.0
+        hover_bg: .Some(if active { p.active } else { p.panel }), pressed_bg: .Some(p.active)
+        color: .Some(if active { p.accent } else { p.ink })
+        radius: 5.0, clip_children: true, pad: ui.Insets.xy(8.0, 4.0)
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, align)
+    }
+}
+
+priv fn chart_option(p: Palette, active: bool) -> ui.Style {
+    ui.Style { bg: .Some(if active { p.active } else { ui.Color.clear() }),
+        hover_bg: .Some(p.border), pressed_bg: .Some(p.active), radius: 5.0, clip_children: true,
+        color: .Some(if active { p.accent } else { p.ink }), pad: ui.Insets.xy(8.0, 5.0),
+        font: ui.Font.aligned(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Left) }
+}
+
+priv fn chart_indicator(p: Palette, up: bool, check: bool, mut v: ui.View<Msg>) {
+    v.row("ornament", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.canvas_static("indicator", ui.Size { w: 11.0, h: 10.0 }) { mut ctx =>
+            let style = ui.canvas.StrokeStyle { width: 1.5, ink: if up || check { p.accent } else { p.muted }, caps: ui.CAP_ROUND }
+            let a = ui.canvas.Pt.new(1.0, if check { 5.0 } else if up { 7.0 } else { 3.0 })
+            let b = ui.canvas.Pt.new(if check { 4.0 } else { 5.5 }, if up { 3.0 } else { 7.0 })
+            let end = ui.canvas.Pt.new(10.0, if check { 1.5 } else { a.y })
+            ctx.line(a, b, style)
+            ctx.line(b, end, style)
+        }
+    }
+    v.decorative()
+}
+
+priv fn chart_chooser(key: str, text: str, which: ChartMenu, current: ChartMenu, size: ui.Sizing, p: Palette, mut v: ui.View<Msg>) {
+    let active = which == current
+    let style = v.style(ui.Style { pad: ui.Insets { left: 9.0, right: 24.0, top: 8.0, bottom: 6.0 }, ..chart_control(p, active, .Left) })
+    v.stack(key, ui.Box { w: size, h: .Fixed { pt: 30.0 } }) { mut v =>
+        v.button_box("choose", text, .Fill, .Fill, style, chart_message(.Menu { which }))
+        v.describe(if active { ui.EXPANDED } else { 0 }, chart_menu_title(which))
+        chart_indicator(p, active, false, mut v)
+    }
+}
+
+priv fn chart_menu_title(which: ChartMenu) -> str {
+    match which {
+        .Hidden => ""
+        .Type => "Chart type"
+        .X => "X-axis"
+        .Y => "Y-axis"
+        .Group => "Group by"
+        .Compare => "Compare metrics"
+        .Aggregate => "Aggregation"
+        .Order => "Sort by"
+        .Settings => "Chart settings"
+        .Legend => "Series"
+    }
+}
+
+priv fn chart_field(p: Palette, mut v: ui.View<Msg>) -> ui.FieldSpec {
+    ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: v.style(ui.Style { bg: .Some(p.surface), ..input_style(p, true) }) }
+}
+
+priv fn chart_edit_label(field: ChartLabel, key: str, hint: str, value: str, p: Palette, mut v: ui.View<Msg>) {
+    v.text(key, key, v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
+    v.field("input$key", hint, value, chart_field(p, mut v)) { move text =>
+        chart_message(.Label { field, text: move text })
+    }
+    v.on_key(.Enter, ui.Mods {}, chart_message(.Menu { which: .Hidden }))
+}
+
+priv fn chart_settings(c: ChartConfig, p: Palette, mut v: ui.View<Msg>) {
+    chart_edit_label(.Title, "Chart title", "Enter a title", c.title, p, mut v)
+    if c.kind != .Pie {
+        chart_edit_label(.X, "X-axis label", if c.x.is_empty() { "X-axis" } else { c.x }, c.x_label, p, mut v)
+        chart_edit_label(.Y, "Y-axis label", if c.y.is_empty() { "Y-axis" } else { c.y }, c.y_label, p, mut v)
+    }
+    v.text("colors", "Color scheme", v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
+    let schemes: [ChartScheme; 6] = [.Default, .Blue, .Green, .Orange, .Purple, .Monochrome]
+    for scheme in schemes {
+        let name = chart_scheme_label(scheme)
+        v.row(name, ui.Box { h: .Fixed { pt: 29.0 }, gap: 3.0, align: .Center,
+            style: v.style(chart_option(p, c.scheme == scheme)) }) { mut v =>
+            v.text("name", name, v.style(ink(if c.scheme == scheme { p.accent } else { p.ink }, 12.0, ui.FACE_MEDIUM)))
+            stretch(mut v)
+            for i in 0..5 {
+                v.rect("color$i", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 },
+                    style: v.style(ui.Style { bg: .Some(chart_color(scheme, i)), radius: 3.0 }) })
+            }
+        }
+        v.on_click(chart_message(.Palette { scheme }))
+        v.describe(if c.scheme == scheme { ui.SELECTED } else { 0 }, name)
+    }
+}
+
+priv fn chart_list_item(key: str, text: str, active: bool, move action: ChartAction, p: Palette, mut v: ui.View<Msg>) {
+    let style = v.style(chart_option(p, active))
+    if active {
+        v.stack(key, ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
+            v.button_box("selected", text, .Fill, .Fill, style, chart_message(move action))
+            v.describe(ui.SELECTED, text)
+            chart_indicator(p, false, true, mut v)
+        }
+    } else {
+        v.button_box(key, text, .Fill, .Fixed { pt: 30.0 }, style, chart_message(move action))
+    }
+}
+
+priv fn chart_column_options(chart: ChartState, c: ChartConfig, p: Palette, mut v: ui.View<Msg>) {
+    let which = chart.menu
+    let term = std.text.lower(chart.search.trim())
+    let label = v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM))
+    if which == .Compare {
+        v.text("primary", "Primary   ${chart_fit(c.y, 16)}", label)
+        v.text("limit", "${c.additional_y.len()} of 4 extra metrics", label)
+        if !c.group_by.is_empty() { v.text("group", "Comparing clears grouping", label) }
+    }
+    v.field("search", if which == .Legend { "Search series" } else { "Search columns" }, chart.search, chart_field(p, mut v)) { move text =>
+        chart_message(.Search { text: move text })
+    }
+    if which == .Legend {
+        for i in chart_legend_order(chart.data) {
+            let name = chart.data.series[i].name
+            if !term.is_empty() && !std.text.lower(name).contains(term) { continue }
+            v.row_ix(i, ui.Box { gap: 9.0, align: .Center, h: .Fixed { pt: 24.0 } }) { mut v =>
+                v.rect("color", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 },
+                    style: v.style(background(chart_color(c.scheme, i))) })
+                v.text("name", chart_fit(name, 24), v.style(ink(p.ink, 12.0, ui.FACE_REGULAR)))
+                v.describe(0, name)
+            }
+        }
+        return
+    }
+    let clear = if which == .Group { "No grouping" } else if which == .Compare { "Clear comparison" } else { "Clear selection" }
+    chart_list_item("clear", clear, false, .Column { name: "" }, p, mut v)
+    let n: u64 = 0
+    for i in 0..chart.columns.len() {
+        let col = chart.columns[i]
+        if !chart_candidate(col, which, c) { continue }
+        if !term.is_empty() && !std.text.lower(col.name).contains(term) { continue }
+        let active = match which {
+            .X => c.x == col.name
+            .Y => c.y == col.name
+            .Group => c.group_by == col.name
+            .Compare => c.additional_y.contains(col.name)
+            _ => false
+        }
+        let name = chart_fit(col.name, if active { 21 } else { 24 })
+        if which == .Compare && !active && c.additional_y.len() >= CHART_EXTRA_LIMIT {
+            v.text("column$i", "  $name", label)
+        } else {
+            chart_list_item("column$i", name, active, .Column { name: col.name.clone() }, p, mut v)
+        }
+        n += 1
+    }
+    if n == 0 { v.text("none", "No matching columns", label) }
+}
+
+priv fn chart_type_option(kind: ChartType, selected: bool, p: Palette, mut v: ui.View<Msg>) {
+    let name = chart_type_label(kind)
+    let style = v.style(ui.Style { pad: ui.Insets { left: 33.0, top: 4.0, bottom: 4.0 }, ..chart_option(p, selected) })
+    v.stack(name, ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
+        v.button_box("choose", name, .Fill, .Fill, style, chart_message(.Kind { kind }))
+        v.describe(if selected { ui.SELECTED } else { 0 }, name)
+        v.row("symbol", ui.Box { h: .Fill, pad: ui.Insets.xy(9.0, 0.0), align: .Center }) { mut v =>
+            v.canvas_static("glyph", ui.Size { w: 16.0, h: 16.0 }) { mut ctx =>
+                chart_icon(mut ctx, .Kind { kind }, if selected { p.accent } else { p.muted })
+            }
+        }
+        v.decorative()
+        if selected { chart_indicator(p, false, true, mut v) }
+    }
+}
+
+priv fn chart_drawer(chart: ChartState, c: ChartConfig, compact: bool, p: Palette, mut v: ui.View<Msg>) {
+    let limit: f32 = match chart.menu {
+        .Type => if compact { 288.0 } else { 125.0 }
+        .Order => 220.0
+        .Aggregate => 254.0
+        _ => 460.0
+    }
+    let style = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 10.0,
+        clip_children: true, blocks_input: true, shadow_alpha: 0.24, shadow_dy: 3.0, shadow_blur: 9.0 })
+    v.col("chartDrawer", ui.Box { w: .Fixed { pt: CHART_DRAWER }, h: .Fill, max_h: limit,
+        style, gap: 6.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+            v.text("title", chart_menu_title(chart.menu), v.style(ink(p.ink, 14.0, ui.FACE_SEMIBOLD)))
+            stretch(mut v)
+            v.button_styled("done", "Done", v.style(button(p, true)), chart_message(.Menu { which: .Hidden }))
+        }
+        v.scroll(chart_menu_title(chart.menu), ui.Box { h: .Fill }) { mut v =>
+            v.col("choices", ui.Box { gap: if chart.menu == .Settings { 7.0 } else { 3.0 } }) { mut v =>
+                match chart.menu {
+                    .Type => {
+                        let kinds: [ChartType; 7] = [.Bar, .Line, .Area, .Scatter, .Pie, .Stacked, .Horizontal]
+                        for kind in kinds {
+                            if compact || kind == .Horizontal || kind == .Stacked {
+                                chart_type_option(kind, c.kind == kind, p, mut v)
+                            }
+                        }
+                    }
+                    .Aggregate => {
+                        let aggregates: [ChartAggregation; 6] = [.Sum, .Average, .Count, .Min, .Max, .None]
+                        for agg in aggregates {
+                            let name = chart_agg_label(agg)
+                            chart_list_item(name, name, c.aggregation == agg, .Aggregate { agg }, p, mut v)
+                        }
+                    }
+                    .Order => {
+                        let sorts: [ChartSort; 5] = [.Default, .XAsc, .XDesc, .YAsc, .YDesc]
+                        for sort in sorts {
+                            let name = chart_sort_label(sort)
+                            chart_list_item(name, name, c.sort == sort, .Order { sort }, p, mut v)
+                        }
+                    }
+                    .Settings => chart_settings(c, p, mut v)
+                    .Hidden => ()
+                    _ => chart_column_options(chart, c, p, mut v)
+                }
+            }
+        }
+    }
+}

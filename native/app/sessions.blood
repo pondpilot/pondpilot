@@ -1,0 +1,390 @@
+namespace pond
+
+// Background work owns the anchor. Script sessions never lend their connection
+// to an explorer refresh, including while a query or export is in flight.
+priv const MAX_LIVE_TABS: u64 = 45
+
+priv fn release_grids(mut s: State) needs { Duck } {
+    Duck.close(s.grid.id)
+    s.grid.id = 0
+    s.grid.busy = false
+    s.chart = ChartState {}
+    for t in mut s.tabs {
+        Duck.close(t.meta.parked.id)
+        t.meta.parked.id = 0
+        t.meta.parked.busy = false
+        t.meta.parked_chart = ChartState {}
+    }
+    Duck.close(s.counter.id)
+    s.counter = PrqlCounter {}
+    Duck.close(s.functions_job)
+    s.functions_job = 0
+    Duck.close(s.db)
+    s.db = 0
+}
+
+priv fn evict_idle(mut s: State) -> bool needs { Duck } {
+    let count: u64 = 0
+    let oldest = s.tabs.len()
+    for i in 0..s.tabs.len() {
+        let t = s.tabs[i]
+        if t.meta.parked.id == 0 { continue }
+        count += 1
+        if t.meta.parked.busy || t.meta.parked_chart.busy { continue }
+        if oldest == s.tabs.len() || t.meta.info.recent < s.tabs[oldest].meta.info.recent { oldest = i }
+    }
+    if count < MAX_LIVE_TABS { return true }
+    if oldest >= s.tabs.len() { return false }
+    let id = s.tabs[oldest].meta.parked.id
+    Duck.close(id)
+    s.tabs[oldest].meta.parked.id = 0
+    s.tabs[oldest].meta.parked.stale = true
+    s.tabs[oldest].meta.parked_chart = ChartState {}
+    s.tabs[oldest].meta.pending_restore = true
+    s.tabs[oldest].meta.transient = true
+    s.status = "An idle session was released. Its temporary tables and variables expired."
+    true
+}
+
+priv fn acquire(mut s: State) -> bool needs { Duck } {
+    if s.grid.busy || s.chart.busy { return false }
+    let i = s.active
+    if s.grid.id == 0 {
+        if s.db == 0 || !evict_idle(mut s) {
+            s.status = "No DuckDB session available"
+            return false
+        }
+        s.grid.id = Duck.session(s.db)
+        if s.grid.id == 0 { s.status = duck_error(0); return false }
+    }
+    if s.tabs[i].meta.pending_restore {
+        let defaults = s.tabs[i].meta.info.defaults
+        if !defaults.catalog.is_empty() && !(restore_session(s.grid.id, defaults) ?? false) {
+            s.status = "Cannot restore this catalog. Choose another database or schema."
+            return false
+        }
+        s.tabs[i].meta.pending_restore = false
+    }
+    true
+}
+
+priv fn binding(t: Tab) -> str {
+    if t.meta.info.binding.is_empty() { "" } else { "alias:${t.meta.info.binding}" }
+}
+
+priv fn execute_sql(mut s: State, sql: str) needs { Duck, std.sys.Clock } {
+    if !acquire(mut s) { return }
+    let i = s.active
+    let path = binding(s.tabs[i])
+    s.tabs[i].meta.pending_preview = false
+    s.tabs[i].meta.info.recent = std.time.wall_ns()
+    s.tabs[i].meta.info.preview = false
+    s.tabs[i].suggestions.clear()
+    s.dirty = true
+    s.chart = ChartState {}
+    run_query(mut s.grid, if path.is_empty() { "alias:" } else { path }, sql)
+}
+
+priv fn preview_if_needed(mut s: State) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    if !s.tabs[i].meta.pending_preview || s.grid.busy || s.chart.busy || s.db == 0 { return }
+    s.chart = ChartState {}
+    s.tabs[i].meta.pending_preview = false
+    // Never execute persisted SQL or an arbitrary saved object identifier.
+    let object = s.tabs[i].meta.info.object.clone()
+    if !object.is_empty() && s.tabs[i].meta.info.kind == "file" {
+        let .Some(n) = table_index(s, object) else { s.status = "Table unavailable. Refresh or reconnect the source."; return }
+        let sql = "SELECT *\nFROM ${s.tables[n].qualified}"
+        if acquire(mut s) { reload_grid(mut s.grid, "", sql) }
+        return
+    }
+    let path = binding(s.tabs[i])
+    if path.is_empty() {
+        if !s.tabs[i].path.is_empty() { s.status = "Source unavailable. Relink it in the explorer." }
+        return
+    }
+    if acquire(mut s) {
+        // Even when the script contains writes, restore may only show a file preview.
+        reload_grid(mut s.grid, path, DEFAULT_SQL)
+    }
+}
+
+priv fn read_defaults(mut t: Tab, id: u64, ran_script: bool) needs { Duck } {
+    if id == 0 { return }
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    let catalog = read_value(id, 7, 0, 0, mut buf) ?? ""
+    if catalog.is_empty() { return }
+    if ran_script { t.meta.transient = false }
+    if t.meta.info.kind == "script" && !t.meta.transient {
+        t.meta.info.used_session_state = read_value(id, 7, 0, 3, mut buf) == .Some("1")
+    }
+    t.meta.info.defaults = SessionDefaults { catalog: move catalog,
+        schema: read_value(id, 7, 0, 1, mut buf) ?? "",
+        search_path: read_value(id, 7, 0, 2, mut buf) ?? "" }
+}
+
+priv fn has_jobs(s: State) -> bool { s.grid.busy || has_other_jobs(s) }
+
+// Short work in the open tab is over before the label could be read. It must
+// not hide the label of work that goes on in another one.
+priv fn shows_jobs(s: State) -> bool { grid_long(s.grid) || has_other_jobs(s) }
+
+priv fn has_other_jobs(s: State) -> bool {
+    if s.chart.busy { return true }
+    for t in s.tabs { if t.meta.parked.busy || t.meta.parked_chart.busy { return true } }
+    false
+}
+
+// A query or chart can still own this connection when an input disappears.
+// Let the worker finish before inspecting its grants or releasing a chart.
+priv fn check_result_inputs(mut g: Grid, mut chart: ChartState) needs { Duck } {
+    if !g.check_inputs || g.busy || chart.busy { return }
+    g.check_inputs = false
+    if g.id == 0 || g.stale || g.headers.is_empty() || !Duck.result_revoked(g.id) { return }
+    g.stale = true
+    chart = ChartState {}
+}
+
+priv fn recheck_parked_inputs(mut meta: TabMeta) needs { Duck } {
+    meta.parked.check_inputs = true
+    check_result_inputs(mut meta.parked, mut meta.parked_chart)
+}
+
+priv fn poll_parked_chart(mut meta: TabMeta) needs { Duck, std.sys.Clock } {
+    chart_poll_for(mut meta.parked_chart, mut meta.info.chart, meta.parked)
+    check_result_inputs(mut meta.parked, mut meta.parked_chart)
+}
+
+priv fn start_parked_chart(mut meta: TabMeta) needs { Duck, std.sys.Clock } {
+    check_result_inputs(mut meta.parked, mut meta.parked_chart)
+    chart_after_query(mut meta.parked_chart, meta.info, meta.parked)
+}
+
+// Reading the catalog again takes a while with thousands of tables, and most
+// queries change nothing. The explorer can also be behind another change.
+priv fn note_changes(mut s: State, id: u64) needs { Duck, std.sys.Clock } {
+    if id == 0 || s.db == 0 || Duck.count(id, 22) != Duck.count(s.db, 24) { s.refresh_catalog = true }
+    // The preview of an imported file hides what went wrong with the others
+    // until the catalog has another turn.
+    if !s.catalog.import_error.is_empty() || !s.catalog.skipped_sheets.is_empty() { s.refresh_catalog = true }
+    let writes = if id == 0 { 0 } else { Duck.count(id, 23) }
+    if !s.refresh_catalog && writes != s.catalog.writes { schedule_checkpoint(mut s) }
+    s.catalog.writes = writes
+}
+
+priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
+    for i in 0..s.tabs.len() {
+        if i == s.active { continue }
+        if s.tabs[i].meta.parked_chart.busy {
+            poll_parked_chart(mut s.tabs[i].meta)
+            if !s.tabs[i].meta.parked_chart.busy { s.dirty = true }
+            continue
+        }
+        if !s.tabs[i].meta.parked.busy { continue }
+        poll(mut s.tabs[i].meta.parked)
+        if s.tabs[i].meta.parked.busy { continue }
+        if s.tabs[i].meta.kept.is_some() {
+            let grid = std.mem.replace(mut s.tabs[i].meta.parked, Grid {})
+            let returned = prql_followed(mut s.tabs[i], mut grid)
+            s.tabs[i].meta.parked = move grid
+            if returned { check_result_inputs(mut s.tabs[i].meta.parked, mut s.tabs[i].meta.parked_chart); continue }
+        }
+        if s.tabs[i].meta.parked.job == "query" {
+            let id = s.tabs[i].meta.parked.id
+            let ran_script = s.tabs[i].meta.parked.error.is_empty() && s.tabs[i].meta.parked.origin.length > 0
+            read_defaults(mut s.tabs[i], id, ran_script)
+            if !(s.tabs[i].meta.compare.phase is .Idle) {
+                // A parked comparison may start another step. Lend its handle
+                // and active index to that step without disturbing user focus.
+                let active = s.active
+                let status = std.mem.replace(mut s.status, "")
+                std.mem.swap(mut s.grid, mut s.tabs[i].meta.parked)
+                s.active = i
+                comparison_finished(mut s)
+                std.mem.swap(mut s.grid, mut s.tabs[i].meta.parked)
+                s.active = active
+                s.status = move status
+            }
+            if !s.tabs[i].meta.parked.busy { note_changes(mut s, s.tabs[i].meta.parked.id) }
+        }
+        start_parked_chart(mut s.tabs[i].meta)
+        s.dirty = true
+    }
+    if !s.grid.busy { return }
+    poll(mut s.grid)
+    if s.grid.busy { return }
+    let active = s.active
+    if prql_followed(mut s.tabs[active], mut s.grid) { check_result_inputs(mut s.grid, mut s.chart); return }
+    if s.grid.job == "query" {
+        let i = s.active
+        read_defaults(mut s.tabs[i], s.grid.id, s.grid.error.is_empty() && s.grid.origin.length > 0)
+        if !(s.tabs[i].meta.compare.phase is .Idle) {
+            comparison_finished(mut s)
+            if s.grid.busy { return }
+        }
+        note_changes(mut s, s.grid.id)
+        if s.grid.error.is_empty() {
+            // A clipboard import opens a table whose automatic SELECT can
+            // finish in the next frame. Keep its notice until normal expiry.
+            let info = s.tabs[i].meta.info
+            if s.grid.headers.is_empty() { s.status = "Statement completed" }
+            else if info.kind != "file" || s.status != clipboard_created(info.name) { s.status = "" }
+        } else { s.status = short(s.grid.error, 110) }
+    }
+    check_result_inputs(mut s.grid, mut s.chart)
+    chart_after_query(mut s.chart, s.tabs[s.active].meta.info, s.grid)
+    s.dirty = true
+}
+
+priv fn unshelve(mut s: State, index: u64) {
+    let .Some(item) = s.closed.try_remove(index) else { return }
+    let t = restore_tab(item)
+    push_tab(mut s, move t)
+}
+
+priv fn close_tab(mut s: State, i: u64, forget: bool) needs { Duck } {
+    if i >= s.tabs.len() { return }
+    let active = s.active
+    if active == i { swap_result(mut s, i) }
+    let .Some(item) = s.tabs.try_remove(i) else { return }
+    let kind = item.meta.info.kind
+    if !forget && (kind == "script" || kind == "comparison") {
+        s.closed.push(saved_tab(item, item.meta.parked))
+    }
+    Duck.close(item.meta.parked.id)
+    if s.tabs.is_empty() {
+        let guide = document_tab(mut s, "", "", "Start")
+        guide.meta.info.kind = "guide"
+        s.tabs.push(move guide)
+    }
+    s.active = if active > i { active - 1 } else { std.num.min(active, s.tabs.len() - 1) }
+    if active == i {
+        let next = s.active
+        swap_result(mut s, next)
+        s.focused = false
+        s.dragging = false
+    }
+    s.dirty = true
+}
+
+priv fn reorder(mut s: State, from: u64, to: u64) {
+    if from == to || from >= s.tabs.len() || to >= s.tabs.len() { return }
+    let active = s.tabs[s.active].meta.info.id
+    let i = from
+    while i != to {
+        let next = if i < to { i + 1 } else { i - 1 }
+        s.tabs.swap(i, next)
+        i = next
+    }
+    for j in 0..s.tabs.len() { if s.tabs[j].meta.info.id == active { s.active = j; break } }
+    s.dirty = true
+}
+
+test "reordering and switching move results and keep the active document" {
+    let s = State {}
+    for n in 0..3 {
+        let item = document_tab(mut s, "", "select $n", "query")
+        push_tab(mut s, move item)
+        s.grid.total = n + 1
+    }
+    reorder(mut s, 2, 0)
+    assert s.active == 0 && s.grid.total == 3 && s.tabs[0].doc.text() == "select 2"
+    activate(mut s, 1)
+    assert s.grid.total == 1
+    activate(mut s, 2)
+    assert s.grid.total == 2
+}
+
+test "actual tab sessions isolate temp tables and variables across switches" {
+    provide { Duck, std.sys.Host } {
+        let s = State { db: open_database("") }
+        defer release_grids(mut s)
+        for value in [11u64, 22] {
+            let t = document_tab(mut s, "", "", "session")
+            push_tab(mut s, move t)
+            execute_sql(mut s, "CREATE TEMP TABLE t AS SELECT $value AS v; SET VARIABLE v = $value; SELECT * FROM t")
+            assert s.grid.busy
+        }
+        Duck.wait(s.grid.id)
+        Duck.wait(s.tabs[0].meta.parked.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("22")
+        activate(mut s, 0)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("11")
+        execute_sql(mut s, "SELECT v + getvariable('v') FROM t")
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("22")
+        close_tab(mut s, 0, false)
+        assert s.closed.len() == 1 && s.tabs.len() == 1
+        unshelve(mut s, 0)
+        assert s.grid.stale && s.grid.id == 0
+    }
+}
+
+priv fn start_functions(mut s: State) needs { Duck } {
+    if s.db == 0 || s.functions_job != 0 { return }
+    let handle = Duck.session(s.db)
+    if handle == 0 { return }
+    let sql = "SELECT DISTINCT function_name, parameters::VARCHAR, description, examples[1], parameter_types::VARCHAR, return_type FROM duckdb_functions() WHERE NOT internal OR regexp_full_match(function_name, '[A-Za-z_][A-Za-z0-9_]*') ORDER BY 1, len(parameters), 2, 5, 6"
+    if catalog_query(handle, sql, 65536) ?? false { s.functions_job = handle }
+    else { Duck.close(handle) }
+}
+
+priv fn poll_functions(mut s: State) needs { Duck } {
+    let id = s.functions_job
+    if id == 0 || !Duck.ready(id) { return }
+    defer Duck.close(id)
+    s.functions_job = 0
+    let buf = Vec.filled<u8>(CELL_BYTES, 0)
+    s.functions.clear()
+    for row in 0..Duck.count(id, 2) {
+        s.functions.push(SqlFunction {
+            name: metadata(id, 5, row, 0, mut buf)
+            parameters: metadata(id, 5, row, 1, mut buf)
+            description: metadata(id, 5, row, 2, mut buf)
+            example: metadata(id, 5, row, 3, mut buf)
+            types: metadata(id, 5, row, 4, mut buf)
+            result: metadata(id, 5, row, 5, mut buf)
+        })
+    }
+}
+
+test "editor reads actual DuckDB signatures without disturbing query or catalog jobs" {
+    provide { Duck, std.sys.Host } {
+        let s = restore("", "")
+        start_catalog(mut s)
+        defer release_grids(mut s)
+        start_functions(mut s)
+        assert s.functions_job != 0
+        Duck.wait(s.functions_job)
+        poll_functions(mut s)
+        assert s.functions.len() > 100
+        let found = false
+        for f in s.functions { if f.name == "sum" && !f.parameters.is_empty() { found = true; break } }
+        assert found
+        assert (s.functions.any { f => f.name == "substr" && f.types == "[VARCHAR, BIGINT]" && f.result == "VARCHAR" })
+        assert (s.functions.any { f => f.name == "substr" && f.types == "[VARCHAR, BIGINT, BIGINT]" && f.result == "VARCHAR" })
+        assert (s.functions.any { f => f.name == "abs" && f.example.starts_with("abs(") })
+    }
+}
+
+test "only a query that changes the catalog reads it again" {
+    provide { std.sys.Host, Duck } {
+        let s = State { tabs: [tab("", "")], db: Duck.open() }
+        defer release_grids(mut s)
+        s.grid.id = Duck.session(s.db)
+        assert Duck.describe(s.db)
+        Duck.wait(s.db)
+        for (sql, change) in [("SELECT 1", false), ("CREATE TABLE seen(id INT)", true), ("INSERT INTO seen VALUES (1)", false),
+            ("SELECT * FROM seen", false), ("DROP TABLE seen", true)] {
+            run_query(mut s.grid, "", sql)
+            Duck.wait(s.grid.id)
+            s.refresh_catalog = false
+            poll_tabs(mut s)
+            assert !s.grid.busy && s.grid.error == "" && s.refresh_catalog == change
+            assert Duck.describe(s.db)
+            Duck.wait(s.db)
+        }
+    }
+}

@@ -1,0 +1,244 @@
+namespace pond
+
+@derive(Copy, Eq)
+priv enum EditorFix { One { issue: u64 }, Hidden { index: u64 }, All }
+
+priv struct EditorHiddenFix { before: u64, issue: flowscope.Issue }
+
+priv struct EditorFixMenu {
+    items: Vec<EditorFix> = []
+    index: u64 = 0
+    preview: bool = false
+    count: u64 = 0
+}
+
+priv fn editor_end_fixes(mut t: Tab) {
+    if t.panel != .QuickFix { return }
+    t.fixes = EditorFixMenu {}
+    t.panel = .None
+}
+
+priv fn editor_fixable(issue: flowscope.Issue) -> bool {
+    issue.code.starts_with("LINT_") && issue.autofix is .Some(fix) &&
+        fix.applicability != "displayOnly" && !fix.edits.is_empty()
+}
+
+priv fn editor_lint_at(t: Tab, offset: u64) -> Option<u64> {
+    for i in 0..t.issues.len() {
+        let item = t.issues[i]
+        if !item.code.starts_with("LINT_") { continue }
+        let span = item.span ?? flowscope.Span { start: 0, end: 0 }
+        if span.start <= offset && offset <= span.end { return .Some(i) }
+    }
+    .None
+}
+
+// Severity preferences control markers. PondPilot's code actions still
+// inspect every enabled diagnostic in provider order. Keep only actionable
+// hidden issues and interleave them before the next visible one.
+priv fn editor_each_fix(t: Tab, choice: EditorFix, body: |EditorFix, flowscope.Issue| -> ()) {
+    match choice {
+        .One { issue } => {
+            if issue < t.issues.len() && editor_fixable(t.issues[issue]) { body(choice, t.issues[issue]) }
+        }
+        .Hidden { index } => {
+            if index < t.hidden_fixes.len() { body(choice, t.hidden_fixes[index].issue) }
+        }
+        .All => {
+            let hidden: u64 = 0
+            for i in 0..t.issues.len() + 1 {
+                while hidden < t.hidden_fixes.len() && t.hidden_fixes[hidden].before == i {
+                    body(.Hidden { index: hidden }, t.hidden_fixes[hidden].issue)
+                    hidden += 1
+                }
+                if i < t.issues.len() && editor_fixable(t.issues[i]) { body(.One { issue: i }, t.issues[i]) }
+            }
+        }
+    }
+}
+
+// The marker must strictly overlap the diagnostic span, even for zero-width
+// markers. Prefix maxima allow one lookup per diagnostic when Ctrl+A selects
+// a large script, including nested markers and repeated copies of a span.
+priv fn editor_marker_intersects(markers: Vec<flowscope.Span>, span: flowscope.Span) -> bool {
+    let low: u64 = 0
+    let high = markers.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if markers[mid].start < span.end { low = mid + 1 } else { high = mid }
+    }
+    low > 0 && markers[low - 1].end > span.start
+}
+
+priv fn editor_marker_menu(t: Tab, move markers: Vec<flowscope.Span>, preferred: bool) -> EditorFixMenu {
+    let menu = EditorFixMenu {}
+    if markers.is_empty() { return move menu }
+    markers.sort_by { a, b => a.start.cmp(b.start) }
+    let end: u64 = 0
+    for marker in mut markers {
+        end = std.num.max(end, marker.end)
+        marker.end = end
+    }
+    editor_each_fix(t, .All) { choice, item =>
+        menu.count += 1
+        if preferred && !(item.autofix is .Some(fix) && fix.applicability == "safe") { return }
+        if item.span is .Some(span) && editor_marker_intersects(markers, span) { menu.items.push(choice) }
+    }
+    move menu
+}
+
+priv fn editor_fix_edits(t: Tab, choice: EditorFix) -> Vec<flowscope.IssuePatchEdit> {
+    let edits: Vec<flowscope.IssuePatchEdit> = []
+    editor_each_fix(t, choice) { _, item =>
+        if item.autofix is .Some(fix) { edits.append_move(fix.edits.clone()) }
+    }
+    // Preserve provider order for insertions at one byte offset. A partial
+    // Fix All could change the meaning of a subsequent edit, so reject the
+    // entire action on conflict, just like FlowScope's applyEdits.
+    edits.sort_by { a, b => a.span.start.cmp(b.span.start) }
+    let end: u64 = 0
+    for edit in edits {
+        if !valid_sql_span(t.doc.text(), edit.span) || edit.span.start < end { return [] }
+        end = edit.span.end
+    }
+    move edits
+}
+
+priv fn editor_any_fix(t: Tab) -> bool {
+    !t.hidden_fixes.is_empty() || (t.issues.any { issue => editor_fixable(issue) })
+}
+
+// Replace only the span that differs, as one undo step, and keep the caret
+// near the text it was in.
+priv fn editor_apply_fixes(mut t: Tab, fixed: Option<str>) {
+    let .Some(sql) = fixed else { t.message = "No applicable fixes"; return }
+    if t.doc.rev() != t.fix_rev { t.message = "The query changed. Run Fix all again."; return }
+    let old = t.doc.to_str()
+    let from: u64 = 0
+    let limit = std.num.min(old.len(), sql.len())
+    while from < limit && old.byte(from) == sql.byte(from) { from += 1 }
+    while from > 0 && !(old.is_char_boundary(from) && sql.is_char_boundary(from)) { from -= 1 }
+    let tail: u64 = 0
+    while tail < limit - from && old.byte(old.len() - tail - 1) == sql.byte(sql.len() - tail - 1) { tail += 1 }
+    while tail > 0 && !(old.is_char_boundary(old.len() - tail) && sql.is_char_boundary(sql.len() - tail)) { tail -= 1 }
+    let patch = flowscope.IssuePatchEdit { span: flowscope.Span { start: from, end: old.len() - tail },
+        replacement: sql[from..sql.len() - tail].clone() }
+    t.message = if editor_patch(mut t, [move patch]) { "Applied fixes" } else { "No applicable fixes" }
+}
+
+priv fn editor_use_fix(mut t: Tab, choice: EditorFix) {
+    if choice == .All {
+        t.panel = .None
+        t.message = if editor_any_fix(t) { "Fixing…" } else { "No applicable fixes" }
+        t.fix_wanted = editor_any_fix(t)
+        return
+    }
+    let edits = editor_fix_edits(t, choice)
+    if editor_patch(mut t, move edits) {
+        t.panel = .None
+        t.message = "Applied fixes"
+    } else { t.message = "No applicable fixes" }
+}
+
+priv fn editor_fix(mut t: Tab, all: bool) {
+    let choice: EditorFix = if all { .All } else { .One { issue: t.issue } }
+    editor_use_fix(mut t, choice)
+}
+
+priv fn editor_quick_fix(mut t: Tab, preferred: bool) {
+    let selected = selected_span(t.selection)
+    let markers: Vec<flowscope.Span> = []
+    for item in t.issues {
+        if !item.code.starts_with("LINT_") { continue }
+        let marker = item.span ?? flowscope.Span { start: 0, end: 0 }
+        if marker.start <= selected.end && marker.end >= selected.start { markers.push(marker) }
+    }
+    let menu = editor_marker_menu(t, move markers, preferred)
+    if preferred && menu.items.len() == 1 {
+        editor_use_fix(mut t, menu.items[0])
+        return
+    }
+    if !preferred && menu.count > 1 {
+        menu.items.push(.All)
+    }
+    if menu.items.is_empty() {
+        t.message = if preferred { "No automatic fix here" } else { "No quick fixes here" }
+        return
+    }
+    t.fixes = move menu
+    t.panel = .QuickFix
+}
+
+priv fn editor_fix_next(mut t: Tab, back: bool) {
+    let count = t.fixes.items.len()
+    if count == 0 { return }
+    t.fixes.index = (t.fixes.index + if back { count - 1 } else { 1 }) % count
+}
+
+priv fn editor_fix_key(key: ui.KeyIn, mods: ui.Mods) -> Option<EditorAction> {
+    if key is .Escape { return .Some(.Close) }
+    if mods.shift || mods.opt { return .None }
+    let command = mods.cmd || mods.ctrl
+    if key is .Enter && command { return .Some(.PreviewFix) }
+    if key is .Enter || (key is .Char { ch: '.' } && command) { return .Some(.Apply) }
+    if key is .Up | .Down { return .Some(.Go { back: key is .Up }) }
+    .None
+}
+
+priv fn editor_fix_details(t: Tab, choice: EditorFix) -> str {
+    if !t.fixes.preview {
+        if choice == .All { return "Apply all ${t.fixes.count} lint fixes as one undoable change." }
+        let details = ""
+        editor_each_fix(t, choice) { _, item => details = "${item.code}    ${item.message}" }
+        return move details
+    }
+    if choice == .All { return "The result appears in the editor. Undo restores the query in one step." }
+    let details = ""
+    for edit in editor_fix_edits(t, choice) {
+        let row = line_at(t, edit.span.start)
+        let col = column_at(t, row, edit.span.start)
+        let old = t.doc.text()[edit.span.start..edit.span.end].clone()
+        if !details.is_empty() { details.push("\n") }
+        // Quoting distinguishes an insertion from a deletion and makes
+        // whitespace, tabs and SQL line breaks unambiguous in the preview.
+        details.push("Ln ${row + 1}, Col ${col + 1}    ${std.json.encode(old)} → ${std.json.encode(edit.replacement)}")
+    }
+    move details
+}
+
+priv fn editor_fix_panel(t: Tab, p: Palette, mut v: ui.View<Msg>) {
+    let menu = t.fixes
+    let style = v.style(background(p.panel))
+    let btn = v.style(editor_button(p, false))
+    let bar = ui.Box { style, ..editor_bar() }
+    if menu.index >= menu.items.len() {
+        v.row("fixes", bar) { mut v => v.text("empty", "No quick fixes here", v.style(ink(p.muted, 13.0, ui.FACE_REGULAR))) }
+        v.row("preview", bar) { mut v => stretch(mut v) }
+        return
+    }
+    let choice = menu.items[menu.index]
+    let title = if choice == .All { "Fix all lint issues" } else { "Quick fix" }
+    let preview = if menu.preview { "Description" } else { "Preview" }
+    v.row("fixes", bar) { mut v =>
+        v.text("title", title, v.style(ink(p.ink, 13.0, ui.FACE_SEMIBOLD)))
+        v.text("index", "${menu.index + 1} of ${menu.items.len()}", v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
+        if menu.items.len() > 1 {
+            v.button_styled("prev", "↑", btn, .Edit { action: .Go { back: true } })
+            v.describe(0, "Previous quick fix")
+            v.button_styled("next", "↓", btn, .Edit { action: .Go { back: false } })
+            v.describe(0, "Next quick fix")
+        }
+        stretch(mut v)
+        v.button_styled("preview", preview, btn, .Edit { action: .PreviewFix })
+        v.describe(0, "$preview    ${shortcut_label("Ctrl+Enter")}")
+        v.button_styled("apply", "Apply", v.style(editor_button(p, true)), .Edit { action: .Apply })
+        v.describe(0, "Apply quick fix    Enter")
+        icon_button(mut v, p, "close", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss quick fixes")
+    }
+    let description = editor_fix_details(t, choice)
+    let face = if menu.preview { ui.FACE_MONO } else { ui.FACE_REGULAR }
+    v.scroll("fix${menu.index}-${menu.preview}", ui.Box { h: .Fixed { pt: EDITOR_FIND }, pad: ui.Insets.xy(10.0, 5.0), style }) { mut v =>
+        v.text_box("description", description, .Fill, .Hug, v.style(ink(p.ink, 13.0, face)))
+    }
+}

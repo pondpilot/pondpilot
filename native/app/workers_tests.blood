@@ -1,0 +1,39 @@
+namespace pond
+
+test "window workers deliver without parking the UI on a channel" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let dir = std.r#test.TempDir.with_prefix("pond-workers")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let code = with_editor_worker { analyses, reports =>
+          with_settings_worker { requests, responses =>
+           with_save_worker { saves, receipts =>
+            with_folder_worker { folders, pages =>
+                assert analyses.try_send(EditorJob { ticket: 1, sql: "SELECT 1" }) is .Ok(_)
+                assert requests.try_send(SettingsJob { ticket: 2, request: .Test { base: "" } }) is .Ok(_)
+                assert saves.try_send(SaveJob { folder: dir.path().clone(), session: Session { tabs: [] } }) is .Ok(_)
+                assert folders.try_send(FolderPage { ticket: 3, dir: dir.path().clone() }) is .Ok(_)
+                // A blocking recv here would lend the caller's pool token
+                // to queued jobs and hide starvation during UI polling.
+                let until = std.sys.Clock.now() + 5000000000
+                while std.sys.Clock.now() < until {
+                    if reports.len() > 0 && responses.len() > 0 && receipts.len() > 0 && pages.len() > 0 { break }
+                }
+                assert reports.try_recv() is .Ok(report) && report.ticket == 1
+                assert responses.try_recv() is .Ok(result) && result.ticket == 2 && !result.ok
+                assert receipts.try_recv() is .Ok(true)
+                assert pages.try_recv() is .Ok(page) && page.ticket == 3 && page.loaded && !page.failed
+                0
+            }
+           }
+          }
+        }
+        assert code == 0
+    }
+}
+
+test "a worker startup failure does not enter the window callback" {
+    provide { std.sys.SystemProcess, std.sys.Threads.Denied, std.sys.Stdio.Null } {
+        let code = with_editor_worker { _, _ => 0 }
+        assert code == 2
+    }
+}

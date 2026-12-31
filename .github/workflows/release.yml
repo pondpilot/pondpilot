@@ -73,15 +73,13 @@ jobs:
                 repo: context.repo.repo,
             });
 
-            const draft = releases.data.find(r => r.draft);
-            if (!draft) {
-                core.setFailed("No draft release found.");
-                return;
-            }
-
+            // Drafts of the desktop app are in the same list.
             const expectedTag = `v${version}`;
-            if (draft.tag_name !== expectedTag) {
-                core.setFailed(`Draft release tag '${draft.tag_name}' does not match expected tag '${expectedTag}'.`);
+            const drafts = releases.data.filter(r => r.draft);
+            const draft = drafts.find(r => r.tag_name === expectedTag);
+            if (!draft) {
+                const tags = drafts.map(r => r.tag_name).join(', ') || 'none';
+                core.setFailed(`No draft release for tag '${expectedTag}'. Drafts found: ${tags}.`);
                 return;
             }
 

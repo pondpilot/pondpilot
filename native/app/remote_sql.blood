@@ -1,0 +1,205 @@
+namespace pond
+
+// The editor can save before Run. Catch incomplete credential assignments as
+// well as complete statements, without classifying ordinary "token" columns.
+priv fn remote_sensitive_sql(sql: str) -> bool {
+    let lower = flowscope.lower(sql)
+    if lower.contains("://") || lower.contains("quack:") || lower.contains("md:") || lower.contains("motherduck:") {
+        for word in lower.split("'") {
+            if (word.contains("://") || word.contains("quack:") || word.contains("md:") || word.contains("motherduck:")) &&
+                (word.contains("?") || word.contains("@") || word.contains("#")) { return true }
+        }
+    }
+    if !lower.contains("secret") && !lower.contains("token") && !lower.contains("password") &&
+        !lower.contains("key_id") && !lower.contains("authorization") && !lower.contains("client_id") &&
+        !lower.contains("bearer ") && !lower.contains("access_key") && !lower.contains("api_key") &&
+        !lower.contains("api-key") && !lower.contains("account_key") && !lower.contains("connection_string") { return false }
+    if lower.contains("bearer ") { return true }
+    let tokens = flowscope.lex(sql, "duckdb")
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if !token.ident() && token.kind != "string" { continue }
+        let key = flowscope.lower(remote_sql_value(token))
+        if key == "secret" && i > 0 && remote_one(tokens[i - 1].upper, ["CREATE", "REPLACE", "TEMP", "TEMPORARY", "PERSISTENT"]) {
+            return true
+        }
+        if !remote_one(key, ["token", "secret", "password", "authorization", "key_id", "client_id", "client_secret",
+                "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "motherduck_token",
+                "session_token", "s3_access_key_id", "s3_secret_access_key", "s3_session_token", "bearer_token",
+                "api_key", "x-api-key", "http_proxy_password", "access_token", "sas_token",
+                "azure_storage_connection_string", "connection_string", "account_key", "azure_account_key",
+                "gcs_access_key_id", "gcs_secret_access_key"]) { continue }
+        if i + 1 < tokens.len() {
+            let next = tokens[i + 1]
+            if next.kind == "string" || next.text.starts_with("'") || next.word("TO") ||
+                (next.text.starts_with("\"") && lower.contains("attach")) ||
+                remote_one(next.text, ["=", "=>", ":=", ":"]) { return true }
+        }
+    }
+    false
+}
+
+priv fn remote_sql_value(token: flowscope.Token) -> str {
+    let text = token.text
+    if text.len() >= 2 && text.starts_with("'") && text.ends_with("'") {
+        return text[1..text.len() - 1].clone().replace("''", "'")
+    }
+    if text.len() >= 2 && text.starts_with("\"") && text.ends_with("\"") {
+        return text[1..text.len() - 1].clone().replace("\"\"", "\"")
+    }
+    text.clone()
+}
+
+priv fn remote_sql_option(tokens: [flowscope.Token], key: str) -> str {
+    for i in 0..tokens.len() {
+        if tokens[i].depth == 1 && tokens[i].word(key) && i + 1 < tokens.len() {
+            let at = if tokens[i + 1].text == "=" { i + 2 } else { i + 1 }
+            if at < tokens.len() && tokens[at].depth == 1 { return remote_sql_value(tokens[at]) }
+        }
+    }
+    ""
+}
+
+priv fn remote_suggest_alias(url: str, lake: bool) -> str {
+    let parts = url.split("/")
+    let n = parts.len()
+    let base = if lake && n > 4 { parts[n - 2] } else { parts[n - 1] }
+    let end = std.text.rfind(base, ".") ?? base.len()
+    if end == 0 { "remote" } else { base[..end].clone() }
+}
+
+priv fn remote_sql_source(tokens: [flowscope.Token], index: u64) -> Option<RemoteSource> {
+    if index >= tokens.len() { return .None }
+    let path = tokens[index]
+    if path.kind != "string" && !(path.text.starts_with("\"") && path.text.ends_with("\"")) { return .None }
+    let d = RemoteSource { url: remote_sql_value(tokens[index]) }
+    if index + 2 < tokens.len() && tokens[index + 1].word("AS") && tokens[index + 2].ident() {
+        d.alias = remote_sql_value(tokens[index + 2])
+    }
+    let typ = flowscope.lower(remote_sql_option(tokens, "TYPE"))
+    if typ == "iceberg" {
+        d.kind = "iceberg"
+        d.warehouse = d.url.clone()
+        d.url = remote_sql_option(tokens, "URI")
+        if d.url.is_empty() { d.url = remote_sql_option(tokens, "ENDPOINT") }
+        let endpoint_type = flowscope.upper(remote_sql_option(tokens, "ENDPOINT_TYPE"))
+        if !endpoint_type.is_empty() { d.endpoint_type = move endpoint_type }
+        let auth = flowscope.lower(remote_sql_option(tokens, "AUTHORIZATION_TYPE"))
+        if !auth.is_empty() { d.auth = move auth }
+        if d.endpoint_type != "rest" { d.auth = "sigv4" }
+        let region_setting = remote_sql_option(tokens, "SIGV4_REGION")
+        if !region_setting.is_empty() { d.aws_region = move region_setting }
+        let signing = remote_sql_option(tokens, "SIGV4_SERVICE")
+        if !signing.is_empty() { d.aws_service = move signing }
+    } else if d.url.starts_with("quack:") {
+        d.kind = "quack"
+        d.auth = "token"
+        d.disable_ssl = flowscope.lower(remote_sql_option(tokens, "DISABLE_SSL")) == "true"
+    } else if d.url.starts_with("md:") || d.url.starts_with("motherduck:") {
+        d.kind = "motherduck"
+        d.auth = "token"
+        d.url = ""
+        if d.alias.is_empty() { d.alias = "MotherDuck" }
+    } else {
+        if d.url.starts_with("ducklake:") {
+            d.kind = "ducklake"
+            d.url = d.url[9..].clone()
+            d.storage = remote_sql_option(tokens, "DATA_PATH")
+        }
+        if d.url.starts_with("proxy:") {
+            d.proxy = "manual"
+            d.url = d.url[6..].clone()
+        }
+        d.url = remote_location(d.url)
+        if !(remote_http(d.url) || d.url.starts_with("s3://") || remote_cloud(d.url)) { return .None }
+        if d.alias.is_empty() && remote_clean_path(d.url) { d.alias = remote_suggest_alias(d.url, d.kind == "ducklake") }
+    }
+    .Some(move d)
+}
+
+// Interpret one literal, top-level ATTACH/DETACH as a request to review a
+// connection. Never submit editor text, options or credentials to the worker.
+priv fn remote_review(mut s: State, sql: str, tokens: [flowscope.Token], multi: bool) -> bool {
+    if tokens.len() < 2 || (!tokens[0].word("ATTACH") && !tokens[0].word("DETACH")) { return false }
+    let i: u64 = 1
+    while i < tokens.len() && tokens[i].kind == "word" &&
+        remote_one(tokens[i].upper, ["DATABASE", "IF", "NOT", "EXISTS", "OR", "REPLACE"]) { i += 1 }
+    if i == tokens.len() { return false }
+    if tokens[0].word("DETACH") {
+        let alias = remote_sql_value(tokens[i])
+        for link in s.remote.live {
+            if !same_name(link.alias, alias) && !(link.catalogs.any { n => same_name(n, alias) }) { continue }
+            for k in 0..s.remotes.len() {
+                if !same_name(s.remotes[k].alias, link.alias) { continue }
+                if s.remote.busy || multi {
+                    s.status = "Run one connection statement at a time."
+                    return true
+                }
+                remote_manage(mut s, k)
+                s.remote.confirm = "disconnect"
+                return true
+            }
+        }
+        return false
+    }
+    let .Some(d) = remote_sql_source(tokens, i) else { return false }
+    if s.remote.busy || multi {
+        s.status = "Run one connection statement at a time."
+        return true
+    }
+    remote_reset(mut s.remote, true)
+    s.remote.details = true
+    if remote_sensitive_sql(sql) {
+        s.remote.draft.kind = d.kind.clone()
+        if d.kind == "quack" || d.kind == "motherduck" { s.remote.draft.auth = "token" }
+        remote_alert(mut s.remote, "Remove credentials from SQL. Enter them here for this session.", true)
+        return true
+    }
+    for k in 0..s.remotes.len() {
+        if same_name(s.remotes[k].alias, d.alias) {
+            remote_manage(mut s, k)
+            remote_alert(mut s.remote, "This alias is saved. Review the saved connection before continuing.", false)
+            return true
+        }
+    }
+    s.remote.draft = move d
+    remote_default_route(mut s.remote.draft, s.proxy_manual, s.proxy_url)
+    remote_alert(mut s.remote, "Review the connection settings. No SQL has run.", false)
+    true
+}
+
+// Look past unrelated statements too. A script must not detach a managed
+// in-memory file catalog behind the worker that owns its read grants.
+priv fn remote_statement(mut s: State, sql: str) -> bool {
+    let lower = flowscope.lower(sql)
+    if !lower.contains("attach") && !lower.contains("detach") { return false }
+    let tokens = flowscope.lex(sql, "duckdb")
+    let first: u64 = 0
+    while first < tokens.len() {
+        let end = first
+        while end < tokens.len() && (tokens[end].depth != 0 || tokens[end].text != ";") { end += 1 }
+        if remote_review(mut s, sql, tokens.view_of()[first..end], first > 0 || end + 1 < tokens.len()) {
+            return true
+        }
+        first = end + 1
+    }
+    false
+}
+
+// The engine can report remote failures later, while a tab is reading from
+// an attached catalog. Never display server responses, signed URLs or headers.
+priv fn remote_diagnostic(text: str) -> str {
+    if text.is_empty() { return "" }
+    let lower = flowscope.lower(text)
+    if lower.contains("http 401") || lower.contains("http 403") || lower.contains("unauthorized") ||
+        lower.contains("accessdenied") || lower.contains("authentication failed") { return remote_error(2, "") }
+    if lower.contains("certificate verification") || lower.contains("ssl error") { return remote_error(7, "") }
+    if lower.contains("://") || lower.contains("http error") || lower.contains("quack:") ||
+        lower.contains("motherduck") || lower.contains("md:") || lower.contains("iceberg rest") ||
+        lower.contains("aws4-hmac") || lower.contains("authorization:") || remote_sensitive_sql(text) {
+        if lower.contains("permission error") { return remote_error(12, "") }
+        if lower.contains("timeout") || lower.contains("timed out") { return remote_error(4, "") }
+        return "Remote request failed. Check the connection, permissions and data path."
+    }
+    text.clone()
+}

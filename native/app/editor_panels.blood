@@ -1,0 +1,467 @@
+namespace pond
+
+priv fn editor_button(p: Palette, active: bool) -> ui.Style {
+    ui.Style { pad: ui.Insets.xy(8.0, 6.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), ..button(p, active) }
+}
+
+priv fn editor_bar() -> ui.Box {
+    ui.Box { h: .Fixed { pt: EDITOR_FIND }, pad: ui.Insets.xy(8.0, 3.0), gap: 4.0, align: .Center }
+}
+
+priv fn editor_field(p: Palette, mut v: ui.View<Msg>) -> ui.FieldSpec {
+    let style = v.style(ui.Style { bg: .Some(p.surface), font: ui.Font.sized(13.0, ui.FACE_MONO), ..input_style(p, true) })
+    ui.FieldSpec { h: .Fixed { pt: 29.0 }, style }
+}
+
+priv fn editor_find_nav(t: Tab, p: Palette, mut v: ui.View<Msg>) {
+    let current = if current_match(t) is .Some(index) { index + 1 } else { 0 }
+    let info = if !t.search.error.is_empty() { t.search.error.clone() } else if current == 0 { "${t.search.matches.len()} matches" } else { "$current of ${t.search.matches.len()}" }
+    let color = if t.search.error.is_empty() { p.muted } else { p.red }
+    let btn = v.style(editor_button(p, false))
+    v.text("counter", info, v.style(ink(color, 12.0, ui.FACE_REGULAR)))
+    v.button_styled("back", "↑", btn, .Edit { action: .Go { back: true } })
+    v.button_styled("forward", "↓", btn, .Edit { action: .Go { back: false } })
+}
+
+priv fn editor_find_panel(t: Tab, p: Palette, mut v: ui.View<Msg>) {
+    let btn = v.style(editor_button(p, false))
+    let bg = v.style(background(p.panel))
+    let bar = ui.Box { style: bg, ..editor_bar() }
+    let field = editor_field(p, mut v)
+    v.row("find", bar) { mut v =>
+        let label = match t.panel {
+            .GoTo => "Line or line:column"
+            .GoToMatch => "Match number (negative from end)"
+            .Rename => "New CTE name"
+            _ => "Find"
+        }
+        if editor_searching(t) {
+            v.text_field("query", label, t.search.text, field) { move change =>
+                .Edit { action: .SearchEdit { replacement: false, change: move change } }
+            }
+        } else {
+            v.text_field("query", label, t.query, field) { move change => .Edit { action: .Query { change: move change } } }
+        }
+        v.on_key(.Enter, ui.Mods {}, .Edit { action: .Apply })
+        v.on_key(.Escape, ui.Mods {}, .Edit { action: .Close })
+        if editor_searching(t) {
+            v.on_key(.Enter, ui.Mods { shift: true }, .Edit { action: .Go { back: true } })
+        }
+        if t.panel == .GoTo { editor_picker_keys(t, mut v) }
+        if editor_searching(t) {
+            editor_find_shortcuts(mut v, false)
+            if t.panel == .Replace { v.on_key(.Tab, ui.Mods {}, .Edit { action: .FocusReplacement }) }
+            v.on_key(.Char { ch: 'h' }, ui.Mods { cmd: true }, .Edit { action: .FocusReplacement })
+            v.on_key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Edit { action: .Open { panel: .Find } })
+            v.button_styled("case", "Aa", v.style(editor_button(p, t.search.exact)), .Edit { action: .Case })
+            v.button_styled("word", "Word", v.style(editor_button(p, t.search.whole)), .Edit { action: .Word })
+            v.button_styled("regex", ".*", v.style(editor_button(p, t.search.pattern)), .Edit { action: .Regex })
+            if t.mark is .Some(_) {
+                let confined = t.search.in_selection is .Some(_)
+                v.button_styled("selected", "Selection", v.style(editor_button(p, confined)), .Edit { action: .Selection })
+            }
+            let label = if t.panel == .Find { "Replace" } else { "Find" }
+            let panel: EditorPanel = if t.panel == .Find { .Replace } else { .Find }
+            v.button_styled("toggle", label, btn, .Edit { action: .Open { panel } })
+        }
+        if t.panel is .GoTo | .GoToMatch | .Rename {
+            v.button_styled("apply", if t.panel == .Rename { "Rename" } else { "Go" }, btn, .Edit { action: .Apply })
+        } else { editor_find_nav(t, p, mut v) }
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
+    }
+    if t.panel == .Replace {
+        v.row("replace", bar) { mut v =>
+            v.text_field("value", "Replace with", t.search.replace, field) { move change =>
+                .Edit { action: .SearchEdit { replacement: true, change: move change } }
+            }
+            editor_find_shortcuts(mut v, true)
+            v.on_key(.Tab, ui.Mods { shift: true }, .Edit { action: .Open { panel: .Replace } })
+            v.on_key(.Enter, ui.Mods {}, .Edit { action: .Replace { all: false } })
+            v.on_key(.Enter, ui.Mods { cmd: true }, .Edit { action: .Replace { all: true } })
+            v.on_key(.Escape, ui.Mods {}, .Edit { action: .Close })
+            v.button_styled("preserve", "Preserve case", v.style(editor_button(p, t.search.preserve)), .Edit { action: .Preserve })
+            v.button_styled("one", "Replace", btn, .Edit { action: .Replace { all: false } })
+            v.button_styled("all", "Replace all", btn, .Edit { action: .Replace { all: true } })
+        }
+    }
+}
+
+// Include both boundaries in the accessible name. The screen reader's own
+// caret can belong to a filter field while previewing an outline entry.
+priv fn editor_range_label(t: Tab, span: flowscope.Span) -> str {
+    if !valid_sql_span(t.doc.text(), span) { return "No source range" }
+    let first = line_at(t, span.start)
+    let last = line_at(t, span.end)
+    let start = column_at(t, first, span.start) + 1
+    let end = column_at(t, last, span.end) + 1
+    "Line ${first + 1}, column $start to line ${last + 1}, column $end"
+}
+
+priv fn editor_problem_panel(t: Tab, p: Palette, mut v: ui.View<Msg>) {
+    let style = v.style(background(p.panel))
+    let bar = ui.Box { style, ..editor_bar() }
+    let btn = v.style(editor_button(p, false))
+    let n = t.issues.len()
+    let has_issue = t.issue < n
+    v.row("issues", bar) { mut v =>
+        if has_issue {
+            let item = t.issues[t.issue]
+            let color = match item.severity { "error" => p.red, "warning" => p.gold, _ => p.accent }
+            v.text("severity", flowscope.upper(item.severity), v.style(ink(color, 11.0, ui.FACE_SEMIBOLD)))
+            v.text("code", item.code, v.style(ink(p.ink, 12.0, ui.FACE_MONO)))
+            v.text("index", "${t.issue_number + 1} of $n", v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
+            v.button_styled("prev", "↑", btn, .Edit { action: .Go { back: true } })
+            v.button_styled("next", "↓", btn, .Edit { action: .Go { back: false } })
+            stretch(mut v)
+            if editor_fixable(item) {
+                v.button_styled("fix", "Fix", v.style(editor_button(p, true)), .Edit { action: .Fix { all: false } })
+            }
+            if editor_any_fix(t) {
+                v.button_styled("all", "Fix all", btn, .Edit { action: .Fix { all: true } })
+            }
+            if item.code.starts_with("LINT_") {
+                v.button_styled("disable", "Disable rule", btn, .Edit { action: .Disable })
+            }
+        } else {
+            let label = if t.ticket != 0 || t.dirty { "Checking SQL…" } else { "No problems" }
+            v.text("empty", label, v.style(ink(p.muted, 13.0, ui.FACE_MEDIUM)))
+            stretch(mut v)
+        }
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
+    }
+    v.scroll("message", ui.Box { h: .Fixed { pt: EDITOR_FIND }, pad: ui.Insets.xy(10.0, 4.0), style }) { mut v =>
+        if has_issue {
+            v.text_box("description", t.issues[t.issue].message, .Fill, .Hug, v.style(ink(p.ink, 13.0, ui.FACE_REGULAR)))
+        }
+    }
+    if has_issue {
+        let item = t.issues[t.issue]
+        let location = if item.span is .Some(span) { editor_range_label(t, span) } else { "No source range" }
+        v.describe(0, "Diagnostic ${t.issue + 1}    $location")
+    }
+}
+
+priv fn editor_action_key(ch: u32) -> Msg {
+    .Edit { action: .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } } }
+}
+
+priv fn editor_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active]
+    match t.panel {
+        .None | .Actions => ()
+        .Commands | .Outline => editor_picker_panel(s, p, mut v)
+        .Issues => editor_problem_panel(t, p, mut v)
+        .References => editor_reference_panel(s, p, mut v)
+        .QuickFix => editor_fix_panel(t, p, mut v)
+        _ => editor_find_panel(t, p, mut v)
+    }
+}
+
+
+priv fn editor_function_tip(f: SqlFunction) -> str {
+    let text = "${f.name}(${editor_parameters(f)})"
+    text.push(editor_function_types(f))
+    if !f.description.is_empty() { text.push("\n${f.description}") }
+    if !f.example.is_empty() { text.push("\n${f.example}") }
+    move text
+}
+
+// FlowScope merges a table used in multiple statements into one node. Only
+// show a shared predicate if it occurs in this statement. Token comparison
+// ignores formatting while preserving the contents of string literals.
+priv fn editor_has_filter(t: Tab, indexes: Vec<u64>, expression: str) -> bool {
+    let parts = flowscope.lex_with_comments(expression, "duckdb")
+    if parts.is_empty() || parts.len() > indexes.len() { return false }
+    for first in 0..=indexes.len() - parts.len() {
+        let matches = for j in 0..parts.len() {
+            let token = t.tokens[indexes[first + j]]
+            if token.text != parts[j].text && (token.kind != "word" || token.upper != parts[j].upper) { break false }
+        } else { true }
+        if matches { return true }
+    }
+    false
+}
+
+priv fn editor_relation_tip(t: Tab, name: str, at: u64, tokens: Vec<u64>) -> str {
+    let index = editor_statement_index(t, at)
+    for node in t.nodes {
+        if !node.statement_ids.contains(index) || editor_id_name(node.label) != name { continue }
+        let text = "${flowscope.upper(node.node_type)}  ${node.label}"
+        if node.qualified_name is .Some(full) && full != node.label { text.push("\n$full") }
+        for edge in t.joins {
+            if edge.source != node.id || !edge.statement_ids.contains(index) { continue }
+            if edge.join_type is .Some(kind) { text.push("\n$kind JOIN") }
+            if edge.join_condition is .Some(condition) { text.push(" ON $condition") }
+        }
+        for filter in node.filters {
+            if node.statement_ids.len() == 1 || editor_has_filter(t, tokens, filter.expression) {
+                text.push("\n${filter.clause_type} ${filter.expression}")
+            }
+        }
+        return move text
+    }
+    ""
+}
+
+priv fn editor_hover(s: State, offset: u64) -> str {
+    let t = s.tabs[s.active]
+    if is_prql(t) { return prql_hover(t, editor_schema(s), offset) }
+    let .Some(word) = editor_word(t, offset) else { return "" }
+    let name = editor_id_name(t.doc.text()[word.start..word.end].clone())
+    for f in s.functions {
+        if f.name == name { return editor_function_tip(f) }
+    }
+    let stmt = nearest_statement(t, offset)
+    let tokens = editor_sql_tokens(t, stmt)
+    let declarations = editor_declarations(t, tokens, name)
+    if editor_cte_for(declarations, word) is .Some(cte) {
+        let refs = editor_refs(t, offset, true)
+        if refs.is_empty() { return "" }
+        if t.preview {
+            return t.doc.text()[cte.name.start..cte.body.end].clone()
+        }
+        let label = t.doc.text()[cte.name.start..cte.name.end]
+        return "CTE  ${label}    Line ${line_at(t, cte.name.start) + 1}    ${refs.len() - 1} references    F12 to definition"
+    }
+    if sql_keyword(flowscope.upper(name)) { return "" }
+    let relation = editor_relation_tip(t, name, offset, tokens)
+    if !relation.is_empty() { return move relation }
+    for table in editor_schema(s) {
+        if editor_id_name(table.name) == name { return "${table.name}    ${table.columns.len()} columns" }
+        for col in table.columns {
+            if editor_id_name(col.name) == name {
+                let kind = col.data_type.clone().unwrap_or("")
+                return "${table.name}.${col.name}    $kind"
+            }
+        }
+    }
+    ""
+}
+
+priv fn editor_hint(s: State, signature: EditorSignature) -> str {
+    let t = s.tabs[s.active]
+    if t.problem_move.is_some() { return "Checking SQL…" }
+    if !t.message.is_empty() { return t.message.clone() }
+    if t.manual_empty { return "No suggestions" }
+    if t.choice < t.suggestions.len() {
+        let item = t.suggestions[t.choice]
+        let text = item.detail.clone().unwrap_or(item.label.clone())
+        return "${t.choice + 1}/${t.suggestions.len()}    $text    Tab to accept"
+    }
+    if t.panel is .Outline | .GoTo && t.picker.preview is .Some(span) {
+        let line = line_at(t, span.start)
+        return "Line ${line + 1}    Column ${column_at(t, line, span.start) + 1}    Right to open and keep searching"
+    }
+    if t.panel == .Issues && t.issue < t.issues.len() { return t.issues[t.issue].message.clone() }
+    // The active set can extend beyond the viewport. Keep its count visible
+    // while the primary cursor crosses lint markers or function calls.
+    if !t.extra.is_empty() { return "${t.extra.len() + 1} selections" }
+    if t.hover_wait == 0 && t.hover is .Some(at) {
+        if editor_issue_at(t, at) is .Some(i) { return "${t.issues[i].code}    ${t.issues[i].message}" }
+        let hint = editor_hover(s, at)
+        if !hint.is_empty() { return move hint }
+    }
+    if !signature.text.is_empty() { return signature.text.clone() }
+    // A search selects its match. Its size matters more than a problem there.
+    // The match of an earlier term stays selected when the new one has none.
+    let old_match = !s.focused && editor_searching(t) && !t.search.text.value.is_empty() && t.search.matches.is_empty()
+    let chosen = t.selection.anchor != t.selection.caret && !old_match
+    if !(chosen && t.panel != .None) && editor_issue_at(t, t.selection.caret) is .Some(i) {
+        // A style suggestion at the initial caret must not obscure a
+        // missing relation. Explicit hover and Problems still show it.
+        if t.source_hint.is_empty() || t.issues[i].severity != "info" {
+            return "${t.issues[i].code}    ${t.issues[i].message}"
+        }
+    }
+    if chosen { return "${std.text.grapheme_count(selected(t))} selected" }
+    if t.overwrite { return "Overwrite" }
+    if t.ticket != 0 { return if is_prql(t) { prql_state(s) } else { "Checking SQL…" } }
+    if !t.source_hint.is_empty() { return t.source_hint.clone() }
+    if is_prql(t) { prql_state(s) } else if t.statements.len() == 1 { "DuckDB SQL" } else { "${t.statements.len()} statements" }
+}
+
+// If a floating completion cannot fit above or below the caret, use the
+// existing status strip. It remains clickable without obscuring typed text.
+priv fn editor_compact_suggestions(rows: u64, line: f32) -> bool { (rows / 2).to_f32() * line < 33.0 }
+
+priv fn editor_suggestion_label(item: flowscope.CompletionItem, width: f32, font: ui.Font, strip: bool, mut v: ui.View<Msg>) -> str {
+    let name = if item.kind == "keyword" { flowscope.upper(item.label) } else { item.label.clone() }
+    let kind = if item.kind == "schemaTable" { "schema table" } else { item.kind.clone() }
+    let suffix = if strip { "  $kind    Tab to accept" } else { "  $kind" }
+    let space = width - v.measure_text(suffix, font)
+    if space < 64.0 { return grid_fit(name, width, font, mut v) }
+    "${grid_fit(name, space, font, mut v)}$suffix"
+}
+
+priv fn editor_suggestion_strip(t: Tab, p: Palette, width: f32, mut v: ui.View<Msg>) {
+    let item = t.suggestions[t.choice]
+    let count = "${t.choice + 1}/${t.suggestions.len()}"
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    // Outer padding, four gaps, three buttons and the accept button's inset.
+    let controls = 14.0 + 20.0 + 3.0 * 14.0 + 14.0 + v.measure_text("↑↓×", font)
+    let space = width - controls - v.measure_text(count, font)
+    let label = editor_suggestion_label(item, space, font, true, mut v)
+    let button = v.style(ui.Style { pad: ui.Insets.xy(7.0, 2.0), ..editor_button(p, false) })
+    let chosen = v.style(ui.Style { pad: ui.Insets.xy(7.0, 2.0), text_align: .Some(.Left), ..editor_button(p, true) })
+    v.row("footer", ui.Box { h: .Fixed { pt: EDITOR_STATUS }, align: .Center, gap: 5.0, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        v.text("count", count, v.style(ink(p.muted, 12.0, ui.FACE_MEDIUM)))
+        v.button_styled("previous", "↑", button, .Edit { action: .Cycle { back: true, capacity: 1 } })
+        v.button_styled("next", "↓", button, .Edit { action: .Cycle { back: false, capacity: 1 } })
+        v.button_box("accept", label, .Fill, .Fixed { pt: 22.0 }, chosen, .Edit { action: .Choose { index: t.choice } })
+        v.describe(ui.SELECTED, item.label)
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
+    }
+}
+
+priv fn editor_issue_summary(issues: Vec<flowscope.Issue>, p: Palette) -> (str, ui.Color) {
+    if issues.is_empty() { return ("No problems", p.muted) }
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    for item in issues {
+        if item.severity == "error" { errors += 1 }
+        else if item.severity == "warning" { warnings += 1 }
+    }
+    let info = issues.len() - errors - warnings
+    let parts: Vec<str> = []
+    if errors != 0 { parts.push(if errors == 1 { "1 error" } else { "$errors errors" }) }
+    if warnings != 0 { parts.push(if warnings == 1 { "1 warning" } else { "$warnings warnings" }) }
+    if info != 0 { parts.push("$info info") }
+    let color = if errors != 0 { p.red } else if warnings != 0 { p.gold } else { p.muted }
+    (std.text.join(parts, " · "), color)
+}
+
+priv fn editor_cte_link(t: Tab) -> str {
+    if t.panel != .None || !t.suggestions.is_empty() || t.doc.len() > 50000 { return "" }
+    let at = t.selection.caret
+    let .Some(word) = editor_word(t, at) else { return "" }
+    let i = token_at(t, word.start)
+    if i == 0 || !(t.tokens[i - 1].upper is "WITH" | "RECURSIVE" | ",") { return "" }
+    let refs = editor_refs(t, at, true)
+    if refs.len() < 2 || refs[0] != word { return "" }
+    if refs.len() == 2 { "1 reference" } else { "${refs.len() - 1} references" }
+}
+
+priv fn editor_status(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active]
+    if t.choice < t.suggestions.len() && editor_compact_suggestions(editor_rows(s, v.height()), editor_line_height(s.prefs)) {
+        editor_suggestion_strip(t, p, grid_workspace_width(s, v.width()), mut v)
+        return
+    }
+    let btn = ui.Style { pad: ui.Insets.xy(6.0, 3.0), color: .Some(p.muted), ..editor_button(p, false) }
+    let (issue, color) = editor_issue_summary(t.issues, p)
+    let line = line_at(t, t.selection.caret)
+    let col = column_at(t, line, t.selection.caret)
+    let position = "Ln ${line + 1}, Col ${col + 1}"
+    if t.column_mode { position = "Column selection    $position" }
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let labels = v.measure_text(issue, font) + v.measure_text(position, font)
+    let signature = if t.signature && t.panel == .None && t.suggestions.is_empty() && !t.manual_empty &&
+        t.hover.is_none() && t.message.is_empty() { editor_signature_info(t, s.functions, t.selection.caret) }
+        else { EditorSignature {} }
+    let references = if signature.count > 1 { "" } else { editor_cte_link(t) }
+    let choices = if signature.count > 1 || !references.is_empty() { 116.0 } else { 0.0 }
+    let width = std.num.max(0.0, grid_workspace_width(s, v.width()) - labels - 62.0 - choices)
+    let info = grid_fit(editor_hint(s, signature).replace("\n", " "), width, ui.Font.sized(12.0, ui.FACE_REGULAR), mut v)
+    v.row("footer", ui.Box { h: .Fixed { pt: EDITOR_STATUS }, align: .Center,
+        gap: 9.0, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        let style = v.style(ui.Style { color: .Some(color), ..btn })
+        v.button_styled("issues", issue, style, .Edit { action: .Panel { panel: .Issues, owner } })
+        if !references.is_empty() {
+            v.button_styled("referenceCount", references, v.style(ui.Style { color: .Some(p.accent), ..btn }),
+                .Edit { action: .Command { command: .References } })
+        }
+        if signature.count > 1 {
+            v.button_styled("previousOverload", "‹", v.style(btn), .Edit { action: .Overload { back: true } })
+            v.describe(0, "Previous overload")
+            v.text("overload", "${signature.index + 1}/${signature.count}", v.style(ink(p.ink, 12.0, ui.FACE_MEDIUM)))
+            v.button_styled("nextOverload", "›", v.style(btn), .Edit { action: .Overload { back: false } })
+            v.describe(0, "Next overload")
+        }
+        v.text_box("detail", info, .Fill, .Hug, v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+        v.button_styled("position", position, v.style(btn), .Edit { action: .Panel { panel: .GoTo, owner } })
+    }
+}
+
+priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active]
+    let area = v.width() - s.sidebar
+    let btn = v.style(editor_button(p, false))
+    let run = if t.selection.anchor != t.selection.caret { "Run selection" } else if is_prql(t) { "Run up to cursor" } else { "Run current" }
+    let current = s.prefs.run_current
+    let busy = grid_long(s.grid) || s.chart.busy
+    v.row("actions", ui.Box { h: .Fixed { pt: EDITOR_BAR }, align: .Center,
+        gap: 4.0, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
+        let primary = v.style(ui.Style { bg: .Some(if busy { rgb(0xc12146) } else { rgb(0x4957c1) }),
+            color: .Some(rgb(0xffffff)), hover_bg: .Some(if busy { rgb(0xd72553) } else { rgb(0x4c61ff) }),
+            pressed_bg: .Some(rgb(0x37449e)), ..button(p, false) })
+        if busy {
+            let cancel: Msg = if s.chart.busy { chart_message(.Cancel) } else { .Cancel }
+            v.button_styled("cancel", "Cancel", primary, move cancel)
+            v.describe(0, shortcut_label("Alt+Q"))
+        } else if database_unavailable(s) {
+            let why = if s.catalog.opening { "Opening DuckDB…" } else { s.catalog.open_error.clone() }
+            let waiting = v.style(ui.Style { color: .Some(p.muted), ..editor_button(p, false) })
+            v.button_styled("run", if current { run.clone() } else { "Run all" }, waiting,
+                if current { .RunCurrent } else { .Run })
+            v.describe(ui.DISABLED, why)
+            v.button_styled("other", if current { "Run all" } else { run.clone() }, waiting,
+                if current { .Run } else { .RunCurrent })
+            v.describe(ui.DISABLED, why)
+        } else {
+            if current {
+                v.button_styled("run", run, primary, .RunCurrent)
+                v.button_styled("other", "Run all", btn, .Run)
+            } else {
+                v.button_styled("run", "Run all", primary, .Run)
+                v.button_styled("other", run, btn, .RunCurrent)
+            }
+        }
+        if is_prql(t) {
+            let live = prql_follows(s, s.active)
+            side_icon(s, p, mut v, "live", .Bolt, if live { "Live: the results follow the cursor" } else { "Turn on Live: the results follow the cursor" }, .PrqlLive, live, false, true)
+        }
+        if area >= 770.0 {
+            let shortcut = if busy { "Esc   /   Alt+Q" } else { "Ctrl+Enter   /   Ctrl+Shift+Enter" }
+            v.text("shortcut", shortcut_label(shortcut), v.style(ink(p.muted, 11.0, ui.FACE_REGULAR)))
+        }
+        stretch(mut v)
+        // Names open upwards, because the toolbar of the results covers what is below.
+        side_icon(s, p, mut v, "find", .Search, "Find", .Edit { action: .Panel { panel: .Find, owner } }, editor_searching(t), false, true)
+        side_icon(s, p, mut v, "format", .Wand, "Format", .Edit { action: .Format }, false, false, true, true)
+        let id = v.scope_id().child("more").child("button")
+        side_icon(s, p, mut v, "more", .Dots, "More", .Popup { target: .Editor, at: MenuAnchor { id } }, false, false, true, true)
+    }
+}
+
+priv fn editor_grip(p: Palette, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { hover_bg: .Some(p.active), pressed_bg: .Some(p.active) })
+    v.row("resize", ui.Box { h: .Fixed { pt: EDITOR_GRIP }, align: .Center, style }) { mut v =>
+        v.spacer("left", .Fill, .Hug)
+        v.rect("bar", ui.Box { w: .Fixed { pt: 45.0 }, h: .Fixed { pt: 3.0 }, style: v.style(ui.Style { bg: .Some(p.border), radius: 2.0 }) })
+        v.spacer("right", .Fill, .Hug)
+    }
+    v.on_drag { event => .Some(.Edit { action: .Resize { event } }) }
+    v.describe(ui.SELECTABLE, "Resize SQL editor")
+}
+
+priv fn editor_find_shortcuts(mut v: ui.View<Msg>, replacement: bool) {
+    v.on_key(.Escape, ui.Mods { shift: true }, .Edit { action: .Close })
+    for opt in [false, true] {
+        v.on_key(.Up, ui.Mods { opt }, .Edit { action: .Recall { replacement, back: true } })
+        v.on_key(.Down, ui.Mods { opt }, .Edit { action: .Recall { replacement, back: false } })
+    }
+    v.on_key(.F { n: 3 }, ui.Mods {}, .Edit { action: .Go { back: false } })
+    v.on_key(.F { n: 3 }, ui.Mods { shift: true }, .Edit { action: .Go { back: true } })
+    let alt = ui.Mods { opt: true }
+    v.on_key(.Char { ch: 'c' }, alt, .Edit { action: .Case })
+    v.on_key(.Char { ch: 'w' }, alt, .Edit { action: .Word })
+    v.on_key(.Char { ch: 'r' }, alt, .Edit { action: .Regex })
+    v.on_key(.Char { ch: 'l' }, alt, .Edit { action: .Selection })
+    v.on_key(.Char { ch: 'p' }, alt, .Edit { action: .Preserve })
+    v.on_key(.Enter, alt, .Edit { action: .Command { command: .AllMatches } })
+    v.on_key(.Enter, ui.Mods { cmd: true, opt: true }, .Edit { action: .Replace { all: true } })
+    v.on_key(.Char { ch: '1' }, ui.Mods { cmd: true, shift: true }, .Edit { action: .Replace { all: false } })
+}

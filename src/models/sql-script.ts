@@ -2,15 +2,27 @@ import { NewId } from './new-id';
 
 export type SQLScriptId = NewId<'SQLScriptId'>;
 
+export type ScriptLanguage = 'sql' | 'prql';
+
 export type SQLScript = {
   id: SQLScriptId;
   /**
-   * The name of the SQL script without extension.
+   * The name of the script without extension.
    *
-   * Extentsion is always implied to be `.sql`.
+   * The extension follows from the language, see `getScriptFileName`.
    */
   name: string;
   content: string;
+  /**
+   * Absent for SQL, which every script was before PRQL support. PRQL is
+   * compiled to SQL first and then runs like any other script.
+   */
+  language?: ScriptLanguage;
+  /**
+   * Set while the script is as it came from a link or a file. Nothing of it may
+   * run by itself until the user has run it once, as anybody can have written it.
+   */
+  isForeign?: boolean;
 };
 
 export type SQLScriptSession = {
@@ -30,4 +42,5 @@ export type SQLScriptSession = {
 
 export type ScriptExecutionState = 'idle' | 'running' | 'error' | 'success';
 
+/** For PRQL, `selection` runs the steps up to the cursor. */
 export type RunScriptMode = 'all' | 'selection';

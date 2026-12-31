@@ -1,0 +1,337 @@
+namespace pond
+
+// DuckDB extensions that the app downloads the first time they are needed.
+// The engine pins every archive, so a changed or partial file never installs.
+priv shareable extern service PluginInstaller {
+    fn install(name: std.ffi.CStr) -> bool = "pond_plugin_install"
+}
+
+priv const SQLITE_PLUGIN: str = "sqlite_scanner"
+priv const SQLITE_MISSING: str = "SQLite support isn't installed"
+priv const PLUGINS: [str; 6] = ["iceberg", "ducklake", "motherduck", "quack", "sqlite_scanner", "prql"]
+
+// What the download was for. It continues as soon as the extension is there.
+priv enum PluginNext {
+    Nothing
+    Remote { op: str }
+    Files
+    Query { task: PrqlTask }
+}
+
+// What somebody asked for before the compiler was there. It only goes on with
+// that text in that tab: another one may come from a link.
+priv struct PrqlTask { kind: str = "run", tab: u64 = 0, rev: u64 = 0 }
+
+priv struct PluginState {
+    name: str = ""
+    total: u64 = 0
+    received: u64 = 0
+    queued: bool = false
+    cancelled: bool = false
+    failed: str = ""
+    next: PluginNext = .Nothing
+    // SQLite files that wait for an answer in the dialog.
+    files: Vec<str> = []
+    needed: u64 = 0
+}
+
+priv enum PluginAction {
+    Get { name: str }
+    Remove { name: str }
+    Accept, Cancel
+}
+
+// An empty name asks the worker to stop its current download.
+priv struct PluginJob { name: str = "", url: str = "", file: str = "", total: u64 = 0 }
+priv struct PluginReply { name: str, received: u64, done: bool = false, ok: bool = false }
+
+priv fn plugin_title(name: str) -> str { if name == SQLITE_PLUGIN { "SQLite" } else if name == PRQL { "PRQL" } else { remote_title(name) } }
+
+priv fn plugin_about(name: str) -> str {
+    match name {
+        "iceberg" => "Apache Iceberg catalogs and tables"
+        "ducklake" => "DuckLake catalogs"
+        "motherduck" => "Cloud DuckDB, under MotherDuck's own terms"
+        "quack" => "Live DuckDB servers"
+        "prql" => "Queries in PRQL, with the compiler of its project"
+        _ => "SQLite database files"
+    }
+}
+
+// Megabytes, as a browser would show the same download.
+priv fn plugin_size(bytes: u64) -> str { "${std.num.max(1, (bytes + 500000) / 1000000)} MB" }
+
+priv fn plugin_bytes(name: str) -> u64 needs { Duck } {
+    provide { std.mem.Arena } {
+        Duck.plugin_bytes(std.ffi.CStr.from_str(name) catch { std.Malformed {} => return 0 })
+    }
+}
+
+priv fn plugin_location(name: str, kind: u32) -> str needs { Duck } {
+    provide { std.mem.Arena } {
+        let key = std.ffi.CStr.from_str(name) catch { std.Malformed {} => return "" }
+        let buf = Vec.filled<u8>(4096, 0)
+        let n = Duck.plugin_location(key, kind, mut buf.items.slice_mut(0, 4096))
+        if n < 1 { return "" }
+        std.text.from_utf8_slice(buf.view_of()[..n.to_u64()]) ?? ""
+    }
+}
+
+priv fn plugin_running(s: State) -> bool { !s.plugin.name.is_empty() && s.plugin.failed.is_empty() }
+
+priv fn plugin_progress(p: PluginState) -> str {
+    let title = plugin_title(p.name)
+    if p.cancelled { return "Cancelling…" }
+    if p.received >= p.total { return "Checking $title support…" }
+    let percent = if p.total == 0 { 0 } else { p.received * 100 / p.total }
+    "Downloading $title support   $percent% of ${plugin_size(p.total)}"
+}
+
+priv fn plugin_queue(mut s: State, name: str, total: u64, move next: PluginNext) {
+    if total == 0 || plugin_running(s) { return }
+    s.plugin.name = name.clone()
+    s.plugin.total = total
+    s.plugin.received = 0
+    s.plugin.queued = true
+    s.plugin.cancelled = false
+    s.plugin.failed = ""
+    s.plugin.next = move next
+}
+
+// A file that needs the reader waits for permission to download it.
+priv fn plugin_wants_sqlite(mut s: State, path: str) -> bool needs { Duck } {
+    if !is_database(path) { return false }
+    let sqlite = provide { std.mem.Arena } {
+        Duck.sqlite_file(std.ffi.CStr.from_str(path) catch { std.Malformed {} => return false })
+    }
+    if !sqlite { return false }
+    let bytes = plugin_bytes(SQLITE_PLUGIN)
+    if bytes == 0 { return false }
+    if s.dialog.kind != "plugin" {
+        if !plugin_running(s) { s.plugin = PluginState {} }
+        show_dialog(mut s, "plugin")
+    }
+    s.plugin.needed = bytes
+    if !s.plugin.files.contains(path) { s.plugin.files.push(path.clone()) }
+    true
+}
+
+priv fn plugin_sizes() -> Vec<u64> needs { Duck } {
+    let sizes: Vec<u64> = []
+    for name in PLUGINS { sizes.push(plugin_bytes(name)) }
+    move sizes
+}
+
+priv fn plugin_update(mut s: State, move action: PluginAction) needs { Duck } {
+    match move action {
+        .Get { name } => { let total = plugin_bytes(name); plugin_queue(mut s, name, total, .Nothing) }
+        .Remove { name } => {
+            if plugin_running(s) { return }
+            let removed = provide { std.mem.Arena } {
+                Duck.plugin_remove(std.ffi.CStr.from_str(name) catch { std.Malformed {} => return })
+            }
+            s.settings.notice = if removed { "${plugin_title(name)} support removed. Open connections keep working until you quit." }
+                else { "Could not remove ${plugin_title(name)} support." }
+            s.settings.plugins = plugin_sizes()
+        }
+        .Accept => {
+            let total = s.plugin.needed
+            if s.plugin.next is .Query { task } { let wanted = task.clone(); plugin_queue(mut s, PRQL, total, .Query { task: move wanted }) }
+            else { plugin_queue(mut s, SQLITE_PLUGIN, total, .Files) }
+        }
+        .Cancel => if plugin_running(s) { s.plugin.cancelled = true }
+    }
+}
+
+// Runs on every tick. The download itself never touches the UI thread.
+priv fn plugin_poll(mut s: State, jobs: std.sync.Channel<PluginJob>, replies: std.sync.Channel<PluginReply>) -> bool
+    needs { Duck } {
+    if s.plugin.queued {
+        s.plugin.queued = false
+        let name = s.plugin.name.clone()
+        let job = PluginJob { url: plugin_location(name, 0), file: plugin_location(name, 1), total: s.plugin.total, name: move name }
+        if job.file.is_empty() || jobs.try_send(move job) is .Err(_) { s.plugin.failed = "Could not start the download."; return true }
+    } else if s.plugin.cancelled { let _ = jobs.try_send(PluginJob {}) }
+    let done = false
+    loop {
+        let .Ok(reply) = replies.try_recv() else { break }
+        if reply.name != s.plugin.name { continue }
+        s.plugin.received = reply.received
+        if !reply.done { continue }
+        done = true
+        if !reply.ok {
+            s.plugin.failed = if s.plugin.cancelled { "Download cancelled." }
+                else { "Could not download ${plugin_title(reply.name)} support. Check your connection and try again." }
+        }
+    }
+    done
+}
+
+priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let finished = std.mem.replace(mut s.plugin, PluginState {})
+    let title = plugin_title(finished.name)
+    s.settings.plugins = plugin_sizes()
+    if !finished.failed.is_empty() {
+        s.status = finished.failed.clone()
+        match finished.next {
+            .Remote { .. } => remote_alert(mut s.remote, finished.failed, !finished.cancelled)
+            .Files => {
+                // Keep the files, so that the open dialog can try again.
+                s.plugin.files = finished.files.clone()
+                s.plugin.needed = finished.needed
+                if s.dialog.kind == "plugin" { s.dialog.error = finished.failed.clone() }
+            }
+            .Query { task } => {
+                s.plugin.next = .Query { task: task.clone() }
+                s.plugin.needed = finished.needed
+                if s.dialog.kind == "plugin" { s.dialog.error = finished.failed.clone() }
+            }
+            .Nothing => s.settings.notice = finished.failed.clone()
+        }
+        return
+    }
+    s.status = "$title support installed"
+    match finished.next {
+        .Remote { op } => {
+            s.remote.download = 0
+            if s.remote.open { remote_start(mut s, op) }
+        }
+        .Files => if s.dialog.kind == "plugin" { close_dialog(mut s) }
+        .Query { task } => {
+            if s.dialog.kind == "plugin" { close_dialog(mut s) }
+            editor_refresh(mut s)
+            let t = s.tabs[s.active]
+            if is_prql(t) && t.meta.info.id == task.tab && t.doc.rev() == task.rev {
+                match task.kind {
+                    "sql" => show_prql_sql(mut s)
+                    "format" => format_prql(mut s)
+                    _ => run_prql(mut s, task.kind == "step")
+                }
+            }
+        }
+        .Nothing => s.settings.notice = "$title support installed."
+    }
+    for i in 0..finished.files.len() { import_path(mut s, finished.files[i], i + 1 == finished.files.len()) }
+    if finished.name != SQLITE_PLUGIN { return }
+    // Folders and restored workspaces may already list files that failed.
+    let waiting: Vec<str> = []
+    for source in s.sources {
+        if s.catalog.errors.lookup(source.alias) is .Some(error) && error.contains(SQLITE_MISSING) { waiting.push(source.alias.clone()) }
+    }
+    for alias in waiting { refresh_source(mut s, alias, SourceChange {}) }
+}
+
+priv fn plugin_message(move action: PluginAction) -> Msg { .Plugin { action: move action } }
+
+priv fn plugin_dialog(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let query = s.plugin.next is .Query { .. }
+    let runs = s.plugin.next is .Query { task } && task.kind is "run" | "step"
+    dialog_title(mut v, p, if query { "Use PRQL" } else { "Open SQLite files" })
+    if plugin_running(s) {
+        v.text("progress", plugin_progress(s.plugin), v.style(ink(p.accent, 14.0, ui.FACE_MEDIUM)))
+    } else {
+        help_line(mut v, p, "about", if query { "PondPilot needs a one-time ${plugin_size(s.plugin.needed)} download, the compiler of the PRQL project. Your queries stay on this computer." }
+            else { "PondPilot needs a one-time ${plugin_size(s.plugin.needed)} download from DuckDB to read SQLite databases." })
+        for path in s.plugin.files { help_line(mut v, p, path, short(filename(path), 72)) }
+        if !s.dialog.error.is_empty() {
+            v.text_box("error", s.dialog.error, .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
+        }
+    }
+    v.row("actions", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+        if plugin_running(s) { v.button_styled("stop", "Cancel", v.style(button(p, false)), plugin_message(.Cancel)) }
+        else {
+            v.button_styled("cancel", "Cancel", v.style(button(p, false)), .Dismiss)
+            v.button_styled("confirm", if runs { "Download and run" } else if query { "Download" } else { "Download and open" }, v.style(primary(p)), plugin_message(.Accept))
+        }
+    }
+}
+
+priv fn plugin_settings(s: State, p: Palette, mut v: ui.View<Msg>) {
+    settings_title("extensions", "Extensions", 17.0, p, mut v)
+    settings_hint("extensionsHint", "PondPilot downloads these the first time you need them.", p, mut v)
+    for i in 0..PLUGINS.len() {
+        let name = PLUGINS[i]
+        let missing = s.settings.plugins.get_cloned(i) ?? 0
+        v.row("plugin_$name", ui.Box { gap: 10.0, align: .Center, h: .Fixed { pt: 36.0 } }) { mut v =>
+            v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("title", plugin_title(name), v.style(ink(p.ink, 14.0, ui.FACE_MEDIUM)))
+                v.text("about", plugin_about(name), v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+            }
+            stretch(mut v)
+            if plugin_running(s) && s.plugin.name == name {
+                v.text("progress", plugin_progress(s.plugin), v.style(ink(p.accent, 13.0, ui.FACE_REGULAR)))
+                v.button_styled("stop", "Cancel", v.style(button(p, false)), plugin_message(.Cancel))
+            } else if missing == 0 {
+                v.text("state", "Installed", v.style(ink(p.green, 13.0, ui.FACE_REGULAR)))
+                v.button_styled("remove", "Remove", v.style(button(p, false)), plugin_message(.Remove { name: name.clone() }))
+                v.describe(0, "Remove ${plugin_title(name)} support")
+            } else {
+                v.button_styled("get", "Download   ${plugin_size(missing)}", v.style(button(p, false)), plugin_message(.Get { name: name.clone() }))
+                v.describe(0, "Download ${plugin_title(name)} support")
+            }
+        }
+    }
+}
+
+// Ignore curlrc, never follow a redirect and accept no more than the pinned
+// size. The process ends with the download, a cancellation or a stall.
+priv fn plugin_command(job: PluginJob) -> std.sys.Command {
+    let cmd = std.sys.command(if std.os.target_os() == 2 { "curl.exe" } else { "curl" })
+    cmd.args = ["--disable", "--silent", "--globoff", "--fail", "--proto", "=https", "--connect-timeout", "15",
+        "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "${job.total}", "--url", job.url.clone()]
+    // Only GitHub sends a download to another address. The pin covers the content.
+    if job.name == PRQL { cmd.args.push("--location"); cmd.args.push("--proto-redir"); cmd.args.push("=https") }
+    cmd.timeout_ns = 3_600_000_000_000
+    move cmd
+}
+
+priv fn plugin_download(job: PluginJob, worker: Worker<PluginJob, PluginReply>) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let child = std.sys.spawn_stdin(plugin_command(job)) catch { std.sys.IoError { .. } => return false }
+    child.close_stdin()
+    let file = std.sys.AtomicFile.create(job.file, 384) catch { std.sys.IoError { .. } => { child.abort(); return false } }
+    let received: u64 = 0
+    let shown: u64 = 0
+    loop {
+        // Any message while downloading means stop, and so does a closed window.
+        if worker.jobs.len() > 0 || worker.jobs.is_closed() { child.abort(); file.abort(); return false }
+        let chunk = std.bytes.Bytes.new()
+        let n = child.read_some(mut chunk) catch { std.sys.IoError { .. } => { child.abort(); file.abort(); return false } }
+        if n == 0 { break }
+        received += n
+        if received > job.total { child.abort(); file.abort(); return false }
+        file.write_all(chunk.view_of()) catch { std.sys.IoError { .. } => { child.abort(); file.abort(); return false } }
+        if received - shown >= job.total / 100 {
+            shown = received
+            let _ = worker.replies.try_send(PluginReply { name: job.name.clone(), received })
+        }
+    }
+    let status = child.close_exit() catch { std.sys.IoError { .. } => { file.abort(); return false } }
+    if !chart_process_ok(status) || received != job.total { file.abort(); return false }
+    let saved = true
+    file.commit() catch { std.sys.IoError { .. } => { saved = false } }
+    saved
+}
+
+priv fn plugin_unpack(name: str) -> bool needs { PluginInstaller } {
+    provide { std.mem.Arena } {
+        PluginInstaller.install(std.ffi.CStr.from_str(name) catch { std.Malformed {} => return false })
+    }
+}
+
+priv fn plugin_worker(move worker: Worker<PluginJob, PluginReply>) needs { PluginInstaller, std.sys.Process, std.sys.Fs } {
+    defer release_worker(move worker)
+    loop {
+        let job = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        if job.name.is_empty() { continue }
+        let ok = plugin_download(job, worker) && plugin_unpack(job.name)
+        if worker.replies.send(PluginReply { name: job.name.clone(), received: job.total, done: true, ok }) is .Err(_) { return }
+    }
+}
+
+@inline
+priv fn with_plugin_worker(body: |std.sync.Channel<PluginJob>, std.sync.Channel<PluginReply>| -> u8) -> u8
+    needs { std.sys.Threads, std.sys.Stdio, std.sys.Process, std.sys.Fs, PluginInstaller } {
+    let .Some(worker) = start_worker<PluginJob, PluginReply>("extension", plugin_worker) else { return 2 }
+    defer finish_worker(move worker)
+    body(worker.jobs, worker.replies)
+}

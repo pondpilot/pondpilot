@@ -1,0 +1,44 @@
+namespace pond
+
+// Read back the actual GPU surface at 1x, reusing a single framebuffer.
+// Each row contains rest, hover, pointer down and keyboard focus, in probe
+// order. Cropping here keeps the output independent of the viewport area.
+priv const TILE_WIDTH: u64 = 192
+priv const TILE_HEIGHT: u64 = 48
+priv const TILE_STRIDE: u64 = 4 * TILE_WIDTH * 4
+
+priv struct ProbePixels {
+    width: u64
+    height: u64
+    frame: buf<u8>
+    rows: buf<u8>
+    size: u64
+}
+
+priv fn probe_pixels(report: SceneRecord, count: u64) -> ProbePixels {
+    let size = TILE_STRIDE * TILE_HEIGHT * count
+    let bytes = if size == 0 { 0 } else { report.width * report.height * 4 }
+    ProbePixels {
+        width: report.width, height: report.height, size,
+        frame: std.buf.filled<u8>(bytes, 0u8), rows: std.buf.filled<u8>(size, 0u8)
+    }
+}
+
+priv fn read_frame(mut pixels: ProbePixels, sh: ui.Window) needs { ui.WindowHost } {
+    if pixels.size == 0 { return }
+    let n = pixels.width * pixels.height * 4
+    let dst = std.buf.slice_u8_mut(mut pixels.frame, 0, n)
+    assert sh.read_pixels(mut dst) == n
+}
+
+priv fn crop_probe(mut pixels: ProbePixels, row: u64, phase: u64, x: f32, y: f32) {
+    if pixels.size == 0 { return }
+    let left = std.num.clamp(x - (TILE_WIDTH / 2).to_f32(), 0.0, (pixels.width - TILE_WIDTH).to_f32()).to_u64()
+    let top = std.num.clamp(y - (TILE_HEIGHT / 2).to_f32(), 0.0, (pixels.height - TILE_HEIGHT).to_f32()).to_u64()
+    let frame = std.buf.slice_u8(pixels.frame, 0, pixels.width * pixels.height * 4)
+    for i in 0..TILE_HEIGHT {
+        let from = ((top + i) * pixels.width + left) * 4
+        let at = (row * TILE_HEIGHT + i) * TILE_STRIDE + phase * TILE_WIDTH * 4
+        std.buf.copy_from_slice(mut pixels.rows, at, frame, from, TILE_WIDTH * 4)
+    }
+}

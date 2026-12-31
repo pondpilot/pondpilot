@@ -2,6 +2,7 @@ import { ExplorerTree } from '@components/explorer-tree/explorer-tree';
 import { useExplorerContext } from '@components/explorer-tree/hooks';
 import { TreeNodeMenuType, TreeNodeData } from '@components/explorer-tree/model';
 import { deleteComparisons, renameComparison } from '@controllers/comparison';
+import { convertToPrql } from '@controllers/convert-to-prql';
 import { deleteSqlScripts, renameSQLScript } from '@controllers/sql-script';
 import {
   deleteTabByScriptId,
@@ -19,9 +20,10 @@ import { useDuckDBConnectionPool } from '@features/duckdb-context/duckdb-context
 import { RenderTreeNodePayload as MantineRenderTreeNodePayload } from '@mantine/core';
 import { ComparisonId } from '@models/comparison';
 import { SQLScriptId } from '@models/sql-script';
-import { useSqlScriptNameMap, useAppStore } from '@store/app-store';
+import { useScriptLanguageMap, useSqlScriptNameMap, useAppStore } from '@store/app-store';
 import { copyToClipboard } from '@utils/clipboard';
 import { exportSingleScript } from '@utils/script-export';
+import { getScriptFileName } from '@utils/script-language';
 import { createShareableScriptUrl } from '@utils/script-sharing';
 import { memo, useMemo, useCallback } from 'react';
 
@@ -133,8 +135,8 @@ const prepareRenameValue = (node: TreeNodeData<ScriptNodeTypeToIdTypeMap>): stri
   if (node.nodeType === 'comparison') {
     return node.label;
   }
-  // Strip the .sql extension for scripts
-  return node.label.replace(/\.sql$/, '');
+  // Strip the extension for scripts
+  return node.label.replace(/\.(sql|prql)$/, '');
 };
 
 // Helper to create rename validation callback
@@ -170,6 +172,7 @@ export const ScriptExplorer = memo(() => {
    * Global state
    */
   const sqlScripts = useSqlScriptNameMap();
+  const scriptLanguages = useScriptLanguageMap();
   const restoredComparisons = useComparisonsList();
   const appReady = useAppStore.use.appLoadState() === 'ready';
   const comparisons = useMemo(
@@ -246,10 +249,19 @@ export const ScriptExplorer = memo(() => {
             label: 'Export script',
             onClick: handleExportScript,
           },
+          {
+            label: 'Convert to PRQL',
+            isHidden: (node) =>
+              isScriptNode(node) &&
+              useAppStore.getState().sqlScripts.get(node.value)?.language === 'prql',
+            onClick: (node) => {
+              if (pool && isScriptNode(node)) convertToPrql(pool, node.value);
+            },
+          },
         ],
       },
     ],
-    [],
+    [pool],
   );
 
   const handleNodeDelete = useCallback(
@@ -316,7 +328,10 @@ export const ScriptExplorer = memo(() => {
           ({
             nodeType: 'script',
             value: sqlScriptId,
-            label: `${sqlScriptName}.sql`,
+            label: getScriptFileName({
+              name: sqlScriptName,
+              language: scriptLanguages.get(sqlScriptId),
+            }),
             iconType: 'code-file',
             isDisabled: false,
             isSelectable: true,
@@ -328,7 +343,7 @@ export const ScriptExplorer = memo(() => {
             // no children
           }) as TreeNodeData<ScriptNodeTypeToIdTypeMap>,
       ),
-    [scriptsArray, scriptRenameCallbacks, scriptContextMenu, handleNodeDelete],
+    [scriptsArray, scriptLanguages, scriptRenameCallbacks, scriptContextMenu, handleNodeDelete],
   );
 
   const comparisonTree: TreeNodeData<ScriptNodeTypeToIdTypeMap>[] = useMemo(
@@ -361,7 +376,7 @@ export const ScriptExplorer = memo(() => {
   const allNodes = useMemo(() => {
     const getSortKey = (node: TreeNodeData<ScriptNodeTypeToIdTypeMap>) => {
       if (node.nodeType === 'script') {
-        return node.label.replace(/\.sql$/, '').toLowerCase();
+        return node.label.replace(/\.(sql|prql)$/, '').toLowerCase();
       }
       return node.label.toLowerCase();
     };

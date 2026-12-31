@@ -1,0 +1,1790 @@
+namespace pond
+
+// PRQL queries. The compiler is a program of its own, because its library can
+// end the whole process on a text that it does not expect. It turns the query
+// into one SELECT, which then runs like any other SQL.
+
+priv const PRQL: str = "prql"
+
+priv fn is_prql(t: Tab) -> bool { t.meta.info.language == PRQL }
+
+priv fn set_language(mut t: Tab, language: str) {
+    if t.meta.info.language == language { return }
+    t.meta.info.language = language.clone()
+    index_sql(mut t)
+}
+
+priv fn script_extension(language: str) -> str { if language == PRQL { ".prql" } else { ".sql" } }
+
+priv fn script_file(info: TabInfo) -> str { "${info.name}${script_extension(info.language)}" }
+
+// Steps come first in a line. The other words only mean something in a place
+// that the lexer does not know, so they keep the color of a name.
+priv fn prql_step_name(word: str) -> bool {
+    word is "from" | "select" | "derive" | "filter" | "sort" | "take" | "group" | "aggregate" | "join" |
+        "window" | "append" | "remove" | "intersect" | "loop" | "let" | "into" | "prql" | "module" | "type" | "import"
+}
+
+priv fn prql_keyword(word: str) -> bool { prql_step_name(word) || word is "case" | "true" | "false" | "null" | "this" | "that" }
+
+priv fn prql_letter(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || b >= 128 }
+
+// Where a string or a quoted name ends. Without an end, as while somebody
+// types, it stops at the end of the line, so that the steps below stay steps.
+priv fn prql_quoted_end(text: str, start: u64, raw: bool) -> u64 {
+    let quote = text.byte(start)
+    let triple = quote != 96 && !raw && start + 2 < text.len() && text.byte(start + 1) == quote && text.byte(start + 2) == quote
+    let at = if triple { start + 3 } else { start + 1 }
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == 92 && quote != 96 && !raw { at += 2; continue }
+        if b == quote {
+            if !triple { return at + 1 }
+            if at + 2 < text.len() && text.byte(at + 1) == quote && text.byte(at + 2) == quote { return at + 3 }
+        }
+        at += 1
+    }
+    let end = start + 1
+    while end < text.len() && text.byte(end) != 10 { end += 1 }
+    end
+}
+
+priv fn prql_lex(text: str) -> Vec<flowscope.Token> {
+    let tokens: Vec<flowscope.Token> = []
+    let depth: u64 = 0
+    let line = false
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == 10 { line = true; at += 1; continue }
+        if b is ' ' | '\t' | '\r' { at += 1; continue }
+        let start = at
+        let kind = "symbol"
+        let level = depth
+        let quoted = b is '"' | '\'' | '`'
+        let prefixed = !quoted && b >= 97 && b <= 122 && at + 1 < text.len() && text.byte(at + 1) is '"' | '\''
+        if b == 35 {
+            kind = "comment"
+            while at < text.len() && text.byte(at) != 10 { at += 1 }
+        } else if quoted || prefixed {
+            kind = if b == 96 { "quoted" } else { "string" }
+            at = prql_quoted_end(text, if prefixed { at + 1 } else { at }, prefixed && b == 114)
+        } else if prql_letter(b) {
+            kind = "word"
+            while at < text.len() && (prql_letter(text.byte(at)) || script_digit(text.byte(at))) { at += 1 }
+        } else if script_digit(b) {
+            kind = "number"
+            while at < text.len() && (script_digit(text.byte(at)) || prql_letter(text.byte(at)) ||
+                (text.byte(at) == 46 && at + 1 < text.len() && script_digit(text.byte(at + 1)))) { at += 1 }
+        } else {
+            at += 1
+            if b is '(' | '[' | '{' { depth += 1 }
+            if b is ')' | ']' | '}' { depth = depth.saturating_sub(1); level = depth }
+            // Two characters that belong together, so that `||` is no pipe.
+            if at < text.len() {
+                let next = text.byte(at)
+                if (b == 124 && next == 124) || (b == 38 && next == 38) || (b == 63 && next == 63) || (b == 45 && next == 62) ||
+                    (next == 61 && b is '=' | '!' | '<' | '>' | '~') || (b == 61 && next == 62) { at += 1 }
+            }
+        }
+        let value = text[start..at].clone()
+        tokens.push(flowscope.Token { upper: if kind == "word" { flowscope.upper(value) } else { "" }, text: move value,
+            kind: move kind, start, end: at, depth: level, newline_before: line })
+        line = false
+    }
+    prql_restart(text, mut tokens)
+    move tokens
+}
+
+// While somebody types, a bracket can have no end yet. That must not swallow
+// the queries below, so the depth starts again at the next one that is the first
+// thing in its line, behind an empty line. Comments right above belong to it.
+priv fn prql_restart(text: str, mut tokens: Vec<flowscope.Token>) {
+    let from: u64 = 0
+    loop {
+        let open: Vec<u64> = []
+        for i in from..tokens.len() {
+            if tokens[i].text is "(" | "[" | "{" { open.push(i) }
+            if tokens[i].text is ")" | "]" | "}" && !open.is_empty() { let _ = open.pop() ?? 0 }
+        }
+        if open.is_empty() { return }
+        let next = open[0] + 1
+        while next < tokens.len() && !(tokens[next].kind == "word" && tokens[next].text is "from" | "from_text" | "let" | "prql" && prql_stands_alone(text, tokens[next].start)) { next += 1 }
+        if next >= tokens.len() { return }
+        let depth: u64 = 0
+        for i in next..tokens.len() {
+            if tokens[i].text is ")" | "]" | "}" { depth = depth.saturating_sub(1) }
+            tokens[i].depth = depth
+            if tokens[i].text is "(" | "[" | "{" { depth += 1 }
+        }
+        from = next
+    }
+}
+
+priv fn prql_stands_alone(text: str, start: u64) -> bool {
+    if start == 0 || text.byte(start - 1) != 10 { return false }
+    let end = start - 1
+    loop {
+        let begin = end
+        while begin > 0 && text.byte(begin - 1) != 10 { begin -= 1 }
+        let line = text[begin..end].trim()
+        if line.is_empty() { return true }
+        if !line.starts_with("#") || begin == 0 { return false }
+        end = begin - 1
+    }
+}
+
+// The text between line breaks, pipes and semicolons outside of brackets. A
+// backslash at the start of a line continues the one before.
+@derive(Copy)
+priv struct PrqlPart { first: u64, last: u64, piped: bool, starts: bool }
+
+priv fn prql_parts(tokens: [flowscope.Token], from: u64, to: u64) -> Vec<PrqlPart> {
+    let parts: Vec<PrqlPart> = []
+    let open = false
+    let piped = false
+    let starts = false
+    let depth: i64 = 0
+    for i in from..to {
+        let token = tokens[i]
+        if token.kind == "comment" { continue }
+        // The text goes on with another query, see `prql_restart`.
+        if depth > 0 && token.depth == 0 && token.kind == "word" { depth = 0; open = false; piped = false; starts = true }
+        if depth == 0 && token.text == "|" { open = false; piped = true; continue }
+        if depth == 0 && token.text == ";" { open = false; piped = false; starts = true; continue }
+        let continues = token.text == "\\" && !parts.is_empty() && !starts
+        // Only a comment can stand between a line break and its token.
+        let broken = i > from && (prql_line_before(tokens, from, i))
+        if depth == 0 && broken && !continues { open = false }
+        if open || continues { let n = parts.len() - 1; parts[n].last = i; open = true }
+        else { parts.push(PrqlPart { first: i, last: i, piped: piped && !broken, starts }); open = true; starts = false }
+        piped = false
+        if token.text is "(" | "[" | "{" { depth += 1 }
+        if token.text is ")" | "]" | "}" && depth > 0 { depth -= 1 }
+    }
+    move parts
+}
+
+priv fn prql_line_before(tokens: [flowscope.Token], from: u64, at: u64) -> bool {
+    let i = at
+    loop {
+        if tokens[i].newline_before { return true }
+        if i == from || tokens[i - 1].kind != "comment" { return false }
+        i -= 1
+    }
+}
+
+priv struct PrqlPipeline {
+    steps: Vec<flowscope.Span> = []
+    // For `let name = (...)`: what has to go for the steps to run on their own.
+    frame: Option<(u64, u64)> = .None
+    // `into name` follows, so it defines a name like `let`, and has no result.
+    defines: bool = false
+    // What the compiler must not see together with this pipeline. PRQL has one
+    // query in a file, so the other queries of a script have to go.
+    hidden: Vec<(u64, u64)> = []
+}
+
+priv fn prql_end(p: PrqlPipeline) -> u64 { p.steps[p.steps.len() - 1].end }
+
+// It is a query and no definition.
+priv fn prql_shows(p: PrqlPipeline) -> bool { p.frame.is_none() && !p.defines }
+
+priv fn prql_begin(p: PrqlPipeline) -> u64 { if p.frame is .Some((start, _)) { start } else { p.steps[0].start } }
+
+priv struct PrqlNamed { name: str, start: u64, end: u64 }
+
+// The pipelines of all queries and definitions, in the order of the text. A
+// query ends where the next one starts with `from`, at a semicolon, or at a
+// definition.
+priv fn prql_pipelines(tokens: [flowscope.Token]) -> Vec<PrqlPipeline> {
+    let found: Vec<PrqlPipeline> = []
+    let named: Vec<PrqlNamed> = []
+    let headers: Vec<(u64, u64)> = []
+    let main: Option<u64> = .None
+    let complete = false
+    let declared = false
+    for part in prql_parts(tokens, 0, tokens.len()) {
+        let first = tokens[part.first]
+        let span = flowscope.Span { start: first.start, end: tokens[part.last].end }
+        let name = if part.first < part.last { prql_unquoted(tokens[part.first + 1]) } else { "" }
+        if first.kind == "word" && first.text == "into" && main is .Some(i) {
+            found[i].defines = true
+            if !name.is_empty() { named.push(PrqlNamed { name: move name, start: found[i].steps[0].start, end: span.end }) }
+            main = .None
+            declared = true
+            continue
+        }
+        if part.piped && declared { continue }
+        declared = first.kind == "word" && first.text is "let" | "prql" | "into" | "module" | "type" | "import"
+        if !declared {
+            let from = first.kind == "word" && first.text is "from" | "from_text"
+            // Without a `from` before it, this one is only in the wrong place.
+            if part.starts || (from && !part.piped && complete) { main = .None }
+            if main is .Some(i) { found[i].steps.push(span); complete = complete || from }
+            else {
+                main = .Some(found.len())
+                found.push(PrqlPipeline { steps: [span] })
+                complete = from || named.any({ other => other.name == prql_unquoted(first) })
+            }
+            continue
+        }
+        main = .None
+        if first.text == "prql" { headers.push((span.start, span.end)) }
+        if first.text != "let" { continue }
+        if !name.is_empty() { named.push(PrqlNamed { name: move name, start: span.start, end: span.end }) }
+        let open = part.first
+        while open < part.last && tokens[open].text != "=" { open += 1 }
+        open += 1
+        if open >= part.last || tokens[open].text != "(" { continue }
+        let end = if tokens[part.last].text == ")" { part.last } else { part.last + 1 }
+        let steps: Vec<flowscope.Span> = []
+        for inner in prql_parts(tokens, open + 1, end) {
+            steps.push(flowscope.Span { start: tokens[inner.first].start, end: tokens[inner.last].end })
+        }
+        if !steps.is_empty() { found.push(PrqlPipeline { steps: move steps, frame: .Some((first.start, tokens[open].end)) }) }
+    }
+    let results: Vec<(u64, u64)> = []
+    for pipeline in found { if prql_shows(pipeline) { results.push((pipeline.steps[0].start, prql_end(pipeline))) } }
+    let everywhere = prql_semicolons(tokens)
+    // Only the first line of a text can be a header. Others come from pasted queries.
+    for header in headers { if results.any({ other => other.0 < header.0 }) { everywhere.push(header) } }
+    if results.len() < 2 && everywhere.is_empty() { return move found }
+    for pipeline in mut found {
+        let start = prql_begin(pipeline)
+        let hidden = everywhere.clone()
+        for other in results { if other.0 < start { hidden.push(other) } }
+        prql_replaced(tokens, named, results, start, mut hidden)
+        hidden.sort_by_key { range => range.0 }
+        pipeline.hidden = move hidden
+    }
+    move found
+}
+
+priv fn prql_semicolons(tokens: [flowscope.Token]) -> Vec<(u64, u64)> {
+    let found: Vec<(u64, u64)> = []
+    for token in tokens { if token.text == ";" && token.depth == 0 { found.push((token.start, token.end)) } }
+    move found
+}
+
+// PRQL takes a name only once. A query further down can define it again, as when
+// somebody pastes a query to change it. The new one then takes the place of the
+// old one, unless a definition in between still uses that.
+priv fn prql_replaced(tokens: [flowscope.Token], named: Vec<PrqlNamed>, results: Vec<(u64, u64)>, start: u64, mut hidden: Vec<(u64, u64)>) {
+    for i in 0..named.len() {
+        let old = named[i]
+        if old.end > start { break }
+        let next = i + 1
+        while next < named.len() && named[next].name != old.name { next += 1 }
+        if next >= named.len() || named[next].end > start { continue }
+        if !(results.any { query => query.0 >= old.end && query.1 <= named[next].start }) { continue }
+        let used = false
+        for n in i + 1..next + 1 {
+            let count: u64 = 0
+            for token in tokens { if token.start >= named[n].start && token.end <= named[n].end && token.ident() && prql_unquoted(token) == old.name { count += 1 } }
+            if count > (if n == next { 1u64 } else { 0u64 }) { used = true }
+        }
+        if !used { hidden.push((old.start, old.end)) }
+    }
+}
+
+// The text up to an offset, without these ranges. Every position stays the same.
+// A semicolon becomes a line break, which is what separates definitions in PRQL.
+priv fn prql_hide(source: str, end: u64, hidden: Vec<(u64, u64)>) -> str {
+    if hidden.is_empty() { return source[0..end].clone() }
+    let text = ""
+    let from: u64 = 0
+    for (start, stop) in hidden {
+        if start >= end { break }
+        if start < from { continue }
+        text.push(source[from..start])
+        from = std.num.min(stop, end)
+        if source[start..from] == ";" { text.push("\n"); continue }
+        for i in start..from { text.push(if source.byte(i) == 10 { "\n" } else { " " }) }
+    }
+    text.push(source[from..end])
+    move text
+}
+
+// One of the queries in a script, as the compiler takes it.
+priv struct PrqlQuery { start: u64, end: u64, text: str }
+
+// The queries of a script, or the whole text if there is none in it.
+priv fn prql_queries(t: Tab) -> Vec<PrqlQuery> {
+    let source = t.doc.text()
+    let found: Vec<PrqlQuery> = []
+    let hidden: Vec<(u64, u64)> = []
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        if !prql_shows(pipeline) { continue }
+        found.push(PrqlQuery { start: pipeline.steps[0].start, end: prql_end(pipeline), text: prql_hide(source, prql_end(pipeline), pipeline.hidden) })
+        hidden = pipeline.hidden.clone()
+    }
+    if found.is_empty() { return [PrqlQuery { start: 0, end: source.len(), text: prql_hide(source, source.len(), prql_semicolons(t.tokens.view_of())) }] }
+    // The compiler has to see the definitions at the end once as well, unless
+    // they are for a query that somebody is still writing.
+    let last = found.len() - 1
+    let names: Vec<str> = []
+    let again = false
+    for i in 0..t.tokens.len() {
+        let token = t.tokens[i]
+        if i == 0 || !(t.tokens[i - 1].text is "let" | "into") || !token.ident() { continue }
+        let name = prql_unquoted(token)
+        if token.start > found[last].end && names.contains(name) { again = true }
+        names.push(move name)
+    }
+    if !again { found[last].text = prql_hide(source, source.len(), hidden) }
+    move found
+}
+
+// The query that a place belongs to. A definition belongs to the ones below it.
+priv fn prql_query_at(t: Tab, at: u64) -> (u64, u64) {
+    let found: (u64, u64) = (0, t.doc.len())
+    let started = false
+    let defines = false
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        if prql_begin(pipeline) > at && started && !defines { break }
+        if prql_begin(pipeline) > at && !prql_shows(pipeline) { continue }
+        started = true
+        defines = !prql_shows(pipeline)
+        if !defines { found = (pipeline.steps[0].start, prql_end(pipeline)); if prql_begin(pipeline) > at { break } }
+    }
+    found
+}
+
+priv fn prql_statements(tokens: [flowscope.Token]) -> Vec<flowscope.Span> {
+    let spans: Vec<flowscope.Span> = []
+    for part in prql_parts(tokens, 0, tokens.len()) {
+        spans.push(flowscope.Span { start: tokens[part.first].start, end: tokens[part.last].end })
+    }
+    move spans
+}
+
+priv struct PrqlRange {
+    text: str
+    step: flowscope.Span
+    // The step is the last one of a query, so it has the result.
+    whole: bool = false
+}
+
+// Offsets stay the same: spaces replace the queries above it and the frame of a
+// `let`.
+priv fn prql_part(source: str, pipeline: PrqlPipeline, i: u64) -> PrqlRange {
+    let hidden = pipeline.hidden.clone()
+    if pipeline.frame is .Some(frame) { hidden.push(frame); hidden.sort_by_key { range => range.0 } }
+    let step = pipeline.steps[i]
+    PrqlRange { text: prql_hide(source, step.end, hidden), step, whole: prql_shows(pipeline) && i + 1 == pipeline.steps.len() }
+}
+
+// The query up to the step at an offset, or the last one before it.
+priv fn prql_up_to(t: Tab, at: u64) -> Option<PrqlRange> {
+    let found: Option<(PrqlPipeline, u64)> = .None
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        for i in 0..pipeline.steps.len() {
+            if found.is_none() || pipeline.steps[i].start <= at { found = .Some((pipeline.clone(), i)) }
+        }
+    }
+    let (pipeline, i) = found?
+    .Some(prql_part(t.doc.text(), pipeline, i))
+}
+
+// What to run for a selection. A step only makes sense together with the ones
+// before it, so each selected query runs up to its last selected step.
+priv fn prql_selected(t: Tab, start: u64, end: u64) -> Option<PrqlRange> {
+    let source = t.doc.text()
+    let queries: Vec<(PrqlPipeline, u64)> = []
+    let definition: Option<(PrqlPipeline, u64)> = .None
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        let last: Option<u64> = .None
+        for i in 0..pipeline.steps.len() { if pipeline.steps[i].start < end && pipeline.steps[i].end > start { last = .Some(i) } }
+        let .Some(i) = last else { continue }
+        if prql_shows(pipeline) { queries.push((pipeline.clone(), i)) } else { definition = .Some((pipeline.clone(), i)) }
+    }
+    if queries.is_empty() {
+        // Definitions have no result of their own next to one that uses them.
+        let .Some((pipeline, i)) = definition else { return prql_up_to(t, start) }
+        return .Some(prql_part(source, pipeline, i))
+    }
+    let (pipeline, i) = queries[queries.len() - 1].clone()
+    let range = prql_part(source, pipeline, i)
+    if queries.len() == 1 { return .Some(move range) }
+    let hidden: Vec<(u64, u64)> = []
+    for (from, to) in pipeline.hidden {
+        if source[from..to] == ";" { continue }
+        let kept = from
+        for (query, last) in queries { if query.steps[0].start == from { kept = query.steps[last].end } }
+        hidden.push((kept, to))
+    }
+    .Some(PrqlRange { text: prql_hide(source, range.step.end, hidden), step: range.step, whole: range.whole })
+}
+
+priv struct PrqlResult {
+    sql: str = ""
+    error: str = ""
+    // Where the error is. The same offset twice means the whole query.
+    start: u64 = 0
+    end: u64 = 0
+}
+
+priv const PRQL_CRASH: str = "The PRQL compiler cannot read this query."
+
+priv fn prql_run(program: str, source: str) -> Option<std.sys.Output> needs { std.sys.Process } {
+    prql_wait(prql_start(program, source))
+}
+
+priv fn prql_wait(move child: Option<std.sys.PipeChild>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let process = (move child)?
+    let output = std.sys.PipeChild.close(move process) catch { std.sys.IoError { .. } => return .None }
+    if output.timed_out { .None } else { .Some(move output) }
+}
+
+priv fn prql_start(program: str, source: str) -> Option<std.sys.PipeChild> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    // Its formatter damages texts with a backslash, so the SQL stays as it is.
+    cmd.args = ["compile", "--hide-signature-comment", "--no-format", "--color", "never", "--target", "sql.duckdb"]
+    cmd.timeout_ns = 10_000_000_000
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return .None }
+    child.write_all(source) catch { std.sys.IoError { .. } => { child.abort(); return .None } }
+    .Some(move child)
+}
+
+priv const PRQL_NO_COMPILER: str = "Could not start the PRQL compiler."
+priv const PRQL_SIDE_BY_SIDE: u64 = 8
+
+// Compiles several queries at once. The compiler is a program, and most of its
+// time goes into starting it.
+priv fn prql_compile_all(program: str, sources: Vec<str>) -> Vec<PrqlResult> needs { std.sys.Process } {
+    let results: Vec<PrqlResult> = []
+    let from: u64 = 0
+    while from < sources.len() {
+        let to = std.num.min(from + PRQL_SIDE_BY_SIDE, sources.len())
+        let running: Vec<Option<std.sys.PipeChild>> = []
+        for i in from..to { running.push(prql_start(program, sources[i])) }
+        let at = from
+        for child in move running {
+            results.push(prql_result(program, sources[at], prql_wait(move child)))
+            at += 1
+        }
+        from = to
+    }
+    move results
+}
+
+// The same, but only for what is not known yet. Typing in one query moves the
+// ones below, so their first empty lines do not count.
+priv fn prql_compile_known(program: str, sources: Vec<str>, mut known: Map<str, PrqlResult>) -> Vec<PrqlResult> needs { std.sys.Process } {
+    if known.len() > 400 { known.clear() }
+    let missing: Vec<str> = []
+    for source in sources {
+        let text = source[prql_blank(source)..source.len()].clone()
+        if known.lookup(text).is_none() && !missing.contains(text) { missing.push(move text) }
+    }
+    let results = prql_compile_all(program, missing)
+    for i in 0..missing.len() { known.insert(missing[i].clone(), results[i].clone()) }
+    let found: Vec<PrqlResult> = []
+    for source in sources {
+        let skipped = prql_blank(source)
+        let text = source[skipped..source.len()].clone()
+        let result = known.lookup(text) ?? PrqlResult { error: PRQL_NO_COMPILER.clone() }
+        found.push(PrqlResult { sql: result.sql.clone(), error: result.error.clone(), start: result.start + skipped, end: result.end + skipped })
+    }
+    // It can work the next time.
+    for i in 0..missing.len() { if results[i].error == PRQL_NO_COMPILER { let _ = known.remove(missing[i]) } }
+    move found
+}
+
+priv fn prql_blank(source: str) -> u64 {
+    let i: u64 = 0
+    while i < source.len() && source.byte(i) is ' ' | '\n' | '\r' | '\t' { i += 1 }
+    i
+}
+
+priv fn prql_compile(program: str, source: str) -> PrqlResult needs { std.sys.Process } {
+    prql_result(program, source, prql_run(program, source))
+}
+
+priv fn prql_result(program: str, source: str, move ran: Option<std.sys.Output>) -> PrqlResult needs { std.sys.Process } {
+    let whole = source.len()
+    let .Some(output) = ran else { return PrqlResult { error: PRQL_NO_COMPILER.clone(), end: whole } }
+    if chart_process_ok(output.status) { return PrqlResult { sql: output.stdout.trim().clone() } }
+    let result = prql_problem(output.stderr, source)
+    let plain = for i in 0..source.len() { if source.byte(i) >= 128 { break false } } else { true }
+    if plain { return move result }
+    // The compiler counts bytes as characters and can crash on other letters.
+    // The same query with an ASCII letter for each of them has the place.
+    let .Some(second) = prql_run(program, prql_masked(source)) else { return move result }
+    if chart_process_ok(second.status) { return PrqlResult { error: PRQL_CRASH.clone(), end: whole } }
+    let place = prql_problem(second.stderr, source)
+    if result.error == PRQL_CRASH { return move place }
+    PrqlResult { error: move result.error, start: place.start, end: place.end }
+}
+
+// Different letters stay different as long as there are capitals that the query
+// does not use, so that no name becomes the name of something else.
+priv fn prql_masked(source: str) -> str {
+    let free = ""
+    for c in "QXZJKVWYBFGHPDUMLCNRTSOIEA".chars() {
+        let letter = ""
+        std.text.push_char(mut letter, c)
+        if !source.contains(letter) { free.push(letter) }
+    }
+    if free.is_empty() { free = "Q" }
+    let seen: Vec<str> = []
+    let masked = ""
+    for c in source.chars() {
+        if c < 128 { std.text.push_char(mut masked, c); continue }
+        let index: u64 = 0
+        let letter = ""
+        std.text.push_char(mut letter, c)
+        while index < seen.len() && seen[index] != letter { index += 1 }
+        if index == seen.len() { seen.push(move letter) }
+        let at = index % free.len()
+        masked.push(free[at..at + 1])
+    }
+    move masked
+}
+
+// The compiler draws its errors for people:
+//    ╭─[ :3:8 ]
+//  3 │ filter yy > 1
+//    │        ─┬
+//    │         ╰── Unknown name `yy`
+//    │ Help: available columns: a.x
+priv fn prql_problem(report: str, source: str) -> PrqlResult {
+    let message = ""
+    let help = ""
+    let line: u64 = 0
+    let column: u64 = 0
+    let width: u64 = 0
+    for row in report.split("\n") {
+        if row.contains("panicked at") { return PrqlResult { error: PRQL_CRASH.clone(), end: source.len() } }
+        if line == 0 && row.contains("╭─[") {
+            let parts = row.split(":")
+            if parts.len() >= 3 {
+                line = std.num.parse_u64(parts[parts.len() - 2].trim()) ?? 0
+                column = std.num.parse_u64(parts[parts.len() - 1].replace("]", "").trim()) ?? 0
+            }
+            continue
+        }
+        if message.is_empty() && row.contains("╰─") {
+            let rest = row.split("╰")[1].clone()
+            while rest.starts_with("─") { rest = rest["─".len()..rest.len()].clone() }
+            message = rest.trim().clone()
+            continue
+        }
+        if width == 0 && row.contains("┬") && !row.contains("╰") {
+            for c in row.chars() { if c == '─' || c == '┬' { width += 1 } }
+        }
+        let tail = (std.text.strip_prefix(row.replace("│", "").trim(), "Help: ") ?? "").clone()
+        if !tail.is_empty() { help = move tail }
+        if message.is_empty() && row.contains("] Error: ") { message = row.split("] Error: ")[1].clone() }
+    }
+    if message.is_empty() { message = "The query has an error." }
+    let (start, end) = prql_place(source, line, column, width)
+    let habit = ""
+    let t = tab("", source, PRQL)
+    // It marks the whole query if a step has too few parts.
+    let whole = "$message $help"
+    if whole.contains("Argument might be missing") {
+        for pipeline in prql_pipelines(t.tokens.view_of()) { for span in pipeline.steps {
+            let name = t.tokens[editor_token_from(t, span.start)].text.clone()
+            if whole.contains("function std.$name?") { start = span.start; end = span.end }
+        } }
+    }
+    if prql_step_at(t, start) is .Some(step) {
+        let last = editor_token_from(t, step.end)
+        habit = prql_habit(t.tokens.view_of()[editor_token_from(t, step.start)..last], whole)
+    }
+    PrqlResult { error: if habit.is_empty() { prql_explain(message, help, source[start..end]) } else { habit }, start, end }
+}
+
+priv fn prql_place(source: str, line: u64, column: u64, width: u64) -> (u64, u64) {
+    if line == 0 || column == 0 { return (0, source.len()) }
+    let start: u64 = 0
+    for _ in 1..line {
+        while start < source.len() && source.byte(start) != 10 { start += 1 }
+        if start < source.len() { start += 1 }
+    }
+    let end = start
+    let index: u64 = 1
+    let first = start
+    for c in source[start..source.len()].chars() {
+        if c == 10 || index >= column + std.num.max(width, 1) { break }
+        end += if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+        if index < column { first = end }
+        index += 1
+    }
+    (first, std.num.max(first, end))
+}
+
+priv fn prql_sentence(text: str) -> str {
+    let value = text.trim().clone()
+    if value.is_empty() { return "" }
+    if value.byte(0) >= 97 && value.byte(0) <= 122 { value = "${flowscope.upper(value[0..1].clone())}${value[1..value.len()]}" }
+    if value.ends_with(".") { move value } else { "$value." }
+}
+
+priv const PRQL_FORMS: [(str, str); 12] = [
+    ("from", "from table"), ("select", "select {columns}"), ("derive", "derive {name = value}"), ("filter", "filter condition"),
+    ("sort", "sort {columns}"), ("take", "take rows"), ("group", "group {columns} (steps)"), ("aggregate", "aggregate {name = function column}"),
+    ("join", "join side:inner table (condition)"), ("window", "window rolling:rows (steps)"), ("append", "append table"), ("loop", "loop (steps)")
+]
+
+// What SQL looks like in a step that the compiler refused, and how PRQL says
+// it. Empty if there is no such habit in it.
+priv fn prql_habit(tokens: [flowscope.Token], message: str) -> str {
+    if tokens.is_empty() { return "" }
+    let words: Vec<str> = []
+    for token in tokens { words.push(if token.kind == "word" { flowscope.lower(token.text) } else if token.kind is "string" | "quoted" { "" } else { token.text.clone() }) }
+    let first = words[0]
+    let unknown = if message.contains("Unknown name `") { flowscope.lower(message.split("`")[1].clone()) } else { "" }
+    let unfinished = words.len() == 1 || (message.contains("Argument might be missing") && first is "join" | "group" | "window" | "loop")
+    for (name, form) in PRQL_FORMS { if unfinished && name == first { return "The step is not complete. It is written as: $form." } }
+    if first is "left" | "right" | "full" | "inner" && words.contains("join") && prql_meant(words, 0, unknown) { return "PRQL names the kind of a join behind it: join side:left customers (==id)." }
+    if first == "join" && (prql_named(words, "on", unknown) || prql_named(words, "using", unknown)) { return "PRQL writes the join condition in parentheses: join customers (==id)." }
+    if first == "union" && prql_meant(words, 0, unknown) { return "PRQL adds the rows of another table with append. It keeps duplicates." }
+    if prql_named(words, "distinct", unknown) && !words.contains("count") { return "PRQL keeps different rows with group this (take 1)." }
+    if prql_named(words, "offset", unknown) { return "PRQL takes a range of rows: take 11..20." }
+    if first == "group" && words[1] == "by" { return "PRQL groups with braces, and the steps for each group follow in parentheses: group {region} (aggregate {rows = count this})." }
+    if first == "select" && (words[1] == "*" || (words.len() > 2 && words[2] == "*")) { return "A PRQL query has all columns without a select. Add more of them with derive." }
+    for i in 1..words.len() {
+        if !prql_meant(words, i, unknown) { continue }
+        let word = words[i]
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        let piped = words[i - 1] == "|"
+        if word == "case" && next == "when" { return "PRQL writes case [condition => value, true => other]." }
+        if word is "like" | "ilike" { return "PRQL has functions for this: (region | text.contains \"or\"), text.starts_with and text.ends_with." }
+        if word == "between" { return "PRQL checks a range with in: (amount | in 10..20)." }
+        if word == "in" && !piped { return "In PRQL, in is a function: (region | in [\"north\", \"south\"])." }
+        if word == "not" && next != "null" && words[i - 1] != "is" { return "PRQL writes \"not\" as !." }
+        if word == "as" && !piped { return "PRQL puts the new name first: net = amount * 0.8." }
+        if word == "::" || (word == ":" && next == ":") || word == "cast" { return "PRQL changes a type with as: (amount | as int)." }
+        if word == "count" && next == "(" { return "In PRQL, this is count this." }
+        // `sum(a)` is fine, but no other call with commas or another name.
+        if next == "(" && tokens[i].kind == "word" && tokens[i].end == tokens[i + 1].start && !prql_step_name(word) && !(PRQL_FUNCTIONS.any { item => item.0 == word }) && !(word is "first" | "last" | "any" | "concat_array") {
+            return "PRQL writes a function without parentheses: average amount. An s-string can hold any SQL: s\"$word({amount})\"."
+        }
+        if word == "avg" { return "PRQL calls this function average." }
+        if word is "lower" | "upper" | "trim" | "length" && words[i - 1] != "." { return "PRQL calls this function text.$word." }
+    }
+    // `derive x = sum a` takes `a` for an argument of derive.
+    if first is "derive" | "aggregate" | "select" && words.len() > 4 && words[2] == "=" && tokens[3].kind == "word" && tokens[4].kind is "word" | "number" && words[3] != "case" {
+        return "A function needs braces around it here: $first {total = sum amount}."
+    }
+    ""
+}
+
+// The compiler names the first word that it does not know. In `lower region`,
+// that is the one behind the habit.
+priv fn prql_meant(words: Vec<str>, i: u64, unknown: str) -> bool {
+    if unknown.is_empty() || words[i] == unknown { return true }
+    if i + 1 >= words.len() { return false }
+    words[i + 1] == unknown || (words[i + 1] == "(" && i + 2 < words.len() && words[i + 2] == unknown)
+}
+
+priv fn prql_named(words: Vec<str>, word: str, unknown: str) -> bool {
+    for i in 0..words.len() { if words[i] == word && prql_meant(words, i, unknown) { return true } }
+    false
+}
+
+// The step at a place, or the last one in front of it.
+priv fn prql_step_at(t: Tab, at: u64) -> Option<flowscope.Span> {
+    let found: Option<flowscope.Span> = .None
+    for pipeline in prql_pipelines(t.tokens.view_of()) { for span in pipeline.steps { if span.start <= at { found = .Some(span) } } }
+    found
+}
+
+// Most mistakes are SQL habits, and the compiler explains them in its own terms.
+priv fn prql_explain(message: str, help: str, place: str) -> str {
+    let word = flowscope.lower(place)
+    let step = match word {
+        "where" | "having" => "filter"
+        "limit" => "take"
+        "order" => "sort"
+        "with" => "derive"
+        _ => ""
+    }
+    if !step.is_empty() && message.starts_with("Unknown name") { return "PRQL has no \"$place\". The step is called $step." }
+    if message.starts_with("Unknown name `") {
+        let name = message[14..message.len()].clone().replace("`", "")
+        let columns = std.text.strip_prefix(help, "available columns: ") ?? ""
+        if columns.is_empty() { return "Unknown name \"$name\"." }
+        return "There is no column \"$name\" at this step. It has $columns."
+    }
+    if message.starts_with("Ambiguous name") && help.starts_with("could be any of: ") {
+        return "Several tables have this column. Write ${help[17..help.len()].clone().replace(", ", " or ")}."
+    }
+    if message.contains("expected type `bool`, but found type") && !message.contains("`bool`, but found type `bool`") {
+        return "This is no condition. PRQL compares with ==, and a single = gives something a name."
+    }
+    let lower = flowscope.lower(message)
+    if lower.starts_with("expected one of") {
+        if lower.contains("didn't find anything") { return "Something is missing at the end of this step." }
+        let what = message.split("but found ")
+        return if what.len() == 2 { "Unexpected ${what[1].trim()}. Something is missing in front of it, or it does not belong here." } else { "Something is missing here." }
+    }
+    let text = prql_sentence(message)
+    if help.is_empty() { move text } else { "$text ${prql_sentence(help)}" }
+}
+
+// A PRQL query reads. Raw SQL inside of it must not get around that, so DuckDB
+// has to agree that the result is one statement that changes nothing.
+priv fn prql_reads(id: u64, sql: str) -> bool needs { Duck } {
+    provide { std.mem.Arena } { Duck.reads(id, std.ffi.CStr.from_str(sql) catch { std.Malformed {} => return false }) }
+}
+
+priv fn prql_check_first(id: u64, sql: str, label: str) needs { Duck } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(sql) catch { std.Malformed {} => return }
+        Duck.check_first(id, text, std.ffi.CStr.from_str(label) catch { std.Malformed {} => return })
+    }
+}
+
+priv fn prql_program() -> str needs { Duck } { plugin_location(PRQL, 2) }
+
+// Asks before the first download. The task goes on as soon as it is there.
+priv fn prql_wanted(mut s: State, kind: str) -> str needs { Duck } {
+    let program = prql_program()
+    if !program.is_empty() { return move program }
+    let bytes = plugin_bytes(PRQL)
+    if bytes == 0 { s.status = "PRQL is not available on this computer."; return "" }
+    prql_ask(mut s, kind, bytes)
+    ""
+}
+
+priv fn prql_ask(mut s: State, kind: str, bytes: u64) {
+    if plugin_running(s) && s.plugin.name != PRQL { s.status = "Wait for the other download first."; return }
+    if !plugin_running(s) { s.plugin = PluginState {} }
+    let t = s.tabs[s.active]
+    s.plugin.next = .Query { task: PrqlTask { kind: kind.clone(), tab: t.meta.info.id, rev: t.doc.rev() } }
+    show_dialog(mut s, "plugin")
+    s.plugin.needed = bytes
+}
+
+priv fn prql_issue(result: PrqlResult) -> flowscope.Issue {
+    flowscope.Issue { severity: "error", code: "PRQL", message: result.error.clone(),
+        span: .Some(flowscope.Span { start: result.start, end: result.end }) }
+}
+
+// What a text stands for, or nothing for an escape that is not known here.
+priv fn prql_text_value(token: str) -> Option<str> {
+    let start: u64 = if token.byte(0) is '"' | '\'' { 0 } else { 1 }
+    let quote = token.byte(start)
+    let marks: u64 = if token.len() >= start + 6 && token.byte(start + 1) == quote && token.byte(start + 2) == quote { 3 } else { 1 }
+    if token.len() < start + 2 * marks || token.byte(token.len() - 1) != quote { return .None }
+    if marks == 3 && (token.byte(token.len() - 2) != quote || token.byte(token.len() - 3) != quote) { return .None }
+    let body = token[start + marks..token.len() - marks].clone()
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < body.len() {
+        if body.byte(i) != '\\' { i += 1; continue }
+        out.push(body[from..i])
+        if i + 1 == body.len() { return .None }
+        match body.byte(i + 1) {
+            'n' => out.push("\n")
+            'r' => out.push("\r")
+            't' => out.push("\t")
+            '\\' => out.push("\\")
+            '"' => out.push("\"")
+            '\'' => out.push("'")
+            _ => return .None
+        }
+        i += 2
+        from = i
+    }
+    out.push(body[from..body.len()])
+    .Some(move out)
+}
+
+// The text as raw SQL inside of PRQL, which the compiler leaves as it is.
+priv fn prql_text_sql(value: str) -> str {
+    let sql = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("'", "''").replace("{", "{{").replace("}", "}}")
+    "s\"'${sql.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}'\""
+}
+
+priv fn prql_warning(message: str, span: flowscope.Span) -> flowscope.Issue {
+    flowscope.Issue { severity: "warning", code: "PRQL", message: message.clone(), span: .Some(span) }
+}
+
+// Two things that the compiler changes without an error. It takes two quotes in
+// a row for one that is escaped, and it forgets the first of two exclusions.
+priv fn prql_warnings(source: str) -> Vec<flowscope.Issue> {
+    let issues: Vec<flowscope.Issue> = []
+    let t = tab("", source, PRQL)
+    for token in t.tokens {
+        if token.kind != "string" || token.text.byte(0) is 's' | 'r' | 'f' { continue }
+        if prql_text_value(token.text) is .Some(value) && (value.contains("''") || value.contains("\\'")) {
+            issues.push(prql_warning("PRQL changes the single quotes in this text. Write it in SQL: ${prql_text_sql(value)}", token.span()))
+        }
+    }
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        let excluded = false
+        // The columns of `from [{a = 1}]` are known.
+        let start = editor_token_from(t, pipeline.steps[0].start)
+        let known = start + 1 < t.tokens.len() && t.tokens[start + 1].text == "["
+        for span in pipeline.steps {
+            let first = editor_token_from(t, span.start)
+            let name = t.tokens[first].text.clone()
+            // `filter a = null` gives the condition `null` the name `a`, and finds nothing.
+            let last = editor_token_from(t, span.end)
+            for i in first + 1..last {
+                let token = t.tokens[i]
+                let before = t.tokens[i - 1].text.clone()
+                if name == "filter" && token.text == "=" && !(before is "=" | "!" | "<" | ">" | "~") && (i + 1 == last || t.tokens[i + 1].text != "=" || t.tokens[i + 1].start != token.end) {
+                    issues.push(prql_warning("PRQL compares with ==. A single = gives something a name, so this filter does not compare.", token.span()))
+                }
+                if token.text == "count" && token.kind == "word" && before != "." && i + 1 < last && t.tokens[i + 1].ident() && t.tokens[i + 1].text != "this" {
+                    let column = t.tokens[i + 1].text.clone()
+                    let place = flowscope.Span { start: token.start, end: t.tokens[i + 1].end }
+                    issues.push(prql_warning("This counts all rows, also those where $column is empty. For the others, write s\"count({$column})\".", place))
+                }
+            }
+            let excludes = name == "select" && first + 1 < t.tokens.len() && t.tokens[first + 1].text.starts_with("!")
+            if excludes && excluded && !known { issues.push(prql_warning("PRQL forgets the earlier select !{...}, so those columns come back. Exclude all columns in one step.", span)) }
+            if excludes { excluded = true }
+            else if name is "select" | "aggregate" || (name == "group" && source[span.start..span.end].contains("aggregate")) { break }
+        }
+    }
+    move issues
+}
+
+priv fn prql_failed(mut s: State, result: PrqlResult) {
+    let i = s.active
+    s.tabs[i].issues = [prql_issue(result)]
+    s.tabs[i].issue = 0
+    s.status = "Line ${line_at(s.tabs[i], result.start) + 1}: ${result.error}"
+    s.chart = ChartState {}
+    s.grid.error = result.error.clone()
+    s.grid.stale = false
+    s.grid.origin = RunOrigin { owner: s.tabs[i].meta.info.id, revision: s.tabs[i].doc.rev(), start: result.start, end: result.end }
+}
+
+priv fn run_prql(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.sys.Process } {
+    let i = s.active
+    if !(s.tabs[i].tokens.any { token => token.kind != "comment" }) { s.status = "The query is empty"; return }
+    let queries = prql_queries(s.tabs[i])
+    let line: u64 = 0
+    let at = queries[queries.len() - 1].end
+    let selection = s.tabs[i].selection
+    let start = std.num.min(selection.anchor, selection.caret)
+    if current && prql_selected(s.tabs[i], start, std.num.max(selection.anchor, selection.caret)) is .Some(range) {
+        queries = prql_queries(tab("", range.text, PRQL))
+        line = line_at(s.tabs[i], range.step.end) + 1
+        at = range.step.end
+    }
+    let program = prql_wanted(mut s, if current { "step" } else { "run" })
+    if program.is_empty() { return }
+    s.tabs[i].suggestions.clear()
+    editor_hide_tip(mut s.tabs[i])
+    s.tabs[i].quick = false
+    s.status = ""
+    let compiled = prql_compile_all(program, queries.map { query => query.text.clone() })
+    for one in compiled { if !one.error.is_empty() { prql_failed(mut s, one); return } }
+    if !acquire(mut s) { return }
+    // The table shows the last result. DuckDB only looks for errors in the others.
+    for n in 0..queries.len() {
+        if !prql_reads(s.grid.id, compiled[n].sql) {
+            prql_failed(mut s, PrqlResult { error: "A PRQL query can only read data. Use a SQL query for other statements.", start: queries[n].start, end: queries[n].end })
+            return
+        }
+        if n + 1 < queries.len() { prql_check_first(s.grid.id, compiled[n].sql, "Line ${line_at(s.tabs[i], queries[n].start) + 1}: ") }
+    }
+    let result = compiled[compiled.len() - 1].clone()
+    s.tabs[i].meta.sensitive = remote_sensitive_sql(result.sql)
+    // From now on the user has seen what it does. The result stays until the
+    // cursor goes to another step.
+    let labels = std.mem.replace(mut s.tabs[i].meta.follow.labels, [])
+    s.tabs[i].meta.follow = PrqlFollow { ready: true, good: result.sql.clone(), caret: s.tabs[i].selection.caret, rev: s.tabs[i].doc.rev() + 1, labels: move labels, at,
+        at_rev: s.tabs[i].doc.rev() + 1 }
+    s.tabs[i].dirty = true
+    s.counter.known.clear()
+    s.tabs[i].meta.kept = .None
+    run_from_editor(mut s, result.sql, RunOrigin {})
+    if line != 0 && s.grid.busy { s.status = "Showing the data after line $line" }
+}
+
+// The SQL that DuckDB gets, as a query of its own.
+priv fn show_prql_sql(mut s: State) needs { Duck, std.sys.Clock, std.sys.Process } {
+    let i = s.active
+    if !is_prql(s.tabs[i]) { return }
+    let program = prql_wanted(mut s, "sql")
+    if program.is_empty() { return }
+    let compiled = prql_compile_all(program, prql_queries(s.tabs[i]).map { query => query.text.clone() })
+    for one in compiled { if !one.error.is_empty() { prql_failed(mut s, one); return } }
+    let name = s.tabs[i].meta.info.name.clone()
+    new_script(mut s, name, std.text.join(compiled.map { one => one.sql.clone() }, ";\n\n"))
+}
+
+// The formatter of the compiler drops comments, and it can write a number in
+// another way. Nothing changes unless the result still means the same.
+priv fn format_prql(mut s: State) needs { Duck, std.sys.Process } {
+    let i = s.active
+    if (s.tabs[i].tokens.any { token => token.kind == "comment" }) {
+        s.tabs[i].message = "Formatting would remove your comments."
+        return
+    }
+    let program = prql_wanted(mut s, "format")
+    if program.is_empty() { return }
+    let source = s.tabs[i].doc.to_str()
+    let queries = prql_queries(s.tabs[i])
+    let before = prql_compile_all(program, queries.map { query => query.text.clone() })
+    for one in before { if !one.error.is_empty() { prql_failed(mut s, one); return } }
+    // Each query by itself, together with the definitions in front of it.
+    let text = ""
+    let from: u64 = 0
+    for n in 0..queries.len() {
+        let last = n + 1 == queries.len()
+        let end = if last { source.len() } else { queries[n].end }
+        let part = prql_formatted(program, prql_without_semicolons(source[from..end]))
+        if part.is_empty() { text = ""; break }
+        if n > 0 { text.push(if source[queries[n - 1].end..end].trim().starts_with(";") { ";\n\n" } else { "\n\n" }) }
+        text.push(part)
+        from = end
+    }
+    let after = prql_compile_all(program, prql_queries(tab("", text, PRQL)).map { query => query.text.clone() })
+    let same = !text.is_empty() && after.len() == before.len()
+    for n in 0..before.len() { if same && after[n].sql != before[n].sql { same = false } }
+    if !same { s.tabs[i].message = "This query cannot be formatted."; return }
+    if text == source { return }
+    let all = flowscope.Span { start: 0, end: s.tabs[i].doc.len() }
+    editor_replace(mut s.tabs[i], all, text)
+}
+
+priv fn prql_without_semicolons(source: str) -> str { prql_hide(source, source.len(), prql_semicolons(prql_lex(source).view_of())) }
+
+priv fn prql_formatted(program: str, source: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = ["fmt", "-"]
+    cmd.timeout_ns = 10_000_000_000
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return "" }
+    child.write_all(source) catch { std.sys.IoError { .. } => { child.abort(); return "" } }
+    let output = std.sys.PipeChild.close(move child) catch { std.sys.IoError { .. } => return "" }
+    if chart_process_ok(output.status) { output.stdout.trim().clone() } else { "" }
+}
+
+// ---- Suggestions ----
+
+priv const PRQL_STEPS: [(str, str); 12] = [
+    ("from", "Start with a table"), ("select", "Keep these columns"), ("derive", "Add columns"),
+    ("filter", "Keep rows that match"), ("sort", "Order the rows"), ("take", "Keep the first rows"),
+    ("group", "Work on each group of rows"), ("aggregate", "Turn many rows into one"),
+    ("join", "Add columns of another table"), ("window", "Calculate over rows around this one"),
+    ("append", "Add rows of another table"), ("let", "Give a query a name")
+]
+priv const PRQL_FUNCTIONS: [(str, str); 24] = [
+    ("sum", "sum column"), ("average", "average column"), ("min", "min column"), ("max", "max column"),
+    ("count", "count this"), ("count_distinct", "count_distinct column"), ("stddev", "stddev column"),
+    ("math.round", "math.round digits column"), ("math.abs", "math.abs column"), ("math.floor", "math.floor column"),
+    ("math.ceil", "math.ceil column"), ("text.lower", "text.lower column"), ("text.upper", "text.upper column"),
+    ("text.length", "text.length column"), ("text.contains", "text.contains part column"),
+    ("text.starts_with", "text.starts_with part column"), ("text.ends_with", "text.ends_with part column"),
+    ("text.replace", "text.replace before after column"), ("date.trunc", "date.trunc \"month\" column"),
+    ("date.to_text", "date.to_text format column"), ("rank", "rank this"), ("row_number", "row_number this"),
+    ("lag", "lag rows column"), ("lead", "lead rows column")
+]
+
+priv fn prql_name(name: str) -> str {
+    let plain = !name.is_empty() && prql_letter(name.byte(0)) && !(name is "case" | "true" | "false" | "null" | "let" | "into" | "type" | "module" | "import" | "prql")
+    for i in 0..name.len() { if !prql_letter(name.byte(i)) && !script_digit(name.byte(i)) { plain = false } }
+    if plain { name.clone() } else { "`${name.replace("`", "")}`" }
+}
+
+// PRQL has no way to write a backtick in a name. Without it, the name could be
+// that of another column.
+priv fn prql_writable(name: str) -> bool { !name.contains("`") }
+
+priv fn prql_unquoted(token: flowscope.Token) -> str { token.text.replace("`", "") }
+
+priv struct PrqlTable { alias: str, name: str, columns: Vec<flowscope.ColumnSchema> = [] }
+
+// `from o=shop.orders` or `join side:left c=customers (==id)`.
+priv fn prql_relation(tokens: [flowscope.Token], schema: Vec<flowscope.SchemaTable>) -> Option<PrqlTable> {
+    let i: u64 = 1
+    if i + 2 < tokens.len() && tokens[i].text == "side" && tokens[i + 1].text == ":" { i += 3 }
+    let alias = ""
+    if i + 1 < tokens.len() && tokens[i].ident() && tokens[i + 1].text == "=" { alias = prql_unquoted(tokens[i]); i += 2 }
+    if i >= tokens.len() || !tokens[i].ident() { return .None }
+    let name = prql_unquoted(tokens[i])
+    while i + 2 < tokens.len() && tokens[i + 1].text == "." && tokens[i + 2].ident() { i += 2; name = prql_unquoted(tokens[i]) }
+    if alias.is_empty() { alias = name.clone() }
+    let columns: Vec<flowscope.ColumnSchema> = []
+    for table in schema { if same_name(table.name, name) { columns = table.columns.clone(); break } }
+    .Some(PrqlTable { alias: move alias, name: move name, columns: move columns })
+}
+
+// What a list like `{region, total = sum amount}` calls its columns.
+priv fn prql_listed(tokens: [flowscope.Token], known: Vec<flowscope.ColumnSchema>) -> Vec<flowscope.ColumnSchema> {
+    let found: Vec<flowscope.ColumnSchema> = []
+    let first = true
+    let depth: u64 = 0
+    for i in 1..tokens.len() {
+        let token = tokens[i]
+        if token.text is "{" | "(" | "[" { depth += 1; if token.text == "{" { first = true }; continue }
+        if token.text is "}" | ")" | "]" { depth = depth.saturating_sub(1); continue }
+        if token.text == "," { first = true; continue }
+        if !first || !token.ident() { first = false; continue }
+        first = false
+        let named = i + 1 < tokens.len() && tokens[i + 1].text == "="
+        let last = i
+        if !named { while last + 2 < tokens.len() && tokens[last + 1].text == "." { last += 2 } }
+        let name = prql_unquoted(tokens[last])
+        let whole = last + 1 >= tokens.len() || tokens[last + 1].text is "," | "}"
+        if !named && !whole && depth == 0 { continue }
+        let kind: Option<str> = .None
+        if !named { for column in known { if same_name(column.name, name) { kind = column.data_type.clone(); break } } }
+        if !named && !whole { continue }
+        found.push(flowscope.ColumnSchema { name: move name, data_type: move kind })
+    }
+    move found
+}
+
+priv fn prql_add(mut columns: Vec<flowscope.ColumnSchema>, more: Vec<flowscope.ColumnSchema>) {
+    for column in more { if !(columns.any { other => same_name(other.name, column.name) }) { columns.push(column.clone()) } }
+}
+
+// The columns in front of a step, as far as the text says. It needs neither
+// the compiler nor the database, so it also works in half of a query.
+priv fn prql_columns(t: Tab, before: u64, schema: Vec<flowscope.SchemaTable>) -> (Vec<flowscope.ColumnSchema>, Vec<PrqlTable>) {
+    let columns: Vec<flowscope.ColumnSchema> = []
+    let tables: Vec<PrqlTable> = []
+    let steps: Vec<flowscope.Span> = []
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        if pipeline.steps[0].start <= before { steps = pipeline.steps.clone() }
+    }
+    for step in steps {
+        if step.start >= before { break }
+        let first = editor_token_from(t, step.start)
+        let last = editor_token_from(t, step.end)
+        let tokens = t.tokens.view_of()[first..last]
+        match tokens[0].text {
+            "from" | "join" => if prql_relation(tokens, schema) is .Some(table) {
+                prql_add(mut columns, table.columns)
+                tables.push(table.clone())
+            }
+            "derive" => { let more = prql_listed(tokens, columns); prql_add(mut columns, more) }
+            "select" => {
+                if tokens.len() > 1 && tokens[1].text == "!" {
+                    let gone = prql_listed(tokens, columns)
+                    columns.retain { column => !(gone.any { other => same_name(other.name, column.name) }) }
+                } else { columns = prql_listed(tokens, columns); tables.clear() }
+            }
+            "aggregate" => { columns = prql_listed(tokens, columns); tables.clear() }
+            "group" => if (tokens.any { token => token.text == "aggregate" }) { columns = prql_listed(tokens, columns); tables.clear() }
+            _ => ()
+        }
+    }
+    (move columns, move tables)
+}
+
+// `customer` for a table with the name `customers`.
+priv fn prql_singular(name: str) -> str {
+    let lower = flowscope.lower(name)
+    if lower.ends_with("ies") { return "${lower[0..lower.len() - 3]}y" }
+    if lower.ends_with("s") && !lower.ends_with("ss") { return lower[0..lower.len() - 1].clone() }
+    move lower
+}
+
+// What two tables most likely have in common: a key of one that names the other,
+// or a shared column. Two columns `id` mean two different things.
+priv fn prql_condition(tables: Vec<PrqlTable>, left: Vec<flowscope.ColumnSchema>, right: flowscope.SchemaTable) -> Option<str> {
+    let find = prql_column_named(right.columns, "id")
+    if find is .Some(id) && prql_column_named(left, "${prql_singular(right.name)}_id") is .Some(key) {
+        return .Some("this.${prql_name(key)} == that.${prql_name(id)}")
+    }
+    for table in tables {
+        if prql_column_named(table.columns, "id") is .Some(id) && prql_column_named(right.columns, "${prql_singular(table.name)}_id") is .Some(key) {
+            return .Some("${prql_name(table.alias)}.${prql_name(id)} == that.${prql_name(key)}")
+        }
+    }
+    let found: Option<str> = .None
+    for column in left {
+        let name = flowscope.lower(column.name)
+        if name == "id" || !prql_writable(column.name) || prql_column_named(right.columns, column.name).is_none() { continue }
+        if name.ends_with("_id") || name.ends_with("_key") || name.ends_with("_code") { return .Some("==${prql_name(column.name)}") }
+        if found.is_none() { found = .Some("==${prql_name(column.name)}") }
+    }
+    found
+}
+
+priv fn prql_column_named(columns: Vec<flowscope.ColumnSchema>, name: str) -> Option<str> {
+    for column in columns { if same_name(column.name, name) && prql_writable(column.name) { return .Some(column.name.clone()) } }
+    .None
+}
+
+priv fn prql_item(label: str, text: str, detail: Option<str>, kind: str) -> flowscope.CompletionItem {
+    flowscope.CompletionItem { label: label.clone(), insert_text: text.clone(), kind: kind.clone(), category: kind.clone(), score: 0,
+        detail: detail.clone() }
+}
+
+// What fits in front of the word that starts at `t.prefix`, before it is matched.
+priv fn prql_offers(t: Tab, count: u64, typed: str, schema: Vec<flowscope.SchemaTable>, automatic: bool) -> Vec<flowscope.CompletionItem> {
+    let at = t.selection.caret
+    // The tokens of this step in front of the word.
+    let first: u64 = 0
+    let head = t.tokens.view_of()[0..count]
+    let parts = prql_parts(head, 0, count)
+    let fresh = parts.is_empty()
+    if !parts.is_empty() {
+        // The cursor can be inside of an operator, as in `=|=`.
+        if head[count - 1].end > t.prefix { return [] }
+        first = parts[parts.len() - 1].first
+        let gap = t.doc.text()[head[count - 1].end..t.prefix]
+        let depth: i64 = 0
+        for i in 0..count { if head[i].text is "(" | "{" | "[" { depth += 1 } else if head[i].text is ")" | "}" | "]" { depth -= 1 } }
+        // A new line in the brackets of a `let` or a `group` starts a step too.
+        if head[count - 1].text is "|" | ";" || (gap.contains("\n") && (depth <= 0 || head[count - 1].text == "(" || prql_in_steps(head))) { fresh = true }
+    }
+    let items: Vec<flowscope.CompletionItem> = []
+    let dotted = count > 1 && head[count - 1].text == "." && head[count - 1].end == t.prefix && head[count - 2].ident()
+    if dotted {
+        let qualifier = prql_unquoted(head[count - 2])
+        let (_, tables) = prql_columns(t, at, schema)
+        for table in tables {
+            if !same_name(table.alias, qualifier) { continue }
+            for column in table.columns { if prql_writable(column.name) { items.push(prql_item(column.name, prql_name(column.name), column.data_type, "column")) } }
+        }
+        for table in schema {
+            if table.schema is .Some(name) && same_name(name, qualifier) && prql_writable(table.name) { items.push(prql_item(table.name, prql_name(table.name), .None, "schemaTable")) }
+        }
+        for (name, about) in PRQL_FUNCTIONS {
+            if name.starts_with("$qualifier.") { let short = name[qualifier.len() + 1..name.len()].clone(); items.push(prql_item(short, short, .Some(about.clone()), "function")) }
+        }
+    } else if fresh {
+        if automatic && typed.is_empty() { return [] }
+        // A query has its table already after the first step, but another query
+        // can follow.
+        for again in [false, true] { for (name, about) in PRQL_STEPS {
+            if (!parts.is_empty() && name is "from" | "let") == again { items.push(prql_item(name, "$name ", .Some(about.clone()), "step")) }
+        } }
+    } else {
+        let step = head[first].text.clone()
+        let argument = step is "from" | "join" | "append" && (count == first + 1 || head[count - 1].text == "=")
+        let opens = count == first + 1 && step is "filter" | "sort" | "select" | "group"
+        if automatic && typed.is_empty() && !argument && !opens { return [] }
+        if argument {
+            // `data` is another name for the source of the tab, so its own name comes first.
+            let named = schema.clone()
+            named.sort_by_key { table => if table.name == "data" { 1u64 } else { 0u64 } }
+            if step == "join" {
+                // A join needs a condition as well, and a shared column is most likely it.
+                let (columns, tables) = prql_columns(t, head[first].start, schema)
+                for table in named {
+                    if !prql_writable(table.name) || !((table.schema ?? "main") == "main") || tables.any({ other => same_name(other.name, table.name) }) { continue }
+                    if prql_condition(tables, columns, table) is .Some(condition) {
+                        items.push(prql_item("${table.name} ($condition)", "${prql_name(table.name)} ($condition)", .None, "schemaTable"))
+                    }
+                }
+            }
+            for table in named {
+                if !prql_writable(table.name) || !prql_writable(table.schema ?? "") { continue }
+                let outside = !((table.schema ?? "main") == "main")
+                let name = if outside { "${prql_name(table.schema ?? "")}.${prql_name(table.name)}" } else { prql_name(table.name) }
+                items.push(prql_item(if outside { name.clone() } else { table.name.clone() }, name, .Some("${table.columns.len()} columns"), "schemaTable"))
+            }
+        } else {
+            let (columns, tables) = prql_columns(t, head[first].start, schema)
+            if tables.len() > 1 {
+                for table in tables { for column in table.columns {
+                    if !prql_writable(column.name) { continue }
+                    let name = "${prql_name(table.alias)}.${prql_name(column.name)}"
+                    items.push(prql_item(name, name, column.data_type, "column"))
+                } }
+                columns.retain { column => !(tables.any { table => table.columns.any { other => same_name(other.name, column.name) } }) }
+            }
+            for column in columns { if prql_writable(column.name) { items.push(prql_item(column.name, prql_name(column.name), column.data_type, "column")) } }
+            for (name, about) in PRQL_FUNCTIONS { items.push(prql_item(name, "$name ", .Some(about.clone()), "function")) }
+        }
+    }
+    move items
+}
+
+priv fn prql_complete(mut t: Tab, schema: Vec<flowscope.SchemaTable>, automatic: bool) {
+    let at = t.selection.caret
+    t.quick = false
+    t.choice = 0
+    t.suggest_first = 0
+    t.manual_empty = false
+    editor_hide_tip(mut t)
+    t.suggestions.clear()
+    if !t.extra.is_empty() || !t.composition.is_empty() { return }
+    let count = editor_token_from(t, at)
+    t.prefix = at
+    t.completion_end = at
+    if count > 0 && t.tokens[count - 1].end >= at {
+        let current = t.tokens[count - 1]
+        if current.kind is "comment" | "string" | "number" { return }
+        if current.ident() { t.prefix = current.start; t.completion_end = current.end; count -= 1 }
+    }
+    let typed = flowscope.lower(t.doc.text()[t.prefix..at].clone().replace("`", ""))
+    let items = prql_offers(t, count, typed, schema, automatic)
+    if !typed.is_empty() {
+        items.retain { item => editor_completion_candidate(item.label, typed) }
+        items.sort_by_key { item => (prql_rank(item.label, typed), if item.kind == "column" { 0u64 } else { 1u64 }) }
+        if automatic && !items.is_empty() && flowscope.lower(items[0].label) == typed { return }
+    }
+    t.suggestions = move items
+}
+
+priv fn prql_rank(label: str, typed: str) -> u64 {
+    let lower = flowscope.lower(label)
+    let short = (std.text.rfind(lower, ".") ?? 0)
+    if lower == typed { return 0 }
+    if lower.starts_with(typed) { return 1 }
+    if short > 0 && lower[short + 1..lower.len()].starts_with(typed) { 1 } else { 2 }
+}
+
+// Whether the innermost open bracket holds steps instead of values.
+priv fn prql_in_steps(tokens: [flowscope.Token]) -> bool {
+    let depth: u64 = 0
+    let i = tokens.len()
+    while i > 0 {
+        i -= 1
+        let text = tokens[i].text
+        if text is ")" | "}" | "]" { depth += 1; continue }
+        if !(text is "(" | "{" | "[") { continue }
+        if depth > 0 { depth -= 1; continue }
+        return text == "(" && i + 1 < tokens.len() && prql_step_name(tokens[i + 1].text)
+    }
+    false
+}
+
+priv fn prql_summary(t: Tab) -> str {
+    let steps: u64 = 0
+    let queries: u64 = 0
+    for pipeline in prql_pipelines(t.tokens.view_of()) { steps += pipeline.steps.len(); if prql_shows(pipeline) { queries += 1 } }
+    if queries > 1 { return "PRQL, $queries queries" }
+    if steps == 1 { "PRQL, 1 step" } else { "PRQL, $steps steps" }
+}
+
+// What a step or a function does, or the type and the calculation of a column.
+priv fn prql_hover(t: Tab, schema: Vec<flowscope.SchemaTable>, offset: u64) -> str {
+    let index = token_at(t, offset)
+    if index >= t.tokens.len() || t.tokens[index].start > offset || !t.tokens[index].ident() { return "" }
+    let token = t.tokens[index]
+    let name = prql_unquoted(token)
+    let step: Option<flowscope.Span> = .None
+    for span in t.statements { if span.start <= offset && offset < span.end { step = .Some(span) } }
+    let begins = index == 0 || token.newline_before || t.tokens[index - 1].text is "|" | "(" | "="
+    if token.kind == "word" && begins {
+        for (word, about) in PRQL_STEPS { if word == token.text { return "$word   $about" } }
+    }
+    let qualified = if index > 1 && t.tokens[index - 1].text == "." { "${prql_unquoted(t.tokens[index - 2])}.$name" } else { name.clone() }
+    let assigned = index + 1 < t.tokens.len() && t.tokens[index + 1].text == "="
+    let .Some(span) = step else { return "" }
+    let (columns, tables) = prql_columns(t, span.start, schema)
+    for table in tables { prql_add(mut columns, table.columns) }
+    let calculation = prql_calculation(t, name, offset, assigned)
+    for column in columns {
+        if !same_name(column.name, name) { continue }
+        let kind = column.data_type ?? ""
+        let title = if kind.is_empty() { column.name.clone() } else { "${column.name}   $kind" }
+        return if calculation.is_empty() { move title } else { "$title\n$calculation" }
+    }
+    if !calculation.is_empty() { return move calculation }
+    for (function, about) in PRQL_FUNCTIONS { if function == qualified { return about.clone() } }
+    ""
+}
+
+// The text behind the last `name =` before an offset, on one line.
+priv fn prql_calculation(t: Tab, name: str, offset: u64, here: bool) -> str {
+    let found = ""
+    let hidden: Vec<(u64, u64)> = []
+    for pipeline in prql_pipelines(t.tokens.view_of()) { if prql_begin(pipeline) <= offset { hidden = pipeline.hidden.clone() } }
+    for i in 0..t.tokens.len() {
+        let token = t.tokens[i]
+        if token.start > offset || (token.start == offset && !here) { break }
+        // Another query can have the same name.
+        if hidden.any({ range => token.start >= range.0 && token.start < range.1 }) { continue }
+        if !token.ident() || i + 2 >= t.tokens.len() || t.tokens[i + 1].text != "=" || !same_name(prql_unquoted(token), name) { continue }
+        let depth: i64 = 0
+        let last = i + 2
+        while last < t.tokens.len() {
+            let text = t.tokens[last].text
+            if text is "(" | "{" | "[" { depth += 1 }
+            if text is ")" | "}" | "]" { depth -= 1 }
+            if depth < 0 || (depth == 0 && (text is "," | "|" | ";" || (last > i + 2 && t.tokens[last].newline_before))) { break }
+            last += 1
+        }
+        if last == i + 2 { continue }
+        let text = t.doc.text()[t.tokens[i + 2].start..t.tokens[last - 1].end].clone().replace("\n", " ")
+        while text.contains("  ") { text = text.replace("  ", " ") }
+        found = "$name = $text"
+    }
+    move found
+}
+
+// ---- Results that follow the cursor ----
+
+priv const PRQL_EMPTY: str = "Last result. This list is still empty."
+priv const PRQL_BROKEN: str = "Last result. This step has an error."
+
+@derive(Copy)
+priv struct PrqlLater { current: bool, rev: u64 }
+
+priv struct PrqlFollow {
+    // A query from a file, a link or the last session waits for its first run.
+    ready: bool = false
+    // Where the cursor was at the last look. The revision is one more than that
+    // of the text, so that zero stands for "never".
+    caret: u64 = 0
+    rev: u64 = 0
+    // The steps that should be on screen, the ones that were compiled last, and
+    // those that are on screen.
+    wanted: str = ""
+    part: str = ""
+    sql: str = ""
+    shown: str = ""
+    // The steps that run now, the SQL behind the rows on screen, and whether the
+    // session still has them. A step that fails halfway takes them away.
+    run: str = ""
+    run_sql: str = ""
+    end_rev: u64 = 0
+    run_end: u64 = 0
+    run_rev: u64 = 0
+    rows_of: str = ""
+    good: str = ""
+    lost: bool = false
+    restoring: bool = false
+    // Another step or a run is waiting, so nobody stopped this one on purpose.
+    superseded: bool = false
+    // Pressed while a step was running: a step or the whole query.
+    later: Option<PrqlLater> = .None
+    line: u64 = 0
+    whole: bool = false
+    problem: str = ""
+    // The cursor is in a list without anything in it.
+    empty: bool = false
+    // Where the step ends whose rows are on screen, and the text that is for.
+    at: u64 = 0
+    at_rev: u64 = 0
+    end: u64 = 0
+    // The steps to count, the next one of them, and what to show for them.
+    counted: Vec<PrqlCount> = []
+    next: u64 = 0
+    rows: Option<u64> = .None
+    labels: Vec<PrqlLabel> = []
+    writes: u64 = 0
+}
+
+priv struct PrqlCount { text: str, sql: str = "", end: u64, first: bool, joins: bool }
+
+priv struct PrqlLabel { end: u64, text: str, growing: bool }
+
+// Counts the rows behind the steps, one after the other, in a session of its
+// own. The table never waits for it.
+priv struct PrqlCounter {
+    id: u64 = 0
+    busy: bool = false
+    tab: u64 = 0
+    sql: str = ""
+    until: u64 = 0
+    defaults: SessionDefaults = SessionDefaults {}
+    known: Map<str, u64> = Map.new()
+    writes: u64 = 0
+}
+
+priv const PRQL_COUNT_NS: u64 = 4_000_000_000
+priv const PRQL_COUNTED_STEPS: u64 = 40
+
+// Only a step that can change how many rows there are. The query at the cursor
+// comes first.
+priv fn prql_counted_steps(t: Tab) -> Vec<PrqlCount> {
+    let steps: Vec<PrqlCount> = []
+    let pipelines = prql_pipelines(t.tokens.view_of())
+    let (here, _) = prql_query_at(t, t.selection.caret)
+    for first in [true, false] { for pipeline in pipelines {
+        if (pipeline.steps[0].start == here) != first { continue }
+        for i in 0..pipeline.steps.len() {
+            let span = pipeline.steps[i]
+            let from = editor_token_from(t, span.start)
+            let name = t.tokens[from].text.clone()
+            let raw = false
+            for n in from..editor_token_from(t, span.end) { if t.tokens[n].kind == "string" && t.tokens[n].text.starts_with("s") { raw = true } }
+            if i > 0 && !raw && name is "derive" | "select" | "sort" | "window" { continue }
+            steps.push(PrqlCount { text: prql_part(t.doc.text(), pipeline, i).text, end: span.end, first: i == 0, joins: name == "join" })
+            if steps.len() == PRQL_COUNTED_STEPS { return move steps }
+        }
+    } }
+    move steps
+}
+
+priv fn prql_number(n: u64) -> str {
+    let digits = "$n"
+    let text = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { text.push(",") }
+        text.push(digits[i..i + 1])
+    }
+    move text
+}
+
+priv fn prql_count_text(count: PrqlCount, rows: u64, before: Option<u64>) -> str {
+    let unit = if rows == 1 { "row" } else { "rows" }
+    if count.first { return "${prql_number(rows)} $unit" }
+    let .Some(old) = before else { return "${prql_number(rows)} $unit" }
+    if old == rows { "" } else { "${prql_number(old)} → ${prql_number(rows)} $unit" }
+}
+
+priv fn prql_count_due(s: State) -> bool {
+    if s.counter.busy { return true }
+    if s.active >= s.tabs.len() || !prql_follows(s, s.active) { return false }
+    let f = s.tabs[s.active].meta.follow
+    f.next < f.counted.len()
+}
+
+// The same steps can mean another table in another tab.
+priv fn prql_count_key(t: Tab, sql: str) -> str {
+    let d = t.meta.info.defaults
+    "${d.catalog}\n${d.schema}\n${d.search_path}\n${binding(t)}\n$sql"
+}
+
+priv fn prql_count_poll(mut s: State) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    let now = std.sys.Clock.now()
+    if s.counter.busy {
+        let wanted = s.tabs[i].meta.info.id == s.counter.tab && s.tabs[i].meta.follow.next < s.tabs[i].meta.follow.counted.len() &&
+            prql_count_key(s.tabs[i], s.tabs[i].meta.follow.counted[s.tabs[i].meta.follow.next].sql) == s.counter.sql
+        if !Duck.ready(s.counter.id) {
+            if !wanted || now >= s.counter.until { Duck.cancel(s.counter.id) }
+            return
+        }
+        s.counter.busy = false
+        if !wanted { return }
+        let buf = Vec.filled<u8>(CELL_BYTES, 0)
+        let error = read_value(s.counter.id, 0, 0, 0, mut buf) ?? ""
+        let rows: Option<u64> = try std.num.parse_u64(metadata(s.counter.id, 5, 0, 0, mut buf))
+        if error.is_empty() && rows is .Some(n) { s.counter.known.insert(s.counter.sql.clone(), n); prql_counted(mut s.tabs[i], .Some(n)) }
+        else { prql_counted(mut s.tabs[i], .None) }
+    }
+    // What is known already costs nothing.
+    loop {
+        if !prql_count_due(s) { return }
+        let step = s.tabs[i].meta.follow.counted[s.tabs[i].meta.follow.next]
+        let known = s.counter.known.lookup(prql_count_key(s.tabs[i], step.sql))
+        // A temporary table only exists in the session of the tab.
+        if step.sql.is_empty() || s.tabs[i].meta.info.used_session_state { prql_counted(mut s.tabs[i], .None); continue }
+        if known is .Some(n) { let rows = n; prql_counted(mut s.tabs[i], .Some(rows)); continue }
+        break
+    }
+    if s.db == 0 || catalog_busy(s) { return }
+    let defaults = s.tabs[i].meta.info.defaults.clone()
+    let same = s.counter.defaults.catalog == defaults.catalog && s.counter.defaults.schema == defaults.schema && s.counter.defaults.search_path == defaults.search_path
+    if s.counter.id != 0 && !same { Duck.close(s.counter.id); s.counter.id = 0 }
+    if s.counter.id == 0 { s.counter.id = Duck.session(s.db); s.counter.defaults = defaults.clone() }
+    if s.counter.id == 0 { return }
+    let step = s.tabs[i].meta.follow.counted[s.tabs[i].meta.follow.next].sql.clone()
+    if !defaults.catalog.is_empty() && !(restore_session(s.counter.id, defaults) ?? false) { prql_counted(mut s.tabs[i], .None); return }
+    let path = binding(s.tabs[i])
+    Duck.follow(s.counter.id)
+    s.counter.busy = prql_count_start(s.counter.id, if path.is_empty() { "alias:" } else { path }, "SELECT count(*) FROM ($step\n)") ?? false
+    s.counter.tab = s.tabs[i].meta.info.id
+    s.counter.sql = prql_count_key(s.tabs[i], step)
+    s.counter.until = now + PRQL_COUNT_NS
+    if !s.counter.busy { prql_counted(mut s.tabs[i], .None) }
+}
+
+priv fn prql_count_start(id: u64, path: str, sql: str) -> bool needs { Duck } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let blank = std.ffi.CStr.from_str("")?
+        Duck.start(id, std.ffi.CStr.from_str(path)?, std.ffi.CStr.from_str(sql)?, blank, 0, false, 0, 1)
+    }
+}
+
+// The next step has its rows, or stays without them.
+priv fn prql_counted(mut t: Tab, rows: Option<u64>) {
+    let i = t.meta.follow.next
+    let step = t.meta.follow.counted[i].clone()
+    if step.first { t.meta.follow.rows = .None }
+    let before = t.meta.follow.rows
+    t.meta.follow.rows = rows
+    t.meta.follow.next = i + 1
+    t.meta.follow.labels.retain { label => label.end != step.end }
+    let .Some(n) = rows else { return }
+    let text = prql_count_text(step, n, before)
+    if text.is_empty() { return }
+    t.meta.follow.labels.push(PrqlLabel { end: step.end, text: move text, growing: step.joins && (before is .Some(old)) && n > (before ?? 0) })
+}
+
+// The labels in front of a change still hold, and so do those of other queries.
+// The rest comes back with new numbers, so nothing flickers while somebody
+// types. This needs the steps from before the change.
+priv fn prql_edited(mut t: Tab, at: u64, removed: u64, inserted: u64) {
+    let current: Option<u64> = .None
+    let others: Vec<(u64, u64)> = []
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        // Everything below can use a definition.
+        if prql_begin(pipeline) <= at { current = if prql_shows(pipeline) { .Some(prql_begin(pipeline)) } else { .None } }
+        else if current.is_some() && prql_begin(pipeline) >= at + removed { others.push((pipeline.steps[0].start, prql_end(pipeline))) }
+    }
+    let kept: Vec<PrqlLabel> = []
+    for label in t.meta.follow.labels {
+        if label.end < at { kept.push(label.clone()) }
+        else if others.any({ range => label.end > range.0 && label.end <= range.1 }) {
+            kept.push(PrqlLabel { end: label.end + inserted - removed, text: label.text.clone(), growing: label.growing })
+        }
+    }
+    t.meta.follow.labels = move kept
+    t.meta.follow.counted = []
+    t.meta.follow.next = 0
+}
+
+// The steps can be other ones than before, for example after a paste.
+priv fn prql_keep_counted(mut t: Tab) {
+    let ends: Vec<u64> = []
+    for step in t.meta.follow.counted { ends.push(step.end) }
+    t.meta.follow.labels.retain { label => ends.contains(label.end) }
+}
+
+priv fn prql_label(t: Tab, line: u64) -> Option<PrqlLabel> {
+    if !is_prql(t) { return .None }
+    for label in t.meta.follow.labels { if label.end <= t.doc.len() && line_at(t, label.end) == line { return .Some(label.clone()) } }
+    .None
+}
+
+priv fn prql_follows(s: State, i: u64) -> bool { s.prefs.live && is_prql(s.tabs[i]) && s.tabs[i].meta.follow.ready }
+
+priv fn prql_follow_due(s: State) -> bool {
+    if !prql_follows(s, s.active) { return false }
+    let t = s.tabs[s.active]
+    let f = t.meta.follow
+    f.lost || f.later.is_some() || f.caret != t.selection.caret || f.rev != t.doc.rev() + 1 || f.wanted != f.shown
+}
+
+// Where these steps end in the text of now, if the rows on screen or the ones to
+// come are from them.
+priv fn prql_note_place(mut t: Tab, text: str, end: u64) {
+    if text.is_empty() { return }
+    let rev = t.doc.rev() + 1
+    if text == t.meta.follow.rows_of { t.meta.follow.at = end; t.meta.follow.at_rev = rev }
+    if text == t.meta.follow.run { t.meta.follow.run_end = end; t.meta.follow.run_rev = rev }
+}
+
+// Looks which step the cursor is in, and has it compiled if it is another one.
+priv fn prql_follow_cursor(mut s: State, i: u64) {
+    if !prql_follows(s, i) || s.tabs[i].selection.anchor != s.tabs[i].selection.caret { return }
+    let caret = s.tabs[i].selection.caret
+    let rev = s.tabs[i].doc.rev() + 1
+    if s.tabs[i].meta.follow.caret == caret && s.tabs[i].meta.follow.rev == rev { return }
+    s.tabs[i].meta.follow.caret = caret
+    s.tabs[i].meta.follow.rev = rev
+    let .Some(range) = prql_up_to(s.tabs[i], caret) else { return }
+    // `select {}` is only on its way to be a step. DuckDB would show a column of NULL.
+    let step = s.tabs[i].doc.text()[range.step.start..range.step.end].clone().replace(" ", "")
+    s.tabs[i].meta.follow.empty = step.replace("\n", "") is "select{}" | "aggregate{}"
+    if s.tabs[i].meta.follow.empty {
+        // The rows on screen are from the steps in front of it.
+        if range.step.start > 0 && prql_up_to(s.tabs[i], range.step.start - 1) is .Some(before) { prql_note_place(mut s.tabs[i], before.text, before.step.end) }
+        return
+    }
+    prql_note_place(mut s.tabs[i], range.text, range.step.end)
+    s.tabs[i].meta.follow.end = range.step.end
+    s.tabs[i].meta.follow.end_rev = rev
+    s.tabs[i].meta.follow.line = line_at(s.tabs[i], range.step.end) + 1
+    s.tabs[i].meta.follow.whole = range.whole
+    if range.text == s.tabs[i].meta.follow.wanted { return }
+    s.tabs[i].meta.follow.wanted = range.text.clone()
+    s.tabs[i].dirty = true
+}
+
+priv fn prql_follow_run(mut s: State) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    if !prql_follows(s, i) || s.history.open || s.exporting.open { return }
+    let f = s.tabs[i].meta.follow.clone()
+    if f.later.is_some() { return }
+    if f.lost && f.wanted == f.shown { prql_restore(mut s); return }
+    if f.wanted == f.shown || f.part != f.wanted || s.tabs[i].ticket != 0 || s.tabs[i].dirty { return }
+    if f.sql.is_empty() {
+        // The editor marks what is wrong with it. The rows are from before.
+        s.tabs[i].meta.follow.shown = f.wanted.clone()
+        s.tabs[i].meta.follow.problem = PRQL_BROKEN.clone()
+        return
+    }
+    if s.grid.busy {
+        // A step that nobody looks at any more. A run by the user goes on.
+        if s.tabs[i].meta.kept.is_some() { s.tabs[i].meta.follow.superseded = true; Duck.cancel(s.grid.id) }
+        return
+    }
+    if s.chart.busy || database_unavailable(s) || !acquire(mut s) { return }
+    s.tabs[i].meta.follow.shown = f.wanted.clone()
+    s.tabs[i].meta.sensitive = remote_sensitive_sql(f.sql)
+    s.tabs[i].meta.follow.run = f.wanted.clone()
+    s.tabs[i].meta.follow.run_end = f.end
+    s.tabs[i].meta.follow.run_rev = f.end_rev
+    prql_follow_start(mut s, f.sql, false)
+}
+
+priv fn prql_follow_start(mut s: State, sql: str, again: bool) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    let before = Grid { id: s.grid.id, headers: s.grid.headers.clone(), types: s.grid.types.clone(), widths: s.grid.widths.clone(),
+        rows: s.grid.rows.clone(), columns: s.grid.columns.clone(), total: s.grid.total, offset: s.grid.offset, top: s.grid.top,
+        left: s.grid.left, elapsed: s.grid.elapsed, stale: s.grid.stale, order: s.grid.order.clone(), filter: s.grid.filter.clone(),
+        applied: s.grid.applied.clone(), error: s.grid.error.clone(), job: "query" }
+    let path = binding(s.tabs[i])
+    s.tabs[i].meta.follow.run_sql = sql.clone()
+    s.tabs[i].meta.follow.superseded = false
+    Duck.follow(s.grid.id)
+    let from = if path.is_empty() { "alias:" } else { path }
+    if again { reload_grid(mut s.grid, from, sql) } else { run_query(mut s.grid, from, sql) }
+    if s.grid.busy { s.tabs[i].meta.kept = .Some(move before) }
+}
+
+// Reads the rows on screen again, after a failed step took them from the
+// session. Without them, the table could not sort, scroll or show a long value.
+priv fn prql_restore(mut s: State) needs { Duck, std.sys.Clock } {
+    let i = s.active
+    if s.grid.busy || s.chart.busy || database_unavailable(s) || !acquire(mut s) { return }
+    s.tabs[i].meta.follow.lost = false
+    let sql = s.tabs[i].meta.follow.good.clone()
+    if sql.is_empty() || s.grid.id == 0 { return }
+    s.tabs[i].meta.follow.restoring = true
+    // The run keeps the order, the search and the place in the table.
+    s.grid.stale = false
+    prql_follow_start(mut s, sql, true)
+    if !s.grid.busy { s.tabs[i].meta.follow.restoring = false; s.grid.stale = true }
+}
+
+// Returns true if the step has no data, and the table has its old rows again.
+priv fn prql_followed(mut t: Tab, mut g: Grid) -> bool needs { Duck } {
+    let .Some(before) = std.mem.replace(mut t.meta.kept, .None) else { return false }
+    let restoring = std.mem.replace(mut t.meta.follow.restoring, false)
+    let current = t.meta.follow.wanted == t.meta.follow.run
+    if g.error.is_empty() {
+        t.meta.follow.good = t.meta.follow.run_sql.clone()
+        t.meta.follow.lost = false
+        if restoring { return false }
+        t.meta.follow.rows_of = t.meta.follow.run.clone()
+        // The cursor can be in another step by now, and the text can be another.
+        t.meta.follow.at = t.meta.follow.run_end
+        t.meta.follow.at_rev = t.meta.follow.run_rev
+        if current { t.meta.follow.problem = "" }
+        return false
+    }
+    let error = g.error.clone()
+    let cancelled = error.starts_with("Query cancelled")
+    let superseded = cancelled && t.meta.follow.superseded
+    let had_rows = before.error.is_empty() && !before.headers.is_empty() && (!before.stale || t.meta.follow.lost)
+    // A source can be gone since this step started.
+    let check = g.check_inputs || before.check_inputs
+    g = move before
+    g.check_inputs = check
+    if had_rows && Duck.count(g.id, 25) == 0 {
+        g.stale = true
+        // Only once, unless another step came first: the same query fails again.
+        t.meta.follow.lost = !restoring || superseded
+        if restoring && !superseded { t.meta.follow.problem = "Last result. Run the query to sort or search it again." }
+    }
+    if superseded { t.meta.follow.shown = ""; return true }
+    if restoring || !current { return true }
+    if cancelled { t.meta.follow.problem = "Last result. The step was stopped."; return true }
+    let paused = error.starts_with("This step cannot follow")
+    t.meta.follow.problem = if paused { "Live is paused, as this step reads remote data or has effects" } else { PRQL_BROKEN.clone() }
+    if !paused && prql_error_here(t).is_none() { prql_blame(mut t, error) }
+    true
+}
+
+// Run was pressed while a step was running for the cursor. It stops that one.
+priv fn prql_run_later(mut s: State, current: bool) -> bool needs { Duck } {
+    let i = s.active
+    if !s.grid.busy || s.tabs[i].meta.kept.is_none() { return false }
+    s.tabs[i].meta.follow.later = .Some(PrqlLater { current, rev: s.tabs[i].doc.rev() })
+    s.tabs[i].meta.follow.superseded = true
+    Duck.cancel(s.grid.id)
+    true
+}
+
+// Somebody pressed Cancel, or went to another tab.
+priv fn prql_stop_waiting(mut t: Tab) {
+    t.meta.follow.later = .None
+    t.meta.follow.superseded = false
+}
+
+priv fn prql_run_waiting(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let i = s.active
+    let .Some(later) = s.tabs[i].meta.follow.later else { return }
+    if s.grid.busy || s.chart.busy { return }
+    let same = later.rev == s.tabs[i].doc.rev()
+    let current = later.current
+    s.tabs[i].meta.follow.later = .None
+    if same { run_editor(mut s, current) } else { s.status = "The query has changed. Press Run again." }
+}
+
+// DuckDB speaks about the generated SQL. Mark the name that it does not know, or
+// the step at the cursor.
+priv fn prql_blame(mut t: Tab, error: str) {
+    // The first line can be about the generated SQL: "Line 1, statement 1".
+    let lines = error.split("\n")
+    let line = lines[if lines.len() > 1 && lines[0].starts_with("Line ") && lines[0].contains(", statement ") { 1 } else { 0 }].clone()
+    for kind in ["Binder Error: ", "Catalog Error: ", "Conversion Error: ", "Parser Error: "] { line = std.text.strip_prefix(line, kind) ?? line.clone() }
+    let span = flowscope.Span { start: 0, end: t.doc.len() }
+    if prql_up_to(t, t.selection.caret) is .Some(range) { span = range.step }
+    let quoted = error.split("\"")
+    for i in 0..quoted.len() {
+        if i % 2 == 0 || quoted[i].is_empty() { continue }
+        let found: Option<flowscope.Span> = .None
+        for token in t.tokens {
+            if token.end > t.meta.follow.wanted.len() { break }
+            // Not in another query.
+            if token.start < span.start && t.meta.follow.wanted[token.start..token.end] != token.text { continue }
+            if token.ident() && same_name(prql_unquoted(token), quoted[i]) { found = .Some(token.span()) }
+        }
+        if found is .Some(place) { span = place; break }
+    }
+    let issues = [prql_issue(PrqlResult { error: move line, start: span.start, end: span.end })].to_vec()
+    for issue in t.issues { issues.push(issue.clone()) }
+    t.issues = move issues
+}
+
+// The error of the query at the cursor, or of a definition. Those of the other
+// queries say nothing about it.
+priv fn prql_error_here(t: Tab) -> Option<flowscope.Issue> {
+    let (here, _) = prql_query_at(t, t.selection.caret)
+    let others: Vec<(u64, u64)> = []
+    for pipeline in prql_pipelines(t.tokens.view_of()) {
+        if prql_shows(pipeline) && pipeline.steps[0].start != here { others.push((pipeline.steps[0].start, prql_end(pipeline))) }
+    }
+    for issue in t.issues {
+        let at = editor_problem_span(issue).start
+        if issue.severity == "error" && !(others.any { range => at >= range.0 && at < range.1 }) { return .Some(issue.clone()) }
+    }
+    .None
+}
+
+priv fn prql_state(s: State) -> str {
+    let label = prql_live_label(s)
+    if label.is_empty() { prql_summary(s.tabs[s.active]) } else { move label }
+}
+
+priv fn prql_live_label(s: State) -> str {
+    let f = s.tabs[s.active].meta.follow
+    if !prql_follows(s, s.active) || f.shown.is_empty() { return "" }
+    if f.empty { return PRQL_EMPTY.clone() }
+    if f.problem == PRQL_BROKEN {
+        let t = s.tabs[s.active]
+        if prql_error_here(t) is .Some(issue) { return "Last result. Line ${line_at(t, editor_problem_span(issue).start) + 1}: ${issue.message}" }
+    }
+    if !f.problem.is_empty() { return f.problem.clone() }
+    if f.whole { "Live: all steps" } else { "Live: after line ${f.line}" }
+}
+
+priv fn prql_toggle_live(mut s: State) {
+    let i = s.active
+    if !is_prql(s.tabs[i]) { return }
+    let on = prql_follows(s, i)
+    s.prefs.live = !on
+    s.dirty = true
+    s.tabs[i].meta.follow = PrqlFollow { ready: true }
+}
+
+// Another tab may have changed the data since the last look.
+priv fn prql_returned(mut s: State) needs { Duck } {
+    let i = s.active
+    if !is_prql(s.tabs[i]) || s.db == 0 { return }
+    let writes = Duck.count(s.db, 22) + Duck.count(s.db, 23)
+    if s.counter.writes != writes { s.counter.known.clear(); s.counter.writes = writes }
+    if s.tabs[i].meta.follow.writes == writes { return }
+    s.tabs[i].meta.follow.writes = writes
+    if !prql_follows(s, i) { return }
+    s.tabs[i].meta.follow.shown = ""
+    s.tabs[i].meta.follow.next = 0
+    s.tabs[i].dirty = true
+}

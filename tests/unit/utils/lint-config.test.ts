@@ -11,6 +11,7 @@ import {
 
 const makePrefs = (overrides: Partial<EditorPreferences> = {}): EditorPreferences => ({
   formatOnRun: false,
+  prqlLive: true,
   fontSize: 0.875,
   fontWeight: 'regular',
   minimap: false,

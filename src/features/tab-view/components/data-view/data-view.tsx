@@ -1,5 +1,6 @@
 import { DataLoadingOverlay } from '@components/data-loading-overlay';
 import { RowCountAndPaginationControl } from '@components/row-count-and-pagination-control/row-count-and-pagination-control';
+import type { TableContextMenuTarget } from '@components/table/model';
 import { Table } from '@components/table/table';
 import {
   updateTabDataViewColumnSizesCache,
@@ -10,16 +11,20 @@ import type { UseChartDataResult, UseSmallMultiplesDataResult } from '@features/
 import { useColumnSummary } from '@features/tab-view/hooks';
 import { copyTableColumns } from '@features/tab-view/utils';
 import { Button, Center, Group, Loader, Stack, Text } from '@mantine/core';
-import { useDebouncedValue, useDidUpdate } from '@mantine/hooks';
+import { useDebouncedValue, useDidUpdate, useLocalStorage } from '@mantine/hooks';
 import { ChartConfig, ViewMode } from '@models/chart';
 import { DataAdapterApi, DataTableSlice, GetDataTableSliceReturnType } from '@models/data-adapter';
 import { DBColumn } from '@models/db';
+import { LOCAL_STORAGE_KEYS } from '@models/local-storage';
 import { MAX_DATA_VIEW_PAGE_SIZE, TabId, TabType } from '@models/tab';
 import { useAppStore } from '@store/app-store';
 import { IconCancel, IconClipboardSmile } from '@tabler/icons-react';
 import { formatStringsAsMDList } from '@utils/pretty';
+import type { PrqlStepRequest } from '@utils/prql/steps';
 import { setDataTestId } from '@utils/test-id';
 import { lazy, RefObject, Suspense, useCallback, useRef, useState } from 'react';
+
+import { PrqlResultMenu } from '../prql-result-menu';
 
 // Lazy load ChartView to reduce initial bundle size (~200KB for recharts)
 const ChartView = lazy(() =>
@@ -41,6 +46,8 @@ interface DataViewProps {
   onViewModeChange?: (mode: ViewMode) => void;
   /** Ref to the chart container for export functionality */
   chartRef?: RefObject<HTMLDivElement | null>;
+  /** For PRQL, whose queries can get another step from a click. */
+  onAddStep?: (request: PrqlStepRequest) => void;
   chartDataResult: UseChartDataResult;
   smallMultiplesResult: UseSmallMultiplesDataResult;
 }
@@ -55,6 +62,7 @@ export const DataView = ({
   onChartConfigChange,
   onViewModeChange,
   chartRef,
+  onAddStep,
   chartDataResult,
   smallMultiplesResult,
 }: DataViewProps) => {
@@ -333,6 +341,13 @@ export const DataView = ({
     ],
   );
 
+  const [menuTarget, setMenuTarget] = useState<TableContextMenuTarget | null>(null);
+  const [hasUsedMenu, setHasUsedMenu] = useLocalStorage({
+    key: LOCAL_STORAGE_KEYS.PRQL_RESULT_MENU_USED,
+    defaultValue: false,
+  });
+  const isHintShown = !!onAddStep && !hasUsedMenu;
+
   return (
     <Stack className="gap-0 h-full overflow-hidden">
       {/* Loading overlay */}
@@ -415,13 +430,30 @@ export const DataView = ({
               onCellSelectChange={resetColumnAggregate}
               onSelectedColsCopy={hasDataSourceError ? undefined : handleCopyTableColumns}
               onColumnResizeChange={onColumnResizeChange}
+              onContextMenu={onAddStep && setMenuTarget}
             />
+            {onAddStep && (
+              <PrqlResultMenu
+                target={menuTarget}
+                schema={dataAdapter.currentSchema}
+                onClose={() => setMenuTarget(null)}
+                onAddStep={(request) => {
+                  setHasUsedMenu(true);
+                  onAddStep(request);
+                }}
+              />
+            )}
           </div>
           <Group
             align="center"
-            justify="end"
+            justify={isHintShown ? 'space-between' : 'end'}
             className="border-t px-2 pt border-borderPrimary-light dark:border-borderPrimary-dark h-[34px]"
           >
+            {isHintShown && (
+              <Text c="text-secondary" className="text-sm">
+                Right-click a value or a column to add a step
+              </Text>
+            )}
             {columnTotal !== null && (
               <Text c="text-primary" className="text-sm">
                 {columnAggType.toUpperCase()}: {columnTotal}

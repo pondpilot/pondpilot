@@ -1,0 +1,115 @@
+namespace pond
+
+test "editor chord comments, removes and undoes on the original script with Spotlight focus" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "Query", "SELECT 1")
+        let scene = spotlight_scene(mut s)
+        let code = editor_id().child("code")
+        let ctrl = ui.Mods { cmd: true }
+        scene_test_click(mut scene, mut s, code)
+        spotlight_test_search(mut scene, mut s, "")
+        assert s.dialog.spotlight.chord_until != 0
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'c' }, mods: ctrl })
+        assert s.dialog.kind.is_empty() && scene.focused() == code
+        assert s.tabs[s.active].doc.text() == "-- SELECT 1" && s.dirty
+        spotlight_test_search(mut scene, mut s, "")
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'u' }, mods: ctrl })
+        assert s.tabs[s.active].doc.text() == "SELECT 1"
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'z' }, mods: ctrl })
+        assert s.tabs[s.active].doc.text() == "-- SELECT 1"
+    }
+}
+
+test "the editor publishes the current selection once after the outgoing field releases the IME" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "Query", "SELECT '🦆'")
+        let scene = spotlight_scene(mut s)
+        let code = editor_id().child("code")
+        scene_test_click(mut scene, mut s, code)
+        spotlight_test_search(mut scene, mut s, "")
+        let window = ui.Window.headless(.Dark)
+        window.core.ime_cursor = ui.ImeCursor.at(ui.Rect.zero(), 0, 0)
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+        assert scene.focused() == code && s.focused && s.editor_cursor_pending
+        assert editor_frame_cursor(mut s, window) is .None && s.editor_cursor_pending
+        window.core.ime_cursor = ui.ImeCursor.inactive()
+        window.core.ime_dirty = true
+        assert editor_frame_cursor(mut s, window) is .None && s.editor_cursor_pending
+        window.core.ime_dirty = false
+        window.core.cancel_ime = true
+        assert editor_frame_cursor(mut s, window) is .None && s.editor_cursor_pending
+        window.core.cancel_ime = false
+        editor_select(mut s.tabs[s.active], 11, 15)
+        let .Some(cursor) = editor_frame_cursor(mut s, window) else { assert false; return }
+        assert cursor.active == 1 && cursor.sel_start == 11 && cursor.sel_end == 13
+        assert editor_frame_cursor(mut s, window) is .None && !s.editor_cursor_pending
+        s.editor_cursor_pending = true
+        spotlight_test_search(mut scene, mut s, "")
+        assert editor_frame_cursor(mut s, window) is .None && !s.editor_cursor_pending
+    }
+}
+
+test "editor chord is disarmed by search, list navigation, timeout and other focus" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        let scene = spotlight_scene(mut s)
+        spotlight_test_search(mut scene, mut s, "")
+        assert s.dialog.spotlight.chord_until == 0
+        spotlight_test_key(mut scene, mut s, .Escape)
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 't' }, mods: ui.Mods { cmd: true } })
+        spotlight_test_search(mut scene, mut s, "queries")
+        assert s.dialog.spotlight.chord_until == 0
+        spotlight_test_key(mut scene, mut s, .Escape)
+        spotlight_test_search(mut scene, mut s, "")
+        spotlight_test_key(mut scene, mut s, .Down)
+        assert s.dialog.spotlight.chord_until == 0
+        spotlight_test_key(mut scene, mut s, .Escape)
+        spotlight_test_search(mut scene, mut s, "")
+        assert s.dialog.spotlight.chord_until > 0
+        s.dialog.spotlight.chord_until = 1
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Tick, mut cmds)
+        assert s.dialog.kind == "spotlight" && s.dialog.spotlight.chord_until == 0
+    }
+}
+
+test "editor chord for tab reordering keeps the active document and clamps both ends" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "A", "SELECT 1")
+        new_script(mut s, "B", "SELECT 2")
+        let scene = spotlight_scene(mut s)
+        let code = editor_id().child("code")
+        scene_test_click(mut scene, mut s, code)
+        let mods = ui.Mods { cmd: true, shift: true }
+        for _ in 0..2 {
+            scene_test_input(mut scene, mut s, .Key { key: .PageUp, mods })
+            assert s.active == 0 && s.tabs[0].doc.text() == "SELECT 2" && scene.focused() == code
+        }
+        for _ in 0..2 {
+            scene_test_input(mut scene, mut s, .Key { key: .PageDown, mods })
+            assert s.active == 1 && s.tabs[1].doc.text() == "SELECT 2" && scene.focused() == code
+        }
+    }
+}
+
+test "start guide release notes restore focus on narrow and wide windows" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        for width in [850.0f32, 1440.0] {
+            let s = restore("", "")
+            s.live_width = width
+            s.live_height = 900.0
+            let scene = ui.Scene.open<Msg>(4096, width, s.live_height)
+            scene.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+            let button = guide_release_id(s)
+            scene_test_click(mut scene, mut s, button)
+            assert s.settings.open && s.settings.page == .WhatsNew
+            spotlight_test_key(mut scene, mut s, .Escape)
+            assert !s.settings.open && scene.focused() == button
+        }
+    }
+}

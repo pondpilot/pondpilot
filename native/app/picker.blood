@@ -1,0 +1,177 @@
+namespace pond
+
+// Kept only in the live window. Block conflicting edits while the chooser
+// is open, but keep autosave, ownership checks and in-flight jobs running.
+priv enum PickerAction {
+    Open, Browse
+    Relink { alias: str }
+    Export { quick: bool }
+    Write { chart: bool }
+}
+
+priv struct Picker {
+    kind: str = ""
+    name: str = ""
+    action: PickerAction = .Open
+    handle: u64 = 0
+    content: Vec<u8> = []
+    manual: bool = false
+    since: u64 = 0
+    late: bool = false
+    replace: Option<std.sys.Stat> = .None
+    error: str = ""
+}
+
+priv fn choose_input(mut s: State, kind: str) {
+    s.picker = Picker { kind: kind.clone() }
+}
+
+priv fn write_export(mut s: State, name: str, move content: Vec<u8>, chart: bool = false) {
+    s.picker = Picker { kind: "save", name: name.clone(), action: .Write { chart }, content: move content }
+}
+
+priv fn picker_cancel(mut s: State) needs { Duck } {
+    picker_close(mut s.picker)
+    if s.picker.action is .Export { quick } && quick { s.exporting.open = false }
+    s.picker = Picker {}
+}
+
+priv fn picker_fallback(mut s: State, reason: str) needs { Duck } {
+    picker_close(mut s.picker)
+    let hint = if reason.is_empty() { "" } else { "$reason Enter the full path." }
+    match s.picker.action {
+        .Open | .Relink { .. } => {
+            show_dialog(mut s, "path")
+            if s.picker.action is .Relink { alias } { s.dialog.key = alias.clone() }
+            s.dialog.error = move hint
+        }
+        .Browse | .Export { .. } => s.exporting.error = move hint
+        .Write { .. } => {
+            s.picker.manual = true
+            s.picker.error = move hint
+            return
+        }
+    }
+    s.picker = Picker {}
+}
+
+priv fn picker_relink(mut s: State, alias: str, path: str) needs { std.sys.Fs } {
+    let resolved = std.sys.Fs.resolve(path) ?? path.clone()
+    close_dialog(mut s)
+    refresh_source(mut s, alias, SourceChange { path: move resolved })
+}
+
+priv fn picker_selected(mut s: State, paths: Vec<str>) needs { Duck, std.sys.Fs, std.sys.Clock, Exporter } {
+    if s.picker.action is .Write { .. } {
+        s.picker.name = paths[0].clone()
+        picker_document(mut s, paths[0], true)
+        return
+    }
+    let request = std.mem.replace(mut s.picker, Picker {})
+    match request.action {
+        .Open => {
+            close_dialog(mut s)
+            for i in 0..paths.len() { import_path(mut s, paths[i], i + 1 == paths.len()) }
+        }
+        .Relink { alias } => picker_relink(mut s, alias, paths[0])
+        .Browse | .Export { .. } => {
+            s.exporting.path = paths[0].clone()
+            s.exporting.approved = (try std.sys.Fs.lstat(paths[0])).ok()
+            if request.action is .Export { .. } { export_save(mut s, false) }
+        }
+        .Write { .. } => ()
+    }
+}
+
+priv fn picker_finish(mut s: State, move result: SelectionResult) needs { Duck, std.sys.Fs, std.sys.Clock, Exporter } {
+    match move result {
+        .Waiting => ()
+        .Unavailable => picker_fallback(mut s, "File chooser unavailable.")
+        .Failed => picker_fallback(mut s, "File selection failed.")
+        .Cancelled => picker_cancel(mut s)
+        .Selected { paths } => {
+            picker_close(mut s.picker)
+            picker_selected(mut s, paths)
+        }
+    }
+}
+
+priv fn picker_tick(mut s: State) needs { Duck, std.sys.Fs, std.sys.Clock, Exporter } {
+    if s.picker.kind.is_empty() || s.picker.manual { return }
+    let result = picker_result(mut s.picker, s.host)
+    if result is .Waiting { picker_wait(mut s.picker, std.sys.Clock.now()) }
+    picker_finish(mut s, move result)
+}
+
+// The system chooser needs no announcement. A Linux desktop may fail to show
+// it, so offer to enter a path when there is still no answer after a second.
+priv fn picker_wait(mut picker: Picker, now: u64) {
+    if picker.since == 0 { picker.since = now }
+    picker.late = now - picker.since >= 1000000000
+}
+
+priv fn picker_shown(picker: Picker) -> bool { !picker.kind.is_empty() && (picker.manual || picker.late) }
+
+priv fn picker_message(mut s: State, msg: Msg) -> bool needs { Duck, std.sys.Fs } {
+    if s.picker.kind.is_empty() { return false }
+    match msg {
+        .Quit => { picker_cancel(mut s); return false }
+        .Tick | .Poll | .Size { .. } | .Flush => return false
+        .Dismiss => picker_cancel(mut s)
+        .Confirm => {
+            if !s.picker.manual { picker_fallback(mut s, "") }
+            else if s.picker.replace.is_none() {
+                let path = s.picker.name.clone()
+                picker_document(mut s, path, false)
+            }
+        }
+        .PickerReplace => if s.picker.manual && s.picker.replace.is_some() {
+            let path = s.picker.name.clone()
+            picker_document(mut s, path, false)
+        }
+        .DialogText { text, .. } => if s.picker.manual && s.picker.replace.is_none() {
+            s.picker.name = text.clone()
+            s.picker.error = ""
+        }
+        _ => ()
+    }
+    true
+}
+
+// Until the system chooser answers, nothing behind it takes a press or a key.
+priv fn picker_shield(s: State, mut v: ui.View<Msg>) {
+    v.col("shield", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
+        v.stack("cover", ui.Box { h: .Fixed { pt: v.height() },
+            style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) }) }) { mut v =>
+            v.describe_dialog()
+            app_keys(s, mut v)
+        }
+    }
+}
+
+priv fn picker_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let replacing = s.picker.replace.is_some()
+    let title = if replacing { "Replace file?" } else if s.picker.manual { "Save file" } else { "Waiting for the file chooser" }
+    let frame = DialogFrame { key: "picker", width: DIALOG_FORM, top: std.num.clamp((v.height() - 220.0) * 0.4, 16.0, 220.0) }
+    modal(s, p, mut v, frame) { mut v =>
+        dialog_title(mut v, p, title)
+        if replacing {
+            help_line(mut v, p, "existing", "This file already exists. Replacing it will overwrite its contents.")
+            v.text_box("path", s.picker.name, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+        } else if s.picker.manual {
+            let spec = line_field(p, mut v)
+            v.field("value", "Destination", s.picker.name, spec) { move text => .DialogText { text: move text, detail: false } }
+            v.on_key(.Enter, ui.Mods {}, .Confirm)
+            if !s.picker.error.is_empty() {
+                v.text_box("error", s.picker.error, .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
+            }
+        } else { help_line(mut v, p, "hint", "Choose a location in the system dialog or enter the path here.") }
+        if replacing {
+            v.row("actions", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center }) { mut v =>
+                stretch(mut v)
+                v.button_styled("cancel", "Cancel", v.style(button(p, false)), .Dismiss)
+                v.button_styled("replace", "Replace file", v.style(destructive(p)), .PickerReplace)
+            }
+        } else { dialog_actions(mut v, p, if s.picker.manual { "Save" } else { "Enter path…" }, false) }
+    }
+}

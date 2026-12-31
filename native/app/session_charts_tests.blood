@@ -1,0 +1,139 @@
+namespace pond
+
+test "charts follow their own query through parked reads, reorder, rerun and close" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        new_script(mut s, "alpha", "SELECT 'North' AS region, 11 AS sales")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        let first = s.grid.id
+        gallery_action(mut s, .Chart { action: .Open })
+        assert s.chart.open && s.chart.busy && s.tabs[0].meta.info.chart_mode
+        gallery_action(mut s, .New)
+        assert s.active == 1 && !s.chart.open && s.tabs[0].meta.parked_chart.busy
+        execute_sql(mut s, "SELECT 'West' AS region, 22 AS sales")
+        Duck.wait(s.grid.id)
+        Duck.wait(first)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some("West") && !s.chart.open
+        Duck.wait(first)
+        poll_tabs(mut s)
+        assert !has_jobs(s)
+        gallery_action(mut s, .Switch { index: 0 })
+        assert s.chart.open && s.chart.data.count == 1 && s.chart.data.keys[0] == "North"
+        assert s.chart.data.series[0].points[0].value == 11.0 && s.grid.id == first
+        reorder(mut s, 0, 1)
+        assert s.active == 1 && s.grid.id == first
+        execute_sql(mut s, "SELECT 'South' AS region, 29 AS sales")
+        assert s.grid.busy && !s.chart.open
+        switch_to(mut s, 0)
+        for j in 0..3 {
+            Duck.wait(first)
+            poll_tabs(mut s)
+        }
+        assert !has_jobs(s) && !s.chart.open
+        close_at(mut s, 0)
+        assert s.chart.open && s.chart.data.keys[0] == "South"
+        assert s.chart.data.series[0].points[0].value == 29.0
+        let saved = snapshot(s)
+        let next = State {}
+        restore_saved(mut next, move saved)
+        assert next.tabs[0].meta.info.chart_mode && next.grid.stale
+        assert !next.chart.open && !has_jobs(next) && next.grid.id == 0
+        gallery_action(mut s, .Chart { action: .Table })
+        assert !s.tabs[0].meta.info.chart_mode
+        run_editor(mut s, false)
+        Duck.wait(first)
+        poll_tabs(mut s)
+        assert !s.chart.open && !has_jobs(s) && s.grid.rows[0][0] == .Some("North")
+    }
+}
+
+test "chart returns after an explicit retry without hiding SQL errors or replaying mutations" {
+    provide { Duck, std.sys.Host } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        new_script(mut s, "retries", "SELECT * FROM unknown_table")
+        s.tabs[0].meta.info.chart_mode = true
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert !s.grid.error.is_empty() && !s.chart.open && !s.chart.busy
+        execute_sql(mut s, "CREATE TEMP TABLE revenue(region VARCHAR, amount INT); INSERT INTO revenue VALUES ('A',7); SELECT * FROM revenue")
+        for j in 0..3 { Duck.wait(s.grid.id); poll_tabs(mut s); if s.chart.busy { chart_poll(mut s) } }
+        assert s.chart.open && !has_jobs(s)
+        assert s.chart.data.count == 1 && s.chart.data.series[0].points[0].value == 7.0
+        execute_sql(mut s, "SELECT count(*) AS n FROM revenue")
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.rows[0][0] == .Some("1")
+    }
+}
+
+test "convert waits for a parked chart and preserves source order, selection and pending tab ownership" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        start_catalog(mut s)
+        defer release_grids(mut s)
+        wait_sources(mut s)
+        new_script(mut s, "setup", "CREATE TABLE ledger AS SELECT * FROM (VALUES ('North', 11), ('South', 22)) t(region, amount)")
+        run_editor(mut s, false)
+        wait_sources(mut s)
+        assert s.tables.len() == 1 && s.grid.error.is_empty()
+        let qualified = s.tables[0].qualified.clone()
+        open_object(mut s, qualified, true)
+        wait_sources(mut s)
+        assert s.grid.total == 2
+        gallery_action(mut s, .Grid { action: .Sort { col: 1, append: false } })
+        wait_sources(mut s)
+        grid_pick(mut s.grid, "row", 1, 0, ui.Mods {})
+        let session = s.grid.id
+        gallery_action(mut s, .Chart { action: .Open })
+        assert s.chart.busy
+        gallery_action(mut s, .Switch { index: 0 })
+        gallery_action(mut s, .Convert { qualified: qualified.clone(), format: "parquet" })
+        assert s.tabs.len() == 2 && s.active == 1 && s.chart.busy && !s.exporting.open
+        assert s.tabs[1].meta.convert == "parquet"
+        while s.chart.busy { Duck.wait(session); poll_app(mut s) }
+        assert s.chart.open && s.chart.data.count == 2 && s.exporting.open
+        assert s.exporting.format == "parquet" && s.exporting.total == 2 && s.tabs[1].meta.convert.is_empty()
+        assert s.grid.id == session && s.grid.order == [2] && s.grid.selection.row == 1
+        gallery_action(mut s, .Export { action: .Close })
+        gallery_action(mut s, .Chart { action: .Retry })
+        gallery_action(mut s, .Convert { qualified: qualified.clone(), format: "xlsx" })
+        assert !s.exporting.open && s.tabs[1].meta.convert == "xlsx"
+        gallery_action(mut s, .Switch { index: 0 })
+        while has_jobs(s) { Duck.wait(session); poll_app(mut s) }
+        assert s.tabs[1].meta.convert.is_empty() && !s.exporting.open
+        gallery_action(mut s, .Switch { index: 1 })
+        assert !s.exporting.open && s.chart.open && s.grid.id == session
+    }
+}
+
+test "chart Escape interrupts a pending read and leaves the original reader usable" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.db = open_database("")
+        defer release_grids(mut s)
+        new_script(mut s, "revenue", "SELECT 'South' AS region, 29 AS sales")
+        run_editor(mut s, false)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        gallery_action(mut s, .Chart { action: .Open })
+        let scene = explorer_scene(mut s)
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.chart.job == .Cancel && s.tabs[s.active].meta.info.chart_mode
+        Duck.wait(s.grid.id)
+        chart_poll(mut s)
+        assert s.chart.open && !s.chart.busy && s.chart.error == "Chart cancelled."
+        gallery_action(mut s, .Chart { action: .Retry })
+        while s.chart.busy { Duck.wait(s.grid.id); chart_poll(mut s) }
+        assert s.chart.error.is_empty() && s.chart.data.series[0].points[0].value == 29.0
+        gallery_action(mut s, .Chart { action: .Table })
+        assert !s.chart.open && s.grid.rows[0][0] == .Some("South")
+    }
+}

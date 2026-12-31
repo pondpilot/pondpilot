@@ -1,0 +1,815 @@
+namespace pond
+
+priv struct EditorJob {
+    ticket: u64
+    sql: str
+    schema: Vec<flowscope.SchemaTable> = []
+    defaults: SessionDefaults = SessionDefaults {}
+    lint: bool = true
+    severity: u64 = 2
+    disabled: Vec<str> = []
+    fix: bool = false
+    // The PRQL compiler, for a query in PRQL.
+    program: str = ""
+    // The steps up to the cursor, if their data should follow it.
+    part: str = ""
+    // Steps whose rows are counted. The compiler makes a query of each.
+    counted: Vec<PrqlCount> = []
+}
+
+priv struct EditorReport {
+    ticket: u64
+    issues: Vec<flowscope.Issue> = []
+    hidden_fixes: Vec<EditorHiddenFix> = []
+    nodes: Vec<flowscope.Node> = []
+    source_hint: str = ""
+    joins: Vec<flowscope.Edge> = []
+    fixed: Option<str> = .None
+    part: str = ""
+    part_sql: str = ""
+    counted: Vec<PrqlCount> = []
+}
+
+priv fn editor_user_table(table: flowscope.SchemaTable) -> bool {
+    if table.catalog is .Some(db) && db is "temp" | "system" { return false }
+    if table.schema is .Some(name) && name is "information_schema" | "pg_catalog" | "pg_toast" | "pg_temp_1" | "pg_toast_temp_1" { return false }
+    !(table.name.starts_with("duckdb_") || table.name.starts_with("sqlite_") || table.name.starts_with("pragma_"))
+}
+
+priv fn editor_schema_metadata(move tables: Vec<flowscope.SchemaTable>, defaults: SessionDefaults) -> flowscope.SchemaMetadata {
+    let catalog = if defaults.catalog.is_empty() { "pondpilot" } else { defaults.catalog.clone() }
+    let schema = if defaults.schema.is_empty() { "main" } else { defaults.schema.clone() }
+    tables.retain { table => editor_user_table(table) }
+    flowscope.SchemaMetadata { tables: move tables,
+        default_catalog: .Some(catalog.clone()), default_schema: .Some(schema.clone()),
+        search_path: .Some([flowscope.SchemaNamespaceHint { catalog: .Some(move catalog), schema: move schema }]) }
+}
+
+// DuckDB exposes parameters as a LIST, whose VARCHAR projection is "[x, y]".
+priv fn editor_arguments(p: str) -> str {
+    if p.starts_with("[") && p.ends_with("]") { return p[1..p.len() - 1].clone() }
+    p.clone()
+}
+
+priv fn editor_parameters(f: SqlFunction) -> str { editor_arguments(f.parameters) }
+
+priv fn editor_function_types(f: SqlFunction) -> str {
+    if f.types.is_empty() && f.result.is_empty() { return "" }
+    let types = "\n(${editor_arguments(f.types)})"
+    if !f.result.is_empty() { types.push(" → ${f.result}") }
+    move types
+}
+
+// A script is plain SQL. Its relations never grant permission to inspect a
+// path or attach a database. Show unresolved inputs without adding lint rules.
+priv fn editor_source_hint(nodes: Vec<flowscope.Node>, empty: bool) -> str {
+    let missing: Vec<str> = []
+    for node in nodes {
+        if node.node_type != "table" || node.name_spans.is_empty() { continue }
+        if !empty && node.resolution_source != .Some("unknown") { continue }
+        let qualified = node.qualified_name ?? node.label.clone()
+        let name = if qualified.starts_with("pondpilot.main.") { node.label.clone() } else { qualified.clone() }
+        if empty && name != "data" && !name.contains(".") { continue }
+        if !missing.contains(name) { missing.push(move name) }
+        if missing.len() == 4 { break }
+    }
+    if missing.is_empty() { return "" }
+    let list = std.text.join(missing, ", ")
+    "Unresolved sources    $list    Add data or choose a source"
+}
+
+priv fn analyze_sql(move job: EditorJob) -> EditorReport {
+    let empty = job.schema.is_empty()
+    let lint = std.json.object()
+    lint.push("enabled", .Bool(job.lint))
+    let rules: buf<std.json.Value> = std.buf.new()
+    for rule in job.disabled { rules.push(.Str(rule.clone())) }
+    lint.push("disabledRules", .List(move rules))
+    if job.fix {
+        // Edits for separate findings can touch the same text. FlowScope
+        // applies them in passes and keeps a pass only if it still parses.
+        let result = flowscope.fix_sql(job.sql, "duckdb", lint.finish(), flowscope.FixOptions { include_unsafe: true })
+        return EditorReport { ticket: job.ticket, fixed: if result.changed { .Some(move result.sql) } else { .None } }
+    }
+    let result = flowscope.analyze_at(flowscope.AnalyzeRequest {
+        sql: move job.sql, dialect: "duckdb",
+        schema: if job.schema.is_empty() { .None } else { .Some(editor_schema_metadata(move job.schema, job.defaults)) },
+        options: .Some(flowscope.AnalysisOptions { lint: .Some(lint.finish()) })
+    }, 0)
+    let issues: Vec<flowscope.Issue> = []
+    let hidden: Vec<EditorHiddenFix> = []
+    for issue in move result.issues {
+        if !issue.code.starts_with("LINT_") {
+            if issue.severity == "error" { issues.push(move issue) }
+            continue
+        }
+        if !job.lint || job.disabled.contains(issue.code) { continue }
+        if issue.severity == "error" || job.severity == 2 || (job.severity == 1 && issue.severity == "warning") {
+            issues.push(move issue)
+        } else if editor_fixable(issue) {
+            hidden.push(EditorHiddenFix { before: issues.len(), issue: move issue })
+        }
+    }
+    result.nodes.retain { node => node.node_type is "cte" | "view" | "table" }
+    result.edges.retain { edge => edge.join_type.is_some() }
+    let source_hint = editor_source_hint(result.nodes, empty)
+    EditorReport { ticket: job.ticket, source_hint: move source_hint, issues: move issues, hidden_fixes: move hidden,
+        nodes: move result.nodes, joins: move result.edges }
+}
+
+
+// Each query of the script by itself, so that an error in one says nothing about
+// the others.
+priv fn analyze_prql(job: EditorJob, mut known: Map<str, PrqlResult>) -> EditorReport needs { std.sys.Process } {
+    let queries = prql_queries(tab("", job.sql, PRQL))
+    let sources: Vec<str> = queries.map { query => query.text.clone() }
+    sources.push(job.part.clone())
+    for step in job.counted { sources.push(step.text.clone()) }
+    let results = prql_compile_known(job.program, sources, mut known)
+    let issues: Vec<flowscope.Issue> = []
+    for i in 0..queries.len() {
+        let found: Vec<flowscope.Issue> = if results[i].error.is_empty() { prql_warnings(queries[i].text) } else { [prql_issue(results[i])] }
+        // Every query below a definition finds its problems again.
+        for issue in found {
+            if !(issues.any { other => other.message == issue.message && editor_problem_span(other).start == editor_problem_span(issue).start }) { issues.push(issue.clone()) }
+        }
+    }
+    let counted = job.counted.clone()
+    for i in 0..counted.len() { counted[i].sql = results[queries.len() + 1 + i].sql.clone() }
+    EditorReport { ticket: job.ticket, part: job.part.clone(), part_sql: if job.part.is_empty() { "" } else { results[queries.len()].sql.clone() },
+        counted: move counted, issues: move issues }
+}
+
+priv fn analyze_jobs(move worker: Worker<EditorJob, EditorReport>) needs { std.sys.Process } {
+    defer release_worker(move worker)
+    let known: Map<str, PrqlResult> = Map.new()
+    loop {
+        let job = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let report = if job.program.is_empty() { analyze_sql(move job) } else { analyze_prql(job, mut known) }
+        if worker.replies.send(move report) is .Err(_) { return }
+    }
+}
+
+@inline
+priv fn with_editor_worker(body: |std.sync.Channel<EditorJob>, std.sync.Channel<EditorReport>| -> u8) -> u8
+    needs { std.sys.Threads, std.sys.Stdio, std.sys.Process } {
+    let .Some(worker) = start_worker<EditorJob, EditorReport>("editor", analyze_jobs) else { return 2 }
+    defer finish_worker(move worker)
+    body(worker.jobs, worker.replies)
+}
+
+test "editor uses bounded background analysis" {
+    provide { std.sys.Threads.Live, std.sys.Stdio.Null, std.sys.SystemProcess } {
+        let code = with_editor_worker { jobs, reports =>
+            assert jobs.try_send(EditorJob { ticket: 1, sql: "select 1,2+3 from test" }) is .Ok(_)
+            let report = reports.recv() catch { std.sync.ChannelClosed {} => return 1 }
+            assert report.ticket == 1
+            assert !report.issues.is_empty()
+            0
+        }
+        assert code == 0
+    }
+}
+
+priv fn editor_pending(s: State) -> bool {
+    if s.active >= s.tabs.len() { return false }
+    let t = s.tabs[s.active]
+    prql_follow_due(s) || t.problem_move.is_some() || t.quick || t.dirty || t.ticket != 0 || t.fix_wanted || (s.tabs.any { other => other.fix_ticket != 0 }) || t.hover_wait != 0 || t.search.history_at != 0 || (s.dragging && t.drag_step != 0)
+}
+
+priv fn editor_refresh_tab(mut t: Tab) {
+    editor_end_fixes(mut t)
+    t.dirty = true
+    t.ticket = 0
+    t.nodes.clear()
+    t.source_hint = ""
+    t.joins.clear()
+    t.issues.clear()
+    t.hidden_fixes.clear()
+    t.suggestions.clear()
+    editor_hide_tip(mut t)
+    t.issue = 0
+    t.manual_empty = false
+}
+
+priv fn editor_refresh(mut s: State) {
+    for t in mut s.tabs { editor_refresh_tab(mut t) }
+}
+
+// Tickets are unique across the whole workspace. Closing, moving or replacing
+// a tab and editing SQL while the worker is running cannot apply stale ranges.
+// Returns the tab whose text a reply changed.
+priv fn editor_deliver(mut s: State, move report: EditorReport) -> Option<u64> {
+    let index: u64 = 0
+    for t in mut s.tabs {
+        if report.ticket != 0 && t.fix_ticket == report.ticket {
+            t.fix_ticket = 0
+            let revision = t.doc.rev()
+            editor_apply_fixes(mut t, report.fixed)
+            return if t.doc.rev() != revision { .Some(index) } else { .None }
+        }
+        index += 1
+        if t.ticket != report.ticket || report.ticket == 0 { continue }
+        t.ticket = 0
+        editor_end_fixes(mut t)
+        t.issues = move report.issues
+        t.hidden_fixes = move report.hidden_fixes
+        t.nodes = move report.nodes
+        t.source_hint = move report.source_hint
+        t.joins = move report.joins
+        t.meta.follow.part = move report.part
+        t.meta.follow.sql = move report.part_sql
+        if !report.counted.is_empty() {
+            t.meta.follow.counted = move report.counted
+            t.meta.follow.next = 0
+            prql_keep_counted(mut t)
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn editor_poll(mut s: State, jobs: std.sync.Channel<EditorJob>, reports: std.sync.Channel<EditorReport>,
+    mut cmds: ui.Cmds<Msg>) needs { Duck, std.sys.Clock, ui.WindowHost } {
+    let i = s.active
+    loop {
+        let .Ok(report) = reports.try_recv() else { break }
+        // Fix all edits a query outside update, which otherwise saves it and
+        // tells the desktop where the caret went. The tab may be hidden now.
+        if editor_deliver(mut s, move report) is .Some(edited) {
+            script_changed(mut s, edited)
+            if edited == i && s.focused { editor_focus(s.tabs[i], mut cmds) }
+        }
+    }
+    if i >= s.tabs.len() { return }
+    if s.dragging && s.tabs[i].drag_step != 0 {
+        if s.tabs[i].rectangle.is_some() { editor_column_scroll(mut s.tabs[i], s.host) }
+        else { editor_drag_scroll(mut s.tabs[i]) }
+    }
+    editor_history_poll(mut s.tabs[i].search, std.sys.Clock.now())
+    if s.tabs[i].hover_wait > 0 { s.tabs[i].hover_wait -= 1 }
+    if s.tabs[i].quick {
+        s.tabs[i].quick = false
+        if s.focused && s.tabs[i].panel == .None { editor_suggest(mut s, true) }
+    }
+    if s.tabs[i].problem_move is .Some(direction) {
+        if !s.focused { s.tabs[i].problem_move = .None }
+        else {
+            if editor_problem_move(mut s, direction, mut cmds) is .Some(model) { editor_analyze_tab(mut s, model, jobs) }
+            return
+        }
+    }
+    prql_follow_run(mut s)
+    if s.tabs[i].analysis_wait > 0 { s.tabs[i].analysis_wait -= 1; return }
+    editor_analyze_tab(mut s, i, jobs)
+}
+
+priv fn editor_analyze_tab(mut s: State, i: u64, jobs: std.sync.Channel<EditorJob>) needs { Duck } {
+    if jobs.len() != 0 { return }
+    if is_prql(s.tabs[i]) { editor_analyze_prql(mut s, i, jobs); return }
+    if s.tabs[i].fix_wanted {
+        s.editor_ticket += 1
+        let job = EditorJob { ticket: s.editor_ticket, sql: s.tabs[i].doc.to_str(), disabled: s.prefs.disabled.clone(), fix: true }
+        if jobs.try_send(move job) is .Ok(_) {
+            s.tabs[i].fix_wanted = false
+            s.tabs[i].fix_ticket = s.editor_ticket
+            s.tabs[i].fix_rev = s.tabs[i].doc.rev()
+        }
+        return
+    }
+    if !s.tabs[i].dirty { return }
+    if s.tabs[i].doc.len() == 0 { s.tabs[i].dirty = false; return }
+    s.editor_ticket += 1
+    let job = EditorJob {
+        ticket: s.editor_ticket, sql: s.tabs[i].doc.to_str(), schema: editor_schema(s, .Some(i)),
+        defaults: s.tabs[i].meta.info.defaults.clone(),
+        lint: s.prefs.lint, disabled: s.prefs.disabled.clone(), severity: s.prefs.severity
+    }
+    if jobs.try_send(move job) is .Ok(_) {
+        s.tabs[i].ticket = s.editor_ticket
+        s.tabs[i].dirty = false
+    }
+}
+
+priv fn editor_analyze_prql(mut s: State, i: u64, jobs: std.sync.Channel<EditorJob>) needs { Duck } {
+    s.tabs[i].fix_wanted = false
+    prql_follow_cursor(mut s, i)
+    if !s.tabs[i].dirty { return }
+    let program = prql_program()
+    if program.is_empty() || !(s.tabs[i].tokens.any { token => token.kind != "comment" }) {
+        s.tabs[i].dirty = false
+        if program.is_empty() { s.tabs[i].source_hint = "Run the query to add PRQL support" }
+        return
+    }
+    s.editor_ticket += 1
+    let job = EditorJob { ticket: s.editor_ticket, sql: s.tabs[i].doc.to_str(), program: move program, part: s.tabs[i].meta.follow.wanted.clone(),
+        // An edit clears them. Moving the cursor alone changes no step.
+        counted: if prql_follows(s, i) && s.tabs[i].meta.follow.counted.is_empty() { prql_counted_steps(s.tabs[i]) } else { [] } }
+    if jobs.try_send(move job) is .Ok(_) {
+        s.tabs[i].ticket = s.editor_ticket
+        s.tabs[i].dirty = false
+    }
+}
+
+priv fn editor_suggest(mut s: State, automatic: bool) {
+    let schema = editor_schema(s)
+    let i = s.active
+    if is_prql(s.tabs[i]) {
+        schema.retain { table => editor_user_table(table) }
+        prql_complete(mut s.tabs[i], schema, automatic)
+        return
+    }
+    complete_schema(mut s.tabs[i], move schema, s.functions, automatic)
+}
+
+priv fn editor_complete(mut s: State) {
+    let i = s.active
+    if i >= s.tabs.len() { return }
+    if !s.tabs[i].suggestions.is_empty() {
+        editor_toggle_details(mut s.tabs[i])
+        return
+    }
+    editor_suggest(mut s, false)
+    s.tabs[i].manual_empty = s.tabs[i].suggestions.is_empty()
+}
+
+priv fn complete(mut t: Tab, columns: Vec<flowscope.ColumnSchema>) {
+    let tables: Vec<flowscope.SchemaTable> = if columns.is_empty() { [] } else { [flowscope.SchemaTable { name: "data", columns: columns.clone() }] }
+    complete_schema(mut t, move tables, [], false)
+}
+
+// FlowScope reports the partially typed FROM name itself as a relation.
+// An unresolved prefix must not shadow a registered table. Exact names and
+// in-scope CTEs are real relations even when a longer table name also fits.
+priv fn editor_completion_rank(item: flowscope.CompletionItem, typed: str) -> u64 {
+    let label = flowscope.lower(item.label)
+    if label == typed { return 0 }
+    if item.kind == "schemaTable" && (try label.rfind(".")).ok() is .Some(dot) {
+        let name = label[dot + 1..label.len()]
+        if name == typed { return 0 }
+        if name.starts_with(typed) { return 1 }
+    }
+    if label.starts_with(typed) { 1 } else { 2 }
+}
+
+// Both quick suggestions and explicit Ctrl+Space use the typed word. A
+// subsequence also matches abbreviated names such as "rsm" for regional_sales_metrics.
+priv fn editor_completion_candidate(label: str, typed: str) -> bool {
+    let lower = flowscope.lower(label)
+    if typed.len() > lower.len() { return false }
+    if lower.contains(typed) { return true }
+    let at: u64 = 0
+    for c in lower.chars() {
+        let (next, width) = ui.utf8_scalar(typed, at, typed.len())
+        if c != next { continue }
+        at += width
+        if at == typed.len() { return true }
+    }
+    false
+}
+
+priv fn editor_table_placeholder(t: Tab, span: flowscope.Span, typed: str) -> bool {
+    let prefix = false
+    let echoed = false
+    for item in t.suggestions {
+        if item.kind == "table" && flowscope.lower(item.label) == typed { echoed = true }
+        if item.kind != "schemaTable" { continue }
+        let rank = editor_completion_rank(item, typed)
+        if rank == 0 { return false }
+        if rank == 1 { prefix = true }
+    }
+    if !prefix || !echoed { return false }
+    let declarations = editor_declarations(t, editor_sql_tokens(t, span), typed)
+    editor_cte_for(declarations, flowscope.Span { start: t.prefix, end: t.selection.caret }).is_none()
+}
+
+priv fn complete_schema(mut t: Tab, move tables: Vec<flowscope.SchemaTable>, functions: Vec<SqlFunction>, automatic: bool) {
+    let at = t.selection.caret
+    t.quick = false
+    t.choice = 0
+    t.suggest_first = 0
+    t.manual_empty = false
+    editor_hide_tip(mut t)
+    t.suggestions.clear()
+    if at == 0 || !t.extra.is_empty() || !t.composition.is_empty() { return }
+    let token = token_at(t, at - 1)
+    if token < t.tokens.len() && t.tokens[token].start < at && t.tokens[token].kind == "comment" { return }
+    let span = nearest_statement(t, at)
+    if at < span.start { return }
+    let end = std.num.max(span.end, at)
+    let sql = t.doc.text()[span.start..end]
+    let request = flowscope.CompletionRequest { sql: sql.clone(), dialect: "duckdb", cursor_offset: at - span.start }
+    if !tables.is_empty() { request.schema = .Some(editor_schema_metadata(move tables, t.meta.info.defaults)) }
+    let result = flowscope.completion_items(request)
+    // FlowScope knows the built-in functions. The live catalog also has macros
+    // and functions from extensions, so look there before giving up on a name.
+    let naming = result.token is .Some(word) && word.kind is "identifier" | "keyword"
+    if !result.should_show && !(naming && !functions.is_empty()) { return }
+    t.prefix = at
+    t.completion_end = at
+    // Both acceptance shortcuts use the provider's whole-token range. Keep
+    // the suffix out of candidate filtering and remove it only on acceptance.
+    if result.token is .Some(current) && current.kind is "identifier" | "keyword" &&
+        current.span.start <= at - span.start && current.span.end >= at - span.start &&
+        current.span.end <= sql.len() && sql.is_char_boundary(current.span.start) && sql.is_char_boundary(current.span.end) {
+        t.prefix = span.start + current.span.start
+        t.completion_end = span.start + current.span.end
+    } else if token < t.tokens.len() && t.tokens[token].kind == "word" && t.tokens[token].start < at {
+        t.prefix = t.tokens[token].start
+    }
+    let typed = std.text.ascii_lower_str(t.doc.text()[t.prefix..at].clone())
+    if automatic && typed.is_empty() && t.doc.text().byte(at - 1) != '.' { return }
+    if !typed.is_empty() && sql_keyword(flowscope.upper(typed)) && !(functions.any { f => f.name == typed }) { return }
+    t.suggestions = move result.items
+    if !typed.is_empty() {
+        // A qualified request is already scoped by FlowScope. Mixing the
+        // global function catalog into d.reg would hide its column behind
+        // regexp_* completions, or offer stale objects after a schema reset.
+        let qualified = t.prefix > span.start && t.doc.text().byte(t.prefix - 1) == '.'
+        let found: Set<str> = Set.new()
+        for item in mut t.suggestions {
+            if item.kind != "function" { continue }
+            let name = flowscope.lower(item.label)
+            // Describe a call by the running engine, not by a generic name.
+            if (functions.find { f => f.name == name }) is .Some(f) && !f.parameters.is_empty() {
+                item.detail = .Some("${f.name}(${editor_parameters(f)})")
+            }
+            found.insert(move name)
+        }
+        // Where a call fits, match inside a name too, so "date" also offers
+        // current_date. A keyword position keeps to prefixes.
+        let inside = typed.len() >= 3 && (t.suggestions.any { item => item.kind == "function" })
+        for f in functions {
+            let matched = if inside { f.name.contains(typed) } else { f.name.starts_with(typed) }
+            if !qualified && matched && !found.contains(f.name) {
+                found.insert(f.name.clone())
+                t.suggestions.push(flowscope.CompletionItem {
+                    label: f.name.clone(), insert_text: "${f.name}(", kind: "function", category: "function",
+                    score: 0, detail: .Some("${f.name}(${editor_parameters(f)})")
+                })
+            }
+        }
+        let resolving = editor_table_placeholder(t, span, typed)
+        if resolving {
+            t.suggestions.retain { item => item.kind != "table" || flowscope.lower(item.label) != typed }
+        }
+        t.suggestions.retain { item => editor_completion_candidate(item.label, typed) }
+        t.suggestions.sort_by_key { item =>
+            // In FROM, "orde" can score equally for ORDER and sales.orders.
+            let table: u64 = if resolving && item.kind == "schemaTable" { 0 } else { 1 }
+            (editor_completion_rank(item, typed), table, -item.score.to_i64())
+        }
+        if automatic && !t.suggestions.is_empty() && flowscope.lower(t.suggestions[0].label) == typed {
+            t.suggestions.clear()
+        }
+    }
+}
+
+priv fn accept(mut t: Tab, index: u64) {
+    if index >= t.suggestions.len() { return }
+    let item = t.suggestions[index]
+    let text = if item.kind == "keyword" { flowscope.upper(item.insert_text) } else { item.insert_text.clone() }
+    let at = t.selection.caret
+    let end = std.num.max(t.completion_end, at)
+    let next_is_open = end < t.doc.len() && t.doc.text().byte(end) == '('
+    // Completing the name of an existing call returns it without a bracket.
+    let function = item.kind == "function" && (text.ends_with("(") || next_is_open)
+    if function {
+        let label = std.text.strip_suffix(text, "(") ?? text.clone()
+        let prefix = t.doc.text()[t.prefix..at].clone()
+        text = if flowscope.lower(prefix) == prefix { flowscope.lower(label) } else { label.clone() }
+    }
+    if function && !next_is_open { text.push("()") }
+    let last = t.prefix + text.len()
+    let start = t.prefix
+    editor_replace(mut t, flowscope.Span { start, end }, text)
+    place(mut t, if !function { last } else if next_is_open { last + 1 } else { last - 1 }, false)
+    t.auto_open = function
+    // `filter ` goes on with the columns.
+    if is_prql(t) && text.ends_with(" ") { t.quick = true }
+}
+
+priv struct EditorSignature {
+    text: str = ""
+    active: Option<flowscope.Span> = .None
+    call: u64 = 0
+    index: u64 = 0
+    count: u64 = 0
+}
+
+priv fn editor_call_hint(f: SqlFunction, parameter: u64) -> EditorSignature {
+    let params = editor_parameters(f)
+    let syntax = "${f.name}($params)${editor_function_types(f)}"
+    if params.is_empty() { return EditorSignature { text: "$syntax\n${f.description}" } }
+    let names = params.split(",")
+    let index = std.num.min(names.len() - 1, parameter)
+    let start = f.name.len() + 1
+    for i in 0..index { start += names[i].len() + 1 }
+    let active = names[index].trim()
+    start += names[index].find(active) ?? 0
+    let span = flowscope.Span { start, end: start + active.len() }
+    EditorSignature { text: "$syntax\nArgument ${index + 1}    $active\n${f.description}", active: .Some(span) }
+}
+
+priv fn editor_signature(t: Tab, functions: Vec<SqlFunction>, at: u64) -> str {
+    let hint = editor_signature_info(t, functions, at)
+    move hint.text
+}
+
+priv fn editor_signature_info(t: Tab, functions: Vec<SqlFunction>, at: u64) -> EditorSignature {
+    if is_prql(t) { return EditorSignature {} }
+    let cursor = token_at(t, at)
+    let level: u64 = 0
+    let param: u64 = 0
+    while cursor > 0 {
+        cursor -= 1
+        let tok = t.tokens[cursor]
+        if tok.text == ";" { break }
+        if tok.text is ")" | "]" | "}" { level += 1 }
+        if tok.text == "," && level == 0 { param += 1 }
+        if !(tok.text is "(" | "[" | "{") { continue }
+        if level > 0 { level -= 1; continue }
+        if tok.text != "(" { continue }
+        if cursor == 0 || !t.tokens[cursor - 1].ident() { break }
+        let name = flowscope.lower(t.tokens[cursor - 1].text)
+        // start_functions orders overloads by name and arity. Prefer the
+        // shortest one that covers this argument until the user chooses.
+        for first in 0..functions.len() {
+            if functions[first].name != name { continue }
+            let last = first
+            while last < functions.len() && functions[last].name == name { last += 1 }
+            let count = last - first
+            let chosen: u64 = 0
+            if t.overload is .Some(selection) && selection.call == tok.start && selection.index < count {
+                chosen = selection.index
+            } else {
+                while chosen + 1 < count {
+                    let fields = editor_parameters(functions[first + chosen])
+                    if !fields.is_empty() && fields.split(",").len() > param { break }
+                    chosen += 1
+                }
+            }
+            let hint = editor_call_hint(functions[first + chosen], param)
+            if count > 1 { hint.text.push("\nOverload ${chosen + 1} of $count") }
+            hint.call = tok.start
+            hint.index = chosen
+            hint.count = count
+            return move hint
+        }
+        for f in flowscope.completion_functions("duckdb") {
+            if flowscope.lower(f.label) == name { return EditorSignature { text: f.detail.clone().unwrap_or(f.label.clone()) } }
+        }
+        break
+    }
+    EditorSignature {}
+}
+
+priv fn editor_cycle_overload(mut t: Tab, functions: Vec<SqlFunction>, back: bool) {
+    let hint = editor_signature_info(t, functions, t.selection.caret)
+    if hint.count < 2 { return }
+    let delta = if back { hint.count - 1 } else { 1 }
+    let index = (hint.index + delta) % hint.count
+    t.overload = .Some(EditorOverload { call: hint.call, index })
+    editor_hide_tip(mut t)
+    t.signature = true
+}
+
+priv fn editor_issue_at(t: Tab, offset: u64) -> Option<u64> {
+    for i in 0..t.issues.len() {
+        if t.issues[i].span is .Some(span) && span.start <= offset && offset <= span.end { return .Some(i) }
+    }
+    .None
+}
+
+priv fn valid_sql_span(sql: str, span: flowscope.Span) -> bool {
+    span.start <= span.end && span.end <= sql.len() && sql.is_char_boundary(span.start) && sql.is_char_boundary(span.end)
+}
+
+priv fn editor_show_issue(mut t: Tab, index: u64) {
+    if index >= t.issues.len() { return }
+    editor_end_fixes(mut t)
+    t.panel = .Issues
+    t.issue = index
+    t.issue_number = 0
+    for i in 0..t.issues.len() {
+        if editor_problem_order(t, i, index) == .Less { t.issue_number += 1 }
+    }
+    let span = editor_problem_span(t.issues[index])
+    if valid_sql_span(t.doc.text(), span) { editor_select(mut t, span.start, span.end) }
+}
+
+priv fn editor_patch(mut t: Tab, move edits: Vec<flowscope.IssuePatchEdit>) -> bool {
+    if edits.is_empty() { return false }
+    edits.sort_by { a, b => a.span.start.cmp(b.span.start).then(a.span.end.cmp(b.span.end)) }
+    let first = edits[0].span.start
+    let prev = first
+    let output = ""
+    for e in edits {
+        if !valid_sql_span(t.doc.text(), e.span) || e.span.start < prev { return false }
+        output.push(t.doc.text()[prev..e.span.start])
+        output.push(e.replacement)
+        prev = e.span.end
+    }
+    let base = t.doc.rev()
+    editor_replace(mut t, flowscope.Span { start: first, end: prev }, output)
+    t.doc.rev() != base
+}
+
+priv fn editor_disable_rule(mut s: State) {
+    let t = s.tabs[s.active]
+    let index = if t.panel == .Issues { t.issue } else { editor_lint_at(t, t.selection.caret) ?? t.issues.len() }
+    if index >= t.issues.len() { return }
+    let rule = t.issues[index].code.clone()
+    if !rule.starts_with("LINT_") || s.prefs.disabled.contains(rule) { return }
+    s.prefs.disabled.push(move rule)
+    s.tabs[s.active].panel = .None
+    editor_refresh(mut s)
+}
+
+test "completion uses schema aliases, suppresses comments and opens DuckDB signatures" {
+    let t = tab("", "SELECT d.reg FROM data d")
+    place(mut t, 12, false)
+    complete(mut t, [flowscope.ColumnSchema { name: "region" }])
+    assert !t.suggestions.is_empty()
+    accept(mut t, 0)
+    assert t.doc.text() == "SELECT d.region FROM data d"
+    let c = tab("", "SELECT 1; -- sel")
+    place(mut c, c.doc.len(), false)
+    complete(mut c, [])
+    assert c.suggestions.is_empty()
+    let f = tab("", "SELECT abs")
+    place(mut f, f.doc.len(), false)
+    let functions: Vec<SqlFunction> = [SqlFunction { name: "abs", parameters: "x", description: "Absolute value" }]
+    complete_schema(mut f, [], functions, false)
+    accept(mut f, 0)
+    assert f.doc.text() == "SELECT abs()"
+    assert editor_signature(f, functions, f.selection.caret).contains("Absolute value")
+}
+
+test "late lint cannot replace diagnostics after an edit or tab change" {
+    let s = State {}
+    s.tabs.push(tab("", "select 1"))
+    s.tabs[0].ticket = 23
+    insert(mut s.tabs[0], " ")
+    let _ = editor_deliver(mut s, EditorReport { ticket: 23,
+        issues: [flowscope.Issue { severity: "error", code: "STALE", message: "stale" }] })
+    assert s.tabs[0].issues.is_empty() && s.tabs[0].dirty
+}
+
+test "lint patches preserve UTF-8, undo as one operation and reject invalid spans" {
+    let t = tab("", "select '🦆',1+2 from data")
+    let result = analyze_sql(EditorJob { ticket: 7, sql: t.doc.to_str() })
+    t.issues = move result.issues
+    assert !t.issues.is_empty()
+    let original = t.doc.to_str()
+    editor_fix(mut t, false)
+    assert t.doc.text() == "select\n    '🦆',\n    1+2\nfrom data"
+    assert t.doc.text().contains("🦆")
+    edit(mut t, .Undo)
+    assert t.doc.text() == original
+    assert !editor_patch(mut t, [flowscope.IssuePatchEdit { span: flowscope.Span { start: 8, end: 10 }, replacement: "-" }])
+    let filtered = analyze_sql(EditorJob { ticket: 8, sql: t.doc.to_str(), lint: false })
+    assert filtered.issues.is_empty()
+}
+test "large scripts debounce diagnostics and always submit the latest revision" {
+    provide { Duck, std.sys.Host, ui.WindowHost } {
+        let sql = "select 1; "
+        for _ in 0..13 { sql.push(sql.clone()) }
+        let s = State { tabs: [tab("", sql)] }
+        let cmds = ui.Cmds.new<Msg>()
+        let jobs = std.sync.Channel.new<EditorJob>(1)
+        let reports = std.sync.Channel.new<EditorReport>(1)
+        defer std.sync.Channel.release<EditorJob>(move jobs)
+        defer std.sync.Channel.release<EditorReport>(move reports)
+        for c in ["a", "b", "c"] {
+            insert(mut s.tabs[0], c)
+            for _ in 0..3 { editor_poll(mut s, jobs, reports, mut cmds) }
+            assert editor_pending(s) && jobs.len() == 0
+        }
+        editor_poll(mut s, jobs, reports, mut cmds)
+        assert jobs.len() == 1
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => { assert false; return } }
+        assert job.sql == s.tabs[0].doc.text() && job.ticket == s.tabs[0].ticket
+        assert reports.try_send(EditorReport { ticket: job.ticket }) is .Ok(_)
+        editor_poll(mut s, jobs, reports, mut cmds)
+        assert !editor_pending(s)
+        jobs.close()
+        reports.close()
+    }
+}
+test "FlowScope search path follows script defaults and excludes DuckDB system objects" {
+    let tables: Vec<flowscope.SchemaTable> = [
+        flowscope.SchemaTable { name: "bank_failures", catalog: .Some("duckdb-demo"), schema: .Some("main") },
+        flowscope.SchemaTable { name: "local_table", catalog: .Some("pondpilot"), schema: .Some("main") },
+        flowscope.SchemaTable { name: "secret_local", catalog: .Some("temp") },
+        flowscope.SchemaTable { name: "duckdb_functions" },
+        flowscope.SchemaTable { name: "tables", schema: .Some("information_schema") },
+        flowscope.SchemaTable { name: "sqlite_master" }
+    ]
+    let defaults = SessionDefaults { catalog: "duckdb-demo", schema: "sales" }
+    let remote = editor_schema_metadata(tables.clone(), defaults)
+    assert remote.default_catalog == .Some("duckdb-demo") && remote.default_schema == .Some("sales")
+    assert remote.tables.len() == 2
+    let path = remote.search_path ?? []
+    assert path.len() == 1 && path[0].catalog == .Some("duckdb-demo") && path[0].schema == "sales"
+    let local = editor_schema_metadata(move tables, SessionDefaults {})
+    assert local.default_catalog == .Some("pondpilot") && local.default_schema == .Some("main")
+}
+
+test "DuckDB LIST parameters appear as a call signature, without list brackets" {
+    let t = tab("", "SELECT * from abs")
+    let functions: Vec<SqlFunction> = [SqlFunction { name: "abs", parameters: "[x]", description: "Absolute value" }]
+    place(mut t, t.doc.len(), false)
+    complete_schema(mut t, [], functions, false)
+    assert !t.suggestions.is_empty() && flowscope.lower(t.suggestions[0].label) == "abs"
+    accept(mut t, 0)
+    assert t.doc.text() == "SELECT * from abs()"
+    let hint = editor_signature(t, functions, t.selection.caret)
+    assert hint.contains("abs(x)") && hint.contains("Absolute value")
+}
+
+test "editor completes registered tables ahead of unresolved FROM names and keeps exact CTEs" {
+    let table = flowscope.SchemaTable { name: "regional_sales_metrics_2024", catalog: .Some("pondpilot"), schema: .Some("main"),
+        columns: [flowscope.ColumnSchema { name: "region" }] }
+    let exact = flowscope.SchemaTable { name: "regional_sa", catalog: .Some("pondpilot"), schema: .Some("main"),
+        columns: [flowscope.ColumnSchema { name: "id" }] }
+    assert editor_completion_candidate("main.regional_sales_metrics_2024", "rsm")
+    assert !editor_completion_candidate("main.february", "regional_sa")
+    let partial = "SELECT * FROM regional_sa"
+    for automatic in [false, true] {
+        for qualifier in ["", "main.", "pondpilot.main."] {
+            let t = tab("", "SELECT * FROM ${qualifier}regional_sa")
+            place(mut t, t.doc.len(), false)
+            complete_schema(mut t, [table.clone()], [], automatic)
+            assert t.suggestions.len() == 1 && t.suggestions[0].label == "main.regional_sales_metrics_2024"
+            accept(mut t, 0)
+            let prefix = if qualifier.is_empty() { "main." } else { qualifier.clone() }
+            assert t.doc.text() == "SELECT * FROM ${prefix}regional_sales_metrics_2024"
+            edit(mut t, .Undo)
+            assert t.doc.text() == "SELECT * FROM ${qualifier}regional_sa"
+        }
+    }
+    let order = tab("", "SELECT sales_total FROM orde")
+    place(mut order, order.doc.len(), false)
+    complete_schema(mut order, [flowscope.SchemaTable { name: "orders", catalog: .Some("pondpilot"), schema: .Some("sales"),
+        columns: [flowscope.ColumnSchema { name: "sales_total" }] }], [], false)
+    assert order.suggestions.len() >= 2 && order.suggestions[0].label == "sales.orders"
+    accept(mut order, 0)
+    assert order.doc.text() == "SELECT sales_total FROM sales.orders"
+    let t = tab("", partial)
+    place(mut t, t.doc.len(), false)
+    complete_schema(mut t, [exact, table.clone()], [], false)
+    assert !t.suggestions.is_empty() && t.suggestions[0].label == "regional_sa"
+    let cte = tab("", "WITH regional_sa AS (SELECT 1) $partial")
+    place(mut cte, cte.doc.len(), false)
+    complete_schema(mut cte, [table], [], false)
+    assert !cte.suggestions.is_empty() && cte.suggestions[0].label == "regional_sa"
+}
+
+test "qualified CTE completions keep the column scope and preceding UTF-8 bytes" {
+    let functions: Vec<SqlFunction> = [SqlFunction { name: "regexp_escape", parameters: "string", description: "Escape" }]
+    let fields: Vec<flowscope.ColumnSchema> = [flowscope.ColumnSchema { name: "region" }, flowscope.ColumnSchema { name: "order_month" }]
+    for automatic in [false, true] {
+        for source in ["SELECT '🦆', d.reg FROM data d",
+            "WITH recent AS (SELECT region, order_month FROM data)\nSELECT '🦆', d.reg FROM recent d\n-- d."] {
+            let t = tab("", source)
+            let cursor = (source.find("d.reg") ?? 0) + 5
+            place(mut t, cursor, false)
+            complete_schema(mut t, [flowscope.SchemaTable { name: "data", columns: fields.clone() }], functions, automatic)
+            assert t.suggestions.len() == 1
+            assert t.suggestions[0].label == "region" && t.suggestions[0].kind == "column"
+            accept(mut t, 0)
+            assert t.doc.text() == source.replace("d.reg", "d.region")
+            assert t.selection.caret == cursor + 3
+            edit(mut t, .Undo)
+            assert t.doc.text() == source && t.selection.caret == cursor
+        }
+    }
+}
+
+test "DuckDB overloads follow nested arguments and preserve the selected SQL and caret" {
+    let functions: Vec<SqlFunction> = [
+        SqlFunction { name: "substr", parameters: "[string, start]", description: "Substring",
+            types: "[VARCHAR, BIGINT]", result: "VARCHAR" },
+        SqlFunction { name: "substr", parameters: "[string, start, length]", description: "Substring by length",
+            types: "[VARCHAR, BIGINT, BIGINT]", result: "VARCHAR" }
+    ]
+    let sql = "SELECT substr(lower('a,b'), 2, 3)"
+    let t = tab("", sql)
+    let second = sql.find("2, 3") ?? 0
+    place(mut t, second, false)
+    let first = editor_signature_info(t, functions, second)
+    assert first.count == 2 && first.index == 0
+    assert first.text.contains("(VARCHAR, BIGINT) → VARCHAR") && first.text.contains("Argument 2    start")
+    editor_cycle_overload(mut t, functions, true)
+    let last = editor_signature_info(t, functions, second)
+    assert last.index == 1 && last.text.contains("Substring by length") && last.text.contains("Overload 2 of 2")
+    editor_cycle_overload(mut t, functions, false)
+    assert editor_signature_info(t, functions, second).index == 0
+    assert t.doc.text() == sql && t.selection.caret == second
+    editor_dismiss(mut t)
+    place(mut t, second + 3, false)
+    let third = editor_signature_info(t, functions, t.selection.caret)
+    assert third.index == 1 && third.text.contains("Argument 3    length")
+    assert third.text.contains("(VARCHAR, BIGINT, BIGINT) → VARCHAR")
+}

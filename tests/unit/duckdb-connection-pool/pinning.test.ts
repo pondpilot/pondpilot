@@ -1237,3 +1237,72 @@ describe('AsyncDuckDBConnectionPool pinned tab sessions', () => {
     expect(Array.from((pool as any)._registeredAttaches.keys()).sort()).toEqual(['db_a', 'db_b']);
   });
 });
+
+describe('AsyncDuckDBConnectionPool background queries with a tab session', () => {
+  const inShop = {
+    onBeforeTabConnectionUse: async (_: TabId, conn: { query: (sql: string) => unknown }) => {
+      await conn.query('USE shop;');
+    },
+  } as unknown as DuckDBConnectionPoolOptions;
+
+  it('uses the session of the tab, leaves its connection alone and goes back', async () => {
+    const { pool, connections } = makePool(4, 1, inShop);
+    const pinned = await pool.pinForTab(tabId('tab-a'));
+
+    const { signal } = new AbortController();
+    await pool.queryAbortableWithTabSession(tabId('tab-a'), 'SELECT 1', signal);
+
+    const [background, tabConnection] = connections;
+    expect(tabConnection.calls).not.toContain('SELECT 1');
+    expect(background.calls.filter((call) => /^(USE|SELECT 1)/.test(call))).toEqual([
+      'USE shop;',
+      'SELECT 1',
+      'USE memory;',
+    ]);
+    await pinned.close();
+  });
+
+  it('does not run anything after it was aborted', async () => {
+    const { pool, connections } = makePool(4, 1, inShop);
+    const controller = new AbortController();
+    controller.abort();
+    const result = await pool.queryAbortableWithTabSession(
+      tabId('tab-a'),
+      'SELECT 1',
+      controller.signal,
+    );
+    expect(result.aborted).toBe(true);
+    expect(connections).toHaveLength(0);
+  });
+
+  it('goes back and frees the connection after an error', async () => {
+    const { pool, connections } = makePool(4, 1, {
+      onBeforeTabConnectionUse: async () => {
+        throw new Error('The catalog is gone');
+      },
+    });
+    const { signal } = new AbortController();
+    await expect(
+      pool.queryAbortableWithTabSession(tabId('tab-a'), 'SELECT 1', signal),
+    ).rejects.toThrow('The catalog is gone');
+    expect(connections[0].calls.at(-1)).toBe('USE memory;');
+
+    const next = await pool.getPooledConnection();
+    expect(connections).toHaveLength(1);
+    await next.close();
+  });
+
+  it('replaces a connection that cannot go back', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { pool, connections } = makePool(4, 1, {
+      onBeforeTabConnectionUse: async () => {
+        connections[0].failQueries = new Set(['USE memory;']);
+      },
+    });
+    const { signal } = new AbortController();
+    await pool.queryAbortableWithTabSession(tabId('tab-a'), 'SELECT 1', signal);
+    expect(connections[0].closed).toBe(true);
+    expect(connections).toHaveLength(2);
+    warn.mockRestore();
+  });
+});

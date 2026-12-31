@@ -1,0 +1,331 @@
+namespace pond
+
+// Registration commits all staged views before publishing a single catalog.
+// A bad file only splits its own group. The single-file path retains the
+// original DuckDB diagnostic and still lets the other files become usable.
+priv fn stage_source(id: u64, source: LocalSource) -> bool needs { Duck } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Duck.stage(id, std.ffi.CStr.from_str(source.path)?, std.ffi.CStr.from_str(source.alias)?, std.ffi.CStr.from_str(source.sheet)?)
+    }
+}
+
+priv fn batchable(job: SourceJob) -> bool {
+    (job.kind == "register" || job.kind == "restore") && job.old.is_empty() && job.batch_limit > 1 && extension(job.source.path) != "xlsx"
+}
+
+// Removing one file reads the whole catalog again. Take as many as there are.
+priv fn begin_removals(mut s: State) -> bool needs { Duck } {
+    let n: u64 = 0
+    let limit = if s.catalog.queue.is_empty() { 0 } else { s.catalog.queue[0].batch_limit }
+    for job in s.catalog.queue {
+        if n == limit || job.kind != "remove" || job.batch_limit != limit || worksheet(job.source) ||
+            is_database(job.source.path) || !s.catalog.registered.contains(job.source.alias) { break }
+        n += 1
+    }
+    if n < 2 { return false }
+    for i in 0..n {
+        if !(stage_source(s.db, s.catalog.queue[i].source) ?? false) { Duck.clear_batch(s.db); return false }
+    }
+    if !Duck.remove_batch(s.db) { Duck.clear_batch(s.db); return false }
+    s.catalog.current = SourceJob { kind: "removals" }
+    for i in 0..n {
+        if s.catalog.queue.try_remove(0) is .Some(job) { s.catalog.batch.push(move job) }
+    }
+    true
+}
+
+priv fn finish_removals(mut s: State, error: str) needs { Duck } {
+    if !error.is_empty() { split_batch(mut s); return }
+    let count = s.catalog.batch.len()
+    let batch = std.mem.replace(mut s.catalog.batch, [])
+    for job in batch { remove_unbound(mut s, job.source.alias, true) }
+    s.catalog.failure = ""
+    rebuild_catalog(mut s)
+    s.status = "Removed $count files from this workspace"
+    s.dirty = true
+}
+
+// Find the file that failed by trying half as many.
+priv fn split_batch(mut s: State) {
+    let retry = std.mem.replace(mut s.catalog.batch, [])
+    let limit = (retry.len() + 1) / 2
+    for job in mut retry { job.batch_limit = limit }
+    retry.append_cloned(s.catalog.queue)
+    s.catalog.queue = move retry
+}
+
+priv fn begin_batch(mut s: State) -> bool needs { Duck, std.sys.Fs } {
+    if s.catalog.queue.len() < 2 || !batchable(s.catalog.queue[0]) { return false }
+    let limit = s.catalog.queue[0].batch_limit
+    let n: u64 = 0
+    for job in mut s.catalog.queue {
+        if n == limit || job.batch_limit != limit || !batchable(job) { break }
+        job.stamp = file_stamp(job.source.path)
+        if job.stamp.file.is_none() { break }
+        n += 1
+    }
+    if n < 2 { return false }
+    for i in 0..n {
+        if !(stage_source(s.db, s.catalog.queue[i].source) ?? false) {
+            Duck.clear_batch(s.db)
+            return false
+        }
+    }
+    if !Duck.register_batch(s.db) { Duck.clear_batch(s.db); return false }
+    s.catalog.current = SourceJob { kind: "batch" }
+    for i in 0..n {
+        if s.catalog.queue.try_remove(0) is .Some(job) { s.catalog.batch.push(move job) }
+    }
+    true
+}
+
+priv fn finish_batch(mut s: State, error: str) needs { Duck, std.sys.Clock } {
+    if !error.is_empty() {
+        split_batch(mut s)
+        return
+    }
+    s.catalog.failure = ""
+    rebuild_catalog(mut s)
+    let paths = Map.new<str, SourceStamp>()
+    let reveal = ""
+    for job in s.catalog.batch {
+        paths.insert(picker_key(job.source.path), job.stamp.clone())
+        if job.reveal { reveal = job.source.path.clone() }
+    }
+    let target: Option<LocalSource> = .None
+    for i in 0..s.sources.len() {
+        let .Some(stamp) = paths.lookup(picker_key(s.sources[i].path)) else { continue }
+        let source = s.sources[i].clone()
+        if !s.catalog.registered.contains(source.alias) { continue }
+        if target.is_none() && same_source_path(source.path, reveal) { target = .Some(source.clone()) }
+        observe_source(mut s.catalog, mut s.sources[i], stamp)
+        allow_source(mut s, source.path, stamp)
+        bind_registered(mut s, source, "")
+    }
+    let count = s.catalog.batch.len()
+    s.catalog.batch.clear()
+    if target is .Some(source) { open_loaded(mut s, source) }
+    if s.catalog.queue.is_empty() { s.status = "Loaded $count files" }
+    s.dirty = true
+}
+
+priv fn forget_if_empty(mut s: State, folder: str) {
+    for item in s.sources {
+        if item.folder == folder {
+            s.status = "Some sources could not be removed. The folder is still in your workspace."
+            return
+        }
+    }
+    s.folders.retain { item => item != folder }
+    s.catalog.exclusions.retain { entry =>
+        (!entry.sheet.is_empty() && (s.sources.any { item => same_source_path(item.path, entry.path) })) ||
+            (s.folders.any { root => in_folder(entry.path, root) })
+    }
+    let expired: Vec<str> = []
+    for path in s.catalog.skipped_inputs.keys_view() {
+        if !(s.folders.any { root => in_folder(path, root) }) { expired.push(path.clone()) }
+    }
+    for path in expired { let _ = s.catalog.skipped_inputs.remove(path) }
+    s.tree.expanded.retain { item => item != folder && !item.starts_with("directory:$folder/") && !item.starts_with("workbook:$folder/") }
+    s.tree.collapsed.retain { item => item != folder }
+    s.dirty = true
+}
+
+priv fn file_tab(t: Tab, source: LocalSource, object: str) -> bool {
+    let info = t.meta.info
+    if info.kind != "file" { return false }
+    if info.binding == source.alias { return true }
+    if info.object.is_empty() { return false }
+    if !object.is_empty() && info.object == object { return true }
+    if is_database(source.path) { return info.object.starts_with("${sql_name(source.alias)}.") }
+    info.object == "\"pondpilot\".\"main\".${sql_name(source.alias)}"
+}
+
+priv fn stale_source(mut s: State, source: LocalSource) {
+    let idle = !has_jobs(s)
+    for i in 0..s.tabs.len() {
+        if !file_tab(s.tabs[i], source, "") { continue }
+        s.tabs[i].meta.pending_preview = false
+        if i == s.active {
+            s.grid.stale = true
+            if idle { s.chart = ChartState {} }
+        } else {
+            s.tabs[i].meta.parked.stale = true
+            if idle { s.tabs[i].meta.parked_chart = ChartState {} }
+        }
+    }
+}
+
+// Follow an explicit attachment or alias change for data tabs. A user's
+// SQL text is never rewritten and a script is never executed on refresh.
+priv fn follow_file(mut s: State, old: LocalSource, source: LocalSource) {
+    let was_db = is_database(old.path)
+    let new_db = is_database(source.path)
+    let qualified = s.catalog.registered.get(source.alias) ?? ""
+    for t in mut s.tabs {
+        if !file_tab(t, old, "") { continue }
+        t.path = source.path.clone()
+        if !t.meta.info.object.is_empty() {
+            if was_db && new_db {
+                let prefix = sql_name(old.alias)
+                let suffix = std.text.strip_prefix(t.meta.info.object, prefix) ?? ""
+                t.meta.info.object = "${sql_name(source.alias)}$suffix"
+            } else { t.meta.info.object = qualified.clone() }
+        }
+        t.meta.pending_preview = true
+    }
+    if old.alias != source.alias {
+        for selected in mut s.tree.selected { if selected == old.alias { selected = source.alias.clone() } }
+        for key in mut s.tree.expanded {
+            if key == old.alias { key = source.alias.clone() }
+            else if key == "catalog:${old.alias}" { key = "catalog:${source.alias}" }
+        }
+    }
+}
+
+priv fn reconcile_workbook(mut s: State, job: SourceJob) needs { Duck } {
+    let .Some(index) = source_index(s, job.old) else { return }
+    let path = s.sources[index].path.clone()
+    let previous: Vec<LocalSource> = []
+    for source in s.sources { if same_source_path(source.path, path) { previous.push(source.clone()) } }
+    rebuild_catalog(mut s)
+    for old in previous {
+        let target = job.renames.get(old.alias) ?? old.alias.clone()
+        if !s.catalog.registered.contains(target) { remove_unbound(mut s, old.alias); continue }
+        if old.alias != target {
+            if !same_name(old.alias, target) && source_index(s, old.alias) is .Some(before) {
+                let _ = s.sources.try_remove(before)
+            }
+            let _ = s.catalog.errors.remove(old.alias)
+            let _ = s.catalog.stamps.remove(old.alias)
+        }
+        let .Some(i) = source_index(s, target) else { continue }
+        s.sources[i].alias = target.clone()
+        s.sources[i].recent = old.recent
+        s.sources[i].folder = job.source.folder.clone()
+        let source = s.sources[i].clone()
+        follow_file(mut s, old, source)
+        bind_registered(mut s, source, old.alias)
+    }
+    if !same_source_path(path, job.source.path) {
+        for key in mut s.tree.expanded { if key == "workbook:$path" { key = "workbook:${job.source.path}" } }
+        for entry in mut s.catalog.exclusions {
+            if same_source_path(entry.path, path) && !entry.sheet.is_empty() { entry.path = job.source.path.clone() }
+        }
+        leave_source_path(mut s, previous[0], job.stamp)
+        allow_source(mut s, job.source.path, job.stamp)
+    }
+    let stamp = job.stamp
+    for source in mut s.sources {
+        if same_source_path(source.path, job.source.path) {
+            source.workbook = workbook_name(job.source)
+            observe_source(mut s.catalog, mut source, stamp)
+        }
+    }
+    s.catalog.failure = ""
+    s.status = "Updated sheets in ${filename(job.source.path)}"
+    s.dirty = true
+}
+
+test "a bad member of a folder batch retains its diagnostic without losing adjacent files" {
+    provide { Duck, std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pondpilot-batch-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let files = "$folder/input"
+        std.sys.Fs.create_dir_mode(files, 448)?
+        for i in 0..8 { std.sys.write_text("$files/item$i.csv", "x\n$i\n")? }
+        std.sys.write_text("$files/item3_not_a_table.parquet", "broken")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        add_folder(mut s, files)
+        step_catalog(mut s)
+        assert s.catalog.batch.len() == 9
+        wait_sources(mut s)
+        assert s.sources.len() == 9 && s.catalog.registered.len() == 8
+        assert s.catalog.errors.contains("item3_not_a_table") && s.catalog.errors.len() == 1
+        for source in s.sources { assert source.folder == files }
+        let .Some(pos) = source_index(s, "item4") else { assert false; return }
+        let src = s.sources[pos].clone()
+        open_source_tab(mut s, src)
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("4")
+        assert flush(mut s)
+        release_grids(mut s)
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.sources.len() == 9 && s.catalog.registered.len() == 8
+        assert s.catalog.errors.len() == 1 && s.tabs[s.active].meta.info.binding == "item4"
+        forget_if_empty(mut s, files)
+        assert s.folders.len() == 1
+        source_dialog(mut s, "forget", files)
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.folders.is_empty() && s.sources.is_empty() && s.catalog.registered.is_empty()
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide"
+        assert std.sys.Fs.read_text("$files/item4.csv")? == "x\n4\n"
+    }
+}
+
+test "data tabs follow alias and schema changes, recover a missing file and preserve sort on named columns" {
+    provide { Duck, std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pondpilot-schema-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let file = "$folder/orders.csv"
+        std.sys.write_text(file, "id,name\n1,Alice\n2,Bob\n")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, file, true)
+        wait_sources(mut s)
+        let qualified = source_table(s, "orders")
+        let first = s.tabs[s.active].meta.info.id
+        let grid = s.grid.id
+        open_object(mut s, qualified, true)
+        assert s.tabs.len() == 1 && s.tabs[s.active].meta.info.id == first && !s.tabs[s.active].meta.info.preview
+        assert s.grid.id == grid && !s.grid.busy && s.tabs[s.active].meta.info.binding == "orders"
+        let active = s.active
+        close_tab(mut s, active, true)
+        open_object(mut s, qualified, true)
+        wait_sources(mut s)
+        let object = s.tabs[s.active].meta.info.id
+        let source = s.sources[0].clone()
+        open_source_tab(mut s, source)
+        assert s.tabs.len() == 1 && s.tabs[s.active].meta.info.id == object
+        assert s.tabs[s.active].meta.info.object == qualified
+        refresh_source(mut s, "orders", SourceChange { name: "book" })
+        wait_sources(mut s)
+        assert s.tabs[s.active].meta.info.object == source_table(s, "book")
+        grid_sort(mut s.grid, 1, false)
+        refresh(mut s.grid)
+        wait_sources(mut s)
+        assert s.grid.rows[0][1] == .Some("Alice")
+        std.sys.write_text(file, "id,department,name\n3,Sales,Charlie\n1,Eng,Alice\n2,Sales,Bob\n")?
+        refresh_watched(mut s)
+        wait_sources(mut s)
+        assert s.grid.headers.len() == 3 && s.grid.total == 3 && s.grid.order == [3]
+        assert s.grid.rows[0][2] == .Some("Alice")
+        grid_sort(mut s.grid, 2, false)
+        refresh(mut s.grid)
+        wait_sources(mut s)
+        assert s.grid.rows[0][2] == .Some("Charlie")
+        std.sys.Fs.remove(file)?
+        refresh_watched(mut s)
+        wait_sources(mut s)
+        assert s.catalog.errors.contains("book") && !s.catalog.registered.contains("book")
+        assert s.grid.stale
+        std.sys.write_text(file, "id,name\n4,Dee\n")?
+        refresh_watched(mut s)
+        wait_sources(mut s)
+        assert !s.grid.stale && s.grid.headers.len() == 2 && s.grid.rows[0][1] == .Some("Dee")
+        remove_source(mut s, "book")
+        wait_sources(mut s)
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.kind == "guide"
+    }
+}

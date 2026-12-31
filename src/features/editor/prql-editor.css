@@ -1,0 +1,17 @@
+.monaco-editor .prql-row-count {
+  color: var(--mantine-color-text-secondary-text, #6f7785);
+  opacity: 0.75;
+  font-size: 0.9em;
+  font-style: italic;
+}
+
+.monaco-editor .prql-row-count-growing {
+  color: var(--mantine-color-text-warning-text, #b8860b);
+  opacity: 1;
+}
+
+/* Monaco measures this list too narrow and cuts off the text. */
+.action-widget .monaco-list,
+.action-widget .monaco-list .monaco-list-rows {
+  min-width: 280px;
+}

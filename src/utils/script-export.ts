@@ -1,12 +1,13 @@
 import { SQLScript } from '@models/sql-script';
 import { sanitizeFileName } from '@utils/export-data';
+import { getScriptFileName } from '@utils/script-language';
 
 /**
- * Exports a single SQL script as a .sql file
- * @param script - The SQL script to export
+ * Exports a single script as a file
+ * @param script - The script to export
  */
 export const exportSingleScript = (script: SQLScript): void => {
-  const fileName = `${sanitizeFileName(script.name)}.sql`;
+  const fileName = getScriptFileName({ ...script, name: sanitizeFileName(script.name) });
   const { content } = script;
 
   // Create download link

@@ -1,0 +1,121 @@
+namespace pond
+
+// Blood's Linux backend has one built-in fallback. Register additional
+// scalable system faces per window, retaining the built-ins when unavailable.
+@derive(Copy)
+priv struct EditorFonts {
+    light: u8 = ui.FACE_LIGHT
+    regular: u8 = ui.FACE_MONO
+    semi: u8 = ui.FACE_SEMIBOLD
+    bold: u8 = ui.FACE_BOLD
+    cjk: u8 = 0
+    arabic: u8 = 0
+    hebrew: u8 = 0
+    devanagari: u8 = 0
+    bengali: u8 = 0
+    thai: u8 = 0
+    emoji: u8 = 0
+}
+
+priv fn editor_register_face(host: u64, slot: u8, names: Vec<str>, weight: u64, fallback: u8) -> u8 needs { ui.WindowHost } {
+    let face = ui.FACE_USER + slot
+    for name in names {
+        if ui.WindowHost.font(host, face.to_u64(), name, weight) != 1 { continue }
+        // A bitmap-only emoji strike may register but fail at normal sizes.
+        let metrics: [f32; 4] = [0.0; 4]
+        if ui.WindowHost.font_metrics(host, 14.0, face.to_u64(), mut metrics) == 4 { return face }
+    }
+    fallback
+}
+
+// Resolve assets from the launched executable, so moved installations and
+// Windows drive and UNC paths work independently of the working directory.
+priv fn editor_emoji_fonts(executable: str, flavor: std.path.PathFlavor) -> Vec<str> {
+    let emoji: Vec<str> = []
+    if std.path.is_abs_in(flavor, executable) && (try std.path.parent_in(flavor, executable)).ok() is .Some(bin) {
+        if (try std.path.parent_in(flavor, bin)).ok() is .Some(root) {
+            let file = if bin.ends_with("/Contents/MacOS") { "Resources/fonts/NotoEmoji.ttf" }
+                else { "share/pondpilot/fonts/NotoEmoji.ttf" }
+            emoji.push(std.path.normalize_in(flavor, std.path.join_in(flavor, root, file)))
+        }
+        emoji.push(std.path.normalize_in(flavor, std.path.join_in(flavor, bin, ".blood/fonts/NotoEmoji.ttf")))
+    }
+    emoji.append_move(["Noto Emoji", "Symbola", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji"])
+    move emoji
+}
+
+priv fn editor_fonts(host: u64) -> EditorFonts needs { ui.WindowHost, std.sys.Process } {
+    if host == 0 { return EditorFonts {} }
+    let emoji = editor_emoji_fonts(std.sys.Process.self_path() ?? "", std.path.host_flavor())
+    let mono: Vec<str> = ["JetBrains Mono", "JetBrainsMono Nerd Font", "Noto Sans Mono", "SF Mono", "Cascadia Mono", "Consolas", "DejaVu Sans Mono"]
+    // Fontconfig can resolve a semibold request to the bold file of a
+    // family with only two weights. Prefer an actual named face first.
+    let semi: Vec<str> = ["JetBrains Mono SemiBold", "JetBrainsMono-SemiBold", "JetBrainsMono Nerd Font SemiBold",
+        "JetBrainsMonoNF-SemiBold", "Noto Sans Mono SemiBold", "NotoSansMono-SemiBold", "SFMono-Semibold", "CascadiaMono-SemiBold"]
+    for family in mono { semi.push(family.clone()) }
+    EditorFonts {
+        light: editor_register_face(host, 0, ["JetBrains Mono Light", "JetBrainsMono Nerd Font Light", "Noto Sans Mono Light", "SFMono-Light"], 0, ui.FACE_LIGHT),
+        regular: editor_register_face(host, 1, mono, 0, ui.FACE_MONO),
+        semi: editor_register_face(host, 2, semi, 2, ui.FACE_SEMIBOLD),
+        bold: editor_register_face(host, 3, mono, 3, ui.FACE_BOLD),
+        cjk: editor_register_face(host, 4, ["Noto Sans Mono CJK JP", "Noto Sans CJK JP", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei"], 0, 0),
+        arabic: editor_register_face(host, 5, ["Noto Sans Arabic", "Noto Naskh Arabic", "Geeza Pro", "Arial"], 0, 0),
+        hebrew: editor_register_face(host, 6, ["Noto Sans Hebrew", "Arial Hebrew", "Arial"], 0, 0),
+        devanagari: editor_register_face(host, 7, ["Noto Sans Devanagari", "Devanagari Sangam MN", "Nirmala UI"], 0, 0),
+        bengali: editor_register_face(host, 8, ["Noto Sans Bengali", "Bangla Sangam MN", "Nirmala UI"], 0, 0),
+        thai: editor_register_face(host, 9, ["Noto Sans Thai", "Thonburi", "Leelawadee UI"], 0, 0),
+        emoji: editor_register_face(host, 10, emoji, 0, 0)
+    }
+}
+
+priv fn editor_face_at(fonts: EditorFonts, value: str, offset: u64, fallback: u8) -> u8 {
+    if offset >= value.len() || value.byte(offset) < 128 { return fallback }
+    let (cp, _) = ui.utf8_scalar(value, offset, value.len())
+    let face: u8 = if cp >= 0x1f000 && cp <= 0x1faff { fonts.emoji }
+        else if (cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xac00 && cp <= 0xd7af) ||
+            (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff00 && cp <= 0xffef) ||
+            (cp >= 0x20000 && cp <= 0x323af) { fonts.cjk }
+        else if cp >= 0x0600 && cp <= 0x08ff { fonts.arabic }
+        else if cp >= 0x0590 && cp <= 0x05ff { fonts.hebrew }
+        else if cp >= 0x0900 && cp <= 0x097f { fonts.devanagari }
+        else if cp >= 0x0980 && cp <= 0x09ff { fonts.bengali }
+        else if cp >= 0x0e00 && cp <= 0x0e7f { fonts.thai }
+        else { 0 }
+    if face == 0 { fallback } else { face }
+}
+
+// Labels and cells with a single non-Latin script can use one face for the
+// complete text. The editor uses per-run faces instead for multilingual SQL.
+priv fn text_face(fonts: EditorFonts, value: str, fallback: u8) -> u8 {
+    let at: u64 = 0
+    while at < value.len() {
+        if value.byte(at) < 128 { at += 1; continue }
+        let face = editor_face_at(fonts, value, at, fallback)
+        if face != fallback { return face }
+        at = std.text.next_grapheme(value, at)
+    }
+    fallback
+}
+
+test "registered script faces preserve an unavailable script's fallback" {
+    let fonts = EditorFonts { cjk: 20, arabic: 21 }
+    assert text_face(fonts, "name 価格", ui.FACE_MONO) == 20
+    assert text_face(fonts, "نام", ui.FACE_MONO) == 21
+    assert text_face(fonts, "café", ui.FACE_MONO) == ui.FACE_MONO
+    assert text_face(fonts, "🦆", ui.FACE_MONO) == ui.FACE_MONO
+}
+
+test "emoji font discovery prioritizes relocatable Windows, macOS and Linux bundle paths" {
+    let win = editor_emoji_fonts("C:\\Program Files\\PondPilot\\bin\\pondpilot.exe", .Windows)
+    assert win[0] == "C:\\Program Files\\PondPilot\\share\\pondpilot\\fonts\\NotoEmoji.ttf"
+    assert win[1] == "C:\\Program Files\\PondPilot\\bin\\.blood\\fonts\\NotoEmoji.ttf" && win[2] == "Noto Emoji"
+    assert editor_emoji_fonts("C:/Program Files/PondPilot/bin/pondpilot.exe", .Windows) == win
+    let unc = editor_emoji_fonts("\\\\files\\apps\\PondPilot\\bin\\pondpilot.exe", .Windows)
+    assert unc[0] == "\\\\files\\apps\\PondPilot\\share\\pondpilot\\fonts\\NotoEmoji.ttf"
+    let mac = editor_emoji_fonts("/Applications/PondPilot.app/Contents/MacOS/pondpilot", .Posix)
+    assert mac[0] == "/Applications/PondPilot.app/Contents/Resources/fonts/NotoEmoji.ttf"
+    let linux = editor_emoji_fonts("/opt/🦆/bin/pondpilot", .Posix)
+    assert linux[0] == "/opt/🦆/share/pondpilot/fonts/NotoEmoji.ttf"
+    assert editor_emoji_fonts("", .Windows)[0] == "Noto Emoji"
+    assert editor_emoji_fonts("./pondpilot", .Posix)[0] == "Noto Emoji"
+}

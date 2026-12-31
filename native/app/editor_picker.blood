@@ -1,0 +1,336 @@
+namespace pond
+
+@derive(Copy, Eq)
+priv enum EditorPickerMove { First, Last, NextGroup, PrevGroup, PageDown, PageUp, Next, Prev }
+
+@derive(Copy)
+priv enum EditorPick { Command { command: EditorCommand }, Symbol { span: flowscope.Span } }
+
+priv struct EditorPickerItem {
+    pick: EditorPick
+    label: str
+    detail: str
+    group: str
+}
+
+priv struct EditorPicker {
+    items: Vec<EditorPickerItem> = []
+    visible: Vec<u64> = []
+    first: u64 = 0
+    dragging: bool = false
+    preview: Option<flowscope.Span> = .None
+}
+
+priv fn editor_command_group(command: EditorCommand) -> str {
+    match command {
+        .Find | .FindArgs | .FindSelection | .Replace | .FindNext | .FindPrev | .FindNextSelection | .FindPrevSelection | .GoToMatch | .AddNext | .AddPrev | .AllMatches => "Find"
+        .Format | .RichCopy | .ToggleComment | .AddComment | .RemoveComment | .BlockComment |
+        .SelectBracket | .MatchBracket | .RemoveBrackets => "Editing"
+        .ColumnMode | .AddAbove | .AddBelow | .AddTop | .AddBottom | .LineEnds | .NextCaret | .PrevCaret | .ChangeAll |
+        .NextOccurrence | .PrevOccurrence | .MatchAfter | .MatchBefore => "Selection"
+        .Menu | .Highlight | .DefinitionPreview | .ResetSuggest | .Suggest | .Hint | .Signature |
+        .Definition | .References => "Navigation"
+        .NextIssue | .PrevIssue | .NextIssueFiles | .PrevIssueFiles | .Source | .Refactor | .QuickFix | .AutoFix | .FixAll | .DisableRule => "Problems"
+        _ => "Folding"
+    }
+}
+
+// The provider names statements after the main operation and relation.
+// Read tokens so paths in quoted identifiers survive, and 'FROM' inside a
+// comment, literal or nested query cannot label the enclosing SELECT.
+priv fn editor_symbol_item(t: Tab, index: u64) -> EditorPickerItem {
+    let span = t.statements[index]
+    let tokens = editor_sql_tokens(t, span)
+    let n = tokens.len()
+    let head = if n == 0 { "STATEMENT" } else { t.tokens[tokens[0]].upper }
+    let group = head.clone()
+    let prefix = head.clone()
+    let start = n
+    match head {
+        "CREATE" | "ALTER" | "DROP" => {
+            let j: u64 = 1
+            if j + 1 < n && t.tokens[tokens[j]].upper == "OR" && t.tokens[tokens[j + 1]].upper == "REPLACE" { j += 2 }
+            if j < n && t.tokens[tokens[j]].upper is "TEMP" | "TEMPORARY" { j += 1 }
+            if j < n {
+                prefix.push(" ${t.tokens[tokens[j]].upper}")
+                start = j + 1
+                if start < n && t.tokens[tokens[start]].upper == "IF" {
+                    start += 1
+                    if start < n && t.tokens[tokens[start]].upper == "NOT" { start += 1 }
+                    if start < n && t.tokens[tokens[start]].upper == "EXISTS" { start += 1 }
+                }
+            }
+        }
+        "INSERT" | "DELETE" => {
+            if n > 2 && t.tokens[tokens[1]].upper is "INTO" | "FROM" {
+                prefix.push(" ${t.tokens[tokens[1]].upper}")
+                start = 2
+            }
+        }
+        "UPDATE" => start = 1
+        "SELECT" => {
+            for j in 1..n {
+                let token = t.tokens[tokens[j]]
+                if token.upper == "FROM" && token.depth == 0 {
+                    prefix.push(" FROM")
+                    start = j + 1
+                    break
+                }
+            }
+        }
+        "WITH" => {
+            start = if n > 1 && t.tokens[tokens[1]].upper == "RECURSIVE" { 2 } else { 1 }
+            for j in 1..n {
+                let token = t.tokens[tokens[j]]
+                if token.depth == 0 && token.upper is "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "CREATE" | "ALTER" | "DROP" {
+                    group = token.upper.clone()
+                    break
+                }
+            }
+        }
+        _ => ()
+    }
+    let label = "$head (${index + 1})"
+    if start < n && t.tokens[tokens[start]].ident() {
+        let end = start
+        while end + 2 < n && t.tokens[tokens[end + 1]].text == "." && t.tokens[tokens[end + 2]].ident() { end += 2 }
+        let name = t.doc.text()[t.tokens[tokens[start]].start..t.tokens[tokens[end]].end]
+        label = "$prefix $name"
+    }
+    let detail = "Line ${line_at(t, span.start) + 1}    Statement ${index + 1}"
+    EditorPickerItem { pick: .Symbol { span }, label: move label, detail: move detail, group: move group }
+}
+
+priv fn editor_goto_target(t: Tab) -> Option<flowscope.Span> {
+    let parts = t.query.value.trim().replace(",", ":").replace("#", ":").split(":")
+    if parts.is_empty() || parts.len() > 2 { return .None }
+    let row = std.num.parse_i64(parts[0].trim()) ?? 0
+    let col = if parts.len() == 2 { std.num.parse_u64(parts[1].trim()) ?? 0 } else { 1 }
+    let n = t.starts.len().to_i64()
+    if row == 0 || row > n || row < -n || col == 0 { return .None }
+    let line = if row < 0 { (n + row).to_u64() } else { row.to_u64() - 1 }
+    // Monaco positions count UTF-16 code units. Never split a grapheme
+    // when the requested column lies inside its UTF-16 representation.
+    let end = line_end(t, line)
+    let at = t.starts[line]
+    if editor_ascii_line(t, line) {
+        at += std.num.min(col - 1, end - at)
+        return .Some(flowscope.Span { start: at, end: at })
+    }
+    let units: u64 = 1
+    while at < end && units < col {
+        let next = std.text.next_grapheme(t.doc.text(), at)
+        units += ui.edit_utf16(t.doc.text(), at, next - at, next - at).to_u64()
+        if units > col { break }
+        at = next
+    }
+    .Some(flowscope.Span { start: at, end: at })
+}
+
+priv fn editor_picker_preview(mut t: Tab) {
+    t.picker.preview = .None
+    if t.panel == .GoTo {
+        t.picker.preview = editor_goto_target(t)
+    } else if t.panel == .Outline && t.menu_index < t.picker.visible.len() {
+        let i = t.picker.visible[t.menu_index]
+        if t.picker.items[i].pick is .Symbol { span } { t.picker.preview = .Some(span) }
+    }
+}
+
+priv fn editor_picker_filter(mut t: Tab) {
+    t.picker.visible.clear()
+    t.picker.first = 0
+    t.menu_index = 0
+    let term = flowscope.lower(t.query.value.trim())
+    let grouped = t.panel == .Outline && term.starts_with(":")
+    let query = if grouped { term[1..term.len()].trim().clone() } else { move term }
+    let fuzzy: Vec<u64> = []
+    for i in 0..t.picker.items.len() {
+        let item = t.picker.items[i]
+        if query.is_empty() || flowscope.lower(item.label).contains(query) { t.picker.visible.push(i) }
+        else if editor_completion_candidate(item.label, query) { fuzzy.push(i) }
+    }
+    t.picker.visible.append_move(move fuzzy)
+    if grouped {
+        let items = t.picker.items
+        t.picker.visible.sort_by { a, b => items[a].group.cmp(items[b].group).then(a.cmp(b)) }
+    }
+    editor_picker_preview(mut t)
+}
+
+priv fn editor_picker_open(mut t: Tab) {
+    t.picker = EditorPicker {}
+    if t.panel == .Commands {
+        for item in editor_command_items("") {
+            t.picker.items.push(EditorPickerItem {
+                pick: .Command { command: item.command }, label: item.label.clone(),
+                detail: shortcut_label(item.shortcut), group: editor_command_group(item.command)
+            })
+        }
+    } else if t.panel == .Outline {
+        for i in 0..t.statements.len() {
+            let item = editor_symbol_item(t, i)
+            t.picker.items.push(move item)
+        }
+    } else { return }
+    editor_picker_filter(mut t)
+    if t.panel == .Outline && !t.statements.is_empty() {
+        t.menu_index = editor_statement_index(t, t.selection.caret)
+        t.picker.first = t.menu_index - std.num.min(2, t.menu_index)
+        editor_picker_preview(mut t)
+    }
+}
+
+priv fn editor_picker_group(picker: EditorPicker, index: u64, back: bool) -> u64 {
+    let count = picker.visible.len()
+    if count < 2 { return 0 }
+    let i = index
+    for _ in 0..count {
+        i = if back { (i + count - 1) % count } else { (i + 1) % count }
+        if i == 0 || picker.items[picker.visible[i]].group != picker.items[picker.visible[i - 1]].group { return i }
+    }
+    index
+}
+
+priv fn editor_picker_move(mut t: Tab, direction: EditorPickerMove) {
+    let n = t.picker.visible.len()
+    if n == 0 { return }
+    let i = t.menu_index
+    let next = match direction {
+        .First => 0
+        .Last => n - 1
+        .Next => (i + 1) % n
+        .Prev => (i + n - 1) % n
+        .NextGroup | .PrevGroup => editor_picker_group(t.picker, i, direction == .PrevGroup)
+        .PageUp => i - std.num.min(i, 3)
+        .PageDown => std.num.min(i + 3, n - 1)
+    }
+    t.menu_index = next
+    if next < t.picker.first { t.picker.first = next }
+    if next >= t.picker.first + 3 { t.picker.first = next - 2 }
+    editor_picker_preview(mut t)
+}
+
+priv fn editor_picker_accept(mut t: Tab, background: bool) {
+    let .Some(span) = t.picker.preview else {
+        t.message = if t.panel == .GoTo { "Enter line or line:column" } else { "No matching statements" }
+        return
+    }
+    t.extra.clear()
+    place(mut t, span.start, false)
+    if !background { editor_dismiss(mut t) }
+}
+
+// Blood normally keeps caret-only moves in the scene until the next text
+// change. These two pickers bind Right only at the end of the field, so
+// route moves through the same edit primitives and keep the model current.
+priv fn editor_picker_caret(mut t: Tab, e: ui.InputEvent, host: u64) needs { ui.WindowHost } {
+    match e.kind {
+        .Key { key, .. } => {
+            let .Move { unit, right, extend } = ui.edit_key(key, e.mods) else { return }
+            let sel = t.query.selection
+            let next = if !extend && unit is .Grapheme && !sel.empty() {
+                if right { sel.end() } else { sel.start() }
+            } else { ui.edit_step(t.query.value, 0, t.query.value.len(), sel.caret, right, unit) }
+            t.query.select(if extend { sel.anchor } else { next }, next)
+        }
+        .Down { .. } | .Move => {
+            t.query.layout(host, ui.FieldFont { size: 13.0, face: ui.FACE_MONO }, e.rect.w - 16.0)
+            let x = e.x - 8.0
+            let at = t.query.hit(x)
+            if e.kind is .Down { .. } {
+                t.query.press(at, x, e.mods.shift, e.time_ns)
+                t.picker.dragging = true
+            } else { t.query.drag(at) }
+        }
+        .Up { .. } | .Cancel | .Blur => { t.query.release(); t.picker.dragging = false }
+        _ => ()
+    }
+}
+
+priv fn editor_picker_keys(t: Tab, mut v: ui.View<Msg>) {
+    if t.panel is .Outline | .GoTo {
+        v.on_input { move e =>
+            let handle = match e.kind {
+                .Key { key, .. } => ui.edit_key(key, e.mods) is .Move { .. }
+                .Down { button: .Left, .. } => true
+                .Move | .Up { .. } | .Cancel | .Blur => t.picker.dragging
+                _ => false
+            }
+            if handle { .Send(.Edit { action: .PickerCaret { event: move e } }) } else { .Pass }
+        }
+    }
+    let background = t.panel is .GoTo | .Outline && t.query.selection.caret == t.query.value.len() &&
+        t.query.selection.caret == t.query.selection.anchor && t.query.marked_line.is_empty()
+    for cmd in [false, true] {
+        for opt in [false, true] {
+            let mods = ui.Mods { cmd, opt }
+            if background { v.on_key(.Right, mods, .Edit { action: .Background }) }
+            if t.panel == .GoTo { continue }
+            if cmd {
+                v.on_key(.Home, mods, .Edit { action: .Picker { direction: .First } })
+                v.on_key(.End, mods, .Edit { action: .Picker { direction: .Last } })
+            }
+            v.on_key(.PageUp, mods, .Edit { action: .Picker { direction: .PageUp } })
+            v.on_key(.PageDown, mods, .Edit { action: .Picker { direction: .PageDown } })
+            v.on_key(.Up, mods, .Edit { action: .Picker { direction: if opt { .PrevGroup } else { .Prev } } })
+            v.on_key(.Down, mods, .Edit { action: .Picker { direction: if opt { .NextGroup } else { .Next } } })
+        }
+    }
+}
+
+priv fn editor_picker_panel(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active]
+    let items = t.picker.visible
+    let field = editor_field(p, mut v)
+    let bar = ui.Box { style: v.style(background(p.panel)), ..editor_bar() }
+    let outline = t.panel == .Outline
+    let first = t.picker.first
+    let width = grid_workspace_width(s, v.width())
+    v.row("find", bar) { mut v =>
+        let placeholder = if outline { "Filter statements, prefix with : to group" } else { "Search editor commands" }
+        v.text_field("query", placeholder, t.query, field) { move change => .Edit { action: .Query { change: move change } } }
+        v.on_key(.Enter, ui.Mods {}, .Edit { action: .Apply })
+        v.on_key(.Escape, ui.Mods {}, .Edit { action: .Close })
+        editor_picker_keys(t, mut v)
+        let current = if items.is_empty() { 0 } else { t.menu_index + 1 }
+        if current > 0 {
+            let section = t.picker.items[items[t.menu_index]].group
+            let title = grid_fit(section, 86.0, ui.Font.sized(12.0, ui.FACE_MEDIUM), mut v)
+            v.text("section", title, v.style(ink(p.accent, 12.0, ui.FACE_MEDIUM)))
+            v.describe_heading()
+        }
+        v.text("position", "$current of ${items.len()}", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+        let btn = v.style(editor_button(p, false))
+        v.button_styled("back", "↑", btn, .Edit { action: .Go { back: true } })
+        v.button_styled("forward", "↓", btn, .Edit { action: .Go { back: false } })
+        icon_button(mut v, p, "dismiss", .Close, .Edit { action: .Close }, ui.Style { color: .Some(p.muted), ..compact(p, false) }, 14.0)
+        v.describe(0, "Dismiss")
+    }
+    v.col("choices", ui.Box { h: .Fixed { pt: 2.0 * EDITOR_FIND }, style: v.style(background(p.panel)) }) { mut v =>
+        if items.is_empty() {
+            let none = if outline { "  No matching statements" } else { "  No matching commands" }
+            v.text("none", none, v.style(ink(p.muted, 13.0, ui.FACE_REGULAR)))
+        }
+        for i in first..std.num.min(first + 3, items.len()) {
+            let item = t.picker.items[items[i]]
+            let selected = i == t.menu_index
+            let style = v.style(ui.Style { text_align: .Some(.Left), pad: ui.Insets.xy(10.0, 2.0), ..editor_button(p, selected) })
+            let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            let space = width - 54.0 - v.measure_text(item.detail, font)
+            let label = grid_fit(item.label, std.num.max(32.0, space), font, mut v)
+            let target: EditorAction = match item.pick {
+                .Command { command } => .Command { command }
+                .Symbol { .. } => .OpenSymbol { index: i }
+            }
+            v.button_box("cmd$i", "$label    ${item.detail}", .Fill, .Fixed { pt: 25.0 }, style, .Edit { action: move target })
+            let accessible = "${item.label}    ${item.detail}"
+            if item.pick is .Symbol { span } { accessible.push("    ${editor_range_label(t, span)}") }
+            v.describe(if selected { ui.SELECTED } else { ui.SELECTABLE }, accessible)
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Wheel { dy, .. } => .Send(.Edit { action: .Go { back: dy < 0.0 } })
+        _ => .Pass
+    } }
+}

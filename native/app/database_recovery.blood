@@ -1,0 +1,84 @@
+namespace pond
+
+// DuckDB can recover a normal WAL by itself. Never treat an unreadable file,
+// a lock conflict or an interrupted checkpoint as a corrupt single log.
+priv fn absent_database_file(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.lstat(path) catch { std.sys.IoError { kind, .. } => return kind is .NotFound }
+    false
+}
+
+priv fn database_sidecars_clear(path: str) -> bool needs { std.sys.Fs } {
+    absent_database_file("$path.wal.checkpoint") && absent_database_file("$path.wal.recovery")
+}
+
+priv fn recovery_files(path: str) -> Option<SourceStamp> needs { std.sys.Fs } {
+    if path.is_empty() || !database_sidecars_clear(path) { return .None }
+    let .Some(file) = readable_source(path) else { return .None }
+    let .Some(wal) = readable_source("$path.wal") else { return .None }
+    if file.len == 0 || wal.len == 0 || file.file_id().is_none() || wal.file_id().is_none() { return .None }
+    .Some(SourceStamp { file: .Some(file), wal: .Some(wal) })
+}
+
+priv fn corrupt_wal(error: str) -> bool {
+    let message = std.text.lower(error)
+    message.contains("replaying wal file") && (message.contains("corrupt wal file") ||
+        message.contains("invalid wal entry") || message.contains("data corruption error"))
+}
+
+priv fn sync_recovery_dir(folder: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder)) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn writable_database_file(path: str, stamp: std.sys.Stat) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadWriteNoFollow) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let current = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => return false }
+    current == stamp && stamp.file_id().is_some() && current.kind is .File
+}
+
+// Called under the exclusive workspace lock. An empty file with no log has
+// no recoverable pages. Keep the exact file and let DuckDB create a new one.
+priv fn prepare_empty_database(path: str, file: std.sys.Stat) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if file.len != 0 || !writable_database_file(path, file) || !original_location(path) ||
+        !absent_database_file("$path.wal") || !database_sidecars_clear(path) {
+        return "The empty database may have pending changes or be read-only. Check its files and permissions before retrying."
+    }
+    let folder = std.path.parent(path) ?? "."
+    let saved = "$folder/empty-${std.time.wall_ns()}"
+    std.sys.Fs.create_dir_mode(saved, 448) catch { std.sys.IoError { .. } => return "Could not preserve the empty database. Check free space and permissions." }
+    if readable_source(path) != .Some(file) || !absent_database_file("$path.wal") || !database_sidecars_clear(path) {
+        return "The database changed. Check its files before retrying."
+    }
+    std.sys.Fs.rename(path, "$saved/pondpilot.db") catch { std.sys.IoError { .. } => return "Could not move the empty database. Check permissions." }
+    if !sync_recovery_dir(saved) || !sync_recovery_dir(folder) { return "Could not sync the empty database backup in $saved." }
+    ""
+}
+
+// Consent applies only to the exact pair that failed to open. Write and
+// sync a private copy of the checkpoint before moving the log alongside it.
+// Before the rename the source pair is intact. After it the backup pair is
+// intact, even if the process dies before DuckDB attaches the checkpoint.
+priv fn preserve_checkpoint(path: str, expected: SourceStamp, saved: str) -> str needs { std.sys.Fs } {
+    let changed = "The database or its log changed. Retry opening the database before recovery."
+    let failed = "Could not back up the database and its log. Check free space and file permissions."
+    if recovery_files(path) != .Some(expected.clone()) { return changed }
+    let .Some(file) = expected.file else { return changed }
+    let .Some(wal) = expected.wal else { return changed }
+    if !writable_database_file(path, file) || !writable_database_file("$path.wal", wal) { return failed }
+    let folder = std.path.parent(path) ?? "."
+    std.sys.Fs.create_dir_mode(saved, 448) catch { std.sys.IoError { .. } => return failed }
+    let backup = "$saved/pondpilot.db"
+    let copied = std.sys.Fs.copy_file_with(path, backup, std.sys.CopyOptions { overwrite: .FailIfExists }) catch {
+        std.sys.IoError { .. } => return failed
+    }
+    if copied != file.len { return failed }
+    let fd = std.sys.Fs.open(backup, .ReadWriteNoFollow) catch { std.sys.IoError { .. } => return failed }
+    let flushed = try std.sys.Fs.sync(fd, .Stable)
+    let closed = try std.sys.Fs.close(move fd)
+    if flushed.is_err() || closed.is_err() || !sync_recovery_dir(saved) || !sync_recovery_dir(folder) { return failed }
+    if recovery_files(path) != .Some(expected.clone()) { return changed }
+    std.sys.Fs.rename("$path.wal", "$backup.wal") catch { std.sys.IoError { .. } => return failed }
+    if !sync_recovery_dir(saved) || !sync_recovery_dir(folder) { return "Moved the log to $saved but could not sync its directory. Check the backup before retrying." }
+    ""
+}

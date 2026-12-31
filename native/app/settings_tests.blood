@@ -1,0 +1,722 @@
+namespace pond
+
+// Three releases that would be newer than the one with the bundled notes.
+priv fn settings_test_feed() -> Vec<SettingsRelease> {
+    let items: Vec<SettingsRelease> = []
+    for tag in ["v0.4.0", "v0.3.0", "v0.2.0"] {
+        items.push(SettingsRelease { tag: tag.clone(), date: "2027-01-01", title: "Notes for $tag", changes: ["Change in $tag"] })
+    }
+    move items
+}
+
+test "settings has notes for its own version and compares numeric versions" {
+    assert settings_release(0).tag == SETTINGS_VERSION && SETTINGS_RELEASES == 1
+    assert settings_version(SETTINGS_VERSION).is_some()
+    assert settings_newer("v0.10.0", "0.9.0")
+    assert !settings_newer("v0.9.0", "v0.10.0")
+    assert !settings_newer("0.10.0", "v0.10.0")
+    assert !settings_newer("v0.10.0", "")
+    assert !settings_newer("v0.10.0", "0.1.0-rc.1")
+}
+
+test "settings validates feedback before review" {
+    assert settings_report_error("   ", "") == "Description is required"
+    assert settings_report_error("short", "").contains("at least 10 characters")
+    assert settings_report_error("The chart looks odd", "me") == "Please enter a valid email address"
+    assert settings_report_error("The chart looks odd", "me@example.org").is_empty()
+    assert settings_report_error("Email field stays empty", "").is_empty()
+}
+
+priv fn settings_test_action(mut s: State, move action: SettingsAction)
+    needs { Duck, ui.WindowHost, std.sys.Process, std.sys.Clock } {
+    provide { std.sys.Env.Empty, std.sys.MemFs } {
+        settings_update(mut s, move action)
+    }
+}
+
+test "settings preserves editor preferences across close and restart and discards report drafts" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State { folder: "saved" }
+        settings_test_action(mut s, .Open)
+        assert s.settings.open && s.prefs.lint && s.prefs.severity == 2
+        assert s.prefs.disabled.contains("LINT_AM_004")
+        settings_test_action(mut s, .Toggle { setting: .Lint, enabled: false })
+        settings_test_action(mut s, .Close)
+        settings_test_action(mut s, .Open)
+        assert !s.prefs.lint
+        settings_test_action(mut s, .Toggle { setting: .Lint, enabled: true })
+        settings_test_action(mut s, .Severity { level: 0 })
+        settings_test_action(mut s, .EnableRule { rule: "LINT_AM_004" })
+        settings_test_action(mut s, .Theme { system: false, light: true })
+        settings_test_action(mut s, .FontWeight { value: 600 })
+        settings_test_action(mut s, .FontSize { value: 20 })
+        settings_test_action(mut s, .Toggle { setting: .RunCurrent, enabled: true })
+        settings_test_action(mut s, .Toggle { setting: .Wrap, enabled: false })
+        settings_test_action(mut s, .Toggle { setting: .Minimap, enabled: true })
+        settings_test_action(mut s, .Toggle { setting: .Format, enabled: true })
+        settings_test_action(mut s, .Toggle { setting: .ProxyManual, enabled: true })
+        settings_test_action(mut s, .Lines { value: 23 })
+        assert s.settings.plugins.len() == PLUGINS.len()
+        settings_test_action(mut s, .Proxy { text: "https://proxy.example.org/trusted/" })
+        settings_test_action(mut s, .SaveProxy)
+        settings_test_action(mut s, .Proxy { text: "https://user:private@example.org" })
+        settings_test_action(mut s, .Report)
+        settings_test_action(mut s, .Feedback { action: .Email { text: "review@example.org" } })
+        assert s.settings.report.include_context
+        provide { std.sys.MemFs } {
+            assert save(s)
+            let bytes = std.sys.Fs.read_text("saved/workspace.json")?
+            assert !bytes.contains("review@example.org") && !bytes.contains("user:private")
+            let restored = restore("saved", "")
+            assert restored.light && !restored.system_theme && restored.prefs.lint
+            assert restored.prefs.severity == 0 && restored.prefs.disabled.is_empty()
+            assert restored.prefs.font_weight == 600 && restored.prefs.font_size == 20
+            assert restored.prefs.run_current && !restored.settings.open
+            assert !restored.prefs.wrap && restored.prefs.minimap && restored.prefs.format_on_run
+            assert restored.prefs.lines == 23
+            assert restored.proxy_manual && restored.proxy_url == "https://proxy.example.org/trusted"
+        }
+        settings_test_action(mut s, .Back)
+        assert s.settings.open && s.settings.report.email.is_empty()
+        settings_test_action(mut s, .Close)
+        assert !s.settings.open
+    }
+}
+
+test "settings separates a validated proxy preference from the draft" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State { proxy_url: "https://example.org" }
+        settings_test_action(mut s, .Open)
+        assert s.settings.proxy == s.proxy_url
+        for invalid in ["http://remote.test", "https://user:private@example.org", "https://example.org/?token=private", "//", "https://example.org/../"] {
+            settings_test_action(mut s, .Proxy { text: invalid.clone() })
+            settings_test_action(mut s, .SaveProxy)
+            assert s.proxy_url == "https://example.org" && !s.settings.proxy_ok
+        }
+        settings_test_action(mut s, .Proxy { text: " http://127.0.0.1:3000/base/ " })
+        settings_test_action(mut s, .SaveProxy)
+        assert s.proxy_url == "http://127.0.0.1:3000/base"
+        settings_test_action(mut s, .Proxy { text: "" })
+        settings_test_action(mut s, .SaveProxy)
+        assert s.proxy_url.is_empty() && s.settings.proxy_ok
+        settings_test_action(mut s, .TestProxy)
+        assert !s.settings.proxy_ok && s.settings.proxy_status.contains("Enter")
+    }
+}
+
+test "settings draws every preference page" {
+    let s = State {}
+    s.settings.open = true
+    for section in settings_sections() {
+        s.settings.section = section
+        let v = ui.View.new<Msg>(512, 850.0, 550.0)
+        settings_keys(s, mut v)
+        settings_view(s, palette(true), mut v)
+        assert v.node_count() > 10
+    }
+}
+
+priv fn settings_test_draw(s: State, mut v: ui.View<Msg>) {
+    let p = palette(s.light)
+    v.col("root", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center }) { mut v =>
+            settings_action("open", "Settings", false, .Open, p, mut v)
+            settings_action("report", "Report a bug", false, .Report, p, mut v)
+        }
+        if s.settings.open {
+            settings_keys(s, mut v)
+            settings_view(s, p, mut v)
+        } else { settings_release_alert(s, p, mut v) }
+    }
+}
+
+priv fn settings_test_update(mut state: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
+    needs { Duck, ui.WindowHost, std.sys.Process, std.sys.Clock } {
+    if msg is .Settings { action } {
+        settings_focus(state, action, mut cmds)
+        settings_test_action(mut state, move action)
+    }
+    move cmds
+}
+
+priv fn settings_test_input(mut scene: ui.Scene<Msg>, mut s: State, ev: ui.Input)
+    needs { Duck, ui.WindowHost, std.sys.Process, std.sys.Clock } {
+    scene.input_with(mut s, ev, settings_test_draw, settings_test_update)
+    let sh = ui.Window.headless(if s.light { .Light } else { .Dark })
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+}
+
+priv fn settings_test_click(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id)
+    needs { Duck, ui.WindowHost, std.sys.Process, std.sys.Clock } {
+    let .Some(r) = scene.rect_of(id) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    settings_test_input(mut scene, mut s, .Down { x, y })
+    settings_test_input(mut scene, mut s, .Up { x, y })
+}
+
+test "settings headless focus search toggle severity and badge removal" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State {}
+        let scene = ui.Scene.open<Msg>(512, 850.0, 550.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+        settings_test_click(mut scene, mut s, ui.key("root").child("header").child("open"))
+        assert s.settings.open && scene.focused() == settings_search_id()
+        settings_test_input(mut scene, mut s, .Commit { text: "errors" })
+        assert s.settings.section == .Lint && s.settings.search == "errors"
+        let lint = ui.key("root").child("settings").child("panes").child("SQL Linting").child("controls").child("lint")
+        settings_test_click(mut scene, mut s, lint.child("heading").child("enable"))
+        assert !s.prefs.lint && scene.rect_of(lint.child("severity")).is_none()
+        settings_test_input(mut scene, mut s, .Key { key: .Space })
+        assert s.prefs.lint
+        settings_test_click(mut scene, mut s, lint.child("severity").child("level0"))
+        assert s.prefs.severity == 0
+        settings_test_click(mut scene, mut s, lint.child("rule0"))
+        assert s.prefs.disabled.is_empty() && scene.rect_of(lint.child("rules")).is_none()
+        settings_test_input(mut scene, mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        assert scene.focused() == settings_search_id()
+        settings_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.settings.search.is_empty() && s.settings.open
+        settings_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.settings.open
+    }
+}
+
+test "settings headless report preserves multiline input and freezes the reviewed payload" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State {}
+        let scene = ui.Scene.open<Msg>(512, 1260.0, 820.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+        settings_test_click(mut scene, mut s, ui.key("root").child("header").child("report"))
+        assert scene.focused() == settings_description_id() && s.settings.report.description.focused
+        let .Some(description) = scene.a11y.node(settings_description_id()) else { assert false; return }
+        assert description.role is .TextField && (description.flags & DESKTOP_MULTILINE) != 0u8
+        assert scene.a11y.speak(settings_description_id()).contains("Description")
+        assert s.settings.report.category == 0 && s.settings.report.include_context
+        assert s.settings.report.endpoint.is_empty() && s.settings.report.email.is_empty()
+        settings_test_input(mut scene, mut s, .Commit { text: "Grid fails" })
+        settings_test_input(mut scene, mut s, .Key { key: .Enter })
+        settings_test_input(mut scene, mut s, .Preedit { text: "名" })
+        assert s.settings.report.description.preedit == "名"
+        settings_test_input(mut scene, mut s, .Key { key: .Enter })
+        settings_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.settings.open && s.settings.report.description.preedit.is_empty()
+        assert s.settings.report.description.doc.text() == "Grid fails\n"
+        settings_test_input(mut scene, mut s, .Preedit { text: "表" })
+        settings_test_input(mut scene, mut s, .Commit { text: "表", composed: true })
+        assert s.settings.report.description.doc.text() == "Grid fails\n表"
+        assert scene.a11y.speak(settings_description_id()).contains("Grid fails")
+        assert scene.a11y.node(settings_description_id().index(0)).is_none()
+        let feedback = ui.key("root").child("feedback")
+        let form = feedback.child("body").child("form")
+        settings_test_click(mut scene, mut s, form.child("categories").child("category4"))
+        settings_test_click(mut scene, mut s, form.child("context").child("include"))
+        assert !s.settings.report.include_context
+        settings_test_click(mut scene, mut s, feedback.child("actions").child("review"))
+        let .Some(review) = s.settings.report.review else { assert false; return }
+        let text = settings_report_text(review)
+        assert text.contains("Data Issue") && text.contains("Grid fails\n表") && !text.contains("Technical context")
+        assert scene.rect_of(feedback.child("actions").child("submit")).is_none()
+        assert scene.focused() == feedback.child("actions").child("edit")
+        assert !s.settings.report.description.focused
+        settings_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.settings.report.review.is_none() && scene.focused() == settings_description_id()
+        assert s.settings.report.description.focused
+        settings_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert !s.settings.report.description.focused && scene.focused() == form.child("contact").child("email")
+        settings_test_input(mut scene, mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        assert s.settings.report.description.focused && scene.focused() == settings_description_id()
+        assert s.settings.report.description.doc.text() == "Grid fails\n表"
+        settings_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert !s.settings.open && s.settings.report.description.doc.len() == 0
+    }
+}
+
+test "settings worker rejects invalid targets and returns results to the matching request" {
+    provide { std.sys.Threads.Live, std.sys.Stdio.Null, std.sys.Process.Test } {
+        let code = with_settings_worker { jobs, results =>
+            let s = State {}
+            s.settings.transfer.queued = .Some(SettingsJob { ticket: 7, request: .Test { base: "" } })
+            settings_poll(mut s, jobs, results)
+            assert settings_pending(s)
+            settings_finish(mut s, SettingsResult { ticket: 6, ok: true })
+            assert s.settings.transfer.running == .Some(7)
+            let result = results.recv() catch { std.sync.ChannelClosed {} => return 1 }
+            assert result.ticket == 7 && !result.ok
+            settings_finish(mut s, result)
+            assert !settings_pending(s)
+            assert !s.settings.proxy_ok && s.settings.proxy_status.contains("not responding")
+            let invalid = SettingsReview { endpoint: "http://invalid.test" }
+            assert jobs.try_send(SettingsJob { ticket: 8, request: .Report { review: move invalid } }) is .Ok(_)
+            let rejected = results.recv() catch { std.sync.ChannelClosed {} => return 1 }
+            assert rejected.ticket == 8 && !rejected.ok
+            0
+        }
+        assert code == 0
+    }
+}
+
+test "settings release alert persists until dismissed and opens the selected version" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State { folder: "saved", seen_release: "v0.0.8" }
+        assert settings_release_unread(s)
+        provide { std.sys.MemFs } {
+            assert save(s)
+            let before = restore("saved", "")
+            assert settings_release_unread(before)
+        }
+        let scene = ui.Scene.open<Msg>(512, 1260.0, 820.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+        let alert = ui.key("root").child("releaseAlert")
+        settings_test_click(mut scene, mut s, alert.child("open"))
+        assert s.settings.open && s.settings.page == .WhatsNew
+        let releases = ui.key("root").child("releases")
+        let panes = releases.child("panes")
+        let versions = panes.child("versions")
+        assert scene.focused() == versions.child("v0")
+        assert scene.a11y.speak(versions.child("v0")).contains("New")
+        assert scene.rect_of(versions.child("v1")).is_none()
+        // The bundled notes end with this version. Online ones can have more.
+        s.settings.feed.items = settings_test_feed()
+        s.seen_release = "v0.2.0"
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+        assert scene.a11y.speak(versions.child("v1")).contains("New")
+        assert !scene.a11y.speak(versions.child("v2")).contains("New")
+        settings_test_input(mut scene, mut s, .Key { key: .Down })
+        assert s.settings.release == 1 && scene.focused() == versions.child("v1")
+        assert scene.rect_of(panes.child("detail1")).is_some()
+        settings_test_click(mut scene, mut s, versions.child("v2"))
+        assert s.settings.release == 2 && scene.rect_of(panes.child("detail2")).is_some()
+        s.seen_release = "v0.0.9"
+        assert scene.rect_of(panes.child("detail1")).is_none()
+        settings_test_click(mut scene, mut s, releases.child("actions").child("done"))
+        assert !s.settings.open && !settings_release_unread(s)
+        assert scene.rect_of(alert).is_none()
+        provide { std.sys.MemFs } {
+            assert save(s)
+            let after = restore("saved", "")
+            assert after.seen_release == SETTINGS_VERSION && !settings_release_unread(after)
+        }
+        for key in ["close", "cancel"] {
+            let old = State { seen_release: "v0.0.9" }
+            let fresh = ui.Scene.open<Msg>(512, 850.0, 550.0)
+            fresh.prefer(.Instant)
+            let _ = fresh.step_with(old, mut sh, ui.OutlineText {}, settings_test_draw)
+            settings_test_click(mut fresh, mut old, alert.child(key))
+            assert !settings_release_unread(old) && fresh.rect_of(alert).is_none()
+        }
+    }
+}
+
+test "settings storage refresh reads only this workspace database" {
+    provide { std.sys.MemFs } {
+        assert settings_storage("").is_none() && settings_storage("data").is_none()
+        std.sys.Fs.make_dir_all("data")?
+        std.sys.write_text("data/workspace.json", "{}")?
+        assert settings_storage("data").is_none()
+        std.sys.write_text("data/pondpilot.db", std.text.repeat("x", 1536))?
+        assert settings_storage("data") == .Some(1536)
+        assert settings_size(0) == "0 B"
+        assert settings_size(1023) == "1023 B"
+        assert settings_size(1536) == "1.5 KiB"
+        assert settings_size(1048576) == "1.0 MiB"
+        assert settings_size(std.u64.MAX) == "15.9 EiB"
+    }
+}
+
+test "settings validates report destinations and requires transport and service success" {
+    let env = std.sys.EnvMap.from([("POND_BUG_REPORT_PROXY_URL", " https://example.org/feedback ")])?
+    provide { std.sys.Env.Fixed(move env) } { assert settings_report_endpoint() == "https://example.org/feedback" }
+    let fallback = std.sys.EnvMap.from([("VITE_BUG_REPORT_PROXY_URL", "https://example.org/legacy")])?
+    provide { std.sys.Env.Fixed(move fallback) } { assert settings_report_endpoint() == "https://example.org/legacy" }
+    for bad in ["http://localhost:8080/", "https://me@example.org/", "https://example.org/?code=private", "https://example.org/#frag"] {
+        let map = std.sys.EnvMap.from([("POND_BUG_REPORT_PROXY_URL", bad.clone())])?
+        provide { std.sys.Env.Fixed(move map) } { assert settings_report_endpoint().is_empty() }
+    }
+    let request = settings_request("https://example.org/report", true)
+    assert request.args[0] == "--disable" && request.args.contains("--globoff")
+    assert request.args.contains("=https") && request.args.contains("@-")
+    assert !request.args.contains("--location") && request.timeout_ns > 0
+    let good = std.sys.Output { status: .Code { code: 0 }, stdout: "{\"success\":true}\n201", stderr: "" }
+    assert settings_accepted(good, true) && !settings_accepted(good, false)
+    good.stdout = "{\"status\":\"ok\"}\n200"
+    assert settings_accepted(good, false) && !settings_accepted(good, true)
+    good.timed_out = true
+    assert !settings_accepted(good, false)
+    good.timed_out = false
+    good.status = .Code { code: 7 }
+    assert !settings_accepted(good, false)
+    good.status = .Code { code: 0 }
+    for body in ["{\"success\":true}\n302", "{\"success\":true}\n500", "{\"success\":false}\n200", "not json\n200", "{}", ""] {
+        good.stdout = body.clone()
+        assert !settings_accepted(good, true)
+    }
+}
+
+priv fn settings_layout_checks(s: State, width: f32, height: f32) {
+    let scene = ui.Scene.open<Msg>(512, width, height)
+    scene.prefer(.Instant)
+    let theme = if s.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let sh = ui.Window.headless(theme)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+    assert scene.a11y_count() > 0
+    let findings = ui.lint_layout(scene, ui.LayoutLintConfig { theme, check_text_below_6pt: true })
+    ui.lint_contrast(scene, ui.ContrastConfig { theme }, mut findings)
+    assert findings.is_empty()
+}
+
+test "settings pages fit both themes at minimum and standard window sizes" {
+    let s = State { seen_release: "v0.6.0" }
+    for width in [850.0f32, 1260.0] {
+        let height: f32 = if width < 1000.0 { 550.0 } else { 820.0 }
+        for light in [true, false] {
+            s.light = light
+            s.settings = SettingsState {}
+            settings_layout_checks(s, width, height)
+            s.settings.open = true
+            for section in settings_sections() {
+                s.settings.section = section
+                settings_layout_checks(s, width, height)
+                if section == .Editor {
+                    s.prefs.font_size = 40
+                    settings_layout_checks(s, width, height)
+                    s.prefs.font_size = 14
+                }
+            }
+            s.settings.page = .WhatsNew
+            settings_layout_checks(s, width, height)
+            s.settings.page = .Report
+            settings_layout_checks(s, width, height)
+            report_insert(mut s.settings.report.description, "The issue appears in the grid.")
+            s.settings.report.endpoint = "https://example.org/report"
+            s.settings.report.review = .Some(settings_review(s))
+            settings_layout_checks(s, width, height)
+        }
+    }
+}
+
+test "settings report context never includes workspace names statements URLs or errors" {
+    let s = State { folder: "private-folder", proxy_url: "https://private-proxy.example.org" }
+    s.tabs.push(tab("private-file.csv", "SELECT 'private-statement'"))
+    s.tabs.push(tab("private-second.csv", "SELECT 2"))
+    s.tabs[1].meta.info.name = "private-name"
+    s.tabs[1].meta.parked.error = "private-inactive-error"
+    s.grid.error = "private-error"
+    s.closed.push(Script { path: "private-other", sql: "SELECT 'private-closed'" })
+    s.sources.push(LocalSource { path: "private-data.CSV", alias: "private-alias" })
+    s.sources.push(LocalSource { path: "unknown.private-suffix", alias: "private-unknown" })
+    s.catalog.registered.insert("private-alias", "private-registration")
+    s.catalog.errors.insert("private-unknown", "private-loader-error")
+    s.remotes.push(RemoteSource { kind: "iceberg", alias: "private-remote", url: "https://private.example.org", note: "private-note" })
+    s.remote.live.push(RemoteLink { alias: "private-remote", handle: 0 })
+    report_insert(mut s.settings.report.description, "Grid wraps <@here> and \"quoted\" text.")
+    let review = settings_review(s)
+    let shown = settings_report_text(review)
+    let payload = std.json.encode(review.payload)
+    assert shown.contains("Anonymous") && shown.contains("Tabs with errors  2")
+    assert shown.contains("Scripts  3") && shown.contains("Data sources  3")
+    assert shown.contains("csv (connected)") && shown.contains("other (error)") && shown.contains("Iceberg (connected)")
+    assert !payload.contains("private") && !payload.contains("SELECT")
+    assert payload.contains("\"slackPayload\"") && payload.contains("\"plain_text\"") && !payload.contains("mrkdwn")
+    assert payload.contains("\\\"quoted\\\"")
+    s.remote.live.clear()
+    assert settings_report_context(s).contains("Iceberg (disconnected)")
+    s.settings.report.include_context = false
+    let minimal = settings_report_text(settings_review(s))
+    assert !minimal.contains("Technical context") && !minimal.contains("Data sources")
+    assert minimal.contains("Grid wraps") && minimal.contains("Anonymous")
+}
+
+test "settings report validates credentials accidental pastes and length before review" {
+    for value in ["Create SECRET local_data", "password = 'sensitive'", "Bearer samplevalue",
+        "I tried https://user:pw@private.example.org", "Open https://example.org/file?sig=123",
+        "Authorization: Basic example", "api_key: value", "-----BEGIN PRIVATE KEY-----"] {
+        assert settings_report_error(value, "").contains("credentials")
+    }
+    assert settings_report_error(std.text.repeat("x", 3000), "").is_empty()
+    assert settings_report_error(std.text.repeat("x", 3001), "").contains("3,000")
+    assert settings_email_valid("first.last+tag@example.org")
+    for email in ["bad@@example.org", "a b@example.org", "https://user:pw@example.org", "person@bad.example/path", "bad@domain.", "bad@.org"] {
+        assert !settings_email_valid(email)
+    }
+}
+
+test "settings report needs review consent and an explicit submit and cannot alter its reviewed payload" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State {}
+        settings_test_action(mut s, .Report)
+        s.settings.report.endpoint = "https://example.org/report"
+        settings_test_action(mut s, .Feedback { action: .Consent { enabled: true } })
+        assert !s.settings.report.consent
+        let scene = ui.Scene.open<Msg>(512, 850.0, 550.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+        let root = ui.key("root").child("feedback")
+        let actions = root.child("actions")
+        settings_test_click(mut scene, mut s, actions.child("review"))
+        assert s.settings.report.error == "Description is required" && s.settings.report.review.is_none()
+        settings_test_click(mut scene, mut s, settings_description_id())
+        settings_test_input(mut scene, mut s, .Commit { text: "Sort order is reversed" })
+        assert s.settings.report.error.is_empty()
+        settings_test_click(mut scene, mut s, actions.child("review"))
+        assert !settings_pending(s) && !s.settings.report.consent
+        assert scene.a11y.speak(actions.child("submit")).contains("dimmed")
+        let .Some(disabled) = scene.a11y.node(actions.child("submit")) else { assert false; return }
+        assert disabled.role is .Button && (disabled.flags & ui.DISABLED) != 0
+        settings_test_click(mut scene, mut s, actions.child("submit"))
+        assert !settings_pending(s) && scene.focused() != actions.child("submit")
+        let .Some(original) = s.settings.report.review else { assert false; return }
+        let expected = std.json.encode(original.payload)
+        settings_test_action(mut s, .Feedback { action: .Email { text: "late-change@example.org" } })
+        s.live_width = 1000.0
+        let consent = root.child("consent")
+        let control = consent.child("control")
+        let track = consent.child("overlay").child("track")
+        let .Some(unchecked) = scene.a11y.node(control) else { assert false; return }
+        assert unchecked.role is .Switch && (unchecked.flags & ui.CHECKED) == 0
+        assert scene.a11y.node(track).is_none()
+        settings_test_click(mut scene, mut s, track)
+        assert scene.focused() == control && s.settings.report.consent
+        let .Some(checked) = scene.a11y.node(control) else { assert false; return }
+        assert checked.role is .Switch && (checked.flags & ui.CHECKED) != 0
+        settings_test_input(mut scene, mut s, .Key { key: .Space })
+        assert !s.settings.report.consent
+        settings_test_click(mut scene, mut s, consent)
+        assert s.settings.report.consent && !settings_pending(s)
+        settings_test_click(mut scene, mut s, actions.child("submit"))
+        assert settings_submitting(s) && !s.settings.report.consent
+        assert scene.focused() == root.child("heading").child("close")
+        settings_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert scene.focused() == actions.child("hide")
+        settings_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert scene.focused() == root.child("heading").child("close")
+        // Inspect the queue before it can reach any transport.
+        let .Some(job) = s.settings.transfer.queued.take() else { assert false; return }
+        let .Report { review } = job.request else { assert false; return }
+        assert review.endpoint == "https://example.org/report"
+        assert expected == std.json.encode(review.payload) && !expected.contains("late-change")
+        s.settings.transfer.running = .Some(job.ticket)
+        settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: false })
+        assert !settings_pending(s) && s.settings.report.review.is_some() && !s.settings.report.consent
+        assert s.settings.report.error.contains("could not be confirmed")
+        settings_test_action(mut s, .Feedback { action: .Submit })
+        assert !settings_pending(s)
+    }
+}
+
+test "settings description projects the focused selection to the platform IME in UTF-16" {
+    provide { ui.WindowHost } {
+        let t = ReportText {}
+        let rect = ui.Rect.new(125.0, 320.0, 1.5, 20.0)
+        let focus = ui.InputEvent { kind: .Focus, x: 0.0, y: 0.0, rect, mods: ui.Mods {}, time_ns: 1 }
+        report_input(mut t, focus.clone(), 0, rect, 0)
+        report_insert(mut t, "é🦆\n名称 x")
+        assert report_ime(t, rect) == ui.ImeCursor.at(rect, 8, 8)
+        t.selection = ui.FieldSelection { anchor: 13, caret: 2 }
+        assert report_ime(t, rect) == ui.ImeCursor.at(rect, 1, 6)
+        let composition = ui.InputEvent { kind: .Composing { text: "名前", caret: 3 }, ..focus.clone() }
+        report_input(mut t, move composition, 0, rect, 0)
+        assert t.preedit == "名前" && t.compose_at == 3
+        let blur = ui.InputEvent { kind: .Blur, ..focus }
+        report_input(mut t, move blur, 0, rect, 0)
+        assert report_ime(t, rect) == ui.ImeCursor.inactive()
+        assert !t.focused && t.preedit.is_empty()
+    }
+}
+
+test "settings late results cannot clear a new draft or approve an edited proxy" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State { status: SETTINGS_REPORT_SENT }
+        settings_test_action(mut s, .Report)
+        assert s.status.is_empty()
+        s.settings.report.endpoint = "https://example.org/report"
+        report_insert(mut s.settings.report.description, "The grid lost focus")
+        settings_test_action(mut s, .Feedback { action: .Review })
+        settings_test_action(mut s, .Feedback { action: .Consent { enabled: true } })
+        settings_test_action(mut s, .Feedback { action: .Submit })
+        settings_test_action(mut s, .Close)
+        assert settings_pending(s) && !settings_submitting(s)
+        assert s.status == "Sending your report…"
+        let .Some(job) = s.settings.transfer.queued.take() else { assert false; return }
+        s.settings.transfer.running = .Some(job.ticket)
+        settings_test_action(mut s, .Report)
+        report_insert(mut s.settings.report.description, "A different report")
+        settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: true })
+        assert !settings_pending(s) && s.settings.open && s.settings.page == .Report
+        assert s.settings.report.description.doc.text() == "A different report"
+        settings_test_action(mut s, .Open)
+        settings_test_action(mut s, .Proxy { text: "https://proxy.example.org" })
+        settings_test_action(mut s, .TestProxy)
+        let .Some(probe) = s.settings.transfer.queued.take() else { assert false; return }
+        s.settings.transfer.running = .Some(probe.ticket)
+        settings_test_action(mut s, .Proxy { text: "https://another.example.org" })
+        assert s.settings.transfer.detached
+        settings_finish(mut s, SettingsResult { ticket: probe.ticket, ok: true })
+        assert !settings_pending(s) && !s.settings.proxy_ok && s.settings.proxy_status.is_empty()
+        settings_test_action(mut s, .TestProxy)
+        assert settings_pending(s)
+        settings_test_action(mut s, .Close)
+        assert !settings_pending(s)
+    }
+}
+
+test "settings keyboard search navigates matching sections and clears an empty result" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State {}
+        let scene = ui.Scene.open<Msg>(512, 850.0, 550.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+        settings_test_click(mut scene, mut s, ui.key("root").child("header").child("open"))
+        let panes = ui.key("root").child("settings").child("panes")
+        let cards = panes.child("Appearance").child("controls").child("appearance").child("choices")
+        settings_test_click(mut scene, mut s, cards.child("Light"))
+        assert s.light && !s.system_theme
+        settings_test_click(mut scene, mut s, cards.child("Dark"))
+        assert !s.light && !s.system_theme
+        settings_test_input(mut scene, mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        settings_test_input(mut scene, mut s, .Commit { text: "sQL" })
+        assert s.settings.section == .Editor
+        settings_test_input(mut scene, mut s, .Key { key: .Down })
+        assert s.settings.section == .Lint && scene.focused() == settings_search_id()
+        settings_test_input(mut scene, mut s, .Key { key: .Up })
+        assert s.settings.section == .Editor
+        settings_test_input(mut scene, mut s, .Commit { text: " no-match" })
+        assert scene.rect_of(panes.child("empty")).is_some()
+        settings_test_click(mut scene, mut s, panes.child("empty").child("clear"))
+        assert s.settings.search.is_empty() && scene.focused() == settings_search_id()
+        settings_test_input(mut scene, mut s, .Commit { text: "lint_am_004" })
+        assert s.settings.section == .Lint
+        settings_test_input(mut scene, mut s, .Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+        assert !s.settings.open
+    }
+}
+
+test "settings font preview tracks point size dragging and exact font weights" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State {}
+        settings_test_action(mut s, .Open)
+        let scene = ui.Scene.open<Msg>(512, 850.0, 550.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+        let controls = ui.key("root").child("settings").child("panes").child("Appearance").child("controls")
+        let font = controls.child("editor").child("controls").child("font")
+        let .Some(track) = scene.rect_of(font.child("scale")) else { assert false; return }
+        let y = track.y + track.h / 2.0
+        settings_test_input(mut scene, mut s, .Down { x: track.x + track.w / 2.0, y })
+        assert s.prefs.font_size == 24
+        settings_test_input(mut scene, mut s, .Move { x: track.x + track.w + 20.0, y })
+        assert s.prefs.font_size == 40
+        settings_test_input(mut scene, mut s, .Up { x: track.x - 20.0, y })
+        assert s.prefs.font_size == 8
+        settings_test_input(mut scene, mut s, .Key { key: .Right })
+        assert s.prefs.font_size == 9
+        settings_test_input(mut scene, mut s, .Key { key: .Home })
+        assert s.prefs.font_size == 8
+        settings_test_click(mut scene, mut s, font.child("number").child("larger"))
+        assert s.prefs.font_size == 9
+        let values: [u64; 4] = [300, 400, 600, 700]
+        for i in 0..4 {
+            settings_test_click(mut scene, mut s, font.child("weights").child("weight$i"))
+            assert s.prefs.font_weight == values[i]
+        }
+    }
+}
+
+test "settings help returns from release notes and reporting to the original control" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State { seen_release: "v0.0.9" }
+        settings_test_action(mut s, .Open)
+        settings_test_action(mut s, .Search { text: "help" })
+        let scene = ui.Scene.open<Msg>(512, 850.0, 550.0)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
+        let help = settings_controls_id(.Help).child("help")
+        let notes = help.child("about").child("notes")
+        let report = help.child("feedback").child("report")
+        settings_test_click(mut scene, mut s, notes)
+        assert s.settings.page == .WhatsNew && s.settings.return_to_settings
+        settings_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.settings.page == .Preferences && scene.focused() == notes && !settings_release_unread(s)
+        settings_test_click(mut scene, mut s, report)
+        assert s.settings.page == .Report && scene.focused() == settings_description_id()
+        settings_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.settings.page == .Preferences && scene.focused() == report && s.settings.search == "help"
+    }
+}
+
+test "settings feeds require a valid origin, a successful response and stable version tags" {
+    assert settings_feed_base("https://api.github.com/") == "https://api.github.com"
+    assert settings_feed_base("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
+    for url in ["", "http://github.com", "http://localhost.dev", "https://example.org/token", "https://example.org/?id=1",
+        "https://a@example.org", "https://example.org#fragment", "file:///release.json", "http://127.0.0.1:0"] {
+        assert settings_feed_base(url).is_empty()
+    }
+    let items: Vec<SettingsFeedItem> = [
+        SettingsFeedItem { tag_name: "desktop-v0.9.0", published_at: "2026-05-13T00:00:00Z", body: "Older release" }
+        SettingsFeedItem { tag_name: "desktop-v0.10.0", published_at: "2026-07-11T00:00:00Z", name: "Workspace fixes",
+            body: "# Workspace fixes\r\n\r\n## Changes\r\n- More reliable workspaces", prerelease: true }
+        SettingsFeedItem { tag_name: "desktop-v0.9.0", published_at: "2026-05-13T00:00:00Z", body: "Duplicate" }
+        SettingsFeedItem { tag_name: "desktop-v0.10.0/other", published_at: "2026-07-11T00:00:00Z", body: "Invalid link" }
+        SettingsFeedItem { tag_name: "desktop-v0.11.0", published_at: "2026-07-11T00:00:00Z", draft: true, body: "Draft" }
+        // The web app shares the list, but not the versions.
+        SettingsFeedItem { tag_name: "v0.12.0", published_at: "2026-12-11T00:00:00Z", body: "Web release" }
+    ]
+    let encoded = std.json.encode(items)
+    let output = std.sys.Output { status: .Code { code: 0 }, stdout: "$encoded\n200", stderr: "" }
+    let releases = settings_parse_releases(output)
+    assert releases.len() == 2
+    assert releases[0].tag == "v0.10.0" && releases[0].date == "2026-07-11"
+    assert releases[0].changes == ["Changes", "More reliable workspaces"]
+    assert releases[1].title == "v0.9.0" && releases[1].changes == ["Older release"]
+    output.timed_out = true
+    assert settings_parse_releases(output).is_empty()
+    output.timed_out = false
+    output.stdout = "$encoded\n302"
+    assert settings_parse_releases(output).is_empty()
+    output.stdout = "malformed\n200"
+    assert settings_parse_releases(output).is_empty()
+}
+
+test "settings loading online releases is opt in and late or failed requests cannot acknowledge a version" {
+    provide { std.sys.Host, ui.WindowHost, Duck } {
+        let s = State { seen_release: "v0.0.0" }
+        for cancel in [false, true] {
+            settings_test_action(mut s, .WhatsNew)
+            assert !settings_pending(s) && settings_release_count(s) == SETTINGS_RELEASES
+            settings_test_action(mut s, .LoadReleases)
+            assert settings_loading_releases(s)
+            let .Some(job) = s.settings.transfer.queued.take() else { assert false; return }
+            assert job.request is .Releases { base: "https://api.github.com" }
+            s.settings.transfer.running = .Some(job.ticket)
+            if cancel {
+                settings_test_action(mut s, .CancelReleases)
+                assert !settings_loading_releases(s)
+            }
+            settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: cancel, releases: settings_test_feed() })
+            assert s.settings.feed.items.is_empty() && s.settings.feed.failed
+            settings_test_action(mut s, .Back)
+            assert s.seen_release == "v0.0.0"
+        }
+        settings_test_action(mut s, .WhatsNew)
+        settings_test_action(mut s, .LoadReleases)
+        let .Some(job) = s.settings.transfer.queued.take() else { assert false; return }
+        s.settings.transfer.running = .Some(job.ticket)
+        settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: true, releases: settings_test_feed() })
+        assert settings_release_count(s) == 3 && s.settings.release == 0
+        settings_test_action(mut s, .Release { index: 3 })
+        assert s.settings.release == 0 && s.seen_release == "v0.0.0"
+        settings_test_action(mut s, .Back)
+        assert s.seen_release == SETTINGS_VERSION && s.settings.feed.items.is_empty()
+    }
+}

@@ -1,0 +1,652 @@
+namespace pond
+
+priv enum FileAction {
+    Wizard, Open, Folder, Path, Reload, Refresh, Sample, ResetFilter, SelectAll, RemoveSelected, SelectedSchema
+    CheckClipboard, Paste { format: str }
+    Search { text: str }
+    Filter { value: str }
+    FileType { ext: str }
+    Expand { key: str }
+    Group { key: str }
+    Select { key: str, mods: ui.Mods, clicks: u64 }
+    Problem { key: str }
+    Drop { key: str }
+    AddComparison { key: str }
+    Query { key: str }
+    Copy { text: str }
+    Retry { key: str, option: str }
+    Relink { key: str }
+    Rename { key: str }
+    Remove { key: str }
+    Bind { key: str }
+    Default { index: u64 }
+    RefreshFolder { path: str }
+    ForgetFolder { path: str }
+}
+
+priv fn toggle_node(mut items: Vec<str>, key: str) {
+    for i in 0..items.len() {
+        if items[i] == key { let _ = items.try_remove(i); return }
+    }
+    items.push(key.clone())
+}
+
+priv fn table_index(s: State, qualified: str) -> Option<u64> {
+    for i in 0..s.tables.len() { if s.tables[i].qualified == qualified { return .Some(i) } }
+    .None
+}
+
+priv fn source_table(s: State, key: str) -> str {
+    if s.catalog.registered.lookup(key) is .Some(name) { return name.clone() }
+    if table_index(s, key).is_some() { return key.clone() }
+    ""
+}
+
+priv fn open_object(mut s: State, qualified: str, permanent: bool) needs { Duck, std.sys.Clock } {
+    let .Some(n) = table_index(s, qualified) else { s.status = "This table is unavailable. Refresh its source."; return }
+    for i in 0..s.tabs.len() {
+        let info = s.tabs[i].meta.info
+        if info.kind != "file" { continue }
+        let bound = info.object.is_empty() && !info.binding.is_empty() &&
+            s.catalog.registered.lookup(info.binding) is .Some(name) && name == qualified
+        if info.object == qualified || bound {
+            if permanent { s.tabs[i].meta.info.preview = false }
+            focus_source_tab(mut s, i)
+            return
+        }
+    }
+    let name = s.tables[n].name.clone()
+    let path = s.tables[n].path.clone()
+    let sql = "SELECT *\nFROM $qualified"
+    let t = document_tab(mut s, path, sql, name)
+    t.meta.info.kind = "file"
+    t.meta.info.name = name.clone()
+    t.meta.info.object = qualified.clone()
+    t.meta.info.preview = !permanent
+    t.meta.pending_preview = true
+    reveal_preview(mut s, move t)
+}
+
+priv fn reveal_preview(mut s: State, move t: Tab) needs { Duck, std.sys.Clock } {
+    let replace = s.tabs.len()
+    if t.meta.info.preview {
+        for i in 0..s.tabs.len() {
+            if s.tabs[i].meta.info.preview { replace = i; break }
+        }
+    }
+    let id = t.meta.info.id
+    navigate_tab(mut s, move t)
+    if replace < s.tabs.len() && s.tabs[replace].meta.info.id != id {
+        close_at(mut s, replace)
+        let at = s.active
+        reorder(mut s, at, replace)
+    }
+}
+
+priv fn select_source(mut s: State, key: str, mods: ui.Mods, permanent: bool) needs { Duck, std.sys.Clock } {
+    if mods.opt { toggle_node(mut s.tree.expanded, key); return }
+    s.tree.scripts.clear()
+    if mods.cmd { toggle_node(mut s.tree.selected, key); return }
+    if mods.shift && !s.tree.selected.is_empty() {
+        let list = visible_source_keys(s)
+        let a = list.len()
+        let b = list.len()
+        for i in 0..list.len() {
+            if list[i] == s.tree.selected[0] { a = i }
+            if list[i] == key { b = i }
+        }
+        if a < list.len() && b < list.len() {
+            s.tree.selected = [list[a].clone()]
+            let at = a
+            while at != b {
+                at = if at < b { at + 1 } else { at - 1 }
+                s.tree.selected.push(list[at].clone())
+            }
+            return
+        }
+    }
+    s.tree.selected = [key.clone()]
+    if source_index(s, key) is .Some(index) {
+        if s.catalog.errors.contains(key) { source_dialog(mut s, "source-error", key); return }
+        if !s.catalog.registered.contains(key) { s.status = "Waiting for $key"; return }
+        let source = s.sources[index].clone()
+        s.sources[index].recent = std.time.wall_ns()
+        if is_database(source.path) { toggle_node(mut s.tree.expanded, "catalog:$key"); return }
+        open_source_tab(mut s, source)
+        if permanent { s.tabs[s.active].meta.info.preview = false }
+    } else { open_object(mut s, key, permanent) }
+}
+
+priv struct SourceChange {
+    path: str = ""
+    name: str = ""
+    option: str = ""
+}
+
+priv fn refresh_source(mut s: State, target: str, change: SourceChange) {
+    let replacement = picker_path(change.path)
+    // A workbook menu addresses the complete file. Passing a flat file to
+    // the single-sheet replace operation would silently split that group.
+    let key = if workbook_index(s, target) is .Some(i) {
+        if !replacement.is_empty() && extension(replacement) != "xlsx" {
+            s.status = "Choose an Excel workbook to replace all sheets."
+            return
+        }
+        s.sources[i].alias.clone()
+    } else { target.clone() }
+    let new_name = change.name
+    let option = change.option
+    let .Some(index) = source_index(s, key) else { return }
+    if s.catalog.current.source.alias == key || s.catalog.current.old == key { s.status = "This source is updating"; return }
+    for active in s.catalog.batch { if active.source.alias == key { s.status = "This source is updating"; return } }
+    let updated = s.sources[index].clone()
+    for pending in s.catalog.queue {
+        if pending.kind == "workbook" && same_source_path(pending.source.path, updated.path) { return }
+        if pending.source.alias == key || pending.old == key { s.status = "This source is updating"; return }
+    }
+    if !replacement.is_empty() {
+        if !supported_file(replacement) { s.status = "Choose a supported file type"; return }
+        if !same_source_path(replacement, updated.path) && (selected_source(s, replacement).is_some() ||
+            same_source_path(s.catalog.current.source.path, replacement) ||
+            (s.catalog.batch.any { job => same_source_path(job.source.path, replacement) }) ||
+            (s.catalog.queue.any { job => same_source_path(job.source.path, replacement) })) {
+            s.status = "This file is already in your workspace."
+            return
+        }
+        updated.path = replacement.clone()
+        if extension(s.sources[index].path) != extension(replacement) {
+            updated.sheet = ""
+            updated.workbook = ""
+        }
+        if !in_folder(updated.path, updated.folder) { updated.folder = "" }
+    }
+    if !new_name.is_empty() { updated.alias = new_name.clone() }
+    if !option.is_empty() { updated.sheet = if option == "auto" { "" } else { option.clone() } }
+    let workbook = extension(updated.path) == "xlsx" && extension(s.sources[index].path) == "xlsx" && new_name.is_empty()
+    let kind = if workbook { "workbook" } else if s.catalog.registered.contains(key) { "replace" } else { "restore" }
+    s.catalog.queue.push(SourceJob { kind, source: move updated, old: key.clone() })
+    s.catalog.failure = ""
+}
+
+// A manual refresh can beat the file watcher to a replacement. Register
+// that revision first so the catalog and preview see the same data. The
+// registration schedules the preview and records the stamp in one place.
+// A second reload on the next scan would discard subsequent navigation.
+priv fn refresh_file_preview(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    let i = s.active
+    for n in 0..s.sources.len() {
+        let source = s.sources[n]
+        if !file_tab(s.tabs[i], source, "") { continue }
+        let stamp = file_stamp(source.path)
+        let registered = s.catalog.registered.contains(source.alias)
+        let current = s.catalog.stamps.lookup(source.alias) is .Some(old) && old == stamp
+        if stamp.file.is_some() && (!registered || !current) {
+            let alias = source.alias.clone()
+            refresh_source(mut s, alias, SourceChange {})
+            return
+        }
+        break
+    }
+    s.tabs[i].meta.pending_preview = true
+    preview_if_needed(mut s)
+}
+
+priv fn remove_source(mut s: State, key: str) {
+    let .Some(i) = source_index(s, key) else { return }
+    let source = s.sources[i].clone()
+    s.catalog.queue.push(SourceJob { kind: "remove", source: move source })
+}
+
+priv fn remove_unbound(mut s: State, key: str, explicit: bool = false) needs { Duck } {
+    let .Some(i) = source_index(s, key) else { return }
+    let source = s.sources[i].clone()
+    let object = s.catalog.registered.get(key) ?? ""
+    let _ = s.sources.try_remove(i)
+    if explicit { exclude_source(mut s, source, true) }
+    let index = s.tabs.len()
+    while index > 0 {
+        index -= 1
+        if file_tab(s.tabs[index], source, object) { close_tab(mut s, index, true) }
+    }
+    if s.history.open && s.tabs[s.active].meta.info.kind != "script" { s.history = History {} }
+    let _ = s.catalog.errors.remove(key)
+    let _ = s.catalog.stamps.remove(key)
+    let _ = s.catalog.registered.remove(key)
+    s.grid.check_inputs = true
+    check_result_inputs(mut s.grid, mut s.chart)
+    for t in mut s.tabs {
+        recheck_parked_inputs(mut t.meta)
+        if t.meta.info.binding == key {
+            t.meta.info.binding = ""
+            t.path = ""
+            t.meta.pending_preview = false
+        }
+    }
+    for item in mut s.closed {
+        if item.info.binding == key { item.info.binding = ""; item.path = "" }
+    }
+    s.tree.selected.retain { value => value != key && value != object }
+    s.tree.expanded.retain { value => value != key && value != "catalog:$key" }
+    s.dirty = true
+}
+
+priv fn file_query(mut s: State, key: str) needs { Duck, std.sys.Clock } {
+    let table = source_table(s, key)
+    if table.is_empty() { s.status = "Select an available table"; return }
+    let name = if source_index(s, key) is .Some(n) && worksheet(s.sources[n]) { s.sources[n].sheet.clone() }
+        else if table_index(s, table) is .Some(i) { s.tables[i].name.clone() }
+        else { key.clone() }
+    new_script(mut s, "${name}_query", "SELECT *\nFROM $table")
+    let i = s.active
+    if source_index(s, key) is .Some(n) {
+        s.tabs[i].path = s.sources[n].path.clone()
+        s.tabs[i].meta.info.binding = key.clone()
+    } else {
+        s.tabs[i].path = ""
+        s.tabs[i].meta.info.binding = ""
+    }
+}
+
+priv fn set_defaults(mut s: State, index: u64) needs { Duck } {
+    let i = s.active
+    if index >= s.schemas.len() || s.grid.busy { return }
+    let pref = s.schemas[index].clone()
+    if s.grid.id != 0 && !(restore_session(s.grid.id, pref) ?? false) {
+        s.status = "Could not change the session defaults"
+        return
+    }
+    s.tabs[i].meta.info.defaults = move pref
+    s.tabs[i].meta.pending_restore = s.grid.id == 0
+    s.dirty = true
+    close_dialog(mut s)
+}
+
+priv fn source_dialog(mut s: State, kind: str, key: str) {
+    show_dialog(mut s, kind)
+    s.dialog.key = key.clone()
+    if kind == "alias" {
+        s.dialog.value = if workbook_index(s, key) is .Some(i) { workbook_name(s.sources[i]) } else { key.clone() }
+    }
+}
+
+priv fn file_update(mut s: State, move action: FileAction)
+    needs { Duck, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let i = s.active
+    match move action {
+        .Open => choose_input(mut s, "data")
+        .Folder => choose_input(mut s, "folder")
+        .Path => show_dialog(mut s, "path")
+        .Sample => {
+            close_dialog(mut s)
+            let path = sample_path(s.executable)
+            import_path(mut s, path, true)
+        }
+        .Wizard => show_dialog(mut s, "wizard")
+        .CheckClipboard => check_clipboard(mut s)
+        .Paste { format } => {
+            let data = if s.dialog.kind == "wizard" && !s.dialog.detail.is_empty() { s.dialog.detail.clone() }
+                else { ui.engine.host_clipboard_read(s.host) ?? "" }
+            if data.is_empty() && clipboard_unreadable(s.host) {
+                show_dialog(mut s, "wizard")
+                s.dialog.error = CLIPBOARD_ACCESS
+                return
+            }
+            show_dialog(mut s, "clipboard")
+            if data.trim().is_empty() { s.dialog.error = "No clipboard text available" }
+            s.dialog.detail = move data
+            s.dialog.value = unique_alias(s, "clipboard.$format")
+            s.dialog.key = move format
+            s.dialog.flag = true
+        }
+        .Search { text } => s.tree.filter = move text
+        .Filter { value } => s.tree.files = move value
+        .FileType { ext } => {
+            let types = available_types(s)
+            if ext.is_empty() {
+                let all = type_count(s, types) == types.len()
+                for key in types {
+                    if s.tree.excluded_types.contains(key) != all { toggle_node(mut s.tree.excluded_types, key) }
+                }
+            } else if types.contains(ext) { toggle_node(mut s.tree.excluded_types, ext) }
+        }
+        .ResetFilter => {
+            s.tree.filter = ""
+            s.tree.files = ""
+            s.tree.searching = false
+            s.tree.excluded_types.clear()
+        }
+        .Group { key } => toggle_node(mut s.tree.collapsed, key)
+        .Expand { key } => { close_dialog(mut s); toggle_node(mut s.tree.expanded, key) }
+        .Select { key, mods, clicks } => { close_dialog(mut s); select_source(mut s, key, mods, clicks >= 2) }
+        .SelectAll => {
+            s.tree.scripts.clear()
+            s.tree.selected = visible_source_keys(s)
+        }
+        .Problem { key } => source_dialog(mut s, "source-error", key)
+        .Drop { key } => request_drop(mut s, key)
+        .SelectedSchema => selected_diagram(mut s)
+        .AddComparison { key } => {
+            if s.tabs[i].meta.info.kind == "comparison" || source_table(s, key).is_empty() {
+                s.dialog.error = "The selected source changed. Reopen its menu."
+                return
+            }
+            s.tree.selected = [move key]
+            explorer_reveal(mut s, false)
+            open_comparison(mut s)
+        }
+        .Rename { key } => source_dialog(mut s, "alias", key)
+        .Remove { key } => { if removable_source(s, key) { source_dialog(mut s, "remove", key) } }
+        .RemoveSelected => {
+            if (s.tree.selected.any { item => removable_source(s, item) }) { source_dialog(mut s, "remove-selected", "") }
+        }
+        .ForgetFolder { path } => source_dialog(mut s, "forget", path)
+        .RefreshFolder { path } => { close_dialog(mut s); add_folder(mut s, path) }
+        .Query { key } => { close_dialog(mut s); file_query(mut s, key) }
+        .Copy { text } => {
+            close_dialog(mut s)
+            s.status = if ui.engine.host_clipboard_write(s.host, text) { "Copied $text" } else { "Clipboard unavailable" }
+        }
+        .Refresh => {
+            s.catalog.failure = ""
+            s.refresh_catalog = true
+            let folders = s.folders.clone()
+            for folder in folders { add_folder(mut s, folder) }
+            refresh_watched(mut s)
+        }
+        .Reload => {
+            if s.grid.busy { return }
+            if s.tabs[i].meta.info.kind == "file" { refresh_file_preview(mut s) }
+            else { refresh(mut s.grid) }
+        }
+        .Relink { key } => { close_dialog(mut s); s.picker = Picker { kind: "one", action: .Relink { alias: move key } } }
+        .Retry { key, option } => {
+            close_dialog(mut s)
+            refresh_source(mut s, key, SourceChange { option })
+        }
+        .Bind { key } => {
+            if s.grid.busy { return }
+            let path = if source_index(s, key) is .Some(n) { s.sources[n].path.clone() } else { "" }
+            if s.tabs[i].meta.info.binding != key { editor_refresh_tab(mut s.tabs[i]) }
+            s.tabs[i].meta.info.binding = move key
+            s.tabs[i].path = move path
+            s.dirty = true
+            close_dialog(mut s)
+        }
+        .Default { index } => set_defaults(mut s, index)
+    }
+}
+
+priv fn queue_clipboard(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    if s.db == 0 || s.folder.is_empty() { s.dialog.error = "Clipboard import needs a writable workspace."; return }
+    let name = s.dialog.value.trim()
+    if name.is_empty() || name.contains("\0") || same_name(name, "data") || alias_used(s, name) {
+        s.dialog.error = "Choose a unique table name."
+        return
+    }
+    let data = s.dialog.detail
+    let text = data.trim()
+    if text.is_empty() { s.dialog.error = "The clipboard is empty."; return }
+    let format = if s.dialog.key == "json" { "json" } else if s.dialog.key == "tsv" { "tsv" } else { "csv" }
+    if format == "json" {
+        let cursor = std.json.Cursor.new(text)
+        if !(text.starts_with("{") || text.starts_with("[")) || (try cursor.skip_value()).is_err() || !cursor.at_end() {
+            s.dialog.error = "Paste a valid JSON object or array."
+            return
+        }
+    } else {
+        let first = text[..(std.text.find(text, "\n") ?? text.len())]
+        if !first.contains("\t") && !(format == "csv" && first.contains(",")) {
+            s.dialog.error = if format == "tsv" { "Use tab-separated columns in the first row." }
+                else { "Use commas or tabs between columns in the first row." }
+            return
+        }
+    }
+    let option = if format == "json" { "" } else if s.dialog.flag { "csv:header" } else { "csv:noheader" }
+    let alias = "clipboard_${std.time.wall_ns()}"
+    let dir = "${s.folder}/clipboard"
+    let path = "$dir/$alias.$format"
+    if !private_folder(dir) || !durable_write(path, data) { s.dialog.error = "Cannot stage this import. Check available space."; return }
+    let source = LocalSource { alias, path, sheet: option }
+    s.catalog.queue.push(SourceJob { kind: "paste", source: move source, old: name.clone() })
+    close_dialog(mut s)
+    s.status = "Creating table $name…"
+}
+
+priv fn file_confirm(mut s: State) needs { Duck, std.sys.Fs, std.sys.Clock } {
+    let key = s.dialog.key.clone()
+    match s.dialog.kind {
+        "clipboard" => { queue_clipboard(mut s); return }
+        "path" => {
+            let path = s.dialog.value.clone()
+            if path.trim().is_empty() { s.dialog.error = "Enter a path."; return }
+            if !key.is_empty() { picker_relink(mut s, key, path); return }
+            close_dialog(mut s)
+            import_path(mut s, path, true)
+            return
+        }
+        "alias" => {
+            let value = s.dialog.value.trim()
+            if workbook_index(s, key) is .Some(i) {
+                if rename_workbook(mut s, i, value) { close_dialog(mut s) }
+                return
+            }
+            let reserved = if source_index(s, key) is .Some(index) {
+                same_name(value, "data") && is_database(s.sources[index].path)
+            } else { false }
+            if value.is_empty() || value.contains("\0") || reserved || (alias_used(s, value) && !same_name(value, key)) {
+                s.dialog.error = "Choose an unused alias."
+                return
+            }
+            if value != key { refresh_source(mut s, key, SourceChange { name: value }) }
+        }
+        "remove" => remove_selected_source(mut s, key)
+        "drop-object" => { if !confirm_drop(mut s, key) { return } }
+        "remove-selected" => {
+            let selected = s.tree.selected.clone()
+            for item in selected { remove_selected_source(mut s, item) }
+        }
+        "forget" => {
+            // An in-flight batch can still publish children. Expand the removal
+            // after that commit so those grants are revoked too.
+            s.catalog.discovering.retain { item => item != key }
+            if s.catalog.scan.root == key { s.catalog.scan = FolderScan {} }
+            s.catalog.queue.retain { job => job.kind != "register" || job.source.folder != key }
+            s.catalog.queue.push(SourceJob { kind: "forget", old: key.clone() })
+        }
+        _ => return
+    }
+    s.dirty = true
+    close_dialog(mut s)
+}
+
+priv fn catalog_query(id: u64, sql: str, limit: u64) -> bool needs { Duck } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let blank = std.ffi.CStr.from_str("")?
+        Duck.start(id, blank, std.ffi.CStr.from_str(sql)?, blank, 0, false, 0, limit)
+    }
+}
+
+// Clipboard imports materialize once in the managed database. The private
+// staging file and view are released on success and on parse or SQL failure.
+priv fn finish_paste(mut s: State, job: SourceJob, error: str) needs { std.sys.Fs } {
+    let next = job.clone()
+    if !error.is_empty() {
+        s.status = short(error, 140)
+        s.catalog.failure = error.clone()
+    }
+    if job.kind == "paste" && error.is_empty() {
+        next.kind = "materialize"
+        s.catalog.next = move next
+    } else if job.kind == "materialize" {
+        next.kind = "unpaste"
+        next.reveal = error.is_empty()
+        s.catalog.next = move next
+    } else {
+        s.refresh_catalog = true
+        std.sys.Fs.remove(job.source.path) catch {
+            std.sys.IoError { .. } => { s.status = "Could not remove the private clipboard import file"; return }
+        }
+        if job.reveal && error.is_empty() { s.catalog.show = "\"pondpilot\".\"main\".${sql_name(job.old)}" }
+    }
+}
+
+priv fn wait_sources(mut s: State) needs { Duck, std.sys.Clock, std.sys.Fs } {
+    for pass in 0..64 {
+        if !catalog_busy(s) && !s.refresh_catalog && !s.grid.busy && !s.tabs[s.active].meta.pending_preview { return }
+        if !s.catalog.current.kind.is_empty() { Duck.wait(s.db) }
+        step_catalog(mut s)
+        if s.grid.busy { Duck.wait(s.grid.id); poll_tabs(mut s) }
+    }
+}
+
+test "revoking a file marks only dependent script results as saved previews" {
+    provide { Duck, std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pond-revoke")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("sales.csv")?
+        std.sys.write_text(path, "id\n7\n8\n")?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, path, false)
+        wait_sources(mut s)
+        new_script(mut s, "View", "SELECT 1")
+        let view = s.active
+        execute_sql(mut s, "SELECT sum(id) FROM pondpilot.main.sales")
+        wait_sources(mut s)
+        assert !s.grid.stale && s.grid.rows[0][0] == .Some("15")
+        new_script(mut s, "Constant", "SELECT * FROM sales")
+        let constant = s.active
+        execute_sql(mut s, "SELECT 42 AS answer")
+        wait_sources(mut s)
+        new_script(mut s, "Reader", "")
+        execute_sql(mut s, "SELECT id FROM read_csv(${cmp_literal(path)}) ORDER BY id")
+        wait_sources(mut s)
+        assert !s.grid.stale && s.grid.total == 2
+        remove_source(mut s, "sales")
+        wait_sources(mut s)
+        assert s.grid.stale && s.grid.rows[0][0] == .Some("7")
+        switch_to(mut s, constant)
+        assert !s.grid.stale && s.grid.rows[0][0] == .Some("42")
+        switch_to(mut s, view)
+        assert s.grid.stale && s.grid.rows[0][0] == .Some("15")
+        execute_sql(mut s, "SELECT 314")
+        wait_sources(mut s)
+        assert !s.grid.stale && s.grid.rows[0][0] == .Some("314")
+    }
+}
+
+test "catalog joins two files, changes a quoted alias, recovers missing paths and never repeats writes on restore" {
+    provide { Duck, std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pondpilot-sources-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let a = "$folder/a.b.csv"
+        let b = "$folder/b.csv"
+        let updated = "$folder/new.csv"
+        std.sys.write_text(a, "id,fruit\n1,orange\n2,apple\n")?
+        std.sys.write_text(b, "id,qty\n1,5\n2,11\n")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        assert s.db != 0
+        import_path(mut s, a, true)
+        import_path(mut s, b, true)
+        wait_sources(mut s)
+        assert s.sources.len() == 2 && s.catalog.failure.is_empty()
+        assert s.tabs.len() == 1 && s.tabs[0].meta.info.binding == "b"
+        assert s.grid.headers.len() == 2 && s.grid.total == 2
+        assert s.tables.len() >= 2
+        new_script(mut s, "join", "CREATE TABLE important AS SELECT 9; DELETE FROM important")
+        execute_sql(mut s, "CREATE TABLE important AS SELECT 9; SELECT fruit, qty FROM \"a.b\" JOIN data USING(id) ORDER BY qty")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("orange") && s.grid.rows[1][1] == .Some("11")
+        refresh_source(mut s, "b", SourceChange { name: "sales \"24\"" })
+        wait_sources(mut s)
+        assert s.tabs[s.active].meta.info.binding == "sales \"24\""
+        assert s.grid.rows[1][1] == .Some("11")
+        execute_sql(mut s, "SELECT sum(qty) FROM data")
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("16")
+        refresh_source(mut s, "sales \"24\"", SourceChange { path: "$folder/missing.csv" })
+        wait_sources(mut s)
+        assert !s.catalog.failure.is_empty() && selected_source(s, b).is_some()
+        assert flush(mut s)
+        release_grids(mut s)
+        std.sys.Fs.rename(b, updated)?
+        s = restore(folder, "")
+        assert s.grid.stale && s.grid.rows[0][0] == .Some("16")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.errors.contains("sales \"24\"")
+        refresh_source(mut s, "sales \"24\"", SourceChange { path: updated.clone() })
+        wait_sources(mut s)
+        assert !s.catalog.errors.contains("sales \"24\"") && s.tabs[s.active].path == updated
+        execute_sql(mut s, "SELECT count(*) FROM important CROSS JOIN data")
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("2")
+        remove_source(mut s, "a.b")
+        wait_sources(mut s)
+        assert s.sources.len() == 1 && std.sys.Fs.read_text(a)? == "id,fruit\n1,orange\n2,apple\n"
+    }
+}
+
+test "clipboard materialization handles headers, headerless TSV, JSON and cleanup after failure" {
+    provide { Duck, std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pondpilot-clipboard-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        for kind in ["csv", "tsv", "json"] {
+            let data = if kind == "json" { "[{\"x\":1},{\"x\":2}]" }
+                else if kind == "csv" { "x,name\n1,A\n2,B\n" } else { "1\tA\n2\tB\n" }
+            s.dialog = Dialog { kind: "clipboard", key: kind.clone(), value: "test_$kind", detail: data, flag: kind == "csv" }
+            queue_clipboard(mut s)
+            wait_sources(mut s)
+            assert s.sources.is_empty() && s.grid.error.is_empty() && s.grid.total == 2
+            assert s.grid.rows[0][0] == .Some("1") && s.tabs[s.active].meta.info.name == "test_$kind"
+            assert s.status == "Table 'test_$kind' has been created successfully"
+            if kind != "tsv" { assert s.grid.headers[0] == "x" }
+        }
+        s.status = "Unrelated prior status"
+        s.tabs[s.active].meta.pending_preview = true
+        preview_if_needed(mut s)
+        wait_sources(mut s)
+        assert s.status.is_empty()
+        for text in ["42", "null", "{not valid json]", "[1] false", "\"hello\""] {
+            s.dialog = Dialog { kind: "clipboard", key: "json", value: "invalid", detail: text.clone() }
+            queue_clipboard(mut s)
+            assert s.dialog.error.contains("JSON object or array") && s.catalog.queue.is_empty()
+        }
+        for kind in ["csv", "tsv"] {
+            s.dialog = Dialog { kind: "clipboard", key: kind.clone(), value: "invalid", detail: "alone\nx,y\tz" }
+            queue_clipboard(mut s)
+            assert s.dialog.error.contains("first row") && s.catalog.queue.is_empty()
+        }
+        assert std.sys.Fs.list("$folder/clipboard")?.is_empty()
+        // The worker must also clean up a staging file damaged after validation.
+        s.dialog = Dialog { kind: "clipboard", key: "json", value: "invalid", detail: "[{\"x\":1}]" }
+        queue_clipboard(mut s)
+        assert s.catalog.queue.len() == 1
+        std.sys.write_text(s.catalog.queue[0].source.path, "{not valid json]")?
+        wait_sources(mut s)
+        assert s.sources.is_empty() && std.sys.Fs.list("$folder/clipboard")?.is_empty()
+        assert table_index(s, "\"pondpilot\".\"main\".\"invalid\"").is_none()
+        assert !s.status.contains("created successfully")
+        // The table was materialized, but a failed staging-view removal
+        // must remain visible through the next catalog refresh.
+        let stage = "$folder/clipboard/cleanup.csv"
+        std.sys.write_text(stage, "x\n1\n")?
+        let job = SourceJob { kind: "unpaste", reveal: true, old: "test_csv",
+            source: LocalSource { alias: "staged", path: stage } }
+        finish_paste(mut s, job, "Could not remove staging view")
+        assert s.catalog.show.is_empty() && std.sys.Fs.list("$folder/clipboard")?.is_empty()
+        wait_sources(mut s)
+        assert s.status == "Could not remove staging view"
+    }
+}
