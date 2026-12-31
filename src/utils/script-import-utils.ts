@@ -1,6 +1,7 @@
 import { createSQLScript } from '@controllers/sql-script';
 import { getOrCreateTabFromScript } from '@controllers/tab';
 
+import { getScriptFileName } from './script-language';
 import { decodeBase64ToScript, SharedScript } from './script-sharing';
 
 /**
@@ -83,14 +84,19 @@ function extractEncodedScriptFromUrl(url: string): string | null {
  */
 function createScriptFromShared(sharedScript: SharedScript): ScriptImportResult {
   try {
-    const newScript = createSQLScript(sharedScript.name, sharedScript.content);
+    const newScript = createSQLScript(
+      sharedScript.name,
+      sharedScript.content,
+      sharedScript.language,
+      true,
+    );
 
     getOrCreateTabFromScript(newScript.id, true);
 
     return {
       success: true,
       title: 'Script imported',
-      message: `Successfully imported "${newScript.name}.sql"`,
+      message: `Successfully imported "${getScriptFileName(newScript)}"`,
       scriptId: newScript.id,
     };
   } catch (error) {

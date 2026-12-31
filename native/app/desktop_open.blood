@@ -1,0 +1,147 @@
+namespace pond
+
+// A desktop Open With may start a second executable with a different working
+// directory. Resolve paths in that process. Send only file and folder names,
+// never script contents, URLs, tokens or commands to evaluate.
+@derive(std.Json)
+priv struct OpenRequest {
+    owner: str
+    nonce: u64
+    paths: Vec<str>
+}
+
+priv fn launch_paths(args: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    for arg in args {
+        if arg.is_empty() || arg.contains("://") { return [] }
+        let path = std.sys.Fs.resolve(arg) ?? ""
+        if !std.path.is_abs_in(std.path.host_flavor(), path) { return [] }
+        paths.push(move path)
+    }
+    move paths
+}
+
+priv fn read_open_request(file: str) -> Option<OpenRequest> needs { std.sys.Fs } {
+    if !plain_file(file) { return .None }
+    let text = std.sys.Fs.read_text(file) ?? ""
+    let request = std.json.decode<OpenRequest>(text) catch { std.json.Bad { .. } => return .None }
+    if request.owner.is_empty() || request.paths.is_empty() { return .None }
+    for path in request.paths {
+        if !std.path.is_abs_in(std.path.host_flavor(), path) || path.contains("\0") { return .None }
+    }
+    .Some(move request)
+}
+
+// The owner holds workspace.lock for its lifetime. This independent lock
+// serializes short mailbox operations. Never wait on the UI thread. The
+// launcher withdraws its own unaccepted request before showing takeover.
+priv fn publish_open(folder: str, request: OpenRequest) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.with_lock("$folder/workspace.open.lock", .ExclusiveNonBlocking, || -> bool {
+        let file = "$folder/workspace.open"
+        if std.sys.Fs.exists(file) ?? true { return false }
+        if (std.sys.Fs.read_text("$folder/workspace.owner") ?? "") != request.owner { return false }
+        if durable_write(file, std.json.encode(request)) { return true }
+        // A parent directory sync can fail after a successful rename. The
+        // UI can still accept that request. Do not publish it twice.
+        let .Some(published) = read_open_request(file) else { return false }
+        published.nonce == request.nonce && published.owner == request.owner
+    }) ?? false
+}
+
+priv fn receive_open(folder: str, owner: str) -> Vec<str> needs { std.sys.Fs } {
+    if owner.is_empty() || folder.is_empty() { return [] }
+    let file = "$folder/workspace.open"
+    if !(std.sys.Fs.exists(file) ?? false) { return [] }
+    std.sys.Fs.with_lock("$folder/workspace.open.lock", .ExclusiveNonBlocking, || -> Vec<str> {
+        let .Some(request) = read_open_request(file) else { return [] }
+        if request.owner != owner { return [] }
+        std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => return [] }
+        move request.paths
+    }) ?? []
+}
+
+priv fn withdraw_open(folder: str, request: OpenRequest) -> bool needs { std.sys.Fs } {
+    // A missing or newer request means our files have already been accepted.
+    std.sys.Fs.with_lock("$folder/workspace.open.lock", .Exclusive, || -> bool {
+        let file = "$folder/workspace.open"
+        let .Some(current) = read_open_request(file) else { return false }
+        if current.nonce != request.nonce || current.owner != request.owner { return false }
+        std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => return false }
+        true
+    }) ?? false
+}
+
+priv fn forward_open(folder: str, args: [str]) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let paths = launch_paths(args)
+    if paths.is_empty() { return false }
+    let (_, nonce) = std.sys.Fs.temp_seed("workspace.open")
+    let request = OpenRequest { owner: "", nonce, paths: move paths }
+    let sent = false
+    // A second cold launch can arrive before the owner has even initialized
+    // its window. Bound the wait for that first event loop by elapsed time.
+    let deadline = std.sys.Clock.now() + 10000000000
+    while std.sys.Clock.now() < deadline {
+        if sent {
+            if !(std.sys.Fs.exists("$folder/workspace.open") ?? true) {
+                return (std.sys.Fs.read_text("$folder/workspace.owner") ?? "") == request.owner
+            }
+            if (std.sys.Fs.read_text("$folder/workspace.owner") ?? "") != request.owner { break }
+        } else {
+            request.owner = std.sys.Fs.read_text("$folder/workspace.owner") ?? ""
+            if !request.owner.is_empty() { sent = publish_open(folder, request) }
+        }
+        std.time.sleep(std.time.millis(25))
+    }
+    sent && !withdraw_open(folder, request) && (std.sys.Fs.read_text("$folder/workspace.owner") ?? "") == request.owner
+}
+
+priv fn cleanup_launch(folder: str) -> bool needs { std.sys.Fs } {
+    let file = "$folder/workspace.open"
+    if !(std.sys.Fs.exists(file) ?? true) { return true }
+    std.sys.Fs.with_lock("$folder/workspace.open.lock", .Exclusive, || -> bool {
+        // A sender cannot target the new generation until claim_workspace.
+        if read_open_request(file).is_none() { return true }
+        std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => return false }
+        true
+    }) ?? false
+}
+
+priv fn open_documents(mut s: State, paths: [str]) needs { Duck, std.sys.Fs, std.sys.Clock } {
+    if paths.is_empty() { return }
+    if s.dialog.kind == "onboarding" { close_dialog(mut s) }
+    for i in 0..paths.len() { import_path(mut s, paths[i], i + 1 == paths.len()) }
+}
+
+test "desktop open targets one owner and cannot overwrite another pending launch" {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let dir = "$root/pondpilot-open-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(dir, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let sql = "$dir/Résumé 東京.sql"
+        std.sys.write_text(sql, "DELETE FROM events")?
+        std.sys.write_text("$dir/workspace.owner", "owner")?
+        let paths = launch_paths([sql.clone()])
+        assert paths.len() == 1
+        assert launch_paths(["https://example.test/shared-script/anything"]).is_empty()
+        assert !forward_open(dir, [])
+        let a = OpenRequest { owner: "owner", nonce: 1, paths: paths.clone() }
+        let b = OpenRequest { owner: "owner", nonce: 2, paths: paths.clone() }
+        assert publish_open(dir, a)
+        assert !publish_open(dir, b) && !withdraw_open(dir, b)
+        assert receive_open(dir, "old").is_empty()
+        assert !std.sys.Fs.read_text("$dir/workspace.open")?.contains("DELETE")
+        assert receive_open(dir, "owner") == paths
+        assert receive_open(dir, "owner").is_empty()
+        assert publish_open(dir, b) && withdraw_open(dir, b)
+        assert receive_open(dir, "owner").is_empty()
+        assert publish_open(dir, a)
+        std.sys.write_text("$dir/.workspace.open.blood-tmp-1-7", "partial")?
+        assert recover_workspace(dir)
+        assert !std.sys.Fs.exists("$dir/.workspace.open.blood-tmp-1-7")?
+        assert !std.sys.Fs.exists("$dir/workspace.open")?
+        std.sys.write_text("$dir/workspace.owner", "next")?
+        assert !publish_open(dir, b)
+        assert std.sys.Fs.read_text(sql)? == "DELETE FROM events"
+    }
+}

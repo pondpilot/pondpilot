@@ -31,12 +31,13 @@ export class CancelledError extends Error {
 
 type PendingRequest<T> = {
   id: number;
+  key: RequestKey;
   resolve: (value: T) => void;
   reject: (error: Error) => void;
   timeoutId?: ReturnType<typeof setTimeout>;
 };
 
-type RequestKey = FlowScopeRequestType | 'interactiveAnalyze';
+type RequestKey = FlowScopeRequestType | 'interactiveAnalyze' | 'editorSplit';
 
 // Default timeout for worker requests (30 seconds)
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
@@ -153,6 +154,7 @@ class FlowScopeClient {
 
       this.pendingRequests.set(id, {
         id,
+        key: requestKey,
         resolve: resolve as (value: unknown) => void,
         reject,
         timeoutId,
@@ -198,18 +200,22 @@ class FlowScopeClient {
   }
 
   /**
-   * Split SQL into individual statements.
-   * Cancels previous split requests since only the latest result matters.
+   * Split SQL into individual statements. Nothing cancels this, as a query
+   * that somebody runs waits for it.
    */
   async split(sql: string, dialect: string = 'duckdb'): Promise<StatementSplitResult> {
+    return this.sendRequest<StatementSplitResult>('split', { type: 'split', sql, dialect });
+  }
+
+  /**
+   * Split SQL while somebody types. Cancels the previous request of this kind,
+   * since only the latest result matters.
+   */
+  async splitForEditor(sql: string, dialect: string = 'duckdb'): Promise<StatementSplitResult> {
     return this.sendRequest<StatementSplitResult>(
-      'split',
-      {
-        type: 'split',
-        sql,
-        dialect,
-      },
-      true, // Cancel previous split requests
+      'editorSplit',
+      { type: 'split', sql, dialect },
+      true,
     );
   }
 
@@ -234,6 +240,11 @@ class FlowScopeClient {
       },
       true, // Cancel previous completion requests
     );
+  }
+
+  /** Whether a query that somebody runs waits for its statements. */
+  isNeededForRun(): boolean {
+    return [...this.pendingRequests.values()].some(({ key }) => key === 'split');
   }
 
   /**
@@ -288,7 +299,8 @@ export function getInteractiveFlowScopeClient(): FlowScopeClient {
 }
 
 export function terminateFlowScopeClients(): void {
-  if (clientInstance) {
+  // The run can belong to another tab than the editor that closes.
+  if (clientInstance && !clientInstance.isNeededForRun()) {
     clientInstance.terminate();
     clientInstance = null;
   }

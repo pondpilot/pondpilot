@@ -1,0 +1,45 @@
+namespace pond
+
+// A submitted excerpt has one synthetic newline per preceding editor line.
+// Keep only the mapping into this document revision, never a second copy of
+// the SQL. It follows the tab's result and is not part of the saved preview.
+@derive(Copy)
+priv struct RunOrigin {
+    owner: u64 = 0
+    revision: u64 = 0
+    offset: u64 = 0
+    padding: u64 = 0
+    length: u64 = 0
+    start: u64 = 0
+    end: u64 = 0
+}
+
+priv fn run_from_editor(mut s: State, sql: str, origin: RunOrigin) needs { Duck, std.sys.Clock } {
+    user_version(mut s.tabs[s.active], "run")
+    execute_sql(mut s, sql)
+    if s.grid.busy { s.grid.origin = origin }
+}
+
+priv fn read_error_location(mut g: Grid) needs { Duck } {
+    if g.origin.length == 0 { return }
+    let start = Duck.count(g.id, 17)
+    let end = Duck.count(g.id, 18)
+    if start < g.origin.padding || start >= end || end - g.origin.padding > g.origin.length { return }
+    g.origin.start = g.origin.offset + (start - g.origin.padding)
+    g.origin.end = g.origin.offset + (end - g.origin.padding)
+}
+
+priv fn error_source_available(s: State) -> bool {
+    let t = s.tabs[s.active]
+    let origin = s.grid.origin
+    !s.grid.busy && !s.grid.error.is_empty() && !s.history.open && t.meta.info.kind == "script" &&
+        origin.owner == t.meta.info.id && origin.revision == t.doc.rev() &&
+        origin.end > origin.start && origin.end <= t.doc.len()
+}
+
+priv fn show_error_source(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !error_source_available(s) { return }
+    let origin = s.grid.origin
+    editor_select(mut s.tabs[s.active], origin.start, origin.end)
+    focus_script(mut s, mut cmds)
+}

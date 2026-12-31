@@ -30,6 +30,14 @@ import {
 } from 'react';
 
 import { registerAIAssistant, showAIAssistant, hideAIAssistant } from './ai-assistant-tooltip';
+import { addEditorCommand } from './editor-commands';
+import {
+  createSqlEditorOptions,
+  FontWeight,
+  getFontWeightValue,
+  getPrefersReducedMotion,
+  updateQuickOpenPositionVars,
+} from './editor-options';
 import { useEditorTheme } from './hooks';
 import { monaco } from './monaco-setup';
 import {
@@ -212,6 +220,7 @@ export interface SqlEditorHandle {
 }
 
 interface SqlEditorProps {
+  focusOnMount?: boolean;
   colorSchemeDark: boolean;
   value: string;
   readOnly?: boolean;
@@ -221,6 +230,8 @@ interface SqlEditorProps {
   onCursorChange?: (pos: number, lineNumber: number, columnNumber: number) => void;
   onRun?: () => void;
   onRunSelection?: () => void;
+  /** Gets the selection, or the statement at the cursor. */
+  onConvertToPrql?: (sql: string) => void;
   onBlur: () => void;
   functionTooltips: FunctionTooltip;
   path?: string;
@@ -239,21 +250,6 @@ type StatementAnalysisCacheEntry = {
 
 type CompletionItem = CompletionItemsResult['items'][number];
 type CompletionItemKind = CompletionItem['kind'];
-
-type FontWeight = 'light' | 'regular' | 'semibold' | 'bold';
-
-function getFontWeightValue(weight: FontWeight): string {
-  switch (weight) {
-    case 'light':
-      return '300';
-    case 'regular':
-      return '400';
-    case 'semibold':
-      return '600';
-    case 'bold':
-      return '700';
-  }
-}
 
 /**
  * Converts a UTF-16 span to a Monaco Range.
@@ -323,92 +319,9 @@ function getMarkerSeverity(severity: string): monaco.MarkerSeverity {
 // Context menu ordering: place lint actions at the bottom of the navigation group
 const LINT_CONTEXT_MENU_ORDER = 99;
 
-/**
- * Detects user's preference for reduced motion (accessibility setting).
- * Used to disable animations for users who prefer reduced motion.
- */
-const getPrefersReducedMotion = (): boolean =>
-  typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-const updateQuickOpenPositionVars = (editor: monaco.editor.IStandaloneCodeEditor) => {
-  // Monaco quick input uses viewport coordinates when overflow widgets are fixed.
-  if (typeof document === 'undefined') return;
-  const editorDomNode = editor.getDomNode();
-  if (!editorDomNode) return;
-
-  const rect = editorDomNode.getBoundingClientRect();
-  const root = document.documentElement;
-  root.style.setProperty('--monaco-editor-left', `${rect.left}px`);
-  root.style.setProperty('--monaco-editor-width', `${rect.width}px`);
-};
-
-/**
- * Shared Monaco editor options for SQL editing.
- * These provide enhanced UX features like bracket colorization and guides.
- *
- * @param prefersReducedMotion - Whether to disable animations for accessibility
- */
-const createSqlEditorOptions = (
-  prefersReducedMotion: boolean,
-): monaco.editor.IStandaloneEditorConstructionOptions => ({
-  scrollBeyondLastLine: false,
-  wordWrap: 'on',
-
-  // Bracket pair colorization: color-coded parentheses help visualize nested subqueries
-  bracketPairColorization: {
-    enabled: true,
-    independentColorPoolPerBracketType: true,
-  },
-
-  // Bracket guides: visual lines connecting matching brackets for complex SQL
-  guides: {
-    bracketPairs: true,
-    bracketPairsHorizontal: 'active',
-    highlightActiveBracketPair: true,
-    indentation: true,
-    highlightActiveIndentation: true,
-  },
-
-  // Selection highlighting: select text to see all occurrences in the document
-  occurrencesHighlight: 'singleFile',
-  selectionHighlight: true,
-
-  // Quick suggestions: auto-trigger completions while typing (disabled in comments to reduce noise)
-  quickSuggestions: {
-    other: true,
-    comments: false,
-    strings: true,
-  },
-  // 100ms delay balances responsiveness with performance
-  quickSuggestionsDelay: 100,
-
-  // Smooth animations (disabled when user prefers reduced motion)
-  smoothScrolling: !prefersReducedMotion,
-  cursorBlinking: prefersReducedMotion ? 'blink' : 'smooth',
-  cursorSmoothCaretAnimation: prefersReducedMotion ? 'off' : 'on',
-
-  // Cursor width of 2px provides good visibility without being intrusive
-  cursorWidth: 2,
-
-  // Vertical padding provides breathing room at document edges
-  padding: {
-    top: 8,
-    bottom: 8,
-  },
-
-  // Code folding: collapse multi-line statements for better navigation
-  folding: true,
-  foldingStrategy: 'auto',
-
-  // Render widgets (signature help, hover) in fixed position to escape container overflow
-  fixedOverflowWidgets: true,
-
-  // Enable linked editing for simultaneous renaming of CTE/table references
-  linkedEditing: true,
-
-  // Show code lens (reference counts) above definitions
-  codeLens: true,
-});
+/** Whole lines of comments at the end of the text, so directly above what follows. */
+const LEADING_COMMENTS =
+  /(?<=^|\n)(?:[^\S\n]*(?:--[^\n]*|\/\*(?:(?!\*\/)[\s\S])*\*\/)[^\S\n]*\n)+$/;
 
 const createCompletionRange = (
   model: monaco.editor.ITextModel,
@@ -539,10 +452,12 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       onCursorChange,
       onRun,
       onRunSelection,
+      onConvertToPrql,
       readOnly,
       onBlur,
       functionTooltips,
       path,
+      focusOnMount,
     }: SqlEditorProps,
     ref,
   ) => {
@@ -577,6 +492,19 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
     const mountedRef = useRef(true);
     const [assistantVisible, setAssistantVisible] = useState(false);
     const [structuredResponseVisible, setStructuredResponseVisible] = useState(false);
+    // Monaco keeps the callbacks from the first render.
+    const latest = {
+      onKeyDown,
+      onCursorChange,
+      onRun,
+      onRunSelection,
+      onBlur,
+      preferences,
+      updatePreference,
+      isAssistantOpen: assistantVisible || structuredResponseVisible,
+    };
+    const latestRef = useRef(latest);
+    latestRef.current = latest;
 
     const schemaCacheKey = useMemo(() => (schema ? JSON.stringify(schema) : ''), [schema]);
 
@@ -649,7 +577,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       const client = getFlowScopeClient();
       cache.sql = sqlText;
       cache.promise = client
-        .split(sqlText)
+        .splitForEditor(sqlText)
         .then((result) => {
           const elapsed = performance.now() - splitStart;
           debugLog(
@@ -1147,6 +1075,10 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       }
     }, [scheduleFullAnalysis]);
 
+    // Monaco keeps the function from the first render.
+    const onConvertToPrqlRef = useRef(onConvertToPrql);
+    onConvertToPrqlRef.current = onConvertToPrql;
+
     const getStatementRangeAtOffset = useCallback(
       (offset: number) => {
         const model = editorRef.current?.getModel();
@@ -1200,6 +1132,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
     ) => {
       editorRef.current = editor;
       monacoRef.current = monacoInstance;
+      if (focusOnMount) editor.focus();
 
       monacoInstance.editor.defineTheme(themeName, themeData as monaco.editor.IStandaloneThemeData);
       monacoInstance.editor.setTheme(themeName);
@@ -1252,7 +1185,11 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       disposablesRef.current.push(
         editor.onDidChangeCursorPosition((event: monaco.editor.ICursorPositionChangedEvent) => {
           const offset = editorModel ? editorModel.getOffsetAt(event.position) : 0;
-          onCursorChange?.(offset, event.position.lineNumber, event.position.column);
+          latestRef.current.onCursorChange?.(
+            offset,
+            event.position.lineNumber,
+            event.position.column,
+          );
           if (editorModel) {
             cursorOffsetRef.current = offset;
             updateStatementHighlight(editorModel, offset);
@@ -1262,7 +1199,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
 
       disposablesRef.current.push(
         editor.onDidBlurEditorText(() => {
-          onBlur();
+          latestRef.current.onBlur();
         }),
       );
 
@@ -1303,13 +1240,11 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         }),
       );
 
-      if (onKeyDown) {
-        disposablesRef.current.push(
-          editor.onKeyDown((event: monaco.IKeyboardEvent) => onKeyDown(event)),
-        );
-      }
+      disposablesRef.current.push(
+        editor.onKeyDown((event: monaco.IKeyboardEvent) => latestRef.current.onKeyDown?.(event)),
+      );
 
-      editor.addCommand(monacoInstance.KeyCode.Tab, () => {
+      addEditorCommand(editor, monacoInstance.KeyCode.Tab, () => {
         const controller = editor.getContribution('editor.contrib.suggestController') as {
           model?: { state?: number };
         };
@@ -1320,32 +1255,34 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         }
       });
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Space, () => {
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Space, () => {
         editor.trigger('keyboard', 'editor.action.triggerSuggest', {});
       });
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Enter, () => {
-        onRun?.();
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Enter, () => {
+        latestRef.current.onRun?.();
       });
 
-      editor.addCommand(
+      addEditorCommand(
+        editor,
         monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyMod.Shift | monacoInstance.KeyCode.Enter,
         () => {
-          onRunSelection?.();
+          latestRef.current.onRunSelection?.();
         },
       );
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Equal, () => {
-        const newFontSize = Math.min(2, preferences.fontSize + 0.1);
-        updatePreference('fontSize', newFontSize);
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Equal, () => {
+        const newFontSize = Math.min(2, latestRef.current.preferences.fontSize + 0.1);
+        latestRef.current.updatePreference('fontSize', newFontSize);
       });
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Minus, () => {
-        const newFontSize = Math.max(0.4, preferences.fontSize - 0.1);
-        updatePreference('fontSize', newFontSize);
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Minus, () => {
+        const newFontSize = Math.max(0.4, latestRef.current.preferences.fontSize - 0.1);
+        latestRef.current.updatePreference('fontSize', newFontSize);
       });
 
-      editor.addCommand(
+      addEditorCommand(
+        editor,
         monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyMod.Shift | monacoInstance.KeyCode.KeyF,
         () => {
           if (editorRef.current) {
@@ -1354,9 +1291,9 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
         },
       );
 
-      editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyI, () => {
+      addEditorCommand(editor, monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyI, () => {
         if (editorRef.current) {
-          if (assistantVisible || structuredResponseVisible) {
+          if (latestRef.current.isAssistantOpen) {
             hideAIAssistant(editorRef.current);
           } else {
             showAIAssistant(editorRef.current);
@@ -1365,6 +1302,24 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       });
 
       disposablesRef.current.push(
+        editor.addAction({
+          id: 'pondpilot.convertToPrql',
+          label: 'Convert to PRQL',
+          contextMenuGroupId: 'navigation',
+          contextMenuOrder: LINT_CONTEXT_MENU_ORDER - 1,
+          run: (ed) => {
+            const model = ed.getModel();
+            const selection = ed.getSelection();
+            if (!model || !selection) return;
+            const range = getStatementRangeAtOffset(model.getOffsetAt(selection.getPosition()));
+            const text = model.getValue();
+            const comments = range && LEADING_COMMENTS.exec(text.slice(0, range.start))?.[0];
+            const statement = range && `${comments ?? ''}${text.slice(range.start, range.end)}`;
+            onConvertToPrqlRef.current?.(
+              model.getValueInRange(selection).trim() || statement?.trim() || text,
+            );
+          },
+        }),
         editor.addAction({
           id: 'pondpilot.disableLintRule',
           label: 'Disable Lint Rule',

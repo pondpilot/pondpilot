@@ -1,0 +1,306 @@
+namespace pond
+
+// A projected value is always [A, B, Δ]. Its Δ is computed by DuckDB before
+// converting values to grid previews, including for strict/coerced comparisons.
+// Only the formatted comparison tab uses this layout. A SQL query is allowed
+// to return the very same column names without acquiring comparison behavior.
+@derive(Copy, Eq)
+priv enum ComparisonMark { None, Added, Removed, Modified, Unchanged, Absent }
+
+priv fn cmp_formatted(s: State) -> bool {
+    if s.active >= s.tabs.len() || s.grid.headers.is_empty() || s.grid.headers[0] != "Status" { return false }
+    let t = s.tabs[s.active].meta.info
+    t.kind == "comparison" && t.comparison.summary.available && !t.comparison.summary.display.raw
+}
+
+priv fn cmp_mark(row: Vec<Option<str>>, col: u64) -> ComparisonMark {
+    if col >= row.len() { return .None }
+    match row[col] {
+        .Some("Added") => .Added
+        .Some("Removed") => .Removed
+        .Some("Modified") => .Modified
+        .Some("Unchanged") => .Unchanged
+        _ => .None
+    }
+}
+
+priv fn cmp_value_mark(g: Grid, row: u64, col: u64) -> ComparisonMark {
+    if col >= g.headers.len() || row < g.offset || row - g.offset >= g.rows.len() { return .None }
+    let a = g.headers[col].starts_with("A · ")
+    if !a && !g.headers[col].starts_with("B · ") { return .None }
+    let delta = col + if a { 2 } else { 1 }
+    if delta >= g.headers.len() || !g.headers[delta].starts_with("Δ · ") { return .None }
+    let mark = cmp_mark(g.rows[row - g.offset], delta)
+    if (a && mark is .Added) || (!a && mark is .Removed) { .Absent } else { mark }
+}
+
+priv fn cmp_mark_name(mark: ComparisonMark) -> str {
+    match mark {
+        .Added => "Added"
+        .Removed => "Removed"
+        .Modified => "Modified"
+        .Unchanged => "Unchanged"
+        .Absent => "No matching row"
+        .None => ""
+    }
+}
+
+priv fn cmp_mark_color(mark: ComparisonMark, p: Palette) -> ui.Color {
+    match mark {
+        .Added => p.green
+        .Removed => p.red
+        .Modified => p.gold
+        _ => p.muted
+    }
+}
+
+priv fn cmp_row_bg(mark: ComparisonMark, p: Palette, light: bool) -> ui.Color {
+    let amount: f32 = if mark is .Unchanged { 0.06 } else if light { 0.105 } else { 0.245 }
+    ui.Color.mix_srgb(p.surface, cmp_mark_color(mark, p), amount)
+}
+
+priv fn cmp_cell_bg(row: ComparisonMark, cell: ComparisonMark, p: Palette, light: bool) -> ui.Color {
+    let bg = cmp_row_bg(row, p, light)
+    if cell is .Added | .Removed | .Modified {
+        return ui.Color.mix_srgb(bg, cmp_mark_color(cell, p), if light { 0.18 } else { 0.19 })
+    }
+    bg
+}
+
+priv fn cmp_cell_description(g: Grid, row: u64, col: u64) -> str {
+    if row < g.offset || row - g.offset >= g.rows.len() || col >= g.headers.len() { return "" }
+    let row_mark = cmp_mark(g.rows[row - g.offset], 0)
+    if row_mark is .None { return "" }
+    let status = "${cmp_mark_name(row_mark)} row"
+    let mark = cmp_value_mark(g, row, col)
+    if mark is .None { return status.clone() }
+    if mark is .Absent { return "$status. No matching row in ${if g.headers[col].starts_with("A · ") { "A" } else { "B" }}" }
+    "$status. ${cmp_mark_name(mark)} value"
+}
+
+priv fn cmp_grid_description(g: Grid) -> str {
+    let text = grid_description(g)
+    if grid_one_cell(g.selection) {
+        let status = cmp_cell_description(g, g.selection.row, g.selection.col)
+        if !status.is_empty() { text.push(". $status.") }
+    }
+    move text
+}
+
+// Give short, paired columns a compact initial width. Keep manual widths and
+// the shared grid's typed sort, hit targets and keyboard navigation intact.
+priv fn cmp_grid_widths(mut g: Grid, width: f32) {
+    let remaining = width - grid_index_width(g) - GRID_BAR
+    let unset: u64 = 0
+    let end = std.num.min(g.headers.len(), g.widths.len())
+    for col in 0..end {
+        if g.widths[col] == 0 {
+            let name = g.headers[col]
+            if col == 0 { g.widths[col] = 106 }
+            else if name.starts_with("Key · ") { g.widths[col] = std.num.clamp(54 + cmp_grid_heading(name).len() * 7, 106, 206) }
+            else if name.starts_with("Δ · ") { g.widths[col] = 100 }
+            else { unset += 1; continue }
+        }
+        remaining -= g.widths[col].to_f32()
+    }
+    if unset == 0 { return }
+    let initial = std.num.clamp(remaining / unset.to_f32(), 100.0, 200.0).to_u64()
+    for col in 0..end {
+        if g.widths[col] == 0 { g.widths[col] = initial }
+    }
+}
+
+priv fn cmp_grid_heading(name: str) -> str {
+    if name.starts_with("A · ") { return "A" }
+    if name.starts_with("B · ") { return "B" }
+    if name.starts_with("Δ · ") { return "Change" }
+    std.text.strip_prefix(name, "Key · ") ?? name.clone()
+}
+
+// The viewer and exported snapshot count the same logical page. The worker
+// may prefetch 128 rows, while the grid shows pages of 100.
+priv fn cmp_page_stats(g: Grid, delta: u64) -> ComparisonSummary {
+    let stats = ComparisonSummary {}
+    for i in 0..grid_size(g) {
+        match cmp_mark(g.rows[i], delta) {
+            .Added => stats.added += 1
+            .Removed => stats.removed += 1
+            .Modified => stats.modified += 1
+            .Unchanged => stats.unchanged += 1
+            _ => ()
+        }
+    }
+    move stats
+}
+
+priv fn cmp_rate(stats: ComparisonSummary) -> str {
+    let total = comparison_total(stats)
+    if total == 0 { return "0%" }
+    let rate = (total - stats.unchanged).to_f64() * 100.0 / total.to_f64()
+    "${(rate + 0.5).to_u64()}%"
+}
+
+priv fn cmp_rate_description(name: str, stats: ComparisonSummary) -> str {
+    let total = comparison_total(stats)
+    let rows = if total == 1 { "1 row" } else { "$total rows" }
+    "$name. Differences ${cmp_rate(stats)} of $rows on this page. ${stats.added} added, ${stats.removed} removed, ${stats.modified} modified, ${stats.unchanged} unchanged."
+}
+
+priv fn cmp_grid_band_height(s: State) -> f32 {
+    if !cmp_formatted(s) || s.grid.view.detail || s.grid.headers.len() < 2 { return 0.0 }
+    if s.grid.stale || s.tabs[s.active].meta.compare.live == 0 { 30.0 } else { 60.0 }
+}
+
+priv fn cmp_band_label(s: State, p: Palette, key: str, label: str, width: f32, mut v: ui.View<Msg>) {
+    let font = grid_font(s.fonts, label, 12.0, ui.FACE_SEMIBOLD)
+    grid_label(mut v, key, label, width, 18.0, p.ink, font, false)
+}
+
+priv fn cmp_rate_header(s: State, p: Palette, label: str, stats: ComparisonSummary, width: f32, mut v: ui.View<Msg>) {
+    let total = comparison_total(stats)
+    let colors = [p.green, p.red, p.gold, p.muted]
+    let rate = cmp_rate(stats)
+    let scope = if s.grid.stale { "Preview" } else if grid_size(s.grid) < s.grid.total { "Page" } else { "Differences" }
+    let caption = if width >= 180.0 { "$scope  $rate" } else { rate.clone() }
+    let font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let size = v.measure_text(caption, font)
+    v.row("caption", ui.Box { h: .Fixed { pt: 19.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        cmp_band_label(s, p, "pair", label, width - size - 4.0, mut v)
+        grid_label(mut v, "rate", caption, size, 18.0, p.ink, font, true)
+    }
+    v.row("distribution", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(background(p.border)) }) { mut v =>
+        if total == 0 { return }
+        for i in 0..4 {
+            let n = cmp_status_count(stats, i)
+            if n == 0 { continue }
+            v.rect("part$i", ui.Box { h: .Fill, w: .Fixed { pt: width * n.to_f32() / total.to_f32() },
+                style: v.style(background(colors[i])) })
+        }
+    }
+}
+
+priv fn cmp_band_filter(s: State, p: Palette, d: ComparisonDisplay, label: str, index: u64, width: f32, mut v: ui.View<Msg>) {
+    if width < 68.0 { v.spacer("tail$index", .Fixed { pt: width }, .Hug); return }
+    let value = d.filters.get_cloned(index) ?? ""
+    let active = !value.trim().is_empty()
+    let style = v.style(ui.Style { bg: .Some(if active { p.active } else { p.surface }),
+        border: .Some(if active { p.accent } else { p.border }), radius: 4.0, clip_children: true,
+        pad: ui.Insets.xy(4.0, 2.0), font: ui.Font.sized(11.0, ui.FACE_REGULAR), ..input_style(p, true) })
+    let spec = ui.FieldSpec { h: .Fixed { pt: 24.0 }, style }
+    v.row("filter$index", ui.Box { w: .Fixed { pt: width }, align: .Center, gap: 2.0,
+        h: .Fixed { pt: 30.0 }, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+        v.field("text", "Filter $label", value, spec) { move text =>
+            .Compare { action: .QuickFilter { index, text: move text } }
+        }
+        if s.grid.busy { v.describe(ui.DISABLED, "") }
+        v.on_key(.Enter, ui.Mods {}, .Compare { action: .Apply })
+        v.on_key(.Escape, ui.Mods {}, .Compare { action: .DiscardFilters })
+        if active {
+            icon_button(mut v, p, "remove", .Close, .Compare { action: .RemoveFilter { index } },
+                ui.Style { color: .Some(p.muted), ..compact(p, false) }, 13.0)
+            v.describe(if s.grid.busy { ui.DISABLED } else { 0u8 }, "Clear filter $label")
+        }
+    }
+}
+
+priv fn cmp_band_group(s: State, p: Palette, d: ComparisonDisplay, pair: ComparisonPair, first: u64, filter: u64,
+    key: bool, cols: Vec<GridColumn>, height: f32, mut v: ui.View<Msg>) {
+    let width: f32 = 0.0
+    let last = if key { first } else { first + 2 }
+    for c in cols { if c.col >= first && c.col <= last { width += c.width } }
+    if width < 1.0 { return }
+    let label = grid_clean(cmp_pair_name(pair))
+    let stats = if key { ComparisonSummary {} } else { cmp_page_stats(s.grid, last) }
+    v.col("group$first", ui.Box { w: .Fixed { pt: width }, h: .Fill,
+        style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if width < 46.0 { return }
+        let name = if key { "Join key · $label" } else { cmp_rate_description(label, stats) }
+        v.describe(0, name)
+        let sortable = !key && height > 30.0 && first < s.grid.headers.len() && !s.grid.busy
+        let style = if sortable { ui.Style { hover_bg: .Some(p.border), pressed_bg: .Some(p.active) } } else { ui.Style {} }
+        v.col("heading", ui.Box { h: .Fixed { pt: 30.0 }, pad: ui.Insets.xy(8.0, 3.0), style: v.style(style) }) { mut v =>
+            if key { cmp_band_label(s, p, "key", name, width - 16.0, mut v) }
+            else {
+                let title = if sortable && width >= 140.0 { "$label  ${grid_order(s.grid, first)}" } else { label.clone() }
+                cmp_rate_header(s, p, title, stats, width - 16.0, mut v)
+            }
+        }
+        if sortable {
+            v.on_click(.Grid { action: .Sort { col: first, append: false } })
+            v.describe(0, "Sort by A · ${grid_clean(pair.a)}. $name")
+        }
+        if height <= 30.0 { return }
+        v.row("filters", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { mut v =>
+            for c in cols {
+                if c.col < first || c.col > last { continue }
+                if !key && c.col == last {
+                    let total = comparison_total(stats)
+                    let text = "${total - stats.unchanged} of $total"
+                    grid_label(mut v, "counts", text, c.width - 10.0, 16.0, p.muted, ui.Font.sized(11.0, ui.FACE_MEDIUM), true)
+                    continue
+                }
+                let side = if key { label.clone() } else if c.col == first { "A · ${pair.a}" } else { "B · ${pair.b}" }
+                cmp_band_filter(s, p, d, grid_clean(side), filter + c.col - first, c.width, mut v)
+            }
+        }
+    }
+}
+
+// Keep the extra headings outside the grid's input surface. The same clipped
+// columns feed both rows, so resizing, partial pairs and horizontal panning
+// need no second coordinate system.
+priv fn cmp_grid_band(s: State, p: Palette, cols: Vec<GridColumn>, height: f32, mut v: ui.View<Msg>) {
+    let t = s.tabs[s.active].meta
+    let config = t.info.comparison
+    let f = comparison_fields(config)
+    let d = if t.compare.filtering { t.compare.draft } else { config.summary.display }
+    v.row("comparisonColumns", ui.Box { h: .Fixed { pt: height }, style: v.style(background(p.panel)) }) { mut v =>
+        if cols.is_empty() { return }
+        let start = cols[0].col
+        let end = cols[cols.len() - 1].col
+        let inset_width = grid_index_width(s.grid) + if start == 0 { cols[0].width } else { 0.0 }
+        v.col("index", ui.Box { w: .Fixed { pt: inset_width }, h: .Fill, pad: ui.Insets.xy(10.0, 0.0), justify: .Center }) { mut v =>
+            if inset_width >= 120.0 {
+                cmp_band_label(s, p, "title", if height > 30.0 { "Column filters" } else { "Saved values" }, inset_width - 20.0, mut v)
+                if height > 30.0 { cmp_hint(mut v, p, "hint", "Enter to apply") }
+            }
+        }
+        let first: u64 = 1
+        let keys = f.keys.len()
+        for i in 0..keys + f.values.len() {
+            if first > end { break }
+            if d.hidden.contains(i) { continue }
+            let key = i < keys
+            let span: u64 = if key { 1 } else { 3 }
+            if first + span > start {
+                let pair = if key { f.keys[i] } else { f.values[i - keys] }
+                let filter = if key { i } else { keys + 2 * (i - keys) }
+                cmp_band_group(s, p, d, pair, first, filter, key, cols, height, mut v)
+            }
+            first += span
+        }
+    }
+}
+
+priv fn cmp_status_badge(mark: ComparisonMark, p: Palette, width: f32, mut v: ui.View<Msg>) {
+    let tint = cmp_mark_color(mark, p)
+    let font = ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+    let status = cmp_mark_name(mark)
+    let size = std.num.max(0.0, std.num.min(width - 20.0, v.measure_text(status, font) + 16.0))
+    if size < 12.0 { return }
+    let badge = v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.mix_srgb(p.surface, tint, 0.14)) })
+    v.row("badge", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: 20.0 }, style: badge, align: .Center }) { mut v =>
+        let label = grid_fit(status, size - 4.0, font, mut v)
+        v.text_box("value", label, .Fill, .Hug, v.style(ui.Style { font, text_trim: .Cap, text_align: .Some(.Center),
+            color: .Some(ui.Color.mix_srgb(p.ink, tint, 0.50)) }))
+    }
+}
+
+priv fn cmp_empty_message(s: State) -> str {
+    let summary = s.tabs[s.active].meta.info.comparison.summary
+    if comparison_total(summary) == 0 { return "No differences found." }
+    if summary.unchanged == comparison_total(summary) && !cmp_selected(summary.display, 3) {
+        return "Show Unchanged to see matching rows."
+    }
+    "No rows match the selected filters."
+}

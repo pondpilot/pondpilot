@@ -1,0 +1,344 @@
+namespace pond
+
+// Draw the states that gallery/states.mjs derives from the properties of each
+// screen, and check rules that hold for every one of them. The runner passes
+// the states in a file. Without one, a small built-in set keeps the code alive.
+@derive(std.Json)
+priv struct StateCase {
+    name: str
+    surface: str
+    width: u64 = 1180
+    height: u64 = 768
+    theme: str = "light"
+    sidebar: str = "open"
+    kind: str = "script"
+    rows: str = "page"
+    columns: str = "many"
+    selection: str = "none"
+    filter: str = "none"
+    message: str = "none"
+    state: str = "ready"
+    versions: str = "none"
+    selected: str = "latest"
+    compare: str = "off"
+    names: str = "short"
+    text: str = "short"
+    panel: str = "none"
+    run: str = "ready"
+    tabs: str = "one"
+    sources: str = "none"
+    search: str = "closed"
+    expanded: str = "no"
+    rename: str = "no"
+    queries: str = "one"
+}
+
+@derive(std.Json)
+priv struct StateRecord { name: str, width: u64, height: u64, theme: str, findings: Vec<SceneFinding> }
+
+priv const STATE_SHARDS: u64 = 4
+
+priv fn state_reset(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver } {
+    Duck.close(s.grid.id)
+    s.grid = Grid {}
+    s.tabs = [tab("", "")]
+    s.history = History {}
+    s.tree = Explorer {}
+    s.sources.clear()
+    s.tables.clear()
+    s.prefs = EditorPrefs {}
+    close_dialog(mut s)
+    s.status = ""
+    s.notice_until = 0
+    s.light = c.theme == "light"
+    s.wide_sidebar = .None
+    s.sidebar = if c.sidebar == "rail" { EXPLORER_RAIL } else { 265.0 }
+    s.live_width = c.width.to_f32()
+    s.live_height = c.height.to_f32()
+    s.active = 0
+}
+
+// The first script takes the place of the empty tab.
+priv fn state_script(mut s: State, name: str, sql: str) needs { Duck, std.sys.Clock } {
+    let empty = s.tabs.len() == 1 && s.tabs[0].meta.info.name.is_empty()
+    new_script(mut s, name, sql)
+    if empty && s.tabs.len() == 2 {
+        let _ = s.tabs.try_remove(0)
+        s.active = 0
+    }
+}
+
+priv fn state_sql(kind: str) -> str {
+    match kind {
+        "empty" => ""
+        "long" => std.text.join(Vec.from_fn(60, { i => "SELECT region, product, sum(total_revenue) AS revenue_$i FROM regional_sales_metrics_2024 WHERE year = ${1990 + i} GROUP BY region, product;" }), "\n")
+        "problem" => "SELECT region, FROM regional_sales_metrics_2024 WHERE"
+        _ => "SELECT region, sum(total_revenue) AS revenue\nFROM regional_sales_metrics_2024\nGROUP BY region"
+    }
+}
+
+priv fn state_results(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
+    state_script(mut s, "sales", state_sql("short"))
+    let n: u64 = match c.rows { "none" => 0, "one" => 1, "pages" => 123456, _ => 36 }
+    let fields = if c.columns == "one" { "i AS value" }
+        else { "i AS id, i * 1000003 AS total_revenue, 'North ' || i AS region, i % 7 AS a, i % 11 AS b, i % 13 AS c, i % 17 AS d, DATE '2024-01-01' AS day" }
+    run_query(mut s.grid, "", "SELECT $fields FROM range($n) t(i)")
+    grid_test_poll(mut s.grid)
+    s.grid.elapsed = 18
+    if c.kind == "file" { s.tabs[0].meta.info.kind = "file" }
+    if n > 0 && c.selection != "none" {
+        let last = s.grid.headers.len() - 1
+        match c.selection {
+            "cell" => grid_pick(mut s.grid, "cell", 0, last, ui.Mods {})
+            "range" => {
+                grid_pick(mut s.grid, "cell", 0, 0, ui.Mods {})
+                grid_pick(mut s.grid, "cell", std.num.min(n, 12) - 1, last, ui.Mods { shift: true })
+            }
+            "all" => grid_pick(mut s.grid, "all", 0, 0, ui.Mods {})
+            _ => grid_pick(mut s.grid, c.selection, 0, std.num.min(1, last), ui.Mods {})
+        }
+        grid_summarize(mut s.grid)
+        grid_test_poll(mut s.grid)
+    }
+    if c.filter != "none" { s.grid.filter = "North" }
+    if c.filter == "applied" { s.grid.applied = "North" }
+    s.status = match c.message {
+        "short" => "Copied 36 rows"
+        "long" => "Could not copy this selection to the clipboard. It exceeds the limit of this system. Export the rows as TSV instead."
+        _ => ""
+    }
+    match c.state {
+        "stale" => { s.grid.stale = true; grid_clear(mut s.grid) }
+        "busy" => { s.grid.busy = true; s.grid.job = "page"; s.grid.progress = 420 }
+        "error" => s.grid.error = "Catalog Error: Table with name regional_sales_metrics_2025 does not exist!\nDid you mean regional_sales_metrics_2024?"
+        _ => ()
+    }
+}
+
+priv fn state_history(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
+    let now = state_sql(c.text)
+    state_script(mut s, "sales", now)
+    let name = match c.names { "short" => "First draft", "long" => "Quarterly revenue before the rewrite of every join, reviewed with finance", _ => "" }
+    let note = if c.names == "long" { "Every order and refund, without totals. Keep this version until the numbers of the fourth quarter are confirmed." } else { "" }
+    let old = now.replace("SELECT region", "SELECT country").replace("BY region", "BY country")
+    let list: Vec<Version> = []
+    if c.versions == "many" {
+        list.push(Version { kind: "auto", time: 1709112000000000000, content: "SELECT 1" })
+        list.push(Version { kind: "named", name: name.clone(), description: note.clone(), time: 1709199000000000000, content: old.clone() })
+        list.push(Version { kind: "before restore", time: 1709199300000000000, content: old })
+        for i in 0..12 { list.push(Version { kind: if i % 3 == 0 { "manual" } else { "auto" }, time: 1709199400000000000 + i.to_i64() * 1000000000, content: now.clone() }) }
+    }
+    if c.versions != "none" { list.push(Version { kind: "run", time: 1709199667000000000, content: now }) }
+    let count = list.len()
+    s.tabs[0].meta.info.versions = move list
+    s.tabs[0].meta.changed = false
+    gallery_action(mut s, .Library { action: .History })
+    for i in 0..s.history.dates.len() {
+        s.history.dates[i].group = if i == 0 && count > 1 { "Yesterday" } else { "Today" }
+        s.history.dates[i].time = "09:${10 + i}:07"
+    }
+    if c.selected == "older" && count > 1 { gallery_action(mut s, .Library { action: .Version { index: 1 } }) }
+    if c.compare != "off" && count > 1 {
+        gallery_action(mut s, .Library { action: .CompareVersions })
+        if c.compare == "on" { gallery_action(mut s, .Library { action: .Version { index: if c.selected == "older" { count - 1 } else { 1 } } }) }
+    }
+}
+
+priv fn state_editor(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
+    if c.tabs == "many" { for i in 0..9 { state_script(mut s, "Quarterly revenue by region $i", "SELECT $i") } }
+    let sql = state_sql(c.text)
+    state_script(mut s, "sales", sql)
+    let i = s.active
+    if c.versions == "one" { s.tabs[i].meta.info.versions = [Version { kind: "run", time: 1709199667000000000, content: sql.clone() }] }
+    let report = analyze_sql(EditorJob { ticket: 1, sql: sql.clone() })
+    s.tabs[i].issues = move report.issues
+    s.tabs[i].dirty = false
+    if c.run == "selection" { editor_select(mut s.tabs[i], 0, std.num.min(6, sql.len())) }
+    if c.run == "busy" { s.grid.busy = true; s.grid.job = "query"; s.grid.progress = 420 }
+    let panel: EditorPanel = match c.panel {
+        "find" => .Find, "replace" => .Replace, "issues" => .Issues, "outline" => .Outline, "goto" => .GoTo, "commands" => .Commands
+        _ => .None
+    }
+    if panel != .None { gallery_action(mut s, .Edit { action: .Open { panel } }) }
+    if c.panel == "menu" { gallery_menu(mut s, editor_id().child("actions").child("more").child("button")) }
+}
+
+// `text` is the query, `panel` what is open over it.
+priv fn state_prql(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
+    let query = "# Our best regions\nfrom r=regional_sales_metrics_2024\nfilter r.year == 2024 && region != \"north\"\nderive {net = total_revenue * 0.8}\ngroup {region} (\n  aggregate {revenue = sum net, orders = count this}\n)\nsort {-revenue}\ntake 10"
+    if c.text == "problem" { query = query.replace("filter r", "where r") }
+    if c.panel == "suggest" { query = "from regional_sales_metrics_2024\n" }
+    new_script(mut s, "sales", query, PRQL)
+    let _ = s.tabs.try_remove(0)
+    s.active = 0
+    s.tabs[0].dirty = false
+    if c.text == "problem" { s.tabs[0].issues = [prql_issue(PrqlResult { error: "PRQL has no \"where\". The step is called filter.", start: 54, end: 59 })] }
+    if c.panel == "suggest" {
+        let end = s.tabs[0].doc.len()
+        place(mut s.tabs[0], end, false)
+        prql_complete(mut s.tabs[0], [], false)
+    }
+    if c.panel == "menu" { gallery_menu(mut s, editor_id().child("actions").child("more").child("button")) }
+    if c.panel == "step" {
+        run_query(mut s.grid, "", "SELECT 'North ' || i AS region, i * 1000 AS revenue, DATE '2026-01-02' AS day FROM range(8) t(i)")
+        grid_test_poll(mut s.grid)
+        s.tabs[0].meta.follow = PrqlFollow { ready: true, at: 9, labels: [PrqlLabel { end: 51, text: "8 rows", growing: false }] }
+        prql_open_menu(mut s, .Some(2), if c.text == "problem" { 1 } else { 0 })
+        s.dialog.menu.place = .Some(ui.Rect.new(s.sidebar + 120.0, 400.0, 0.0, 0.0))
+    }
+    if c.panel == "download" {
+        s.plugin.next = .Query { task: PrqlTask {} }
+        s.plugin.needed = 4577838
+        show_dialog(mut s, "plugin")
+    }
+}
+
+priv fn state_explorer(mut s: State, c: StateCase) needs { Duck, Exporter, ui.WindowHost, RemoteDriver, std.sys.Clock } {
+    let long = c.names == "long"
+    let count: u64 = match c.sources { "none" => 0, "few" => 3, _ => 40 }
+    for i in 0..count {
+        let alias = if long { "regional_sales_metrics_for_every_store_and_quarter_$i" } else { "sales_$i" }
+        s.sources.push(LocalSource { alias: alias.clone(), path: "/data/$alias.csv" })
+        s.tables.push(CatalogTable { qualified: "pondpilot.main.$alias", catalog: "pondpilot", schema: "main", name: alias.clone(), kind: "VIEW",
+            columns: [flowscope.ColumnSchema { name: "order_month", data_type: .Some("VARCHAR") }, flowscope.ColumnSchema { name: "total_revenue_after_discounts_and_refunds", data_type: .Some("DECIMAL(18,2)") }] })
+        if c.expanded == "yes" && i < 2 { s.tree.expanded.push(alias.clone()) }
+        if (c.selected == "one" && i == 0) || (c.selected == "several" && i < 3) { s.tree.selected.push(move alias) }
+    }
+    let queries: u64 = if c.queries == "many" { 30 } else { 1 }
+    for i in 0..queries {
+        state_script(mut s, if long { "Quarterly revenue by region, product and sales channel $i" } else { "Report $i" }, "SELECT $i")
+    }
+    if c.queries == "closed" { s.tree.layout.queries = false }
+    if c.search != "closed" { s.tree.searching = true }
+    if c.search == "match" { s.tree.filter = "sales" }
+    if c.search == "miss" { s.tree.filter = "nothing here" }
+    if c.rename == "yes" {
+        let id = s.tabs[s.active].meta.info.id
+        s.tree.rename = .Some(TreeRename { script: id, value: query_name(s, id) })
+    }
+}
+
+@derive(Copy)
+priv struct StateBox { id: ui.Id, rect: ui.Rect, row: Option<u64>, text: bool, area: u32 }
+
+// Rules for every state. A line of controls keeps its texts on one line, side
+// by side and inside the window.
+priv fn state_rules(scene: ui.Scene<Msg>, mut out: Vec<SceneFinding>) {
+    let rows: Vec<StateBox> = []
+    let leaves: Vec<StateBox> = []
+    let decl = scene.slab.v.decl
+    // The nearest scrolling area of every node. Parents come first.
+    let areas: Vec<u32> = []
+    for n in 0..decl.id.len() {
+        let up = decl.parent[n].to_u64()
+        let grid = scene.a11y.node(decl.id[n]) is .Some(own) && own.role is .Grid | .TextField
+        areas.push(if grid || decl.kind[n] is .Scroll | .List { n.to_u32() + 1 } else if up < n { areas[up] } else { 0 })
+    }
+    for n in 0..decl.id.len() {
+        let id = decl.id[n]
+        let area = areas[n]
+        let .Some(r) = scene.rect_of(id) else { continue }
+        if r.w <= 0.0 || r.h <= 0.0 { continue }
+        if r.h >= 22.0 && r.h <= 48.0 && r.w >= 60.0 { rows.push(StateBox { id, rect: r, row: .None, text: false, area }) }
+        let .Some(node) = scene.a11y.node(id) else { continue }
+        if node.role is .Label | .Heading { leaves.push(StateBox { id, rect: r, row: .None, text: true, area }) }
+        else if node.role is .Button | .Switch | .TextField { leaves.push(StateBox { id, rect: r, row: .None, text: false, area }) }
+    }
+    for i in 0..leaves.len() {
+        let r = leaves[i].rect
+        let best: Option<u64> = .None
+        for j in 0..rows.len() {
+            let box = rows[j].rect
+            if rows[j].id == leaves[i].id || rows[j].area != leaves[i].area || box.w <= r.w + 1.0 || r.x < box.x - 1.0 || r.x >= box.x + box.w || r.y + r.h * 0.5 < box.y || r.y + r.h * 0.5 > box.y + box.h { continue }
+            let smaller = match best { .None => true, .Some(k) => box.w * box.h < rows[k].rect.w * rows[k].rect.h }
+            if smaller { best = .Some(j) }
+        }
+        leaves[i].row = best
+        let .Some(k) = best else { continue }
+        // What scrolls may wrap, and may end outside of the visible part.
+        if leaves[i].area != 0 { continue }
+        let line = rows[k].rect
+        if leaves[i].text && r.h >= 24.0 { state_finding(mut out, "wrapped_line", "Text takes two lines in a row of ${line.h}", leaves[i]) }
+        if r.x + r.w > line.x + line.w + 1.5 { state_finding(mut out, "outside_line", "Ends ${r.x + r.w - line.x - line.w} past its row", leaves[i]) }
+    }
+    for i in 0..leaves.len() {
+        for j in i + 1..leaves.len() {
+            if leaves[i].row.is_none() || leaves[i].row != leaves[j].row { continue }
+            let a = leaves[i].rect
+            let b = leaves[j].rect
+            let wide = std.num.min(a.x + a.w, b.x + b.w) - std.num.max(a.x, b.x)
+            let high = std.num.min(a.y + a.h, b.y + b.h) - std.num.max(a.y, b.y)
+            let inside = wide >= std.num.min(a.w, b.w) - 1.0 && high >= std.num.min(a.h, b.h) - 1.0
+            if wide > 1.5 && high > 3.0 && !inside { state_finding(mut out, "overlap", "Overlaps ${leaves[j].id.bits} by $wide", leaves[i]) }
+        }
+    }
+}
+
+priv fn state_finding(mut out: Vec<SceneFinding>, rule: str, detail: str, at: StateBox) {
+    out.push(SceneFinding { rule: rule.clone(), detail: detail.clone(), node: "${at.id.bits}", x: at.rect.x, y: at.rect.y, width: at.rect.w, height: at.rect.h })
+}
+
+priv fn state_cases() -> Vec<StateCase> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("POND_STATES") ?? ""
+    if path.is_empty() {
+        return [
+            StateCase { name: "results", surface: "results", rows: "pages", selection: "column", width: 850, height: 550 },
+            StateCase { name: "history", surface: "history", versions: "many", selected: "older", compare: "on", width: 850, theme: "dark" },
+            StateCase { name: "editor", surface: "editor", panel: "menu", versions: "one", tabs: "many" },
+            StateCase { name: "explorer", surface: "explorer", sources: "many", names: "long", expanded: "yes", queries: "many" }
+        ]
+    }
+    std.json.decode<Vec<StateCase>>(std.sys.Fs.read_text(path) ?? "") catch { std.json.Bad { .. } => { assert false; return [] } }
+}
+
+priv fn state_matrix(shard: u64)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, ui.WindowHost, Duck, Exporter, RemoteDriver } fails { std.sys.IoError } {
+    let out = std.sys.Env.var("POND_STATES_OUT") ?? ""
+    let cases = state_cases()
+    let temp = std.r#test.TempDir.with_prefix("pondpilot-states-$shard")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let s = restore(temp.path(), "")
+    s.seen_release = SETTINGS_VERSION
+    start_catalog(mut s)
+    wait_sources(mut s)
+    assert s.db != 0
+    for i in 0..cases.len() {
+        if i % STATE_SHARDS != shard { continue }
+        let c = cases[i]
+        state_reset(mut s, c)
+        let theme: ui.tokens.Theme = if s.light { .Light } else { .Dark }
+        let sh = if out.is_empty() { ui.Window.headless(theme) }
+            else { ui.Window.open(s.live_width, s.live_height, "PondPilot states", theme, .Headless { scale: .Scale1x }) }
+        s.host = sh.host_handle()
+        if s.host != 0 { s.fonts = editor_fonts(s.host) }
+        match c.surface {
+            "results" => state_results(mut s, c)
+            "history" => state_history(mut s, c)
+            "editor" => state_editor(mut s, c)
+            "prql" => state_prql(mut s, c)
+            "explorer" => state_explorer(mut s, c)
+            _ => assert false
+        }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let kind = if sh.is_open() { scene.step_host_with(s, mut sh, scene_test_draw) } else { scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw) }
+        let base = scene_record(scene, sh, c.name, s.light)
+        let record = StateRecord { name: c.name.clone(), width: c.width, height: c.height, theme: c.theme.clone(), findings: base.findings.clone() }
+        // A menu covers what is under it.
+        if s.dialog.kind.is_empty() { state_rules(scene, mut record.findings) }
+        if !out.is_empty() {
+            let _ = sh.present_offscreen(mut scene, kind, false)
+            assert sh.screenshot("$out/${c.name}.png")
+            assert durable_write("$out/${c.name}.json", std.json.encode(record))
+        }
+        sh.close()
+    }
+    state_reset(mut s, StateCase { name: "", surface: "" })
+    release_grids(mut s)
+    s.host = 0
+}
+
+test "PondPilot state matrix 1" { provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } { state_matrix(0)? } }
+test "PondPilot state matrix 2" { provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } { state_matrix(1)? } }
+test "PondPilot state matrix 3" { provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } { state_matrix(2)? } }
+test "PondPilot state matrix 4" { provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } { state_matrix(3)? } }

@@ -6,6 +6,8 @@ export type LintSeverityFilter = 'errors' | 'errors-warnings' | 'all';
 
 export interface EditorPreferences {
   formatOnRun: boolean;
+  /** The table of a PRQL query follows the cursor. */
+  prqlLive: boolean;
   fontSize: number;
   fontWeight: 'light' | 'regular' | 'semibold' | 'bold';
   minimap: boolean;
@@ -18,6 +20,7 @@ const EDITOR_PREFERENCES_KEY = 'pondpilot-editor-preferences';
 
 const defaultPreferences: EditorPreferences = {
   formatOnRun: false,
+  prqlLive: true,
   fontSize: 0.875,
   fontWeight: 'regular',
   minimap: false,

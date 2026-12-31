@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>PondPilot states</title>
+<style>
+:root { color-scheme: light dark; --bg: #f4f5f8; --card: #fff; --ink: #20242c; --muted: #667; --line: #d9dce3; --accent: #4957c1 }
+@media (prefers-color-scheme: dark) { :root { --bg: #14171c; --card: #1d2128; --ink: #eceff4; --muted: #9aa3b2; --line: #343a45; --accent: #8f9bff } }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, sans-serif }
+nav { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 16px; background: var(--card); border-bottom: 1px solid var(--line) }
+button, input, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px }
+button[aria-pressed=true] { border-color: var(--accent); color: var(--accent) }
+input { flex: 1; min-width: 160px }
+main { padding: 12px 16px; display: grid; gap: 12px }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; content-visibility: auto; contain-intrinsic-size: 420px }
+section[hidden] { display: none }
+h2 { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere }
+ul { margin: 4px 0; padding-left: 18px; color: #c2304f }
+section > div { display: flex; flex-wrap: wrap; gap: 10px }
+figure { margin: 0; flex: 1 1 420px; max-width: 760px }
+img { width: 100%; border: 1px solid var(--line); border-radius: 4px; display: block }
+figcaption { color: var(--muted); font-size: 12px; padding-top: 3px }
+</style>
+<nav>
+  <button data-tag="" aria-pressed="true">All</button><button data-tag="issue">Rule broken</button><button data-tag="changed">Changed</button>
+  <button data-tag="new">New</button><button data-tag="missing">Missing</button><button data-tag="both">Both apps</button>
+  <select aria-label="Screen"><option value="">Every screen</option></select>
+  <input type="search" placeholder="Filter, such as w720 dark selection-column" aria-label="Filter"><span id="count"></span>
+</nav>
+<main>
+<!-- cards -->
+</main>
+<script>
+const cards = [...document.querySelectorAll('section')], buttons = [...document.querySelectorAll('button')];
+const select = document.querySelector('select'), input = document.querySelector('input');
+for (const s of new Set(cards.map((c) => c.dataset.surface))) select.add(new Option(s, s));
+let tag = '';
+function show() {
+  const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let n = 0;
+  for (const c of cards) {
+    const text = c.firstChild.textContent.toLowerCase();
+    c.hidden = !((!tag || c.dataset.tags.split(' ').includes(tag)) && (!select.value || c.dataset.surface === select.value) && words.every((w) => text.includes(w)));
+    n += !c.hidden;
+  }
+  document.querySelector('#count').textContent = n + ' of ' + cards.length;
+}
+for (const b of buttons) b.onclick = () => { tag = b.dataset.tag; buttons.forEach((o) => o.setAttribute('aria-pressed', o === b)); show(); };
+input.oninput = select.onchange = show;
+show();
+</script>
+</html>

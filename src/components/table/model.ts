@@ -1,5 +1,5 @@
 import { IconType } from '@components/named-icon';
-import { NormalizedSQLType, DataRow, ColumnSortSpec } from '@models/db';
+import { NormalizedSQLType, DataRow, ColumnSortSpec, DBColumn } from '@models/db';
 import { Cell, Header, Row } from '@tanstack/react-table';
 import { ReactNode, CSSProperties } from 'react';
 
@@ -35,3 +35,13 @@ export type GetRowClassName<TData = any> = (
   row: Row<TData>,
   rowIndex: number,
 ) => string | string[] | { className?: string | string[]; style?: CSSProperties } | undefined;
+
+export type TableContextMenuTarget = {
+  x: number;
+  y: number;
+  column: DBColumn;
+  /** Columns that the user selected, in the order of the table. */
+  selectedColumns: DBColumn[];
+  /** Absent for a column header. */
+  cell?: { value: unknown };
+};

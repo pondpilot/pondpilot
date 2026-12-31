@@ -1,0 +1,57 @@
+namespace pond
+
+priv enum SelectionResult {
+    Waiting, Unavailable, Failed, Cancelled
+    Selected { paths: Vec<str> }
+}
+
+// Each native host returns whole UTF-8 paths separated by NUL, without a
+// trailing separator. Splitting on lines corrupts valid Unix filenames.
+priv fn picker_paths(kind: str, bytes: Vec<u8>) -> SelectionResult {
+    let data = std.text.from_utf8(bytes) catch { std.Malformed {} => return .Failed }
+    let paths = data.split("\0")
+    if paths.is_empty() || (paths.len() > 1 && kind != "data" && kind != "script") { return .Failed }
+    for path in paths {
+        if !std.path.is_abs_in(std.path.host_flavor(), path) { return .Failed }
+        // An editable, single-line export field must never silently change a
+        // selected destination. Input paths are passed through byte-for-byte.
+        if kind == "save" && ui.field_single_line(path) != path { return .Failed }
+    }
+    .Selected { paths: move paths }
+}
+
+priv fn picker_read(handle: u64, kind: std.ffi.CStr, name: std.ffi.CStr, mut dst: [u8]) -> i64 needs { Duck } {
+    if std.os.target() is .Linux { return Duck.picker_read(handle, mut dst) }
+    if std.os.target() is .MacOs { return Duck.picker_mac(kind, name, mut dst) }
+    if std.os.target() is .Windows { return Duck.picker_windows(kind, name, mut dst) }
+    -1
+}
+
+priv fn picker_result(mut picker: Picker, host: u64) -> SelectionResult needs { Duck } {
+    provide { std.mem.Arena } {
+        let kind = std.ffi.CStr.from_str(picker.kind) catch { std.Malformed {} => return .Failed }
+        let name = std.ffi.CStr.from_str(picker.name) catch { std.Malformed {} => return .Failed }
+        if std.os.target() is .Linux && picker.handle == 0 {
+            picker.handle = Duck.picker_open(host, kind, name)
+            if picker.handle == 0 { return .Unavailable }
+        }
+        let bytes: Vec<u8> = []
+        let size = picker_read(picker.handle, kind, name, mut bytes.items.slice_mut(0, 0))
+        if size == -3 { return .Waiting }
+        if size == -1 { return .Unavailable }
+        if size == 0 { return .Cancelled }
+        if size < 0 { return .Failed }
+        bytes = Vec.filled<u8>(size.to_u64(), 0)
+        if picker_read(picker.handle, kind, name, mut bytes.items.slice_mut(0, size.to_u64())) != size { return .Failed }
+        picker_paths(picker.kind, bytes)
+    }
+}
+
+priv fn picker_close(mut picker: Picker) needs { Duck } {
+    if std.os.target() is .Linux && picker.handle != 0 {
+        Duck.picker_close(picker.handle)
+        picker.handle = 0
+    }
+}
+
+priv fn follows_light_theme() -> bool needs { Duck } { Duck.theme() == 2 }

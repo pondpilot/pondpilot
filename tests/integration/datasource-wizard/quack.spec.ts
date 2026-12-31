@@ -32,7 +32,7 @@ test.describe('Quack datasource', () => {
 
   test.skip(
     process.env.RUN_QUACK_E2E !== 'true',
-    'Scheduled-only Quack browser coverage; set RUN_QUACK_E2E=true (review-by: 2026-11-10)',
+    'Scheduled-only Quack browser coverage; set RUN_QUACK_E2E=true (review-by: 2027-03-31)',
   );
 
   let server: QuackServerProcess | undefined;

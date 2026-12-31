@@ -1,0 +1,239 @@
+namespace pond
+
+priv fn blocked_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.col("blocked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: v.style(background(p.panel)) }) { mut v =>
+        duck_logo(mut v, p, 1.2)
+        v.text("title", "PondPilot is already open", v.style(ink(p.ink, 23.0, ui.FACE_SEMIBOLD)))
+        v.describe_heading()
+        help_line(mut v, p, "details", "Taking over saves the other window’s work and pauses it here.")
+        if !s.status.is_empty() { help_line(mut v, p, "progress", s.status) }
+        v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.button_styled("quit", "Close this window", v.style(button(p, false)), .Quit)
+            v.button_styled("take", "Take over", v.style(primary(p)), .Takeover)
+        }
+    }
+}
+
+priv fn dialog_input(s: State, p: Palette, mut v: ui.View<Msg>, label: str, detail: bool) {
+    let spec = line_field(p, mut v)
+    let key = if detail { "detail" } else { "value" }
+    v.field(key, label, if detail { s.dialog.detail } else { s.dialog.value }, spec) { move text =>
+        .DialogText { text: move text, detail }
+    }
+    if s.dialog.kind != "defaults" && s.dialog.kind != "bind" { v.on_key(.Enter, ui.Mods {}, .Confirm) }
+}
+
+priv fn dialog_actions(mut v: ui.View<Msg>, p: Palette, label: str, danger: bool, saving: bool = false) {
+    let style = if danger { destructive(p) } else { primary(p) }
+    v.row("actions", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center }) { mut v =>
+        stretch(mut v)
+        v.button_styled("cancel", "Cancel", v.style(button(p, false)), .Dismiss)
+        if saving { disabled_button(mut v, p, "confirm", "Saving…", style, .Confirm) }
+        else { v.button_styled("confirm", label, v.style(style), .Confirm) }
+    }
+}
+
+priv fn choices_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let db = s.dialog.kind == "defaults"
+    let info = s.tabs[s.active].meta.info
+    dialog_title(mut v, p, if db { "Database and schema" } else { "Source for the data alias" })
+    if db && s.tabs[s.active].meta.transient {
+        v.text("transient", "Session reset", v.style(ink(p.gold, 13.0, ui.FACE_MEDIUM)))
+        v.text_box("temporary", "Temporary tables, variables and other session settings expire when a session ends. PondPilot restores the database, schema and search path without running your script.", .Fill, .Hug, v.style(ink(p.ink, 13.0, ui.FACE_REGULAR)))
+    }
+    help_line(mut v, p, "scope", "Changes apply to this query tab only.")
+    dialog_input(s, p, mut v, "Search by name", false)
+    let q = std.text.lower(s.dialog.value.trim())
+    if db {
+        for i in 0..s.schemas.len() {
+            let item = s.schemas[i]
+            let name = "${item.catalog}.${item.schema}"
+            if !match_filter(name, q) { continue }
+            let current = if info.defaults.catalog.is_empty() { name == "pondpilot.main" }
+                else { info.defaults.catalog == item.catalog && info.defaults.schema == item.schema }
+            action_row(p, mut v, "schema$i", name, if current { "Current" } else { "" }, current, file_msg(.Default { index: i }))
+        }
+    } else {
+        action_row(p, mut v, "none", "No source", "", info.binding.is_empty(), file_msg(.Bind { key: "" }))
+        for item in s.sources {
+            if !s.catalog.registered.contains(item.alias) || !match_filter(item.alias, q) { continue }
+            action_row(p, mut v, item.alias, item.alias, std.text.upper(extension(item.path)), item.alias == info.binding, file_msg(.Bind { key: item.alias.clone() }))
+        }
+    }
+}
+
+// Selecting a source that failed to load explains why and offers the repairs.
+priv fn source_error(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let key = s.dialog.key
+    let index = workbook_index(s, key)
+    if index.is_none() { index = source_index(s, key) }
+    let .Some(i) = index else { dialog_title(mut v, p, "Source unavailable"); return }
+    let source = s.sources[i]
+    dialog_title(mut v, p, "Could not open ${short(filename(source.path), 48)}")
+    help_line(mut v, p, "path", short(source.path, 86))
+    let reason = s.catalog.errors.get(source.alias) ?? "This source is available again."
+    v.text_box("message", short(reason, 2000), .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
+    if reason.contains(SQLITE_MISSING) {
+        v.button_styled("plugin", "Get SQLite support", v.style(primary(p)), plugin_message(.Get { name: SQLITE_PLUGIN }))
+    }
+    if extension(source.path) is "csv" | "tsv" {
+        help_line(mut v, p, "hint", "Try reading the file another way:")
+        v.row("repair", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            for option in ["auto", "csv:header", "csv:noheader", "csv:auto:ignore_errors"] {
+                v.button_styled(option, repair_label(option), v.style(compact(p, option == source.sheet)),
+                    file_msg(.Retry { key: key.clone(), option: option.clone() }))
+            }
+        }
+    }
+    v.row("actions", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center }) { mut v =>
+        if removable_source(s, key) { v.button_styled("remove", "Remove", v.style(button(p, false)), file_msg(.Remove { key: key.clone() })) }
+        stretch(mut v)
+        v.button_styled("refresh", "Reload", v.style(button(p, false)), file_msg(.Retry { key: source.alias.clone(), option: "" }))
+        v.button_styled("relink", "Relink or replace…", v.style(primary(p)), file_msg(.Relink { key: key.clone() }))
+    }
+}
+
+priv fn clipboard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    dialog_title(mut v, p, "Import ${std.text.upper(s.dialog.key)} from clipboard")
+    help_line(mut v, p, "instructions", "Create a table in pondpilot.main using the clipboard contents below.")
+    dialog_input(s, p, mut v, "Table name", false)
+    if s.dialog.key != "json" {
+        v.button_styled("headers", if s.dialog.flag { "☑  First row contains headers" } else { "☐  First row contains headers" },
+            v.style(button(p, s.dialog.flag)), .Toggle)
+    }
+    v.scroll("preview", ui.Box { h: .Fixed { pt: 164.0 }, style: v.style(background(p.panel)) }) { mut v =>
+        v.col("data", ui.Box { pad: ui.Insets.all(10.0), gap: 3.0 }) { mut v =>
+            let lines = short(s.dialog.detail, 16384).lines()
+            for i in 0..std.num.min(100, lines.len()) {
+                v.text("row$i", short(lines[i], 260), v.style(ink(p.ink, 13.0, text_face(s.fonts, lines[i], ui.FACE_MONO))))
+            }
+        }
+    }
+    help_line(mut v, p, "count", "Preview of ${s.dialog.detail.len()} bytes. Import uses the complete text.")
+    dialog_actions(mut v, p, "Import", false)
+}
+
+priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
+    match s.dialog.kind {
+        "wizard" => wizard_view(s, p, mut v)
+        "plugin" => plugin_dialog(s, p, mut v)
+        "attach" => attachment_dialog(s, p, mut v)
+        "clipboard" => clipboard_view(s, p, mut v)
+        "source-error" => source_error(s, p, mut v)
+        "drop-object" => {
+            let kind = s.dialog.value
+            dialog_title(mut v, p, "Drop $kind?")
+            help_line(mut v, p, "description", "This permanently deletes the $kind from the workspace database. Queries that use it may stop working.")
+            help_line(mut v, p, "subject", s.dialog.key)
+            dialog_actions(mut v, p, "Drop $kind", true, only_auto_checkpoint(s.catalog))
+        }
+        "defaults" | "bind" => choices_view(s, p, mut v)
+        "onboarding" => {
+            duck_logo(mut v, p, 1.2)
+            v.text("title", "Welcome to PondPilot", v.style(ink(p.ink, 27.0, ui.FACE_SEMIBOLD)))
+            v.describe_heading()
+            help_line(mut v, p, "intro", "Explore data and run SQL locally with DuckDB.")
+            inset(mut v, "space", 4.0)
+            for item in ["Open local files, drop a folder or connect a remote database.",
+                "Join sources in a query. Each tab has its own session.",
+                "Use ${shortcut_label("Ctrl K")} to find commands, queries and data."] {
+                v.text(item, item, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+            }
+            inset(mut v, "gap", 4.0)
+            rule(mut v, "line", p)
+            help_line(mut v, p, "storage", "Queries and previews are saved locally. Original files stay read-only.")
+            help_line(mut v, p, "auth", "Remote connections require sign-in again after restart.")
+            v.row("actions", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 10.0 }) { mut v =>
+                v.button_styled("guide", "Documentation ↗", v.style(button(p, false)), .Settings { action: .Docs })
+                stretch(mut v)
+                v.button_styled("continue", "Get started", v.style(primary(p)), .Confirm)
+            }
+        }
+        "alias" | "rename" | "shared" | "version-name" | "path" => {
+            let title = match s.dialog.kind {
+                "alias" => "Rename alias"
+                "rename" => "Rename query or comparison"
+                "shared" => "Open shared query"
+                "version-name" => if s.dialog.flag { "Save named version" } else { "Name this version" }
+                _ => "Open by path"
+            }
+            dialog_title(mut v, p, title)
+            if s.dialog.kind == "shared" { help_line(mut v, p, "privacy", "Review imported SQL before running it.") }
+            if s.dialog.kind == "alias" { help_line(mut v, p, "rename", "The data alias follows the source. Existing SQL text stays unchanged.") }
+            let field = match s.dialog.kind {
+                "shared" => "Paste a PondPilot link"
+                "path" => "File or folder path"
+                _ => "Name"
+            }
+            dialog_input(s, p, mut v, field, false)
+            if s.dialog.kind == "version-name" { dialog_input(s, p, mut v, "Description", true) }
+            dialog_actions(mut v, p, if s.dialog.kind is "path" | "shared" { "Open" } else { "Save" }, false)
+        }
+        "share" => {
+            dialog_title(mut v, p, "Share query")
+            help_line(mut v, p, "name", short(s.tabs[s.active].meta.info.name, 64))
+            v.text("privacy", "Anyone with the link can read this SQL.", v.style(ink(p.ink, 15.0, ui.FACE_MEDIUM)))
+            help_line(mut v, p, "details", "The link includes the query text and name. Your files stay on this device.")
+            help_line(mut v, p, "warn", "Check for sensitive values before sharing.")
+            v.text("url", short(s.dialog.value, 67), v.style(ink(p.accent, 12.0, ui.FACE_MONO)))
+            dialog_actions(mut v, p, "Copy link", false)
+        }
+        "notice" => {
+            dialog_title(mut v, p, "Workspace status")
+            let note = if !s.catalog.failure.is_empty() && s.dialog.note == short(s.catalog.failure, 130) { s.catalog.failure.clone() } else { s.dialog.note.clone() }
+            v.text_box("message", note, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+            action_row(p, mut v, "copy", "Copy details", "", false, file_msg(.Copy { text: note.clone() }))
+        }
+        _ => {
+            let (title, detail, accept) = match s.dialog.kind {
+                "delete" => ("Delete selected queries and comparisons?", "Their saved versions will also be deleted.", "Delete")
+                "restore" => ("Restore this version?", if remote_sensitive_sql(s.tabs[s.active].doc.text()) {
+                    "The current text contains private connection details. It will not be saved in history."
+                } else { "The working copy is saved in history before replacement." }, "Restore")
+                "version-clear" => ("Clear version history?", "All saved versions of this query will be deleted. Your working copy will be unchanged.", "Clear all")
+                "version-delete" => ("Delete this version?", "The working copy will be unchanged.", "Delete version")
+                "discard" => ("Your changes could not be saved", "Cancel to export your queries, or close without saving.", "Discard and close")
+                "forget" => ("Remove this folder?", "Files within the folder will be disconnected. Original files stay on disk.", "Remove folder")
+                "remove" | "remove-selected" => ("Remove selected sources?", "Your original files stay on disk. Queries that use them will need relinking.", "Remove")
+                "clear-db" => ("Clear the PondPilot database?", "Managed tables and views will be deleted. Saved queries and original files stay intact.", "Clear database")
+                "recover-wal" => ("Recover the last database checkpoint?", "Changes made after the checkpoint may be missing. PondPilot will keep the original database and damaged log together in a recovery folder before reopening.", "Recover checkpoint")
+                "clear-app" => ("Clear all PondPilot data?", "This deletes local queries, history, settings and managed tables. Original files stay intact.", "Clear app data")
+                _ => ("Confirm", "Apply this change to your workspace.", "Continue")
+            }
+            dialog_title(mut v, p, title)
+            help_line(mut v, p, "description", detail)
+            if s.dialog.kind == "remove-selected" {
+                help_line(mut v, p, "eligible", "Removing ${removal_count(s)} of ${s.tree.selected.len()} selected sources.")
+            }
+            if !s.dialog.key.is_empty() { help_line(mut v, p, "subject", short(s.dialog.key, 70)) }
+            dialog_actions(mut v, p, accept, s.dialog.kind != "restore")
+        }
+    }
+}
+
+priv fn dialog_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    if s.dialog.kind == "spotlight" { spotlight_view(s, p, mut v); return }
+    if menu_kind(s.dialog.kind) { menu_view(s, p, mut v); return }
+    let wizard = s.dialog.kind == "wizard"
+    let width = match s.dialog.kind {
+        "wizard" => DIALOG_WIDE
+        "defaults" | "bind" | "clipboard" | "attach" | "onboarding" | "notice" | "source-error" | "plugin" => DIALOG_FORM
+        _ => DIALOG_SMALL
+    }
+    let frame = DialogFrame { key: "dialog", width, top: dialog_top(v.height(), if wizard { 540.0 } else { 570.0 }),
+        outside: if dialog_outside(s.dialog) { .Some(.Dismiss) } else { .None } }
+    modal(s, p, mut v, frame) { mut v =>
+        dialog_content(s, p, mut v)
+        if !s.dialog.error.is_empty() && !wizard {
+            v.text_box("error", short(s.dialog.error, 2000), .Fill, .Hug, v.style(ink(p.red, 13.0, ui.FACE_REGULAR)))
+        }
+    }
+}
+
+priv fn dialog_top(view: f32, room: f32) -> f32 { std.num.clamp((view - room) * 0.36, 16.0, 160.0) }
+
+// Text the user typed and decisions they still owe stay until an explicit
+// button or Escape. A search inside a list is neither.
+priv fn dialog_outside(d: Dialog) -> bool {
+    !(d.kind is "discard" | "attach" | "recover-wal") && (!d.typed || d.kind is "defaults" | "bind")
+}

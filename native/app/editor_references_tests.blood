@@ -1,0 +1,126 @@
+namespace pond
+
+test "references browse bound locations, preserve selection on Escape and open without running SQL" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "WITH words AS (\n    SELECT 1 AS n\n)\nSELECT words.n\nFROM words"
+        let s = State { tabs: [tab("", sql)], live_width: 850.0, live_height: 550.0, sidebar: 265.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let editor = editor_id().child("code")
+        let results = editor_id().child("results")
+        let preview = results.child("preview")
+        let cmd = ui.Mods { cmd: true }
+        let shift = ui.Mods { shift: true }
+        scene_test_click(mut scene, mut s, editor)
+        editor_select(mut s.tabs[0], sql.len(), sql.len() - 5)
+        let origin = s.tabs[0].selection
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 12 }, mods: shift })
+        assert s.tabs[0].panel == .References && s.tabs[0].search.matches.len() == 3
+        assert s.tabs[0].menu_index == 2 && s.tabs[0].refs.top == 2
+        let .Some(rect) = scene.rect_of(preview) else { assert false; return }
+        let .Some(mark) = scene.rect_of(preview.index(4).child("target").child("ink")) else { assert false; return }
+        assert mark.x >= rect.x && mark.x + mark.w <= rect.x + rect.w && rect.x + rect.w <= s.live_width
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 4 } })
+        assert s.tabs[0].menu_index == 0 && s.tabs[0].refs.top == 0
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 12 } })
+        assert s.tabs[0].menu_index == 1 && s.tabs[0].refs.top == 2
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 4 }, mods: shift })
+        assert s.tabs[0].menu_index == 0
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'k' }, mods: cmd })
+        assert s.tabs[0].refs.chord && s.dialog.kind.is_empty()
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 2 } })
+        assert s.tabs[0].refs.preview && !s.tabs[0].refs.chord
+        scene_test_input(mut scene, mut s, .Key { key: .Down })
+        assert s.tabs[0].menu_index == 0 && s.tabs[0].refs.top == 1
+        scene_test_input(mut scene, mut s, .Key { key: .Tab })
+        assert !s.tabs[0].refs.preview
+        scene_test_click(mut scene, mut s, results.child("list").child("item1"))
+        assert s.tabs[0].menu_index == 1 && scene.focused() == editor
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.tabs[0].panel == .None && s.tabs[0].search.matches.is_empty()
+        assert s.tabs[0].selection.anchor == origin.anchor && s.tabs[0].selection.caret == origin.caret
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 12 }, mods: shift })
+        scene_test_input(mut scene, mut s, .Key { key: .Up })
+        scene_test_input(mut scene, mut s, .Key { key: .Enter, mods: cmd })
+        assert s.tabs[0].panel == .None && s.grid.id == 0 && s.tabs.len() == 1
+        assert selected(s.tabs[0]) == "words" && line_at(s.tabs[0], s.tabs[0].selection.caret) == 3
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 12 }, mods: shift })
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 12 }, mods: shift })
+        scene_test_input(mut scene, mut s, .Key { key: .Enter })
+        assert selected(s.tabs[0]) == "words" && s.tabs[0].selection.anchor == 5 && s.tabs[0].doc.text() == sql
+        assert s.tabs[0].undo.is_empty() && s.tabs[0].extra.is_empty()
+    }
+}
+
+test "long Unicode lines in the reference preview keep the focused token visible" {
+    let prefix = std.text.repeat("á🦆", 200)
+    let t = tab("", "WITH words AS (SELECT 1 AS n) SELECT '$prefix', words.n FROM words")
+    let pos = t.doc.len()
+    place(mut t, pos, false)
+    editor_navigate(mut t, false)
+    assert t.panel == .References && t.search.matches.len() == 3
+    let v = ui.View.new<Msg>(32, 850.0, 550.0)
+    let m = editor_test_metrics(false, 290.0, 3)
+    for span in t.search.matches {
+        let left = editor_reference_left(t, span, m, mut v)
+        let row = editor_visual_line(t, EditorPosition {}, left, m, mut v)
+        assert row.offsets[0] <= span.start && span.end <= row.last
+    }
+}
+
+test "document references resolve table and view identities without linking edits across statements" {
+    let sql = "SELECT data.n FROM data; SELECT * FROM data; WITH data AS (SELECT 1 AS n) SELECT data.n FROM data"
+    let t = tab("", sql)
+    let report = analyze_sql(EditorJob { ticket: 1, sql: sql.clone() })
+    t.nodes = move report.nodes
+    let spans = editor_refs(t, 7, false, true)
+    assert spans == [flowscope.Span { start: 7, end: 11 }, flowscope.Span { start: 19, end: 23 }, flowscope.Span { start: 39, end: 43 }]
+    assert editor_refs(t, 19, false).len() == 2 && editor_refs(t, 39, false).len() == 1
+    assert editor_refs(t, sql.len(), false, true).len() == 3
+    place(mut t, 7, false)
+    editor_link_names(mut t)
+    assert t.extra.len() == 1 && t.extra[0].caret == 19
+    let view = "CREATE VIEW nums AS SELECT 1 AS n; SELECT * FROM nums"
+    let u = tab("", view)
+    let analysis = analyze_sql(EditorJob { ticket: 2, sql: view.clone() })
+    u.nodes = move analysis.nodes
+    assert editor_refs(u, 12, false, true) == [flowscope.Span { start: 12, end: 16 }, flowscope.Span { start: 49, end: 53 }]
+}
+
+test "references isolate schemas, quoted table names, aliases and literals" {
+    let sql = "SELECT * FROM east.t a JOIN west.t b ON a.id=b.id; SELECT * FROM east.t; SELECT * FROM west.t"
+    let t = tab("", sql)
+    let report = analyze_sql(EditorJob { ticket: 1, sql: sql.clone() })
+    t.nodes = move report.nodes
+    assert editor_refs(t, 19, false, true) == [flowscope.Span { start: 19, end: 20 }, flowscope.Span { start: 70, end: 71 }]
+    assert editor_refs(t, 33, false, true) == [flowscope.Span { start: 33, end: 34 }, flowscope.Span { start: 92, end: 93 }]
+    assert editor_refs(t, 19, false).len() == 1
+    assert editor_refs(t, 21, false, true).is_empty()
+    let quoted = "SELECT a.n, 'a' FROM \"a\"; SELECT * FROM a;"
+    let u = tab("", quoted)
+    let analysis = analyze_sql(EditorJob { ticket: 2, sql: quoted.clone() })
+    u.nodes = move analysis.nodes
+    let refs = editor_refs(u, 22, false, true)
+    assert refs.len() == 3 && refs[1].start == 21 && refs[1].end == 24
+    assert quoted[refs[1].start..refs[1].end] == "\"a\""
+    assert editor_refs(u, 13, false, true).is_empty()
+}
+
+test "SQL provider guards preserve Ctrl F12 definitions without implementation peeks" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let sql = "WITH sales AS (SELECT 1) SELECT * FROM sales"
+        let s = State { tabs: [tab("", sql)], live_width: 1260.0, live_height: 820.0 }
+        let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+        scene.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        scene_test_click(mut scene, mut s, editor_id().child("code"))
+        place(mut s.tabs[0], sql.len(), false)
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 12 }, mods: ui.Mods { cmd: true, shift: true } })
+        assert s.tabs[0].selection.caret == sql.len() && s.tabs[0].panel == .None && !s.tabs[0].hint_open
+        scene_test_input(mut scene, mut s, .Key { key: .F { n: 12 }, mods: ui.Mods { cmd: true } })
+        assert selected(s.tabs[0]) == "sales" && s.tabs[0].selection.anchor == 5
+    }
+}

@@ -1,0 +1,39 @@
+namespace pond
+
+priv const CLIPBOARD_ACCESS: str = "Clipboard access blocked or no text received. Check desktop permissions and try again."
+
+priv fn clipboard_created(name: str) -> str {
+    "Table '$name' has been created successfully"
+}
+
+priv fn clipboard_unreadable(host: u64) -> bool needs { Duck } {
+    if std.os.target() is .Linux { return Duck.clipboard_unreadable(host) }
+    false
+}
+
+// Reading is an explicit action. Keep the approved snapshot only in this dialog
+// so a later clipboard change cannot replace the data the user chose to preview.
+priv fn check_clipboard(mut s: State) needs { Duck, ui.WindowHost } {
+    if s.dialog.kind != "wizard" { return }
+    let clip = ui.engine.host_clipboard_read(s.host) ?? ""
+    s.dialog.error = ""
+    s.dialog.detail = ""
+    if clip.is_empty() && clipboard_unreadable(s.host) {
+        s.dialog.error = CLIPBOARD_ACCESS
+    } else if clip.contains(",") || clip.contains("\t") || clip.trim().starts_with("[") || clip.trim().starts_with("{") {
+        s.dialog.detail = move clip
+    } else {
+        s.dialog.error = "No CSV, TSV or JSON detected on your clipboard."
+    }
+}
+
+priv fn file_drop_overlay(p: Palette, mut v: ui.View<Msg>) {
+    // An overlay outside the flow keeps the editor's identity and geometry stable.
+    v.col("drop", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
+        let style = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.surface.with_alpha(0.90)),
+            border: .Some(p.accent), border_w: 3.0 })
+        v.col("target", ui.Box { h: .Fixed { pt: v.height() }, align: .Center, justify: .Center, style }) { mut v =>
+            v.text("message", "Drop your files here!", v.style(ink(p.accent, 24.0, ui.FACE_SEMIBOLD)))
+        }
+    }
+}

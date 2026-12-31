@@ -1,0 +1,953 @@
+namespace pond
+
+priv enum Msg {
+    PrqlStep { step: PrqlStep }
+    Open, New, Close, Quit, Save, Theme, Run, RunCurrent, ErrorSource, Cancel, Poll, Tick, Flush, Complete
+    Takeover, Checkpoint, RetryDatabase, ClearDatabase, ClearApp, RefreshCatalog, ComparisonSQL, ComparisonReport
+    Tip { id: ui.Id }
+    ShowTip
+    Dismiss, Confirm, PickerReplace, Toggle, Fullscreen, Welcome, Search, NewComparison, NewPrql, PrqlSql, PrqlLive, FilterFocus
+    Switch { index: u64 }
+    CancelTabDrag, ResumeTab
+    Size { width: f32, height: f32 }
+    Show { kind: str }
+    DialogText { text: str, detail: bool }
+    SpotlightNav { action: SpotlightAction }
+    EditorPrefix
+    EditorChord { command: EditorCommand }
+    Spotlight { index: u64 }
+    OpenTable { qualified: str }
+    NewSchema { scope: str, objects: Vec<str> }
+    Suggest { index: u64 }
+    Edit { action: EditorAction }
+    Tab { action: TabAction }
+    Explorer { action: ExplorerAction }
+    Popup { target: MenuTarget, at: MenuAnchor }
+    Menu { action: MenuAction }
+    FocusNext { back: bool }
+    FocusAt { id: ui.Id }
+    SourceDrag { qualified: str, event: ui.DragEvent }
+    Convert { qualified: str, format: str }
+    Library { action: LibraryAction }
+    Files { action: FileAction }
+    Export { action: ExportAction }
+    Grid { action: GridAction }
+    Chart { action: ChartAction }
+    Compare { action: ComparisonAction }
+    Schema { action: SchemaAction }
+    Remote { action: RemoteAction }
+    Settings { action: SettingsAction }
+    Plugin { action: PluginAction }
+}
+
+priv fn open_comparison(mut s: State) needs { Duck, std.sys.Clock } {
+    let sources: Vec<str> = []
+    for key in s.tree.selected {
+        let qualified = source_table(s, key)
+        if !qualified.is_empty() { sources.push(move qualified) }
+    }
+    let t = document_tab(mut s, "", "", "Comparison")
+    t.meta.info.kind = "comparison"
+    t.meta.info.comparison.left = sources.get_cloned(0) ?? ""
+    t.meta.info.comparison.right = sources.get_cloned(1) ?? ""
+    comparison_defaults(mut t.meta.info.comparison, s.tables)
+    navigate_tab(mut s, move t)
+}
+
+priv fn open_diagram(mut s: State, scope: str, objects: Vec<str>) needs { Duck, std.sys.Clock } {
+    let t = document_tab(mut s, "", "", "Schema")
+    t.meta.info.kind = "schema"
+    t.meta.info.schema_view = SchemaConfig { scope: scope.clone(), objects: objects.clone() }
+    navigate_tab(mut s, move t)
+}
+
+// A selection can start inside a comment or string. Check its own SQL.
+// Run current without a selection already uses the nearest statement, so
+// check the whole script for a document containing nothing but comments.
+priv fn run_has_statement(t: Tab, span: flowscope.Span) -> bool {
+    let start = span.start
+    let end = span.end
+    if t.selection.anchor == t.selection.caret || (start == 0 && end == t.doc.len()) {
+        // Ordinary Run uses the existing index without copying the script.
+        if t.tokens.is_empty() { return false }
+        for token in t.tokens {
+            if token.kind == "comment" && token.text.starts_with("/*") { break }
+            if token.kind != "comment" && token.text != ";" { return true }
+        }
+        start = 0
+        end = t.doc.len()
+    }
+    // DuckDB accepts nested block comments. FlowScope's PostgreSQL scanner
+    // recognizes that nesting and keeps unfinished blocks for diagnostics.
+    let hints: Vec<flowscope.Span> = []
+    let tokens = flowscope.lex_document(t.doc.text()[start..end], "postgres", mut hints)
+    tokens.any { token => token.text != ";" }
+}
+
+priv fn run_editor(mut s: State, current: bool) needs { Duck, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if database_unavailable(s) {
+        // Never queue the query. It may write, and the editor can still change.
+        s.status = if s.catalog.opening { RUN_TOO_EARLY.clone() } else { s.catalog.open_error.clone() }
+        return
+    }
+    if prql_run_later(mut s, current) || s.grid.busy || s.chart.busy { return }
+    let i = s.active
+    let kind = s.tabs[i].meta.info.kind
+    if kind == "file" { refresh_file_preview(mut s); return }
+    if kind == "comparison" {
+        let action: ComparisonAction = if s.tabs[i].meta.info.comparison.summary.available { .Refresh } else { .Run }
+        comparison_update(mut s, move action)
+        return
+    }
+    if kind != "script" || s.history.open { return }
+    if is_prql(s.tabs[i]) { run_prql(mut s, current); return }
+    let span = editor_query_span(s.tabs[i], current)
+    if !run_has_statement(s.tabs[i], span) { s.status = "No SQL statements found"; return }
+    let line_offset = line_at(s.tabs[i], span.start)
+    let sql = editor_query(mut s.tabs[i], current, s.prefs.format_on_run)
+    s.status = ""
+    s.tabs[i].meta.sensitive = remote_sensitive_sql(sql)
+    if remote_statement(mut s, sql) { return }
+    let lines = std.text.repeat("\n", line_offset)
+    let request = "$lines$sql"
+    let origin = RunOrigin { owner: s.tabs[i].meta.info.id, revision: s.tabs[i].doc.rev(),
+        offset: span.start, padding: line_offset, length: sql.len() }
+    if review_attachments(mut s, request, origin) { return }
+    run_from_editor(mut s, request, origin)
+}
+
+priv fn document_changed(mut s: State) needs { std.sys.Clock } { script_changed(mut s, s.active) }
+
+priv fn script_changed(mut s: State, i: u64) needs { std.sys.Clock } {
+    s.tabs[i].meta.changed = true
+    s.tabs[i].meta.info.withheld = false
+    s.tabs[i].meta.info.preview = false
+    s.dirty = true
+    s.save_at = std.sys.Clock.now() + 300000000
+}
+
+priv fn persist(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
+    let i = s.active
+    let script = s.tabs[i].meta.info.kind == "script"
+    if script && remote_sensitive_sql(s.tabs[i].doc.text()) {
+        s.status = "This query contains connection details and stays in this session."
+        return
+    }
+    let previous = s.tabs[i].meta.info.versions.len()
+    if script { user_version(mut s.tabs[i], "manual") }
+    if flush(mut s) {
+        s.status = if !script { "Workspace saved" }
+            else if previous == s.tabs[i].meta.info.versions.len() { "Script saved · No changes to version history" }
+            else { "Version saved" }
+    }
+    else if s.folder.is_empty() { s.status = "Workspace unavailable. Export your queries to keep them." }
+}
+
+priv fn quit_window(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } {
+    if !s.block && !s.discard {
+        for tab in mut s.tabs {
+            if tab.meta.changed && tab.meta.info.kind == "script" {
+                user_version(mut tab, "close")
+                s.dirty = true
+            }
+        }
+    }
+    if !s.block && !s.discard && unsaved(s) && !flush(mut s) {
+        show_dialog(mut s, "discard")
+        return
+    }
+    cmds.quit()
+}
+
+priv fn confirm(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Duck, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    match s.dialog.kind {
+        "path" | "alias" | "clipboard" | "remove" | "remove-selected" | "forget" | "drop-object" => file_confirm(mut s)
+        "recover-wal" => {
+            database_retry(mut s, true)
+            close_dialog(mut s)
+        }
+        "clear-db" | "clear-app" => {
+            if s.folder.is_empty() { s.dialog.error = "The workspace is unavailable."; return }
+            if has_jobs(s) || catalog_busy(s) || s.exporting.job != 0 || s.remote.busy || s.chart.busy {
+                s.dialog.error = "Wait for the active operation or cancel it first."
+                return
+            }
+            let all = s.dialog.kind == "clear-app"
+            if !all {
+                clear_cache(mut s.grid)
+                for t in mut s.tabs { clear_cache(mut t.meta.parked) }
+                for item in mut s.closed { item.cache = ViewCache {} }
+                if !flush(mut s) { s.dialog.error = "Could not save the workspace."; return }
+            }
+            s.clear = if all { "app" } else { "db" }
+            s.restart = true
+            cmds.quit()
+        }
+        "spotlight" => cmds.send(.Spotlight { index: s.dialog.choice })
+        "onboarding" => { s.onboarded = true; s.dirty = true; close_dialog(mut s) }
+        _ => library_confirm(mut s)
+    }
+}
+
+priv fn clear_cache(mut g: Grid) {
+    g.headers.clear()
+    g.rows.clear()
+}
+
+priv fn desktop_tick(mut s: State) needs { Duck, std.sys.Fs, std.sys.Clock } {
+    if s.system_theme {
+        let mode = Duck.theme()
+        if mode > 0 { s.light = mode == 2 }
+    }
+    s.file_drag = false
+    if s.block || !s.picker.kind.is_empty() || !(s.dialog.kind is "" | "onboarding") || s.exporting.open || s.exporting.job != 0 || s.chart.fullscreen || s.settings.open || s.remote.open { return }
+    if std.os.target() is .Linux { s.file_drag = Duck.file_drag(s.host) }
+    let paths = receive_open(s.folder, s.owner)
+    open_documents(mut s, paths)
+    let empty: Vec<u8> = []
+    for index in 0..32 {
+        let size = Duck.drop(mut empty.items.slice_mut(0, 0))
+        if size <= 0 { break }
+        let bytes = Vec.filled<u8>(size.to_u64(), 0)
+        if Duck.drop(mut bytes.items.slice_mut(0, size.to_u64())) != size { break }
+        let path = std.text.from_utf8(bytes) ?? ""
+        if !path.is_empty() {
+            if s.dialog.kind == "onboarding" { close_dialog(mut s) }
+            import_path(mut s, path, true)
+        }
+    }
+}
+
+priv fn heartbeat(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Duck, std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if s.dialog.spotlight.chord_until != 0 && now >= s.dialog.spotlight.chord_until {
+        s.dialog.spotlight.chord_until = 0
+    }
+    if now >= s.heartbeat {
+        s.heartbeat = now + 1000000000
+        ownership_tick(mut s)
+        if s.quit_requested || s.restart { cmds.quit(); return }
+        checkpoint_if_due(mut s, now)
+        if !s.block && s.picker.kind.is_empty() && !s.remote.busy && !s.exporting.open && s.exporting.job == 0 && !s.chart.busy { refresh_watched(mut s) }
+    }
+    if s.block { s.file_drag = false; return }
+    desktop_tick(mut s)
+    if s.notice_until > 0 && now >= s.notice_until {
+        if s.status == s.notice { s.status = "" }
+        s.notice_until = 0
+    }
+}
+
+priv fn poll_app(mut s: State)
+    needs { ui.WindowHost, Duck, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs } {
+    if s.exporting.job != 0 { export_update(mut s, .Poll) }
+    if s.remote.busy { remote_update(mut s, .Poll) }
+    if s.chart.busy {
+        chart_poll(mut s)
+        if !s.chart.busy { s.dirty = true }
+    }
+    poll_functions(mut s)
+    prql_count_poll(mut s)
+    poll_tabs(mut s)
+    if !s.grid.busy && s.status == "Cancelling…" { s.status = "" }
+    if s.picker.kind.is_empty() && !s.exporting.open && s.exporting.job == 0 && !s.chart.busy && !s.remote.busy {
+        grid_ready(mut s)
+        step_catalog(mut s)
+        if s.catalog.refresh_views && !catalog_busy(s) {
+            s.catalog.refresh_views = false
+            editor_refresh(mut s)
+            if s.dialog.kind == "spotlight" { spotlight_refresh(mut s, true) }
+        }
+        let i = s.active
+        if !s.grid.busy && !s.tabs[i].meta.pending_preview && !s.tabs[i].meta.convert.is_empty() {
+            let format = std.mem.replace(mut s.tabs[i].meta.convert, "")
+            if s.grid.error.is_empty() { export_update(mut s, .Convert { format: move format }) }
+        }
+    }
+}
+
+// Messages that arrive without a decision of the user: timers, and controls that
+// report where the pointer or the focus went.
+priv fn passing(msg: Msg) -> bool {
+    if msg is .Edit { action: .Input { event, .. } } { return !(event.kind is .Down { .. }) }
+    if msg is .Grid { action: .Input { event } } { return !(event.kind is .Down { .. }) }
+    msg is .Tick | .Poll | .Flush | .Size { .. } | .ResumeTab | .Edit { .. } | .Chart { .. } | .Schema { .. }
+}
+
+priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+    needs { ui.WindowHost, Duck, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if msg is .FocusNext { back } { s.focus_walk = .Some(FocusWalk { back }); return }
+    if msg is .FocusAt { id } { cmds.focus(id); return }
+    if msg is .Export { action: .Open | .QuickCsv | .CopyTable } | .Popup { target: .Results, .. } | .Chart { action: .Open } && s.grid.busy {
+        if s.grid.job != "summary" { return }
+        // Totals give way to a command for the whole result, and come back later.
+        Duck.cancel(s.grid.id)
+        Duck.wait(s.grid.id)
+        poll(mut s.grid)
+        s.grid.summary = ""
+        s.grid.view.summarize = true
+    }
+    let i = s.active
+    if msg is .Tab { action: .Move { index, event, .. } } && !(event.kind is .Start) {
+        // Capture can outlive Escape or a tab replacement. A late release
+        // must not reorder its replacement or dismiss a newly opened dialog.
+        if s.tab_drag_id == 0 || index >= s.tabs.len() || s.tabs[index].meta.info.id != s.tab_drag_id {
+            s.tab_drag_id = 0
+            return
+        }
+    }
+    if picker_message(mut s, msg) { return }
+    if s.block && !(msg is .Quit | .Takeover | .Tick | .Size { .. }) { return }
+    if msg is .Tip { id } { s.tip = id; s.tip_shown = false; s.tip_at = if id.is_none() { 0 } else { std.sys.Clock.now() + TIP_DELAY }; return }
+    if msg is .ShowTip { s.tip_at = 0; s.tip_shown = !s.tip.is_none(); return }
+    if !passing(msg) {
+        s.tip_at = 0
+        s.tip_shown = false
+        // An empty search field and an unfinished name close like in the web app.
+        if s.tree.searching && s.tree.filter.is_empty() && !(msg is .FilterFocus | .Explorer { action: .Search } | .Files { action: .Search { .. } }) {
+            s.tree.searching = false
+        }
+        if s.tree.rename.is_some() && !(msg is .Explorer { action: .Rename { .. } | .RenameText { .. } | .RenameDone }) { s.tree.rename = .None }
+    }
+    if s.dialog.kind == "attach" {
+        if msg is .Confirm | .Dismiss { finish_attachment_review(mut s, msg is .Confirm); return }
+        if msg is .Quit { finish_attachment_review(mut s, false) }
+        else if !(msg is .Tick | .Poll | .Flush | .Size { .. }) { return }
+    }
+    if s.dialog.kind == "discard" {
+        if msg is .Confirm { s.discard = true; cmds.quit(); return }
+        if msg is .Dismiss { close_dialog(mut s); return }
+    }
+    if (s.exporting.open || s.exporting.job != 0) && !(msg is .Export { .. } | .Quit | .Poll | .Tick | .Flush | .Size { .. }) { return }
+    if s.chart.busy && !(msg is .Chart { .. } | .Quit | .Poll | .Tick | .Flush | .Size { .. } |
+        .Tab { .. } | .CancelTabDrag | .Explorer { .. } | .Switch { .. } | .Close | .New | .NewPrql | .NewComparison | .NewSchema { .. } |
+        .Save | .Edit { .. } | .Complete | .Suggest { .. } | .OpenTable { .. } | .Convert { .. }) { return }
+    if s.remote.busy && !(msg is .Remote { .. } | .Quit | .Poll | .Tick | .Flush | .Size { .. }) { return }
+    if msg is .New | .NewPrql | .NewComparison | .NewSchema { .. } | .Open | .OpenTable { .. } |
+        .Tab { .. } | .Switch { .. } | .Remote { action: .Open } | .Library { action: .Import | .ImportLink } {
+        if s.settings.open { settings_leave(mut s, true) }
+        if s.remote.open { remote_update(mut s, .Close) }
+        close_dialog(mut s)
+    }
+    if msg is .New | .NewPrql | .NewComparison | .Library { action: .Import } { explorer_reveal(mut s, false) }
+    if msg is .Open | .Files { action: .Open | .Folder } { explorer_reveal(mut s, true) }
+    // Closing the menu forgets which cell it was for.
+    let step_col = s.dialog.choice
+    let step_value: Option<str> = if s.dialog.flag { .None } else { .Some(s.dialog.value.clone()) }
+    if menu_kind(s.dialog.kind) && !menu_background(msg) { close_dialog(mut s) }
+    match move msg {
+        .Quit => quit_window(mut s, mut cmds)
+        .Tick => {
+            heartbeat(mut s, mut cmds)
+            if !s.quit_requested && !s.restart { picker_tick(mut s) }
+        }
+        .Takeover => { take_over(mut s); if s.restart { cmds.quit() } }
+        .Poll => poll_app(mut s)
+        .Flush => () // Handled at the window boundary with the save channel.
+        .Size { width, height } => window_resized(mut s, width, height)
+        .Fullscreen => cmds.fullscreen()
+        .Save => persist(mut s)
+        .Theme => { s.system_theme = false; s.light = !s.light; s.dirty = true }
+        .Run => run_editor(mut s, false)
+        .RunCurrent => run_editor(mut s, true)
+        .ErrorSource => show_error_source(mut s, mut cmds)
+        .Cancel => if s.grid.busy { prql_stop_waiting(mut s.tabs[i]); Duck.cancel(s.grid.id); s.status = "Cancelling…" }
+        .Complete => editor_complete(mut s)
+        .Suggest { index } => if index < s.tabs[i].suggestions.len() { accept(mut s.tabs[i], index) }
+        .Edit { action } => {
+            if s.tabs[i].meta.info.kind != "script" { return }
+            if action is .Format && is_prql(s.tabs[i]) { format_prql(mut s); editor_focus(s.tabs[i], mut cmds); return }
+            if action is .Wrap | .Minimap | .DefaultRun | .Disable | .Zoom { .. } | .Resize { .. } { s.dirty = true }
+            editor_update(mut s, move action, mut cmds)
+        }
+        .New => new_script(mut s, "", "")
+        .NewPrql => { new_script(mut s, "", "", PRQL); let i = s.active; s.tabs[i].meta.follow.ready = true }
+        .PrqlLive => prql_toggle_live(mut s)
+        .PrqlStep { step } => {
+            prql_add_step(mut s, step, step_col, step_value)
+            focus_script(mut s, mut cmds)
+        }
+        .PrqlSql => { close_dialog(mut s); show_prql_sql(mut s) }
+        .NewComparison => open_comparison(mut s)
+        .NewSchema { scope, objects } => open_diagram(mut s, scope, objects)
+        .Open => file_update(mut s, .Wizard)
+        .OpenTable { qualified } => open_object(mut s, qualified, true)
+        .RefreshCatalog => file_update(mut s, .Refresh)
+        .Close => tab_update(mut s, .Close { index: i })
+        .Switch { index } => {
+            switch_to(mut s, index)
+            if index == i { focus_script(mut s, mut cmds) }
+        }
+        .ResumeTab => focus_script(mut s, mut cmds)
+        .CancelTabDrag => if s.tab_drag_id != 0 {
+            // Ignore the eventual release of the still-captured pointer.
+            s.tab_drag_id = 0
+            focus_script(mut s, mut cmds)
+        }
+        .Tab { action } => {
+            // A reorder or a click on the selected tab keeps the same
+            // document ID, so navigate_finish cannot detect the focus change.
+            let resume = match action {
+                .Focus { index, .. } => index == i
+                .Move { event, .. } => event.kind is .End | .Cancel
+                .MoveLeft | .MoveRight => true
+                _ => false
+            }
+            tab_update(mut s, move action)
+            if resume { focus_script(mut s, mut cmds) }
+        }
+        .Explorer { action } => explorer_update(mut s, move action, mut cmds)
+        .Library { action } => library_update(mut s, move action)
+        .FocusNext { .. } | .FocusAt { .. } => ()
+        .Popup { target, at } => open_menu(mut s, move target, at)
+        .Menu { action } => menu_update(mut s, move action, mut cmds)
+        .Convert { qualified, format } => {
+            close_dialog(mut s)
+            if table_index(s, qualified).is_none() { s.status = "Choose an available source."; return }
+            open_object(mut s, qualified, true)
+            let index = s.active
+            // Convert the tab's current result just like Export. Loading a
+            // second preview here would lose the page and selection. A parked
+            // chart can still hold this session when we switch to the file.
+            if !s.grid.busy && (s.grid.stale || s.grid.id == 0 || !s.grid.error.is_empty()) {
+                s.tabs[index].meta.pending_preview = true
+                if !catalog_busy(s) { preview_if_needed(mut s) }
+            }
+            if s.grid.busy || s.chart.busy || s.tabs[index].meta.pending_preview {
+                s.tabs[index].meta.convert = move format
+            } else { export_update(mut s, .Convert { format: move format }) }
+        }
+        .SourceDrag { qualified, event } => {
+            if event.kind is .End && event.x > s.sidebar && s.tabs[i].meta.info.kind == "comparison" {
+                let right = event.x > s.sidebar + (s.live_width - s.sidebar) * 0.5
+                comparison_update(mut s, .Source { right, qualified: move qualified })
+            }
+        }
+        .Files { action } => file_update(mut s, move action)
+        .Export { action } => { close_dialog(mut s); export_update(mut s, move action) }
+        .Grid { action } => grid_update(mut s, move action)
+        .Chart { action } => {
+            let previous_mode = s.tabs[i].meta.info.chart_mode
+            let before = s.tabs[i].meta.info.chart.clone()
+            chart_update(mut s, move action)
+            if s.tabs[i].meta.info.chart_mode != previous_mode || s.tabs[i].meta.info.chart != before { s.dirty = true }
+        }
+        .Compare { action } => { close_dialog(mut s); comparison_update(mut s, move action); s.dirty = true }
+        .ComparisonSQL => {
+            let sql = comparison_editor_sql(s)
+            if !sql.is_empty() { new_script(mut s, "comparison", sql) }
+        }
+        .ComparisonReport => {
+            let report = comparison_report_html(s)
+            if report.is_empty() { s.status = "Run the comparison before exporting the report."; return }
+            write_export(mut s, "comparison.html", std.bytes.of_str(report))
+        }
+        .Schema { action } => { schema_update(mut s, move action); s.dirty = true }
+        .Remote { action } => {
+            let was_open = s.remote.open
+            close_dialog(mut s)
+            // Every new connection starts from the same cards.
+            if action is .Open | .Back && !s.remote.busy {
+                remote_reset(mut s.remote, false)
+                file_update(mut s, .Wizard)
+                return
+            }
+            let chosen = action is .Choose { .. } | .Manage { .. }
+            remote_update(mut s, move action)
+            if chosen { s.remote.download = if s.remote.draft.kind == "file" { 0 } else { plugin_bytes(s.remote.draft.kind) } }
+            if was_open && !s.remote.open { focus_script(mut s, mut cmds) }
+        }
+        .Plugin { action } => plugin_update(mut s, move action)
+        .Settings { action } => {
+            close_dialog(mut s)
+            settings_focus(s, action, mut cmds)
+            let was_open = s.settings.open
+            let from_report = s.settings.sidebar_report
+            let from_guide = s.settings.page == .WhatsNew && s.tabs[s.active].meta.info.kind == "guide"
+            let prefs = std.json.encode(s.prefs)
+            settings_update(mut s, move action)
+            if was_open && !s.settings.open {
+                if from_report {
+                    let body = ui.key("root").child("body")
+                    cmds.focus(if s.sidebar == EXPLORER_RAIL { body.child("rail").child("report") }
+                        else { body.child("explorer").child("footer").child("report").child("button") })
+                }
+                else if from_guide { cmds.focus(guide_release_id(s)) }
+                else { focus_script(mut s, mut cmds) }
+            }
+            if std.json.encode(s.prefs) != prefs { editor_refresh(mut s) }
+            s.dirty = true
+        }
+        .Checkpoint => {
+            if s.db == 0 { s.status = "Database unavailable"; return }
+            s.catalog.changes = 0
+            s.catalog.queue.push(SourceJob { kind: "checkpoint" })
+            s.status = "Writing a database checkpoint…"
+        }
+        .RetryDatabase => database_retry(mut s, false)
+        .ClearDatabase => show_dialog(mut s, "clear-db")
+        .ClearApp => show_dialog(mut s, "clear-app")
+        .Show { kind } => {
+            show_dialog(mut s, kind)
+            if kind == "notice" { s.dialog.note = workspace_notice(s) }
+        }
+        .Welcome => show_dialog(mut s, "onboarding")
+        .FilterFocus => {
+            if s.sidebar <= EXPLORER_RAIL { toggle_explorer(mut s); ensure_visible(mut s) }
+            explorer_reveal(mut s, true)
+            s.tree.searching = true
+            cmds.focus(explorer_search_id())
+        }
+        .Search => spotlight_open(mut s)
+        .EditorPrefix => {
+            spotlight_open(mut s)
+            s.dialog.spotlight.chord_tab = s.tabs[i].meta.info.id
+            s.dialog.spotlight.chord_until = std.sys.Clock.now() + 5000000000
+        }
+        .EditorChord { command } => {
+            if s.dialog.kind != "spotlight" || s.dialog.spotlight.chord_until <= std.sys.Clock.now() ||
+                s.tabs[i].meta.info.kind != "script" || s.tabs[i].meta.info.id != s.dialog.spotlight.chord_tab { return }
+            close_dialog(mut s)
+            editor_invoke(mut s, command, mut cmds)
+        }
+        .SpotlightNav { action } => spotlight_update(mut s, move action, mut cmds)
+        .Spotlight { index } => spotlight_activate(mut s, index, mut cmds)
+        .DialogText { text, detail } => {
+            s.dialog.spotlight.chord_until = 0
+            s.dialog.typed = true
+            if detail { s.dialog.detail = move text }
+            else {
+                s.dialog.value = move text
+                s.dialog.choice = 0
+                if s.dialog.kind == "spotlight" { spotlight_refresh(mut s, false) }
+            }
+            s.dialog.error = ""
+        }
+        .Toggle => s.dialog.flag = !s.dialog.flag
+        .Dismiss => {
+            if s.dialog.kind == "onboarding" { s.onboarded = true; s.dirty = true }
+            close_dialog(mut s)
+        }
+        .Confirm => confirm(mut s, mut cmds)
+        .PickerReplace | .Tip { .. } | .ShowTip => ()
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+    needs { ui.WindowHost, Duck, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    s.leaving = .None
+    let id = s.tabs[s.active].meta.info.id
+    let revision = s.tabs[s.active].doc.rev()
+    let caret = s.tabs[s.active].selection
+    let before = s.dialog.kind.clone()
+    let opener = if msg is .Dismiss && menu_kind(before) && before != "editor" { s.dialog.menu.anchor.id } else { ui.Id.none() }
+    let notice = s.status.clone()
+    let picked = grid_picked(s.grid.selection)
+    let forwarding = msg is .Spotlight { .. } | .SpotlightNav { action: .Shortcut { .. } }
+    let leaving = (s.tree.searching || s.tree.rename.is_some()) &&
+        msg is .Dismiss | .Explorer { action: .RenameDone } | .Files { action: .ResetFilter }
+    let exporting = s.exporting.open
+    let reading = s.history.open
+    let picking = !s.picker.kind.is_empty()
+    let manual = s.picker.manual
+    let reveal_tab = msg is .Switch { .. } | .Tab { action: .Focus { .. } } | .Run | .RunCurrent
+    // The menu of the editor opens at the pointer, or at its button.
+    let at = match msg {
+        .Edit { action: .Input { event, .. } } if event.kind is .Down { button: .Right, .. } => menu_point(event)
+        _ => MenuAnchor { id: editor_id().child("actions").child("more").child("button") }
+    }
+    let panel = s.tabs[s.active].panel
+    let opening = msg is .Edit { action: .Open { .. } }
+    dispatch(mut s, move msg, mut cmds)
+    if s.tabs[s.active].panel == .Actions {
+        s.tabs[s.active].panel = if panel == .Actions { .None } else { panel }
+        open_menu(mut s, .Editor, at)
+    }
+    if s.wide_sidebar.is_some() && (reveal_tab || id != s.tabs[s.active].meta.info.id) {
+        s.sidebar = 0.0
+    }
+    // The UI releases a drag silently when its control is unmounted.
+    if s.tab_drag_id != 0 && (!s.dialog.kind.is_empty() || s.settings.open || s.remote.open ||
+        s.exporting.open || !s.picker.kind.is_empty() || s.chart.fullscreen) { s.tab_drag_id = 0 }
+    // Enter and Escape in a field of the sidebar go back to the work beside it.
+    if leaving && !s.tree.searching && s.tree.rename.is_none() {
+        if grid_kind(s) == "file" { cmds.focus(grid_id(s)) } else { focus_script(mut s, mut cmds) }
+    }
+    if reading && !s.history.open { focus_script(mut s, mut cmds) }
+    // The export dialog belongs to the table, or to a source of the sidebar.
+    if exporting && !s.exporting.open && s.dialog.kind.is_empty() && s.picker.kind.is_empty() {
+        if grid_on_screen(s) { cmds.focus(grid_id(s)) } else { focus_script(mut s, mut cmds) }
+    }
+    if !manual && s.picker.manual { cmds.focus(dialog_panel("picker").child("value")) }
+    if picking && s.picker.kind.is_empty() {
+        if s.exporting.open && s.exporting.job == 0 && !s.exporting.confirm {
+            cmds.focus(dialog_panel("export").child("Destination").child("Destination"))
+        } else { focus_script(mut s, mut cmds) }
+    }
+    let i = s.active
+    if id == s.tabs[i].meta.info.id && s.tabs[i].meta.info.kind == "script" {
+        if revision != s.tabs[i].doc.rev() { document_changed(mut s) }
+        else if s.tabs[i].selection != caret { view_moved(mut s) }
+    }
+    // A menu closes before its choice runs. Report a refused choice.
+    if menu_kind(before) && s.dialog.kind.is_empty() && !s.dialog.error.is_empty() {
+        s.status = s.dialog.error.clone()
+        s.dialog.error = ""
+    }
+    if !opener.is_none() && s.dialog.kind.is_empty() { cmds.focus(opener) }
+    else if !forwarding && !(opening && before == "editor") { navigate_finish(mut s, mut cmds, id, before) }
+    // A new selection takes the place of a message that goes away by itself.
+    if s.notice_until > 0 && s.status == s.notice && s.status == notice && !s.grid.selection.kind.is_empty() &&
+        grid_picked(s.grid.selection) != picked {
+        s.status = ""
+        s.notice_until = 0
+    }
+    if s.status != notice && !s.status.is_empty() {
+        s.notice = s.status.clone()
+        let duration: u64 = if s.status is "Version saved" | "Version restored" { 3000000000 } else { 5000000000 }
+        s.notice_until = std.sys.Clock.now() + duration
+    }
+    if s.dirty && (s.save_at == 0 || s.moved_at != 0) && !s.folder.is_empty() {
+        s.save_at = std.sys.Clock.now() + 300000000
+        s.moved_at = 0
+    }
+}
+
+priv fn unsaved(s: State) -> bool { s.dirty || s.moved_at != 0 }
+
+// Saving writes the whole workspace. Wait until a scroll or the caret rests,
+// but not for longer than five seconds. Other changes don't wait.
+priv fn view_moved(mut s: State) needs { std.sys.Clock } { save_view(mut s, std.sys.Clock.now()) }
+
+priv fn save_view(mut s: State, now: u64) {
+    if s.dirty { return }
+    if s.moved_at == 0 { s.moved_at = now }
+    s.save_at = std.num.min(now + 1000000000, s.moved_at + 5000000000)
+}
+
+// Every message redraws the whole window. The loop looks for work without one,
+// and only sends a message when there is something to do or to show.
+priv fn desktop_news(s: State, now: u64) -> bool needs { Duck, std.sys.Fs } {
+    if now >= s.heartbeat || s.saving || plugin_running(s) || settings_pending(s) || !s.picker.kind.is_empty() { return true }
+    let chord = s.dialog.spotlight.chord_until
+    if (chord != 0 && now >= chord) || (s.notice_until != 0 && now >= s.notice_until) { return true }
+    if s.block { return false }
+    if s.system_theme {
+        let mode = Duck.theme()
+        if mode > 0 && s.light != (mode == 2) { return true }
+    }
+    if std.os.target() is .Linux && Duck.file_drag(s.host) != s.file_drag { return true }
+    let empty: Vec<u8> = []
+    if Duck.drop(mut empty.items.slice_mut(0, 0)) > 0 { return true }
+    !s.owner.is_empty() && (std.sys.Fs.exists("${s.folder}/workspace.open") ?? false)
+}
+
+// Scrolling repaints the last frame. Draw the tree again before it runs out of
+// rows that were drawn.
+priv fn tree_moved(mut s: State, scene: ui.Scene<Msg>) -> bool {
+    let id = ui.key("root").child("body").child("explorer").child("data").child("tree")
+    let .Some(area) = scene.rect_of(id) else { return false }
+    let top = scene.scroll_of(id)
+    if std.f32.abs(top - s.tree.top) < TREE_MARGIN / 2.0 && std.f32.abs(area.h - s.tree.height) < TREE_MARGIN / 2.0 { return false }
+    s.tree.top = top
+    s.tree.height = area.h
+    true
+}
+
+priv fn working(s: State) -> bool {
+    has_jobs(s) || s.refresh_catalog || catalog_busy(s) || s.functions_job != 0 ||
+        s.exporting.job != 0 || s.chart.busy || s.remote.busy || prql_count_due(s)
+}
+
+priv fn grid_news(g: Grid) -> bool needs { Duck } {
+    g.busy && (g.handoff || Duck.ready(g.id) ||
+        (!g.streaming && g.view.early.is_none() && g.job is "query" | "sort" | "page" && Duck.count(g.id, 14) > 0))
+}
+
+// A query only needs a new frame when it has rows, or for its progress.
+priv fn work_news(s: State, now: u64) -> bool needs { Duck } {
+    let since = now.saturating_sub(s.polled)
+    if s.exporting.job != 0 && !has_jobs(s) && !s.chart.busy && !s.remote.busy {
+        // An export only updates a counter, and a software renderer needs the
+        // time in between to answer Cancel.
+        return since >= 60000000
+    }
+    if since >= 100000000 || grid_news(s.grid) { return true }
+    if s.grid.view.own.is_some() && s.grid.view.early.is_some() && now >= s.grid.started + GRID_OPENING { return true }
+    for t in s.tabs { if grid_news(t.meta.parked) { return true } }
+    let catalog = s.db != 0 && !s.catalog.current.kind.is_empty() && s.catalog.discovering.is_empty()
+    if catalog { if Duck.ready(s.db) { return true } }
+    let waiting = !catalog && (s.refresh_catalog || catalog_busy(s))
+    since >= 24000000 && (waiting || prql_count_due(s) || s.chart.busy || s.remote.busy || s.functions_job != 0 ||
+        (s.tabs.any { t => t.meta.parked_chart.busy }))
+}
+
+priv fn window_resized(mut s: State, width: f32, height: f32) {
+    if width <= 0.0 || height <= 0.0 { return }
+    // The control moves with the layout. Do not leave its menu behind.
+    if menu_kind(s.dialog.kind) && (width != s.live_width || height != s.live_height) { close_dialog(mut s) }
+    s.live_width = width
+    s.live_height = height
+    if s.dialog.kind == "spotlight" { spotlight_resize(mut s) }
+    fit_explorer(mut s)
+    ensure_visible(mut s)
+}
+
+// Returns how long the window can sleep, in milliseconds.
+priv fn look_for_work(mut s: State, now: u64) -> u64 needs { Duck, std.sys.Fs } {
+    if s.tick_at == 0 && now >= s.looked + 120000000 {
+        s.looked = now
+        if desktop_news(s, now) { s.tick_at = now }
+    }
+    if s.block || !working(s) { return 120 }
+    if s.poll_at == 0 && work_news(s, now) { s.poll_at = now }
+    8
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    let mac = std.os.target_os() == 1
+    sh.window_with(1, "PondPilot", ui.app.WindowSpec {
+        // On a Mac the title bar is as tall as the header. Its buttons line up
+        // with the search box, and the empty part of the header drags the window.
+        kind: .Standard { tabbed: mac, toolbar: if mac { .Unified {} } else { .None }, initial_size: ui.app.Size.new(1260.0, 820.0), min: .Some(ui.app.Size.new(850.0, 550.0)) }
+        theme: if s.light { .Light } else { .Dark }
+    })
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    sh.on_change { info => .Size { width: info.w, height: info.h } }
+    if s.tick_at != 0 { sh.at("desktop", s.tick_at, .Tick) }
+    if s.tip_at != 0 { sh.at("tip", s.tip_at, .ShowTip) }
+    if s.block { return }
+    if s.poll_at != 0 { sh.at("duckdb", s.poll_at, .Poll) }
+    if s.tabs[s.active].meta.info.kind == "script" && editor_pending(s) {
+        sh.every("editor", std.time.millis(125), .Edit { action: .Tick })
+    }
+    if s.host != 0 && !s.saving && s.dialog.kind != "discard" && unsaved(s) && s.save_at > 0 && !s.folder.is_empty() {
+        sh.at("autosave", s.save_at, .Flush)
+    }
+}
+
+priv fn run_window(mut s: State) -> u8
+    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    with_editor_worker { jobs, reports =>
+      with_settings_worker { settings_jobs, settings_results =>
+       with_plugin_worker { plugin_jobs, plugin_replies =>
+       with_save_worker { saves, receipts =>
+        with_folder_worker { folder_jobs, listings =>
+        let .Some(database) = start_worker<DatabaseJob, DatabaseResult>("database", database_worker) else { return 2 }
+        defer finish_worker(move database)
+        if s.catalog.opening { submit_database(mut s, database.jobs) }
+        let runner = ui.app.Runner.open<u64, Msg>()
+        let code: u8 = 0
+        defer runner.close()
+        while runner.next(mut s, shell, draw, { mut s, move msg, mut cmds =>
+            if msg is .Tick { s.tick_at = 0 }
+            if msg is .Poll { s.poll_at = 0; s.polled = std.sys.Clock.now() }
+            if msg is .Tick | .Poll {
+                database_poll(mut s, database.replies)
+                folder_poll(mut s, folder_jobs, listings)
+            }
+            if s.saving {
+                let reset = msg is .Confirm && s.dialog.kind is "clear-db" | "clear-app" | "discard"
+                pending_save(mut s, receipts, reset || msg is .Quit | .Save)
+            }
+            if msg is .Flush { autosave(mut s, saves); return }
+            if msg is .Edit { action: .Tick } { editor_poll(mut s, jobs, reports, mut cmds); prql_run_waiting(mut s); return }
+            if msg is .Tick && plugin_running(s) && plugin_poll(mut s, plugin_jobs, plugin_replies) { plugin_finish(mut s) }
+            if msg is .Tick && settings_pending(s) {
+                let before = s.status.clone()
+                settings_poll(mut s, settings_jobs, settings_results)
+                if s.status != before {
+                    s.notice = s.status.clone()
+                    s.notice_until = std.sys.Clock.now() + 5000000000
+                }
+            }
+            let opening = s.catalog.opening
+            update(mut s, move msg, mut cmds)
+            if !opening && s.catalog.opening { submit_database(mut s, database.jobs) }
+        }) {
+            if runner.open_error_count() > 0 {
+                let hint = if std.os.target_os() == 0 {
+                    "Check your Wayland or X11 session and Vulkan driver, then reopen PondPilot."
+                } else if std.os.target_os() == 1 {
+                    "Sign in to a graphical session with Metal support, then reopen PondPilot."
+                } else {
+                    "Check your Direct3D 12 display driver, then reopen PondPilot."
+                }
+                std.sys.Stdio.eprintln("PondPilot could not open a window. $hint")
+                code = 2
+                break
+            }
+            let handle = runner.window_handle(1)
+            if handle != 0 && s.host != handle {
+                let first = s.host == 0
+                s.fonts = editor_fonts(handle)
+                s.host = handle
+                // The editor needs a mounted node and a real host to expose
+                // the saved selection. Switching tabs would change recency.
+                if first && !s.block && s.tabs[s.active].meta.info.kind == "script" {
+                    let _ = runner.send(mut s, 1, .ResumeTab, update)
+                }
+            }
+            // Both need the frame on screen, which update and draw cannot read.
+            if (menu_unplaced(s) || s.focus_walk.is_some()) && runner.find_slot(1) is .Some(slot) {
+                let reply: Option<Msg> = .None
+                if runner.take_slot(slot) is .Some(window) {
+                    if s.focus_walk.take() is .Some(pending) {
+                        let walk = pending
+                        if walk_focus(mut window.session.scene, mut walk) { reply = .Some(.FocusAt { id: walk.id }) }
+                        else { s.focus_walk = .Some(walk) }
+                    } else { reply = .Some(.Menu { action: .Place { rect: menu_anchor_rect(s, window.session.scene) } }) }
+                    runner.restore_slot(slot, move window)
+                }
+                if reply is .Some(msg) { let _ = runner.send(mut s, 1, move msg, update) }
+            }
+            if rename_unselected(s) && runner.find_slot(1) is .Some(slot) && runner.take_slot(slot) is .Some(window) {
+                let selected = select_rename(mut s, mut window.session.scene)
+                if selected { window.session.scene.invalidate() }
+                runner.restore_slot(slot, move window)
+                if selected { runner.invalidate(1) }
+            }
+            if long_tree(s) && runner.find_slot(1) is .Some(slot) {
+                if runner.take_slot(slot) is .Some(window) {
+                    let moved = tree_moved(mut s, window.session.scene)
+                    runner.restore_slot(slot, move window)
+                    if moved { runner.invalidate(1) }
+                }
+            }
+            if std.os.target() is .MacOs && runner.find_slot(1) is .Some(slot) && runner.take_slot(slot) is .Some(window) {
+                if Duck.press_held() { window = live_press(mut s, move window) }
+                let controls = titlebar_controls(s, window.session.scene)
+                runner.restore_slot(slot, move window)
+                if controls != s.titlebar { Duck.titlebar(controls); s.titlebar = move controls }
+                let busy = s.grid.busy || s.chart.busy
+                if busy != s.cancel_key { Duck.cancel_key(busy); s.cancel_key = busy }
+            }
+            if handle != 0 && s.editor_cursor_pending {
+                let cursor: Option<ui.ImeCursor> = .None
+                let _ = runner.with_window(1, |mut window| { cursor = editor_frame_cursor(mut s, window) })
+                if cursor is .Some(ime) { let _ = ui.WindowHost.set_ime_cursor(handle, [ime]) }
+            }
+            runner.set_idle_wait_ms(look_for_work(mut s, std.sys.Clock.now()))
+        }
+        pending_save(mut s, receipts, true)
+        // An early quit, takeover or renderer failure still owns the reply.
+        // Release its handle before the workspace lock or reset journal.
+        if s.catalog.opening {
+            let result = database.replies.recv() catch { std.sync.ChannelClosed {} => DatabaseResult { db: 0 } }
+            Duck.close(result.db)
+            s.catalog.opening = false
+        }
+        code
+        }
+       }
+       }
+      }
+    }
+}
+
+priv fn run_workspace(folder: str, exe: str, args: [str], opening: bool) -> u8
+    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let recovered = folder.is_empty() || recover_workspace(folder)
+    let s = restore(if recovered { folder } else { "" }, "")
+    s.executable = exe.clone()
+    let export_recovery = ""
+    if s.folder.is_empty() {
+        if s.storage_warning.is_empty() {
+            s.storage_warning = if recovered { "Workspace unavailable. Saving is disabled to preserve your files. Check the folder permissions and reopen PondPilot." }
+                else { "Could not recover the workspace. Check permissions and any workspace.reset journal. Saving is disabled." }
+        }
+        s.status = s.storage_warning.clone()
+    } else {
+        claim_workspace(mut s)
+        export_recovery = recover_export(s.folder)
+        if !cleanup_imports(folder) { std.sys.Stdio.eprintln("PondPilot could not clean up clipboard staging files.") }
+    }
+    if s.system_theme { s.light = follows_light_theme() }
+    // Builds from before the first desktop release carry a web version.
+    if s.seen_release.is_empty() || settings_newer(s.seen_release, SETTINGS_VERSION) { s.seen_release = SETTINGS_VERSION; s.dirty = true }
+    s.catalog.background = true
+    s.catalog.opening = true
+    prepare_catalog(mut s)
+    if opening { open_documents(mut s, args) }
+    // The owner is already visible to simultaneous Open With launches. Drain
+    // a pending request before the window host initializes the GPU and fonts.
+    if s.dialog.kind.is_empty() {
+        let pending = receive_open(s.folder, s.owner)
+        open_documents(mut s, pending)
+    }
+    if !export_recovery.is_empty() { s.status = move export_recovery }
+    // A reset reuses this process, but has no pending launch documents.
+    if !s.onboarded && (!opening || args.is_empty()) && s.tabs[s.active].meta.info.kind == "guide" {
+        show_dialog(mut s, "onboarding")
+    }
+    ensure_visible(mut s)
+    if s.dirty && !s.folder.is_empty() { s.save_at = std.sys.Clock.now() + 300000000 }
+    let code = run_window(mut s)
+    picker_cancel(mut s)
+    export_finish(mut s.exporting)
+    remote_finish(mut s.remote)
+    // Launch documents can dirty the session before a window opens. Preserve
+    // the previous workspace if startup fails before the user can see them.
+    let opened = code == 0 || s.host != 0
+    if opened && !s.discard && s.clear.is_empty() && !s.folder.is_empty() && unsaved(s) && !flush(mut s) {
+        std.sys.Stdio.eprintln("Could not save PondPilot workspace.")
+    }
+    release_grids(mut s)
+    if !s.folder.is_empty() {
+        if !cleanup_imports(folder) { std.sys.Stdio.eprintln("PondPilot could not clean up clipboard staging files.") }
+        std.sys.Fs.remove("$folder/workspace.owner") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not remove the workspace owner marker.") }
+    }
+    if !s.clear.is_empty() && !clear_workspace(s.folder, s.clear == "app") {
+        std.sys.Stdio.eprintln("Reset failed. Check the workspace permissions and any .reset files.")
+        return 3
+    }
+    if s.quit_requested { HANDED_OFF } else if s.restart { REOPEN } else { code }
+}
+
+priv const REOPEN: u8 = 4u8
+priv const HANDED_OFF: u8 = 5u8
+
+priv fn wait_for_workspace(folder: str) -> u8
+    needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let blocked = restore("", "")
+    blocked.folder = folder.clone()
+    blocked.block = true
+    let code = run_window(mut blocked)
+    if blocked.restart { REOPEN } else { code }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Threads.Live } {
+        let exe = picker_path(std.os.self_path() ?? "")
+        let args = std.os.args()
+        let root = std.sys.state_dir() ?? ""
+        let folder = if root.is_empty() { "" } else { std.path.join(root, "pondpilot") }
+        if !private_folder(folder) { return run_workspace("", exe, args, true) }
+        let opening = true
+        loop {
+            let code = std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> u8 {
+                run_workspace(folder, exe, args, opening)
+            }) catch {
+                std.sys.IoError { kind, .. } => {
+                    if !(kind is .WouldBlock) { return run_workspace("", exe, args, opening) }
+                    if opening && !args.is_empty() {
+                        if forward_open(folder, args) { return 0 }
+                        if workspace_available(folder) { continue }
+                    }
+                    let result = wait_for_workspace(folder)
+                    if result != REOPEN { return result }
+                    continue
+                }
+            }
+            // The previous owner relinquishes its lock before showing the
+            // takeover screen. It can ask for control back without importing
+            // command-line files a second time or racing the new owner.
+            if code == HANDED_OFF {
+                let result = wait_for_workspace(folder)
+                if result != REOPEN { return result }
+            } else if code != REOPEN { return code }
+            opening = false
+        }
+    }
+}

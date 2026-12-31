@@ -1,0 +1,251 @@
+namespace pond
+
+// View.field normalizes pasted line breaks to spaces. Use the same document
+// and editing primitives as the SQL editor for multiline reproduction steps.
+priv struct ReportText {
+    doc: ui.doc.Document = ui.doc.Document.new("", ui.doc.HistoryLimit {})
+    selection: ui.FieldSelection = ui.FieldSelection {}
+    focused: bool = false
+    dragging: bool = false
+    preedit: str = ""
+    compose_at: u64 = 0
+    oversized: bool = false
+    scroll: Option<u64> = .None
+}
+
+priv fn report_place(mut t: ReportText, at: u64, extend: bool) {
+    let caret = ui.doc.boundary(t.doc.text(), at, .Before)
+    t.selection = ui.FieldSelection { anchor: if extend { t.selection.anchor } else { caret }, caret }
+    t.scroll = .None
+}
+
+priv fn report_edit(mut t: ReportText, move edit: ui.doc.Edit) {
+    let rev = t.doc.rev()
+    let .Some(delta) = t.doc.apply(rev, edit) else { return }
+    let caret = ui.doc.boundary(t.doc.text(), delta.at + delta.inserted_len, .After)
+    report_place(mut t, caret, false)
+}
+
+priv fn report_insert(mut t: ReportText, text: str) {
+    // Bound work before copying or laying out large clipboard contents.
+    // Four bytes per code point still allows every valid 3,000-character report.
+    t.oversized = t.doc.len() - (t.selection.end() - t.selection.start()) + text.len() > 12000
+    if t.oversized { return }
+    let selection = ui.doc.Selection { anchor: t.selection.anchor, caret: t.selection.caret }
+    report_edit(mut t, .Replace { selection, text: text.replace("\r\n", "\n").replace("\r", "\n") })
+}
+
+priv fn report_ime(t: ReportText, rect: ui.Rect) -> ui.ImeCursor {
+    if !t.focused { return ui.ImeCursor.inactive() }
+    let start = ui.edit_utf16(t.doc.text(), 0, t.doc.len(), t.selection.start())
+    let end = if t.selection.empty() { start } else { ui.edit_utf16(t.doc.text(), 0, t.doc.len(), t.selection.end()) }
+    ui.ImeCursor.at(rect, start, end)
+}
+
+priv fn report_blur(mut t: ReportText, host: u64) needs { ui.WindowHost } {
+    t.focused = false
+    t.preedit = ""
+    t.compose_at = 0
+    t.dragging = false
+    if host != 0 { let _ = ui.WindowHost.set_ime_cursor(host, [ui.ImeCursor.inactive()]) }
+}
+
+priv fn report_input(mut t: ReportText, move event: ui.InputEvent, at: u64, rect: ui.Rect, host: u64) needs { ui.WindowHost } {
+    let sel = t.selection
+    match move event.kind {
+        .Focus => t.focused = true
+        .Blur => report_blur(mut t, host)
+        .Composing { text, caret } => {
+            t.compose_at = ui.doc.boundary(text, caret, .Before)
+            t.preedit = move text
+        }
+        .Text { text } => { t.preedit = ""; t.compose_at = 0; report_insert(mut t, text) }
+        .Wheel { .. } => t.scroll = .Some(at)
+        .Down { clicks, .. } => {
+            t.dragging = true
+            t.focused = true
+            report_place(mut t, at, event.mods.shift)
+            if clicks == 2 {
+                let (anchor, caret) = ui.edit_run(t.doc.text(), 0, t.doc.len(), at)
+                t.selection = ui.FieldSelection { anchor, caret }
+            }
+        }
+        .Move => if t.dragging { report_place(mut t, at, true) }
+        .Cancel | .Up { .. } => t.dragging = false
+        .Key { key, .. } => if !t.preedit.is_empty() {
+            // Native composition owns editing keys until commit or cancellation.
+            if key is .Escape { t.preedit = ""; t.compose_at = 0 }
+        } else {
+            match ui.edit_key(key, event.mods) {
+                .SelectAll => t.selection = ui.FieldSelection { caret: t.doc.len() }
+                .Copy | .Cut => if !sel.empty() {
+                    let copied = ui.engine.host_clipboard_write(host, t.doc.text()[sel.start()..sel.end()])
+                    if copied && ui.edit_key(key, event.mods) is .Cut { report_insert(mut t, "") }
+                }
+                .Paste => if ui.engine.host_clipboard_read(host) is .Some(text) && !text.is_empty() {
+                    report_insert(mut t, text)
+                }
+                .Undo => report_edit(mut t, .Undo)
+                .Redo => report_edit(mut t, .Redo)
+                .Move { unit, right, extend } => {
+                    let next = if unit is .Line { at }
+                        else if !extend && unit is .Grapheme && !sel.empty() { if right { sel.end() } else { sel.start() } }
+                        else { ui.edit_step(t.doc.text(), 0, t.doc.len(), sel.caret, right, unit) }
+                    report_place(mut t, next, extend)
+                }
+                .Delete { unit, right } => {
+                    if sel.empty() {
+                        t.selection.anchor = if unit is .Line { at }
+                            else { ui.edit_step(t.doc.text(), 0, t.doc.len(), sel.caret, right, unit) }
+                    }
+                    report_insert(mut t, "")
+                }
+                .Pass => match key {
+                    .Enter => report_insert(mut t, "\n")
+                    .Space => report_insert(mut t, " ")
+                    .Up | .Down => report_place(mut t, at, event.mods.shift)
+                    _ => ()
+                }
+            }
+        }
+        _ => ()
+    }
+    if host != 0 && t.focused {
+        let _ = ui.WindowHost.set_ime_cursor(host, [report_ime(t, rect)])
+    }
+}
+
+// Reuse the editor's registered fonts, grapheme measurement and bidi stops
+// without tokenizing report text as SQL. Preview and edit use the same runs.
+priv fn report_rows(text: view str, width: f32, fonts: EditorFonts, mut v: ui.View<Msg>) -> Vec<EditorLine> {
+    let rows: Vec<EditorLine> = []
+    let space = std.num.max(1.0, v.measure_text("M", ui.Font.sized(14.0, fonts.regular)))
+    let m = EditorMetrics { size: 14.0, face: fonts.regular, fonts, space, line: 20.0, width,
+        map: 0.0, rows: 6, capacity: 0, gutter: 0.0, wrap: true }
+    let at: u64 = 0
+    loop {
+        let r = EditorLine { pos: EditorPosition {}, offsets: [at], x: [0.0], last: at, folded: false, continued: false }
+        let x: f32 = 0.0
+        while at < text.len() && text.byte(at) != '\n' {
+            let next = std.text.next_grapheme(text, at)
+            let step = editor_advance(text, at, next, x, m, mut v)
+            if x > 0.0 && x + step > width { r.continued = true; break }
+            x += step
+            r.x.push(x)
+            r.offsets.push(next)
+            at = next
+        }
+        r.last = at
+        editor_shape(text, m, mut r, mut v)
+        rows.push(move r)
+        if at == text.len() { break }
+        if text.byte(at) == '\n' { at += 1 }
+    }
+    move rows
+}
+
+priv fn report_line(text: str, r: EditorLine, fonts: EditorFonts, left: f32, y: f32, p: Palette, mut v: ui.View<Msg>) {
+    let i: u64 = 0
+    let x = left
+    while i + 1 < r.offsets.len() {
+        let start = r.offsets[i]
+        if text.byte(start) == '\t' { i += 1; x = left + r.x[i]; continue }
+        let face = editor_face_at(fonts, text, start, fonts.regular)
+        let j = i + 1
+        while j + 1 < r.offsets.len() && text.byte(r.offsets[j]) != '\t' &&
+            editor_face_at(fonts, text, r.offsets[j], fonts.regular) == face { j += 1 }
+        let value = text[start..r.offsets[j]]
+        let font = ui.Font.sized(14.0, face)
+        let width = v.measure_text(value, font)
+        let _ = v.paint_text(value, ui.PaintText { at: ui.Rect.new(x, y, width, 20.0), font, color: p.ink })
+        x += width
+        i = j
+    }
+}
+
+priv fn report_preview(text: str, width: f32, fonts: EditorFonts, p: Palette, mut v: ui.View<Msg>) {
+    let rows = report_rows(text, width - 24.0, fonts, mut v)
+    v.col("description", ui.Box { h: .Fixed { pt: 20.0 * rows.len().to_f32() + 20.0 },
+        style: v.style(ui.Style { bg: .Some(p.panel), radius: 7.0, clip_children: true }) }) { mut v =>
+        for i in 0..rows.len() { report_line(text, rows[i], fonts, 10.0, 10.0 + 20.0 * i.to_f32(), p, mut v) }
+    }
+    v.describe(ui.READ_ONLY, text)
+}
+
+priv fn report_description(t: ReportText, width: f32, fonts: EditorFonts, p: Palette, mut v: ui.View<Msg>) {
+    let text = t.doc.text()
+    let rows = report_rows(text, width - 26.0, fonts, mut v)
+    let row: u64 = 0
+    while row + 1 < rows.len() && rows[row + 1].offsets[0] <= t.selection.caret { row += 1 }
+    let last = std.num.max(rows.len(), 6) - 6
+    let first = std.num.min(last, t.scroll ?? (std.num.max(row, 5) - 5))
+    let caret_x = rows[row].x[editor_stop(rows[row], t.selection.caret)]
+    let compose_font = ui.Font.sized(14.0, text_face(fonts, t.preedit, fonts.regular))
+    let compose_x = if t.preedit.is_empty() { 0.0 } else { v.measure_text(t.preedit[0..t.compose_at], compose_font) }
+    v.col("description", ui.Box { h: .Fixed { pt: 136.0 },
+        style: v.style(ui.Style { border: .Some(if t.focused { p.accent } else { p.border }), border_w: 1.0,
+            bg: .Some(p.panel), radius: 7.0, clip_children: true }) }) { mut v =>
+        desktop_multiline(mut v, "Description", text)
+        for i in first..std.num.min(first + 6, rows.len()) {
+            let r = rows[i]
+            let y = 8.0 + (i - first).to_f32() * 20.0
+            let a = r.x[editor_stop(r, t.selection.start())]
+            let b = r.x[editor_stop(r, t.selection.end())]
+            if a != b {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(10.0 + std.num.min(a, b), y, (a - b).abs(), 20.0), fill: p.active })
+            }
+            report_line(text, r, fonts, 10.0, y, p, mut v)
+            if i == row && t.focused {
+                let x = 10.0 + caret_x
+                if !t.preedit.is_empty() {
+                    let w = v.measure_text(t.preedit, compose_font)
+                    let rect = ui.Rect.new(x, y, w, 20.0)
+                    let _ = v.paint_rect(ui.PaintRect { at: rect, fill: p.active })
+                    let _ = v.paint_text(t.preedit, ui.PaintText { at: rect, color: p.accent, font: compose_font })
+                    x += compose_x
+                }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 1.5, 1.5, 17.0), fill: p.accent })
+            }
+        }
+        if text.is_empty() && t.preedit.is_empty() {
+            let _ = v.paint_text("Describe the issue or feature request in detail", ui.PaintText {
+                at: ui.Rect.new(13.0, 8.0, width - 24.0, 20.0), color: p.muted, font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        }
+        if last > 0 {
+            let h = std.num.max(12.0, 720.0 / rows.len().to_f32())
+            let y = 8.0 + (120.0 - h) * first.to_f32() / last.to_f32()
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(width - 8.0, y, 3.0, h), fill: p.muted, radius: 1.5 })
+        }
+    }
+    v.on_input { move event =>
+        let at: u64 = 0
+        match event.kind {
+            .Down { .. } | .Move => {
+                if event.kind is .Move && !t.dragging { return .Pass }
+                let y = std.num.min(first + (std.num.max(0.0, event.y - 8.0) / 20.0).to_u64(), rows.len() - 1)
+                at = editor_nearest(rows[y], event.x - 10.0)
+            }
+            .Wheel { dy, .. } => {
+                if last == 0 || (dy > 0.0 && first == last) || (dy < 0.0 && first == 0) { return .Pass }
+                at = if dy > 0.0 { std.num.min(first + 2, last) } else { std.num.max(2, first) - 2 }
+            }
+            .Key { key, .. } => {
+                match ui.edit_key(key, event.mods) {
+                    .Move { unit: .Line, right, .. } | .Delete { unit: .Line, right } =>
+                        at = if right { rows[row].last } else { rows[row].offsets[0] }
+                    .Pass => {
+                        if t.preedit.is_empty() && (event.mods.cmd || event.mods.ctrl || !(key is .Enter | .Space | .Up | .Down)) { return .Pass }
+                        let y = if key is .Up { std.num.max(1, row) - 1 } else { std.num.min(row + 1, rows.len() - 1) }
+                        at = editor_nearest(rows[y], caret_x)
+                    }
+                    _ => ()
+                }
+            }
+            .Text { .. } | .Composing { .. } | .Focus | .Blur | .Up { .. } | .Cancel => ()
+            _ => return .Pass
+        }
+        let visible = std.num.min(5, std.num.max(row, first) - first)
+        let rect = ui.Rect.new(event.rect.x + 10.0 + caret_x + compose_x, event.rect.y + 8.0 + visible.to_f32() * 20.0, 1.5, 20.0)
+        .Send(settings_message(.Feedback { action: .Description { event: move event, at, rect } }))
+    }
+}

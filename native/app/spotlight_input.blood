@@ -1,0 +1,223 @@
+namespace pond
+
+priv const SPOTLIGHT_ROW: f32 = 36.0
+priv const SPOTLIGHT_HEADING: f32 = SPOTLIGHT_ROW
+
+priv fn spotlight_field_id() -> ui.Id {
+    ui.key("root").child("dialog").child("center").child("panel").child("value")
+}
+
+priv fn spotlight_help(s: State) -> bool {
+    s.dialog.spotlight.page == .Home && !s.dialog.value.trim().ends_with("?")
+}
+
+priv fn spotlight_heading(entries: Vec<Command>, index: u64) -> bool {
+    index == 0 || entries[index].group != entries[index - 1].group
+}
+
+priv fn spotlight_reveal(mut d: Dialog) {
+    if d.choice >= d.spotlight.entries.len() { return }
+    let top = d.spotlight.list.rows.top(d.choice)
+    let bottom = d.spotlight.list.rows.top(d.choice + 1)
+    let next = std.num.clamp(d.spotlight.list.offset(), bottom - d.spotlight.list.view, top)
+    let _ = d.spotlight.list.scroll_to(next)
+}
+
+priv fn spotlight_resize(mut s: State) {
+    // Header, outer margins and fixed controls leave the list its viewport.
+    let room = s.live_height - 227.0 - if spotlight_help(s) { 28.0 } else { 0.0 }
+    let limit = ui.engine.units(std.num.clamp(room, 96.0, 564.0))
+    let rows = s.dialog.spotlight.list.rows
+    // Leave complete rows below the search field at the minimum window size.
+    s.dialog.spotlight.list.view = if rows.total() <= limit { rows.total() } else { rows.seek(limit + 1).top }
+    spotlight_reveal(mut s.dialog)
+}
+
+priv fn spotlight_announce(s: State) needs { ui.WindowHost } {
+    if s.host == 0 { return }
+    let count = s.dialog.spotlight.entries.len()
+    let index = s.dialog.choice
+    let text = if index < count {
+        let item = s.dialog.spotlight.entries[index]
+        "${item.group}, ${spotlight_title(item)} ${item.hint}, ${index + 1} of $count"
+    } else { "Nothing found" }
+    let _ = ui.WindowHost.a11y_announce(s.host, text, 1)
+}
+
+// The view and activation share one list. Neither pointer movement nor
+// keyboard traversal re-ranks the catalog under an existing selection.
+priv fn spotlight_refresh(mut s: State, preserve: bool) needs { ui.WindowHost } {
+    let entries = spotlight_entries(s)
+    let count = entries.len()
+    let choice: u64 = 0
+    let heights: Vec<i64> = []
+    let offset = s.dialog.spotlight.list.offset()
+    let visible = s.dialog.spotlight.list.shown()
+    let following = visible.first <= s.dialog.choice && s.dialog.choice < visible.end
+    let value = s.dialog.value.trim()
+    let prefer_exact = s.dialog.spotlight.page is .Home | .Queries && !value.starts_with("&") && !value.starts_with("/")
+    for i in 0..count {
+        let header = if spotlight_heading(entries, i) { SPOTLIGHT_HEADING } else { 0.0 }
+        heights.push(ui.engine.units(SPOTLIGHT_ROW + header))
+        // Enter on a saved "Comparison" should reopen it even though the
+        // "New Comparison" action is in an earlier group. Explicit file
+        // and query modes keep their most recently used item selected.
+        if !preserve && prefer_exact && entries[i].rank >= 6.0 && entries[i].rank > entries[choice].rank { choice = i }
+        if preserve && s.dialog.choice < s.dialog.spotlight.entries.len() {
+            let old = s.dialog.spotlight.entries[s.dialog.choice]
+            if entries[i].group == old.group && entries[i].label == old.label && entries[i].hint == old.hint { choice = i }
+        }
+    }
+    s.dialog.spotlight.entries = move entries
+    s.dialog.spotlight.list = ui.VList.from(count, 0, heights, Vec.filled<bool>(count, false), 0.0, 0.0)
+    s.dialog.choice = choice
+    spotlight_resize(mut s)
+    if preserve {
+        let _ = s.dialog.spotlight.list.scroll_to(offset)
+        if following { spotlight_reveal(mut s.dialog) }
+    } else { spotlight_announce(s) }
+}
+
+priv fn spotlight_open(mut s: State) needs { ui.WindowHost } {
+    show_dialog(mut s, "spotlight")
+    let tab = s.tabs[s.active]
+    if !s.settings.open && tab.meta.info.kind == "comparison" && tab.meta.compare.pane is "pick_a" | "pick_b" {
+        s.dialog.spotlight.page = .Sources
+        s.dialog.spotlight.compare_right = .Some(tab.meta.compare.pane == "pick_b")
+    }
+    spotlight_refresh(mut s, false)
+}
+
+priv fn spotlight_resume(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.settings.open {
+        if s.remote.open || s.exporting.open || !s.dialog.kind.is_empty() || !s.picker.kind.is_empty() { return }
+        // These launchers are unmounted while Spotlight owns keyboard focus.
+        // Recompute the guide path in case the window was resized meanwhile.
+        let workspace = ui.key("root").child("body").child("workspace")
+        let tab = s.tabs[s.active]
+        if tab.meta.info.kind == "guide" {
+            let guide = workspace.child("start").child("center").child("guide")
+            let container = if guide_wide(s, s.live_width) { guide.child("shortcuts") } else { guide }
+            cmds.focus(container.child("resources").child("go"))
+        } else if tab.meta.info.kind == "comparison" && tab.meta.compare.pane is "pick_a" | "pick_b" {
+            cmds.focus(workspace.child("comparison").child("picker").child("header").child("spotlight"))
+        } else { focus_script(mut s, mut cmds) }
+        return
+    }
+    match s.settings.page {
+        .Preferences => cmds.focus(settings_search_id())
+        .Report => {
+            if s.settings.report.review.is_some() { cmds.focus(ui.key("root").child("feedback").child("actions").child("edit")) }
+            else { s.settings.report.description.focused = true; cmds.focus(settings_description_id()) }
+        }
+        .WhatsNew => settings_focus(s, .Release { index: s.settings.release }, mut cmds)
+    }
+}
+
+priv fn spotlight_activate(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if s.dialog.kind != "spotlight" || index >= s.dialog.spotlight.entries.len() { return }
+    let msg = s.dialog.spotlight.entries[index].msg.clone()
+    spotlight_send(mut s, move msg, mut cmds)
+}
+
+priv fn spotlight_send(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost } {
+    if msg is .SpotlightNav { .. } { cmds.send(move msg); return }
+    close_dialog(mut s)
+    if s.settings.open && !(msg is .Settings { .. }) { settings_leave(mut s, true) }
+    // New Comparison from the palette starts blank. The explorer's Compare
+    // command still initializes both sides from its multi-selection.
+    if msg is .NewComparison { s.tree.selected.clear() }
+    if msg is .Edit { action: .Format } && s.tabs[s.active].meta.info.kind != "script" {
+        s.status = if s.tabs[s.active].meta.info.kind == "guide" { "No active tab" }
+            else { "Format SQL is only available in SQL script tabs" }
+        return
+    }
+    // Actions that mount a new field (settings, find, rename, …) request
+    // focus in their own update. Do not overwrite that request on dismissal.
+    if msg is .Run | .RunCurrent | .Save | .Theme | .Fullscreen | .RefreshCatalog | .Close | .Switch { .. } |
+        .Tab { .. } | .Edit { action: .Format | .Fix { .. } | .Open { panel: .Issues } } |
+        .Library { action: .PinScript { .. } | .Import | .Export | .ExportAll } | .Files { action: .Open | .Folder } |
+        .Settings { action: .Toggle { .. } | .Docs | .Issues | .GitHub } {
+        spotlight_resume(mut s, mut cmds)
+    }
+    cmds.send(move msg)
+}
+
+priv fn spotlight_update(mut s: State, move action: SpotlightAction, mut cmds: ui.Cmds<Msg>)
+    needs { Duck, std.sys.Clock, ui.WindowHost } {
+    if s.dialog.kind != "spotlight" { return }
+    s.dialog.spotlight.chord_until = 0
+    let count = s.dialog.spotlight.entries.len()
+    match move action {
+        .Shortcut { quick } => { spotlight_send(mut s, spotlight_quick(quick), mut cmds); return }
+        .Page { page } => {
+            s.dialog.spotlight.page = page
+            s.dialog.value = ""
+        }
+        .Mode { prefix } => s.dialog.value = move prefix
+        .Create { name } => {
+            if name.contains("/") || name.contains("\\") || name.contains("\0") {
+                s.dialog.error = "Enter a query name without slashes."
+                return
+            }
+            if s.settings.open { settings_leave(mut s, true) }
+            let language = script_language(name)
+            let title = std.text.strip_suffix(name, script_extension(language)) ?? name.clone()
+            new_script(mut s, title, "", language)
+            return
+        }
+        .Step { by } => {
+            if count == 0 { return }
+            let index = s.dialog.choice.to_i64() + by
+            s.dialog.choice = if by == -1 && index < 0 { count - 1 }
+                else if by == 1 && index >= count.to_i64() { 0 }
+                else { std.num.clamp(index, 0, count.to_i64() - 1).to_u64() }
+            spotlight_reveal(mut s.dialog)
+            spotlight_announce(s)
+            cmds.focus(spotlight_field_id())
+            return
+        }
+        .Wheel { delta } => { let _ = s.dialog.spotlight.list.scroll_by(delta); return }
+        .Scroll { ratio } => {
+            let span = s.dialog.spotlight.list.rows.total() - s.dialog.spotlight.list.view
+            let _ = s.dialog.spotlight.list.scroll_to((span.to_f32() * ratio).to_i64())
+            cmds.focus(spotlight_field_id())
+            return
+        }
+        .Focus => { cmds.focus(spotlight_field_id()); return }
+    }
+    s.dialog.error = ""
+    spotlight_refresh(mut s, false)
+    cmds.focus(spotlight_field_id())
+}
+
+priv fn spotlight_step(by: i64) -> Msg { spotlight_nav(.Step { by }) }
+
+priv fn spotlight_keys(s: State, mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let alt = ui.Mods { cmd: true, opt: true }
+    let page = std.num.max(1, (ui.engine.points(s.dialog.spotlight.list.view) / SPOTLIGHT_ROW).to_i64() - 1)
+    v.key(.Escape, none, if s.dialog.spotlight.page == .Home { .Dismiss } else { spotlight_nav(.Page { page: .Home }) })
+    v.key(.Char { ch: 'k' }, ctrl, .Dismiss)
+    v.key(.Down, none, spotlight_step(1))
+    v.key(.Up, none, spotlight_step(-1))
+    v.key(.Tab, none, spotlight_step(1))
+    v.key(.Tab, ui.Mods { shift: true }, spotlight_step(-1))
+    v.key(.PageDown, none, spotlight_step(page))
+    v.key(.PageUp, none, spotlight_step(-page))
+    v.key(.Enter, none, .Confirm)
+    v.key(.Char { ch: 'n' }, alt, spotlight_nav(.Shortcut { quick: .Query }))
+    v.key(.Char { ch: 'c' }, alt, spotlight_nav(.Shortcut { quick: .Comparison }))
+    v.key(.Char { ch: 'f' }, alt, spotlight_nav(.Shortcut { quick: .Folder }))
+    v.key(.Char { ch: 'f' }, ctrl, spotlight_nav(.Shortcut { quick: .File }))
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, spotlight_nav(.Shortcut { quick: .Format }))
+    v.key(.Char { ch: 'd' }, alt, spotlight_nav(.Shortcut { quick: .Remote }))
+    if s.dialog.spotlight.chord_until != 0 { editor_chord_keys(mut v) }
+    else {
+        v.key(.Char { ch: 'd' }, ctrl, spotlight_nav(.Shortcut { quick: .File }))
+        v.key(.Char { ch: 'i' }, ctrl, spotlight_nav(.Shortcut { quick: .Import }))
+        v.key(.Char { ch: ',' }, ctrl, .Settings { action: .Open })
+    }
+}
+

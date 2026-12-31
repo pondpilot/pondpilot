@@ -1,0 +1,53 @@
+namespace pond
+
+// The UI spends most of its time inside the native event loop. It cannot
+// lend a PoolTasks token to long-lived receivers, especially on a single
+// CPU. Each worker therefore owns a joinable thread and its channel ends.
+priv linear struct Worker<Job, Reply> {
+    jobs: std.sync.Receiver<Job>
+    replies: std.sync.Sink<Reply>
+}
+
+priv fn release_worker<Job: std.Portable, Reply: std.Portable>(move worker: Worker<Job, Reply>) {
+    let Worker { jobs, replies } = move worker
+    std.sync.Receiver.release(move jobs)
+    std.sync.Sink.release(move replies)
+}
+
+priv linear struct WorkerThread<Job, Reply> {
+    jobs: std.sync.Channel<Job>
+    replies: std.sync.Channel<Reply>
+    thread: std.sys.Thread<()>
+}
+
+priv fn start_worker<Job: std.Portable, Reply: std.Portable>(
+    name: str, entry: (move Worker<Job, Reply>) -> ()
+) -> Option<WorkerThread<Job, Reply>> needs { std.sys.Threads, std.sys.Stdio } {
+    let jobs = std.sync.Channel.new<Job>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    let inbox = jobs.with_receiver { receiver => receiver.share() }
+    let ends = Worker { jobs: move inbox, replies: replies.sink() }
+    let options = std.sys.Thread.Options { name: .Some(name.clone()) }
+    match std.sys.Thread.spawn(move ends, options, entry) {
+        .Ok(handle) => .Some(WorkerThread { jobs: move jobs, replies: move replies, thread: move handle })
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move err
+            release_worker(move arg)
+            std.sync.Channel.release(move jobs)
+            std.sync.Channel.release(move replies)
+            std.sys.Stdio.eprintln("Could not start the $name worker.")
+            .None
+        }
+    }
+}
+
+priv fn finish_worker<Job: std.Portable, Reply: std.Portable>(move worker: WorkerThread<Job, Reply>) {
+    let WorkerThread { jobs, replies, thread } = move worker
+    // Wake blocked receivers and senders before joining, including when the
+    // window closes with a full reply queue.
+    jobs.close()
+    replies.close()
+    std.sys.Thread.join(move thread)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move replies)
+}

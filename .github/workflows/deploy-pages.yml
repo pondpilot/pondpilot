@@ -8,6 +8,9 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'native/**'
+      - '.github/workflows/native*.yml'
   # PR's run on the workflow_run event for security reasons
   workflow_run:
     workflows: ['Lint, Build & Test']

@@ -1,0 +1,490 @@
+namespace pond
+
+priv extern service RemoteDriver {
+    fn begin(anchor: u64, test_only: bool, kind: std.ffi.CStr, alias: std.ffi.CStr,
+        target: std.ffi.CStr, storage: std.ffi.CStr, oauth: std.ffi.CStr,
+        create_sql: std.ffi.CStr, attach_sql: std.ffi.CStr,
+        first: std.ffi.CStr, second: std.ffi.CStr, third: std.ffi.CStr) -> u64 = "pond_remote_begin"
+    fn again(handle: u64, disconnect: bool) -> bool = "pond_remote_again"
+    fn poll(handle: u64) -> u32 = "pond_remote_poll"
+    fn cancel(handle: u64) = "pond_remote_cancel"
+    fn close(handle: u64) = "pond_remote_close"
+    fn live(handle: u64) -> bool = "pond_remote_live"
+    fn catalogs(handle: u64) -> u64 = "pond_remote_catalogs"
+    fn catalog(handle: u64, row: u64, mut dst: [u8]) -> i64 = "pond_remote_catalog"
+}
+
+priv struct RemoteLink {
+    alias: str
+    handle: u64
+    catalogs: Vec<str> = []
+    via_proxy: bool = false
+    cleanup: bool = false
+}
+
+priv struct RemoteState {
+    open: bool = false
+    busy: bool = false
+    live: Vec<RemoteLink> = []
+    draft: RemoteSource = RemoteSource {}
+    input: RemoteInput = RemoteInput {}
+    selected: u64 = std.u64.MAX
+    details: bool = false
+    confirm: str = ""
+    search: str = ""
+    focus: str = ""
+    selection: ui.FieldSelection = ui.FieldSelection {}
+    notice: str = ""
+    failed: bool = false
+    operation: str = ""
+    handle: u64 = 0
+    started: u64 = 0
+    cancelled: bool = false
+    timed_out: bool = false
+    via_proxy: bool = false
+    typed: bool = false
+    // Bytes to download before this connector works, or 0.
+    download: u64 = 0
+}
+
+priv enum RemoteAction {
+    Open, Close, Back, Poll, Test, Connect, Cancel, Disconnect, Refresh, Forget, Confirm, Keep
+    Choose { kind: str }
+    Manage { index: u64 }
+    Field { name: str, value: str }
+    Private { name: str, event: ui.InputEvent }
+    Clear { name: str }
+    Search { value: str }
+    CopyName { value: str }
+    CopyEndpoint
+}
+
+priv fn remote_link(r: RemoteState, alias: str) -> u64 {
+    for i in 0..r.live.len() { if same_name(r.live[i].alias, alias) { return i } }
+    std.u64.MAX
+}
+
+priv fn remote_connected(r: RemoteState, alias: str) -> bool { remote_link(r, alias) < r.live.len() }
+
+// A MotherDuck connection's display alias differs from the databases that
+// its token exposes. Table filters must check the actual attached catalogs.
+priv fn remote_catalog_connected(r: RemoteState, catalog: str) -> bool {
+    for link in r.live {
+        if (link.catalogs.any { name => same_name(name, catalog) }) { return true }
+    }
+    false
+}
+
+priv fn remote_reset(mut r: RemoteState, open: bool) {
+    let links = std.mem.take(mut r.live)
+    r = RemoteState { open, live: move links }
+}
+
+priv fn remote_alert(mut r: RemoteState, text: str, failed: bool) {
+    r.notice = text.clone()
+    r.failed = failed
+}
+
+priv fn remote_error(code: u32, kind: str) -> str {
+    match code {
+        2 => "Access denied. Check your credentials and permissions."
+        3 => if kind == "quack" {
+            "Quack request failed. Check the address and confirm the server supports Quack protocol 3."
+        } else { "Cannot reach the server. Check the endpoint and network." }
+        4 => "Connection timed out. Check the server and try again."
+        5 => "That name or database is already attached."
+        6 | 13 => "${remote_title(kind)} support could not load. Remove it under Extensions in Settings, then connect again to download it."
+        7 => "TLS verification failed. Check the certificate and host name."
+        8 => "File missing or unreadable. Check the path and format."
+        9 => "Operation cancelled."
+        10 => "Cleanup incomplete. Retry disconnect before reconnecting."
+        12 => "Access is restricted. Check the endpoint and allowed paths."
+        18 => "Another query is still running. Wait for it, then connect again."
+        14 => "Check the data directory. It must contain all manifest and data files."
+        15 => "A signed DuckDB extension for HTTPFS is unavailable. Reinstall PondPilot."
+        17 => "This workspace already uses another MotherDuck token. Reopen it to switch."
+        16 => "A signed DuckDB extension for Avro is unavailable. Reinstall PondPilot."
+        _ => "Connection failed. Check the endpoint, format and credentials."
+    }
+}
+
+priv fn remote_begin(db: u64, r: RemoteState) -> u64 needs { RemoteDriver } fails { std.Malformed } {
+    let d = r.draft
+    let pair = d.auth == "oauth2" || d.auth == "sigv4"
+    let aws = d.auth == "sigv4"
+    let plan = remote_plan(d, aws && !r.input.session.is_empty(), r.via_proxy)
+    provide { std.mem.Arena } {
+        RemoteDriver.begin(db, r.operation == "test", std.ffi.CStr.from_str(plan.kind)?,
+            std.ffi.CStr.from_str(d.alias)?, std.ffi.CStr.from_str(plan.target)?,
+            std.ffi.CStr.from_str(plan.storage)?, std.ffi.CStr.from_str(plan.oauth)?,
+            std.ffi.CStr.from_str(plan.create)?, std.ffi.CStr.from_str(plan.attach)?,
+            std.ffi.CStr.from_str(if pair { r.input.id } else { r.input.secret })?,
+            std.ffi.CStr.from_str(if pair { r.input.secret } else { "" })?,
+            std.ffi.CStr.from_str(if aws { r.input.session } else { "" })?)
+    }
+}
+
+priv fn remote_catalogs(handle: u64) -> Vec<str> needs { RemoteDriver } {
+    let names: Vec<str> = []
+    let buf = Vec.filled<u8>(256, 0)
+    for i in 0..RemoteDriver.catalogs(handle) {
+        let n = RemoteDriver.catalog(handle, i, mut buf.items.slice_mut(0, buf.len()))
+        if n < 1 { continue }
+        if n.to_u64() > buf.len() {
+            buf = Vec.filled<u8>(n.to_u64(), 0)
+            if RemoteDriver.catalog(handle, i, mut buf.items.slice_mut(0, n.to_u64())) != n { continue }
+        }
+        names.push(std.text.from_utf8_slice(buf.view_of()[..n.to_u64()]) ?? "")
+    }
+    move names
+}
+
+priv fn remote_problem(s: State, d: RemoteSource) -> str {
+    let error = remote_validate(d, s.remote.input)
+    if !error.is_empty() { return move error }
+    for i in 0..s.remotes.len() {
+        if i == s.remote.selected { continue }
+        let saved = s.remotes[i]
+        if same_name(saved.alias, d.alias) { return "This alias is already saved." }
+        if d.kind == "motherduck" && saved.kind == "motherduck" { return "Reconnect the saved MotherDuck account." }
+        if remote_connected(s.remote, saved.alias) && saved.kind == d.kind &&
+            remote_target(saved, false) == remote_target(d, false) &&
+            (d.kind != "iceberg" || d.warehouse == saved.warehouse) { return "That source is connected already." }
+    }
+    for table in s.tables {
+        if same_name(d.alias, table.catalog) || (table.schema == "main" && same_name(d.alias, table.name)) {
+            return "This name is already in use in the workspace."
+        }
+    }
+    ""
+}
+
+// An offline draft can be renamed. A disconnect or removal must always
+// target the selected saved source, even while the draft is invalid.
+priv fn remote_selected(s: State) -> u64 {
+    if s.remote.selected >= s.remotes.len() { return std.u64.MAX }
+    remote_link(s.remote, s.remotes[s.remote.selected].alias)
+}
+
+priv fn remote_start(mut s: State, op: str) needs { RemoteDriver, std.sys.Clock } {
+    let handle: u64 = 0
+    s.remote.operation = op.clone()
+    s.remote.cancelled = false
+    s.remote.timed_out = false
+    s.remote.confirm = ""
+    if op == "connect" || op == "test" {
+        let d = remote_clean(s.remote.draft)
+        let error = remote_problem(s, d)
+        if !error.is_empty() { remote_alert(mut s.remote, error, true); return }
+        s.remote.draft = move d
+        if s.remote.download > 0 {
+            let kind = s.remote.draft.kind.clone()
+            let total = s.remote.download
+            plugin_queue(mut s, kind, total, .Remote { op: op.clone() })
+            remote_alert(mut s.remote, "", false)
+            return
+        }
+        s.remote.via_proxy = s.remote.draft.proxy == "manual"
+        handle = remote_begin(s.db, s.remote) ?? 0
+    } else {
+        let i = remote_selected(s)
+        if i >= s.remote.live.len() { return }
+        handle = s.remote.live[i].handle
+        if !RemoteDriver.again(handle, op != "refresh") { handle = 0 }
+    }
+    if handle == 0 { remote_alert(mut s.remote, "Could not start the connection worker.", true); return }
+    s.remote.busy = true
+    s.remote.handle = handle
+    s.remote.started = std.sys.Clock.now()
+    s.remote.focus = ""
+    remote_alert(mut s.remote, "", false)
+}
+
+priv fn remote_forget(mut s: State) {
+    let index = s.remote.selected
+    if index >= s.remotes.len() { return }
+    let _ = s.remotes.remove(index) catch { NotFound {} => return }
+    s.dirty = true
+    remote_reset(mut s.remote, false)
+    s.status = "Connection removed"
+}
+
+priv fn remote_store(mut s: State) {
+    let index = s.remote.selected
+    if index < s.remotes.len() {
+        s.remotes[index] = s.remote.draft.clone()
+    } else {
+        s.remote.selected = s.remotes.len()
+        s.remotes.push(s.remote.draft.clone())
+    }
+    s.dirty = true
+    s.remote.input = RemoteInput {}
+    s.remote.search = ""
+}
+
+// Only one request at a time can modify the wizard. A live handle remains
+// owned by its link throughout refresh and disconnect, including on failure.
+priv fn remote_poll(mut s: State) needs { RemoteDriver, std.sys.Clock } {
+    if !s.remote.busy { return }
+    let h = s.remote.handle
+    let op = s.remote.operation
+    let code = RemoteDriver.poll(h)
+    if code == 0 {
+        let limit: u64 = if op == "test" { 10000000000 } else { 30000000000 }
+        if !s.remote.cancelled && op != "disconnect" && op != "forget" &&
+            std.sys.Clock.now() - s.remote.started > limit {
+            s.remote.timed_out = true
+            s.remote.cancelled = true
+            RemoteDriver.cancel(h)
+        }
+        return
+    }
+    let fresh = op == "test" || op == "connect"
+    let live = RemoteDriver.live(h)
+    if fresh && !live && (code == 3 || code == 4) && !s.remote.cancelled && !s.remote.via_proxy &&
+        s.remote.draft.auth == "none" && s.remote.draft.proxy == "auto" {
+        RemoteDriver.close(h)
+        s.remote.via_proxy = true
+        s.remote.handle = remote_begin(s.db, s.remote) ?? 0
+        if s.remote.handle != 0 { s.remote.started = std.sys.Clock.now(); return }
+        s.remote.busy = false
+        remote_alert(mut s.remote, "Could not start proxy retry.", true)
+        return
+    }
+    s.remote.busy = false
+    s.remote.handle = 0
+    if live {
+        let catalogs = remote_catalogs(h)
+        if fresh {
+            s.remote.live.push(RemoteLink { alias: s.remote.draft.alias.clone(), handle: h,
+                catalogs: move catalogs, via_proxy: s.remote.via_proxy, cleanup: code == 10 })
+            remote_store(mut s)
+        } else {
+            let i = remote_selected(s)
+            if i < s.remote.live.len() {
+                s.remote.live[i].catalogs = move catalogs
+                s.remote.live[i].cleanup = code == 10
+            }
+        }
+    } else {
+        RemoteDriver.close(h)
+        if !fresh {
+            let index = remote_selected(s)
+            if index < s.remote.live.len() { let _ = s.remote.live.remove(index) catch { NotFound {} => return } }
+        }
+    }
+    if !fresh || live { s.refresh_catalog = true }
+    if code == 2 { s.remote.input = RemoteInput {} }
+    if code == 1 && op == "forget" { remote_forget(mut s); return }
+    let text = if code != 1 {
+        remote_error(if s.remote.timed_out { 4 } else { code }, s.remote.draft.kind)
+    } else if op == "test" {
+        if s.remote.via_proxy { "Connection test passed through the proxy." } else { "Connection test passed." }
+    } else if op == "disconnect" {
+        if s.remote.draft.auth == "none" { "Disconnected. Settings are saved for reconnecting." }
+        else { "Disconnected. Re-enter credentials to reconnect." }
+    }
+    else if op == "refresh" { "Catalog refreshed." }
+    else { "Connected. Tables are available in the explorer." }
+    s.status = text.clone()
+    remote_alert(mut s.remote, text, code != 1)
+    if !s.remote.open { remote_reset(mut s.remote, false) }
+}
+
+priv fn remote_finish(mut state: RemoteState) needs { RemoteDriver } {
+    if state.busy && (state.operation == "test" || state.operation == "connect") {
+        RemoteDriver.close(state.handle)
+    }
+    for item in state.live { RemoteDriver.close(item.handle) }
+    state = RemoteState {}
+}
+
+priv fn remote_default_route(mut d: RemoteSource, manual: bool, base: str) {
+    if remote_cloud(d.url) { d.proxy = "direct"; return }
+    if !remote_one(d.kind, ["file", "iceberg", "ducklake"]) || d.auth != "none" { return }
+    if !base.is_empty() && remote_proxy_valid(base) {
+        d.proxy_url = base.clone()
+        if !manual && d.proxy != "manual" { d.proxy = "auto" }
+    }
+}
+
+priv fn remote_manage(mut s: State, index: u64) {
+    if index >= s.remotes.len() || s.remote.busy { return }
+    remote_reset(mut s.remote, true)
+    s.remote.selected = index
+    s.remote.details = true
+    s.remote.draft = s.remotes[index].clone()
+    if s.remote.draft.proxy_url.is_empty() && remote_proxy_valid(s.proxy_url) {
+        s.remote.draft.proxy_url = s.proxy_url.clone()
+    }
+}
+
+priv fn remote_field(mut r: RemoteState, name: str, value: str) {
+    remote_alert(mut r, "", false)
+    // Managed regions change the destination host. The warehouse, data
+    // directory and signing service also determine where authority applies.
+    if remote_one(name, ["url", "endpoint", "oauth", "azure_account", "region",
+        "warehouse", "storage", "service", "ssl"]) {
+        r.input = RemoteInput {}
+    }
+    match name {
+        "alias" => r.draft.alias = value.clone()
+        "url" => {
+            if r.draft.kind == "file" || r.draft.kind == "ducklake" {
+                let url = remote_location(value)
+                if r.draft.url.starts_with("s3://") != url.starts_with("s3://") { r.draft.auth = "none" }
+                if url.starts_with("proxy:") {
+                    r.draft.auth = "none"
+                    r.draft.proxy = "manual"
+                    r.draft.url = remote_location(url[6..])
+                } else { r.draft.url = move url }
+            } else { r.draft.url = value.clone() }
+        }
+        "auth" => {
+            r.input = RemoteInput {}
+            r.draft.auth = value.clone()
+            if value != "none" { r.draft.proxy = "direct" }
+        }
+        "proxy" => r.draft.proxy = value.clone()
+        "proxy_url" => r.draft.proxy_url = value.clone()
+        "endpoint" => r.draft.s3_endpoint = value.clone()
+        "azure_account" => r.draft.azure_account = value.clone()
+        "warehouse" => r.draft.warehouse = value.clone()
+        "endpoint_type" => {
+            r.draft.endpoint_type = value.clone()
+            r.draft.auth = if value == "rest" { "none" } else { "sigv4" }
+            r.draft.proxy = "direct"
+            r.input = RemoteInput {}
+        }
+        "oauth" => r.draft.oauth_uri = value.clone()
+        "region" => r.draft.aws_region = value.clone()
+        "service" => r.draft.aws_service = value.clone()
+        "storage" => r.draft.storage = value.clone()
+        "ssl" => r.draft.disable_ssl = value == "off"
+        "note" => r.draft.note = value.clone()
+        _ => ()
+    }
+}
+
+priv fn remote_private_value(input: RemoteInput, name: str) -> str {
+    if name == "id" { input.id.clone() }
+    else if name == "session" { input.session.clone() }
+    else { input.secret.clone() }
+}
+
+priv fn remote_set_private(mut r: RemoteState, name: str, move value: str) {
+    if name == "id" { r.input.id = move value }
+    else if name == "session" { r.input.session = move value }
+    else { r.input.secret = move value }
+    remote_alert(mut r, "", false)
+}
+
+// Never bind a secret to View.field. Its revision book, native text input,
+// undo stack, accessibility tree and renderer must only ever see bullets.
+priv fn remote_private(mut r: RemoteState, name: str, move event: ui.InputEvent, host: u64) needs { ui.WindowHost } {
+    if event.kind is .Blur {
+        if r.focus == name { r.focus = "" }
+        return
+    }
+    let f = ui.TextField {}
+    f.set(remote_private_value(r.input, name))
+    if r.focus == name { f.select(r.selection.anchor, r.selection.caret) }
+    r.focus = name.clone()
+    match move event.kind {
+        .Text { text } => { let _ = f.commit(text, event.time_ns) }
+        .Down { clicks, .. } => {
+            if clicks > 1 { f.select_all() }
+            else { f.select(f.value.len(), f.value.len()) }
+        }
+        .Key { key, .. } => match ui.edit_key(key, event.mods) {
+            .Paste => {
+                if ui.engine.host_clipboard_read(host) is .Some(text) { let _ = f.paste(text.trim()) }
+            }
+            .SelectAll => f.select_all()
+            .Move { unit, right, extend } => {
+                let at = ui.edit_step(f.value, 0, f.value.len(), f.selection.caret, right, unit)
+                f.select(if extend { f.selection.anchor } else { at }, at)
+            }
+            .Delete { unit, right } => {
+                if f.selection.empty() {
+                    let at = ui.edit_step(f.value, 0, f.value.len(), f.selection.caret, right, unit)
+                    f.select(f.selection.anchor, at)
+                }
+                let _ = f.cut()
+            }
+            .Cut => { let _ = f.cut() }
+            .Pass => if key is .Space { let _ = f.commit(" ", event.time_ns) }
+            _ => ()
+        }
+        _ => ()
+    }
+    r.selection = f.selection
+    remote_set_private(mut r, name, move f.value)
+}
+
+priv fn remote_update(mut s: State, move action: RemoteAction)
+    needs { RemoteDriver, std.sys.Clock, ui.WindowHost } {
+    if plugin_running(s) && s.plugin.next is .Remote { .. } {
+        match action {
+            .Close | .Cancel => {
+                if action is .Close { s.remote.open = false; s.remote.input = RemoteInput {} }
+                s.plugin.cancelled = true
+            }
+            .Open => s.remote.open = true
+            _ => ()
+        }
+        return
+    }
+    if s.remote.busy {
+        match action {
+            .Poll => remote_poll(mut s)
+            .Close | .Cancel => {
+                if action is .Close { s.remote.open = false; s.remote.input = RemoteInput {} }
+                s.remote.cancelled = true
+                RemoteDriver.cancel(s.remote.handle)
+            }
+            .Open => s.remote.open = true
+            _ => ()
+        }
+        return
+    }
+    match move action {
+        .Open | .Back | .Close => remote_reset(mut s.remote, false)
+        .Cancel | .Poll => ()
+        .Choose { kind } => {
+            remote_reset(mut s.remote, true)
+            s.remote.details = true
+            if kind == "quack" || kind == "motherduck" { s.remote.draft.auth = "token" }
+            if kind == "motherduck" { s.remote.draft.alias = "MotherDuck" }
+            s.remote.draft.kind = move kind
+            remote_default_route(mut s.remote.draft, s.proxy_manual, s.proxy_url)
+        }
+        .Manage { index } => remote_manage(mut s, index)
+        .Field { name, value } => { remote_field(mut s.remote, name, value); s.remote.typed = true }
+        .Private { name, event } => remote_private(mut s.remote, name, move event, s.host)
+        .Clear { name } => remote_set_private(mut s.remote, name, "")
+        .Search { value } => s.remote.search = move value
+        .CopyName { value } => {
+            let ok = ui.engine.host_clipboard_write(s.host, value)
+            remote_alert(mut s.remote, if ok { "Qualified name copied." } else { "Clipboard unavailable." }, !ok)
+        }
+        .CopyEndpoint => {
+            if remote_selected(s) >= s.remote.live.len() { return }
+            let url = remote_public_url(s.remotes[s.remote.selected])
+            if url.is_empty() { return }
+            let ok = ui.engine.host_clipboard_write(s.host, url)
+            remote_alert(mut s.remote, if ok { "Endpoint copied." } else { "Clipboard unavailable." }, !ok)
+        }
+        .Test => remote_start(mut s, "test")
+        .Connect => remote_start(mut s, "connect")
+        .Refresh => remote_start(mut s, "refresh")
+        .Disconnect => s.remote.confirm = "disconnect"
+        .Forget => s.remote.confirm = "forget"
+        .Keep => s.remote.confirm = ""
+        .Confirm => {
+            let op = s.remote.confirm.clone()
+            if op == "forget" && remote_selected(s) >= s.remote.live.len() { remote_forget(mut s) }
+            else if op == "disconnect" || op == "forget" { remote_start(mut s, op) }
+        }
+    }
+}

@@ -1,0 +1,118 @@
+namespace pond
+
+// Keep original labels and query names intact. Folding is only for searching
+// and stable alphabetical ties, including decomposed keyboard input.
+priv fn spotlight_fold(text: str) -> str {
+    let lower = std.text.lower(text)
+    let simple = for c in lower.chars() { if c >= 128 { break false } } else { true }
+    if simple { return move lower }
+    let out = ""
+    for c in lower.chars() {
+        if c >= 0x300 && c <= 0x36f { continue }
+        let folded: u32 = match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' => 'a'
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c'
+            'ď' | 'đ' | 'ð' => 'd'
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e'
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g'
+            'ĥ' | 'ħ' => 'h'
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i'
+            'ĵ' => 'j'
+            'ķ' => 'k'
+            'ł' | 'ĺ' | 'ļ' | 'ľ' | 'ŀ' => 'l'
+            'ñ' | 'ń' | 'ņ' | 'ň' => 'n'
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' => 'o'
+            'ŕ' | 'ŗ' | 'ř' => 'r'
+            'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's'
+            'ţ' | 'ť' | 'ŧ' | 'ț' => 't'
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' => 'u'
+            'ŵ' => 'w'
+            'ý' | 'ÿ' | 'ŷ' => 'y'
+            'ź' | 'ż' | 'ž' => 'z'
+            'æ' => { out.push("ae"); continue }
+            'œ' => { out.push("oe"); continue }
+            _ => c
+        }
+        std.text.push_char(mut out, std.text.Char(folded))
+    }
+    move out
+}
+
+// Mirror the reference's match-sorter tiers. The last tier keeps the
+// desktop's ability to find a command by words in a different order.
+priv fn spotlight_rank(label: str, query: str) -> f64 {
+    if query.is_empty() { return 1.0 }
+    if label == query { return 6.0 }
+    if label.starts_with(query) { return 5.0 }
+    if label.contains(" $query") { return 4.0 }
+    if label.contains(query) { return 3.0 }
+    if query.len() > label.len() { return 0.0 }
+    let acronym = ""
+    let first = true
+    let start: u64 = 0
+    let offset: u64 = 0
+    let at: u64 = 0
+    let spread: u64 = 0
+    for c in label.chars() {
+        let separator = c == ' ' || c == '-'
+        if first && !separator { std.text.push_char(mut acronym, c) }
+        first = separator
+        if at < query.len() {
+            let (match_char, length) = ui.utf8_scalar(query, at, query.len())
+            if c == match_char {
+                if at == 0 { start = offset }
+                spread = offset - start
+                at += length
+            }
+        }
+        offset += 1
+    }
+    if acronym.contains(query) { return 2.0 }
+    if at == query.len() { return 1.0 + 1.0 / std.num.max(1, spread).to_f64() }
+    if query.contains(" ") && (query.split(" ").all { word => label.contains(word) }) { return 0.5 }
+    0.0
+}
+
+priv fn spotlight_title(item: Command) -> str {
+    if item.script { "${item.label}${script_extension(item.language)}" } else { item.label.clone() }
+}
+
+priv fn spotlight_sort(mut items: Vec<Command>, by_recent: bool) {
+    items.sort_by(|a: Command, b: Command| -> std.Ordering {
+        if by_recent && a.recent != b.recent { return b.recent.cmp(a.recent) }
+        if !by_recent && a.rank != b.rank { return if a.rank > b.rank { .Less } else { .Greater } }
+        if a.order != b.order { return a.order.cmp(b.order) }
+        if a.label != b.label { return a.label.cmp(b.label) }
+        a.hint.cmp(b.hint)
+    })
+}
+
+priv fn spotlight_group(mut results: Vec<Command>, move items: Vec<Command>, group: str, term: str, recent: bool) {
+    if items.is_empty() { return }
+    let query = spotlight_fold(term)
+    for item in mut items {
+        item.group = group.clone()
+        let title = spotlight_title(item)
+        item.order = spotlight_fold(title)
+        if query.is_empty() { continue }
+        item.rank = if title == term { 7.0 } else { spotlight_rank(item.order, query) }
+        if item.rank == 0.0 && spotlight_alias(item.msg).contains(query) {
+            item.rank = 0.4
+        }
+        if item.rank == 0.0 && !item.hint.is_empty() {
+            let hint = spotlight_fold(item.hint)
+            if hint.contains(query) || "$hint.${item.order}".contains(query) { item.rank = 0.3 }
+        }
+    }
+    if !query.is_empty() { items.retain { item => item.rank > 0.0 } }
+    if recent || !query.is_empty() { spotlight_sort(mut items, recent) }
+    results.append_move(move items)
+}
+
+priv fn spotlight_term(value: str) -> str {
+    let trimmed = value.trim()
+    let start: u64 = if trimmed.starts_with("&") || trimmed.starts_with("/") { 1 } else { 0 }
+    let end = if trimmed.ends_with("?") { trimmed.len() - 1 } else { trimmed.len() }
+    trimmed[start..end].trim()
+}
+

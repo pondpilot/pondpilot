@@ -1,0 +1,199 @@
+namespace pond
+
+test "visual navigation walks back to the first cell of a short wrapped tail" {
+    provide { ui.WindowHost } {
+        let t = tab("", "0123456789abc\n🦆")
+        let m = editor_test_metrics(true, 40.0, 3)
+        let after = EditorPosition { line: 1 }
+        let last = EditorPosition { part: 10 }
+        assert editor_row_step(t, after, false, 1, m, 0) == last
+        assert editor_row_step(t, last, true, 1, m, 0) == after
+        assert editor_input_start(t, 13, m, 0) == last
+        assert editor_row_step(t, after, false, 3, m, 0) == EditorPosition {}
+        assert editor_input_row(t, after, m, 0).offsets == [14, 18]
+    }
+}
+
+priv fn editor_motion(mut s: State, m: EditorMetrics, move kind: ui.InputKind, mods: ui.Mods,
+    x: f32 = 0.0, y: f32 = 0.0) needs { Duck, ui.WindowHost } {
+    let v = ui.View.new<Msg>(32, 900.0, 600.0)
+    let frame = editor_frame(s.tabs[0], m, mut v)
+    let cmds = ui.Cmds.new<Msg>()
+    let event = ui.InputEvent { kind: move kind, x: x + m.gutter, y,
+        rect: ui.Rect.new(0.0, 0.0, m.width + m.gutter, m.line * m.rows.to_f32()), mods, time_ns: 1 }
+    let hit = editor_hit(frame, ui.Id.root(), s.tabs[0].starts.len(), event)
+    editor_input(mut s, move event, hit, mut cmds)
+}
+
+priv fn editor_motion_key(mut s: State, m: EditorMetrics, key: ui.KeyIn, mods: ui.Mods) needs { Duck, ui.WindowHost } {
+    editor_motion(mut s, m, .Key { key, repeat: false }, mods)
+}
+
+test "column selection by keyboard grows, reverses and pages through jagged rows" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let sql = "abcd\nxy\n0\n1234\n5678\nABCD"
+        let s = State { tabs: [tab("", sql)] }
+        let cmds = ui.Cmds.new<Msg>()
+        let m = editor_test_metrics(true, 80.0, 5)
+        let shift = ui.Mods { shift: true }
+        editor_document_command(mut s.tabs[0], .ColumnMode, mut cmds)
+        place(mut s.tabs[0], 2, false)
+        editor_motion_key(mut s, m, .Down, shift)
+        assert s.tabs[0].selection.caret == 2 && s.tabs[0].extra.len() == 1 && s.tabs[0].extra[0].caret == 7
+        editor_motion_key(mut s, m, .PageDown, shift)
+        assert s.tabs[0].selection.caret == 2 && s.tabs[0].extra.len() == 4 && s.tabs[0].extra[3].caret == 17
+        editor_motion_key(mut s, m, .Right, shift)
+        assert editor_copy_text(s.tabs[0]) == "c\n\n3\n7"
+        editor_motion_key(mut s, m, .Down, shift)
+        assert editor_copy_text(s.tabs[0]) == "c\n\n3\n7\nC"
+        editor_motion_key(mut s, m, .Up, shift)
+        editor_motion_key(mut s, m, .PageUp, shift)
+        editor_motion_key(mut s, m, .Left, shift)
+        editor_motion_key(mut s, m, .Left, shift)
+        assert editor_copy_text(s.tabs[0]) == "b\ny"
+        assert s.tabs[0].selection.anchor == 2 && s.tabs[0].selection.caret == 1
+        assert s.tabs[0].extra[0].anchor == 7 && s.tabs[0].extra[0].caret == 6
+        editor_type(mut s.tabs[0], "=", 1)
+        assert s.tabs[0].doc.text() == "a=cd\nx=\n0\n1234\n5678\nABCD"
+        edit(mut s.tabs[0], .Undo)
+        assert s.tabs[0].doc.text() == sql && editor_copy_text(s.tabs[0]) == "b\ny"
+    }
+}
+
+test "column selection through pointer drag covers wrapped rows, folds and auto scroll" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let s = State { tabs: [tab("", "abcdefghij\n12345\n67890\nABCDE")] }
+        let m = editor_test_metrics(true, 40.0, 3)
+        let plain = ui.Mods {}
+        let shift = ui.Mods { shift: true, opt: true }
+        place(mut s.tabs[0], 1, false)
+        editor_motion(mut s, m, .Down { button: .Left, clicks: 1 }, shift, 24.0, 27.0)
+        assert s.dragging && editor_copy_text(s.tabs[0]) == "bc\ngh"
+        editor_motion(mut s, m, .Move, plain, 24.0, 67.0)
+        assert editor_copy_text(s.tabs[0]) == "bc\ngh\n23" && s.tabs[0].drag_step == 1
+        editor_column_scroll(mut s.tabs[0], 0)
+        assert editor_copy_text(s.tabs[0]) == "bc\ngh\n23\n78"
+        editor_column_scroll(mut s.tabs[0], 0)
+        assert editor_copy_text(s.tabs[0]) == "bc\ngh\n23\n78\nBC"
+        editor_motion(mut s, m, .Cancel, plain)
+        assert !s.dragging && s.tabs[0].drag_step == 0
+        editor_motion_key(mut s, m, .Escape, plain)
+        assert s.tabs[0].rectangle.is_none() && s.tabs[0].extra.is_empty()
+        s.tabs[0] = tab("", "SELECT\n    1;\nxyz;\nabc;")
+        editor_toggle_fold(mut s.tabs[0], 0)
+        editor_motion(mut s, m, .Down { button: .Middle, clicks: 1 }, plain, 24.0, 52.0)
+        editor_motion(mut s, m, .Move, plain, 8.0, 2.0)
+        editor_motion(mut s, m, .Up { button: .Middle }, plain, 8.0, 2.0)
+        assert s.tabs[0].hidden == [0] && editor_copy_text(s.tabs[0]) == "EL\nyz\nbc"
+        let last = s.tabs[0].starts[3]
+        assert s.tabs[0].selection.anchor == last + 3 && s.tabs[0].selection.caret == last + 1
+        assert s.tabs[0].extra[1].anchor == 3 && s.tabs[0].extra[1].caret == 1
+    }
+}
+
+test "column selection uses shaped grapheme stops and preserves alternate cursor chords" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let s = State { tabs: [tab("", "    🦆x\n\t🦆y\n    áz")] }
+        let m = editor_test_metrics(false, 120.0, 4)
+        let plain = ui.Mods {}
+        let alt = ui.Mods { shift: true, opt: true }
+        place(mut s.tabs[0], 4, false)
+        editor_motion(mut s, m, .Down { button: .Left, clicks: 1 }, alt, 48.0, 49.0)
+        editor_motion(mut s, m, .Up { button: .Left }, plain, 48.0, 49.0)
+        assert editor_copy_text(s.tabs[0]) == "🦆x\n🦆y\ná"
+        editor_motion_key(mut s, m, .Escape, plain)
+        editor_motion_key(mut s, m, .Escape, plain)
+        place(mut s.tabs[0], 4, false)
+        editor_motion_key(mut s, m, .Down, alt)
+        assert s.tabs[0].selection.caret == 4 && s.tabs[0].extra.len() == 1
+        assert s.tabs[0].extra[0].caret == s.tabs[0].starts[1] + 1
+        editor_motion_key(mut s, m, .Down, ui.Mods { shift: true, cmd: true })
+        assert s.tabs[0].selection.caret == 4 && s.tabs[0].extra.len() == 2
+        assert s.tabs[0].extra[0].caret == s.tabs[0].starts[1] + 1
+        assert s.tabs[0].extra[1].caret == s.tabs[0].starts[2] + 4
+    }
+}
+
+test "visual navigation preserves preferred x, wrap affinity and viewport-only scrolling" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let sql = "  abcdefghijk\nx\n12345\n67890"
+        let s = State { tabs: [tab("", sql)] }
+        let m = editor_test_metrics(true, 40.0, 4)
+        let plain = ui.Mods {}
+        let shift = ui.Mods { shift: true }
+        let alt = ui.Mods { opt: true }
+        let ctrl = ui.Mods { cmd: true }
+        place(mut s.tabs[0], 3, false)
+        editor_motion_key(mut s, m, .End, shift)
+        assert selected(s.tabs[0]) == "bc" && s.tabs[0].end_affinity
+        let v = ui.View.new<Msg>(32, 900.0, 600.0)
+        let frame = editor_frame(s.tabs[0], m, mut v)
+        assert frame.caret.y == 0.0 && frame.caret.x == m.gutter + 40.0
+        editor_motion_key(mut s, m, .End, plain)
+        assert s.tabs[0].selection.caret == 13 && !s.tabs[0].end_affinity
+        for position in [10u64, 2, 0, 2] {
+            editor_motion_key(mut s, m, .Home, plain)
+            assert s.tabs[0].selection.caret == position
+        }
+        place(mut s.tabs[0], 4, false)
+        editor_motion_key(mut s, m, .PageDown, shift)
+        assert s.tabs[0].selection.caret == 13 && s.tabs[0].selection.anchor == 4
+        editor_motion_key(mut s, m, .PageDown, shift)
+        assert s.tabs[0].selection.caret == 20 && s.tabs[0].selection.anchor == 4
+        editor_motion_key(mut s, m, .PageUp, shift)
+        assert s.tabs[0].selection.caret == 13 && s.tabs[0].selection.anchor == 4
+        editor_motion_key(mut s, m, .PageUp, shift)
+        assert s.tabs[0].selection.caret == 4 && s.tabs[0].selection.anchor == 4
+        for key in [ui.KeyIn.Down, .Up] {
+            editor_motion_key(mut s, m, key, ctrl)
+            assert s.tabs[0].part == if key is .Down { 5 } else { 0 }
+        }
+        editor_motion_key(mut s, m, .PageDown, alt)
+        assert s.tabs[0].part == 10
+        editor_motion_key(mut s, m, .PageUp, alt)
+        assert s.tabs[0].part == 0 && s.tabs[0].selection.caret == 4
+    }
+}
+
+test "an eight-row editor pages by six and rectangular selections grow from the origin" {
+    provide { std.sys.Host, Duck, ui.WindowHost } {
+        let input = std.text.repeat("0123456789\n", 199)
+        input.push("0123456789")
+        let s = State { tabs: [tab("", input)] }
+        let m = editor_test_metrics(false, 180.0, 8)
+        let start = s.tabs[0].starts[100] + 8
+        let shift = ui.Mods { shift: true }
+        let alt = ui.Mods { opt: true }
+        assert editor_page_rows(1) == 1 && editor_page_rows(2) == 1 && editor_page_rows(3) == 1
+        for down in [false, true] {
+            let key: ui.KeyIn = if down { .PageDown } else { .PageUp }
+            let end = s.tabs[0].starts[if down { 106 } else { 94 }] + 8
+            editor_select(mut s.tabs[0], start, start)
+            editor_motion_key(mut s, m, key, ui.Mods {})
+            assert s.tabs[0].selection.anchor == end && s.tabs[0].selection.caret == end
+            editor_select(mut s.tabs[0], start, start)
+            editor_motion_key(mut s, m, key, shift)
+            assert s.tabs[0].selection.anchor == start && s.tabs[0].selection.caret == end
+            editor_select(mut s.tabs[0], start, start)
+            s.tabs[0].column_mode = true
+            editor_motion_key(mut s, m, key, shift)
+            assert s.tabs[0].selection.caret == start && s.tabs[0].extra.len() == 6
+            assert s.tabs[0].extra[5].caret == end
+            editor_motion_key(mut s, m, .Right, shift)
+            assert s.tabs[0].selection.anchor == start && s.tabs[0].selection.caret == start + 1
+            assert s.tabs[0].extra[5].anchor == end && s.tabs[0].extra[5].caret == end + 1
+            assert editor_copy_text(s.tabs[0]) == "8\n8\n8\n8\n8\n8\n8"
+            s.tabs[0].column_mode = false
+            editor_select(mut s.tabs[0], start, start)
+            s.tabs[0].first = 10
+            s.tabs[0].reveal = false
+            editor_motion_key(mut s, m, key, alt)
+            assert s.tabs[0].first == if down { 16 } else { 4 }
+            assert s.tabs[0].selection.anchor == start && s.tabs[0].selection.caret == start
+            s.tabs[0].first = if down { 190 } else { 2 }
+            for _ in 0..2 { editor_motion_key(mut s, m, key, alt) }
+            assert s.tabs[0].first == if down { 192 } else { 0 }
+        }
+    }
+}
+

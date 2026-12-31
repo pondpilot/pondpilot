@@ -1,0 +1,104 @@
+namespace pond
+
+priv fn worksheet(source: LocalSource) -> bool {
+    extension(source.path) == "xlsx" && !source.sheet.is_empty()
+}
+
+priv fn workbook_name(source: LocalSource) -> str {
+    if source.workbook.is_empty() { stem(source.path) } else { source.workbook.clone() }
+}
+
+// File actions address the workbook by its path. A sheet remains selectable
+// by its SQL alias for previews, columns, joins and comparison actions.
+priv fn workbook_index(s: State, key: str) -> Option<u64> {
+    if extension(key) != "xlsx" { return .None }
+    let .Some(i) = selected_source(s, key) else { return .None }
+    if worksheet(s.sources[i]) { .Some(i) } else { .None }
+}
+
+priv fn removable_source(s: State, key: str) -> bool {
+    if workbook_index(s, key) is .Some(i) { return s.sources[i].folder.is_empty() }
+    let .Some(i) = source_index(s, key) else { return false }
+    s.sources[i].folder.is_empty() && !worksheet(s.sources[i])
+}
+
+priv fn removal_count(s: State) -> u64 {
+    let count: u64 = 0
+    for key in s.tree.selected { if removable_source(s, key) { count += 1 } }
+    count
+}
+
+priv fn remove_selected_source(mut s: State, key: str) {
+    if !removable_source(s, key) { return }
+    if workbook_index(s, key) is .Some(i) {
+        queue_book_removal(mut s.catalog, s.sources[i], "remove-book")
+    } else { remove_source(mut s, key) }
+}
+
+// Rename all current sheets in the same engine transaction. The map also
+// tells the owner which existing tabs and user bindings to follow on commit.
+priv fn rename_workbook(mut s: State, index: u64, name: str) -> bool {
+    let source = s.sources[index].clone()
+    let old = workbook_name(source)
+    if name == old { return true }
+    if name.is_empty() || name.contains("\0") || (alias_used(s, name) && !same_name(old, name)) {
+        s.dialog.error = "Choose an unused alias."
+        return false
+    }
+    if same_source_path(s.catalog.current.source.path, source.path) ||
+        (s.catalog.queue.any { job => same_source_path(job.source.path, source.path) || job.old == source.path }) {
+        s.dialog.error = "This workbook is updating."
+        return false
+    }
+    let names = reserved_aliases(s)
+    let changes = Map.new<str, str>()
+    for item in s.sources {
+        if !same_source_path(item.path, source.path) { continue }
+        let base = "${name}_${item.sheet}"
+        let alias = if same_name(base, item.alias) { move base } else { available_name(names, base) }
+        let _ = names.insert(std.text.lower(alias))
+        changes.insert(item.alias.clone(), move alias)
+    }
+    source.workbook = name.clone()
+    s.catalog.queue.push(SourceJob { kind: "workbook", old: source.alias.clone(), source: move source, renames: move changes })
+    true
+}
+
+priv fn book_removal(kind: str) -> bool { kind is "remove-book" | "retire-book" | "missing-book" }
+
+priv fn queue_book_removal(mut catalog: Catalog, source: LocalSource, kind: str) {
+    if (catalog.queue.any { job => job.kind == kind && same_source_path(job.source.path, source.path) }) { return }
+    catalog.queue.push(SourceJob { kind: kind.clone(), source: source.clone() })
+}
+
+priv fn queue_missing(mut catalog: Catalog, source: LocalSource) {
+    if worksheet(source) { queue_book_removal(mut catalog, source, "missing-book") }
+    else { catalog.queue.push(SourceJob { kind: "missing", source: source.clone() }) }
+}
+
+priv fn mark_missing(mut s: State, source: LocalSource) {
+    stale_source(mut s, source)
+    let stamp = s.catalog.stamps.get(source.alias) ?? SourceStamp {}
+    stamp.missing = true
+    s.catalog.stamps.insert(source.alias.clone(), move stamp)
+    s.catalog.errors.insert(source.alias.clone(), "File unavailable. Relink to use this source.")
+    s.dirty = true
+}
+
+// The engine removes every view for a workbook in one transaction. Keep
+// aliases and stale previews for a missing file, drop them for an explicit
+// removal or a workbook with no remaining data.
+priv fn finish_book_removal(mut s: State, job: SourceJob) needs { Duck } {
+    let path = job.source.path
+    let sheets: Vec<LocalSource> = []
+    for item in s.sources { if same_source_path(item.path, path) { sheets.push(item.clone()) } }
+    for sheet in sheets {
+        if job.kind == "missing-book" { mark_missing(mut s, sheet) }
+        else { remove_unbound(mut s, sheet.alias, job.kind == "remove-book") }
+    }
+    if job.kind != "missing-book" { s.tree.expanded.retain { key => key != "workbook:$path" } }
+    if job.kind == "remove-book" {
+        s.status = "Removed ${filename(path)} from this workspace"
+        s.catalog.failure = ""
+    }
+}

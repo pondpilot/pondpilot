@@ -1,0 +1,176 @@
+namespace pond
+
+test "spotlight ranks exact names above substrings and supports multiword search" {
+    provide { std.sys.Host } {
+        let s = restore("", "")
+        for name in ["apples", "apple", "green apples"] {
+            let t = document_tab(mut s, "", "", name)
+            push_tab(mut s, move t)
+        }
+        s.dialog.value = "Apple"
+        let matches = spotlight_entries(s)
+        assert matches.len() == 3 && matches[0].label == "apple"
+        s.dialog.value = "but close"
+        assert spotlight_entries(s)[0].msg is .Tab { action: .CloseOthers }
+    }
+}
+
+test "spotlight search matches words, acronyms, accents and Unicode subsequences" {
+    assert spotlight_term("  &Quarterly sales? ") == "Quarterly sales"
+    assert spotlight_term(" /écoles ") == "écoles"
+    assert spotlight_term("&") == "" && spotlight_term("?") == ""
+    assert spotlight_rank("close all tabs", "close all tabs") > spotlight_rank("close all tabs", "close")
+    assert spotlight_rank("close all tabs", "all") > spotlight_rank("close all tabs", "los")
+    assert spotlight_rank("close all tabs", "los") > spotlight_rank("close all tabs", "cat")
+    assert spotlight_rank("close all tabs", "cat") > spotlight_rank("close all tabs", "calt")
+    assert spotlight_rank("monthly-report", "mr") == 2.0
+    assert spotlight_rank("orders", "ods") > spotlight_rank("old deliveries", "ods")
+    assert spotlight_rank("école", "éle") > 1.0
+    assert spotlight_rank("销售金额", "销额") > 1.0
+    assert spotlight_rank("query", "queery") == 0.0
+    assert spotlight_fold("Café") == "cafe" && spotlight_fold("Café") == "cafe"
+    assert spotlight_fold("ÉCOLE") == "ecole"
+}
+
+test "spotlight home, search modes and pages keep their own actions and fallback" {
+    provide { std.sys.Host, Duck } {
+        let s = restore("", "")
+        let home = spotlight_entries(s)
+        assert home[0].label == "New Query" && home[0].msg is .New
+        assert home[1].msg is .NewPrql
+        assert home[2].msg is .NewComparison
+        assert home[3].msg is .Library { action: .Import }
+        assert home[4].msg is .Library { action: .ImportLink }
+        assert home[5].msg is .Edit { action: .Format }
+        assert home[6].msg is .Files { action: .Open }
+        assert home[7].msg is .Files { action: .Folder }
+        assert home[8].msg is .Remote { action: .Open }
+        assert home[6].hint == shortcut_label("Ctrl D")
+        assert home[8].hint == shortcut_label("Ctrl Alt D")
+        assert home[9].msg is .Tab { action: .CloseAll }
+        assert home[10].msg is .Tab { action: .CloseOthers }
+        assert home[11].msg is .Settings { action: .Toggle { setting: .Minimap, enabled: true } }
+        assert home[12].msg is .SpotlightNav { action: .Page { page: .Sources } }
+        assert home[13].msg is .SpotlightNav { action: .Page { page: .Queries } }
+        assert home[14].msg is .Settings { action: .Open }
+        assert home[15].msg is .Settings { action: .Docs }
+        assert home[16].msg is .Settings { action: .Issues }
+        assert home[17].msg is .SpotlightNav { action: .Page { page: .Shortcuts } }
+        s.dialog.value = "&"
+        let blank = spotlight_entries(s)
+        assert blank.len() == 1 && blank[0].label == "Create new query"
+        s.dialog.value = "/"
+        assert spotlight_entries(s).is_empty()
+        s.dialog.value = "/orders?"
+        let modes = spotlight_entries(s)
+        assert modes.len() == 2 && modes[0].hint == "&" && modes[1].hint == "/"
+        s.dialog.value = "Unmatched Q4"
+        let fallback = spotlight_entries(s)
+        assert fallback.len() == 1 && fallback[0].label == "Create \"Unmatched Q4\" query"
+        s.dialog.value = "Report a bug"
+        let report = spotlight_entries(s)
+        assert report[0].msg is .Settings { action: .Report }
+        assert report[report.len() - 1].msg is .SpotlightNav { action: .Create { name: "Report a bug" } }
+        new_script(mut s, "Revenue", "SELECT 7")
+        open_comparison(mut s)
+        s.dialog.value = ""
+        assert !(spotlight_entries(s).any { item => item.script || item.group == "Comparisons" })
+        s.dialog.spotlight.page = .Queries
+        let page = spotlight_entries(s)
+        assert page.len() == 8 && page[6].group == "Recent Queries" && page[7].group == "Comparisons"
+        assert spotlight_title(page[6]) == "Revenue.sql"
+        s.dialog.value = "&"
+        let scripts = spotlight_entries(s)
+        assert scripts.len() == 1 && scripts[0].script
+        s.dialog.value = "&rvn"
+        assert spotlight_entries(s)[0].label == "Revenue"
+        s.dialog.spotlight.page = .Sources
+        s.dialog.value = ""
+        assert spotlight_entries(s).len() == 3
+        s.dialog.spotlight.page = .Shortcuts
+        assert spotlight_entries(s).all { item => item.shortcut && !item.hint.is_empty() }
+    }
+}
+
+test "spotlight includes closed queries, prioritizes recent files and scripts and breaks ties alphabetically" {
+    provide { std.sys.Host, Duck } {
+        let s = restore("", "")
+        for name in ["Zebra", "alpine", "Aster", "Basil"] { new_script(mut s, name, "select '$name'") }
+        tab_update(mut s, .Close { index: 3 })
+        s.tabs[0].meta.info.recent = 0
+        s.tabs[1].meta.info.recent = 10
+        s.tabs[2].meta.info.recent = 10
+        s.closed[0].info.recent = 12
+        s.dialog.value = "&"
+        let queries = spotlight_entries(s)
+        assert queries.len() == 4 && queries[0].label == "Basil" && queries[3].label == "Zebra"
+        assert queries[1].label == "alpine" && queries[2].label == "Aster"
+        s.dialog.value = "&a"
+        let filtered = spotlight_entries(s)
+        assert filtered.len() == 4 && filtered[0].label == "Basil"
+        s.sources = [
+            LocalSource { path: "data/book.xlsx", sheet: "Q4", alias: "sales", recent: 10 }
+            LocalSource { path: "data/customer.csv", alias: "clients", recent: 15 }
+            LocalSource { path: "warehouse.duckdb", alias: "prod", recent: 11 }
+        ]
+        s.tables = [
+            CatalogTable { qualified: "customers", name: "clients", path: "data/customer.csv", catalog: "pondpilot", schema: "main", kind: "VIEW" }
+            CatalogTable { qualified: "a", name: "events", path: "warehouse.duckdb", catalog: "prod", schema: "main", kind: "TABLE" }
+            CatalogTable { qualified: "b", name: "events", catalog: "archive", schema: "sales", kind: "VIEW" }
+        ]
+        s.table_access.insert("b", 27)
+        s.dialog.value = "/"
+        let files = spotlight_entries(s)
+        assert files.len() == 4
+        assert files[0].hint == "archive.sales" && files[0].msg is .OpenTable { qualified: "b" }
+        assert files[1].label == "clients (customer.csv)" && files[1].msg is .Files { action: .Select { clicks: 2, .. } }
+        assert files[2].hint == "prod.main" && files[2].recent == 11
+        assert files[3].label == "sales (book.xlsx::Q4)"
+        s.dialog.value = "/events"
+        let tables = spotlight_entries(s)
+        assert tables.len() == 2 && tables[0].hint == "archive.sales"
+        s.dialog.value = "/prod.main.events"
+        assert spotlight_entries(s)[0].msg is .OpenTable { qualified: "a" }
+        s.dialog.value = "/book.xlsx"
+        assert spotlight_entries(s).len() == 1
+        s.dialog.value = "/customer.csv"
+        assert spotlight_entries(s)[0].msg is .Files { action: .Select { key: "clients", .. } }
+    }
+}
+
+test "spotlight persists independent access times for quoted identifiers after closing a table" {
+    provide { Duck, std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("pond-spotlight")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("workspace")?
+        let s = restore(path, "")
+        let a = "\"a.b\".\"c\".\"events\""
+        let b = "\"a\".\"b.c\".\"events\""
+        for key in [a.clone(), b.clone()] {
+            let tab = document_tab(mut s, "", "", "events")
+            tab.meta.info.kind = "file"
+            tab.meta.info.object = key.clone()
+            navigate_tab(mut s, move tab)
+        }
+        switch_to(mut s, 0)
+        tab_update(mut s, .CloseAll)
+        assert s.table_access.len() == 2
+        assert save(s)
+        let restored = restore(path, "")
+        assert restored.table_access.len() == 2
+        assert restored.table_access.get(a)? == s.table_access.get(a)?
+        assert restored.table_access.get(b)? == s.table_access.get(b)?
+        restored.tables = [
+            CatalogTable { qualified: a.clone(), name: "events", catalog: "a.b", schema: "c", kind: "TABLE" }
+            CatalogTable { qualified: b.clone(), name: "events", catalog: "a", schema: "b.c", kind: "TABLE" }
+        ]
+        restored.dialog.value = "/events"
+        let choices = spotlight_entries(restored)
+        assert choices.len() == 2 && choices[0].hint != choices[1].hint
+        restored.dialog.value = "/a.\"b.c\".events"
+        let filtered = spotlight_entries(restored)
+        assert filtered.len() == 1 && filtered[0].hint == "a.\"b.c\""
+        assert filtered[0].msg is .OpenTable { qualified } && qualified == b
+    }
+}
+

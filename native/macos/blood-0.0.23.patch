@@ -1,0 +1,238 @@
+--- a/shell_mac.m
++++ b/shell_mac.m
+@@ -38,11 +38,12 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+-#include "ui_abi.h"
++#include "../mac/ui_abi.h"
+ #include "../ui_host_table.h"
+ #include "../ui_shell_core.h"
+ #include "../ui_ime.h"
+ #include "../ui_inbox.h"
++#include "host.inc"
+ 
+ #define INBOX_CAP 256
+ #define BENCH_MAX 512
+@@ -642,7 +643,32 @@
+     return written;
+ }
+ 
++static HostEvent pond_press;
++static bool inbox_push(MacShell *s, HostEvent ev);
++// A menu closes with the press outside of it. Send that press again, so it can
++// open the menu of what it hit.
++void pond_desktop_press_again(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || pond_press.kind != 4u) return;
++    HostEvent ev = pond_press;
++    pond_press = (HostEvent){0};
++    inbox_push(s, ev);
++    ev.kind = 5u;
++    inbox_push(s, ev);
++}
++// Send the press that the pump kept. AppKit returns from it when the button is
++// up, and asks the app to draw in between.
++void pond_desktop_live_press(UiLiveEventFn redraw, uint64_t ctx) {
++    NSEvent *e = pond_take_press();
++    if (!e || tl_live_poll.in_callback) return;
++    LivePollScope prev = tl_live_poll;
++    tl_live_poll = (LivePollScope){ .fn = redraw, .ctx = ctx, .active = (redraw != NULL), .in_appkit_send = true };
++    @autoreleasepool { [NSApp sendEvent:e]; }
++    tl_live_poll = prev;
++    if (!(NSEvent.pressedMouseButtons & 1u)) pond_press_open = NO;
++}
+ static bool inbox_push(MacShell *s, HostEvent ev) {
++    if (ev.kind == 4u && (ev.mods & POND_SECONDARY)) pond_press = ev;
+     if (!s) return false;
+     pthread_mutex_lock(&s->mu);
+     bool pushed = inbox_push_locked(s, ev);
+@@ -1420,6 +1446,15 @@
+ }
+ 
+ @implementation UiMetalView
++- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
++    return pond_drag_operation(info);
++}
++- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
++    return pond_drag_operation(info);
++}
++- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
++    return pond_drag_operation(info) == NSDragOperationCopy && pond_accept_drag(info.draggingPasteboard);
++}
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
+@@ -1443,23 +1478,32 @@
+ }
+ #endif
+ 
++// In the title bar, a press on a control belongs to the app only and one on empty space to the
++// window only. NSView would let AppKit drag the window from both.
++- (BOOL)mouseDownCanMoveWindow { return NO; }
+ - (void)mouseDown:(NSEvent *)e {
++    pond_press_open = NO; // It is for the app, so its drags need no resize.
++    bool in_titlebar = pond_in_titlebar(self.window, [self convertPoint:e.locationInWindow fromView:nil]);
++    bool drag = false;
+     {
+         BORROW_SHELL(s, self.shellHandle);
+         if (s && !s->is_panel) {
+             s->pointer_on_sibling = false;
+             double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+             NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+-            inbox_push(s, (HostEvent){
++            drag = in_titlebar && !pond_control_at(pt.x * inv_ui, pt.y * inv_ui);
++            pond_secondary = !drag && pond_control_click(e.modifierFlags);
++            if (!drag) inbox_push(s, (HostEvent){
+                 .kind = 4u,
+-                .mods = translate_mods(e.modifierFlags),
++                .mods = translate_mods(e.modifierFlags) | (pond_secondary ? POND_SECONDARY : 0u),
+                 .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                 .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                 .t_ns = shell_now_ns(s),
+             });
+         }
+     }
+-    [super mouseDown:e];
++    if (drag) pond_titlebar_press(self.window, e);
++    if (!in_titlebar) [super mouseDown:e];
+ }
+ 
+ - (void)updateTrackingAreas {
+@@ -1942,6 +1986,21 @@
+ @end
+ 
+ @implementation UiAppDelegate
+++ (void)initialize {
++    // The app reads its arguments itself. AppKit would open the same files again.
++    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @"NO"}];
++}
++- (void)application:(NSApplication *)app openFiles:(NSArray<NSString *> *)paths {
++    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:paths.count];
++    for (NSString *path in paths) {
++        if (!path.isAbsolutePath) {
++            [app replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
++            return;
++        }
++        [urls addObject:[NSURL fileURLWithPath:path]];
++    }
++    [app replyToOpenOrPrint:pond_enqueue(urls) ? NSApplicationDelegateReplySuccess : NSApplicationDelegateReplyFailure];
++}
+ - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+     (void)sender;
+     // shell_mac.m pumps AppKit with nextEventMatchingMask: rather than [NSApp run], so returning
+@@ -2614,6 +2673,7 @@
+         // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
+         UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
+         mv.shellHandle = handle;
++        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+         mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
+         mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
+         mv.wantsLayer = YES;
+@@ -2884,14 +2944,13 @@
+     }
+     bool waited = false;
+     if (!ui_shell_core_is_closing(&s->core) && s->inbox_head == s->inbox_tail && !s->fd_overflow && !s->quit_pending) {
+-        if (s->max_frames > 0) {
+-            bool done = s->script_step >= s->max_frames;
+-            if (!done) s->script_step++;
+-            uint64_t quit_ts = done ? shell_now_ns(s) : 0uLL;
++        // A finite offscreen run must still honor the runner's timer deadlines.
++        // Otherwise it can quit before the first asynchronous source poll.
++        if (s->max_frames > 0 && s->script_step++ >= s->max_frames) {
++            uint64_t quit_ts = shell_now_ns(s);
+             s->wake_pending = false;
+             pthread_mutex_unlock(&s->mu);
+             end_shell_borrow(s);
+-            if (!done) return 0u;
+             ev_buf[0] = (HostEvent){ .kind = 10u, .t_ns = quit_ts };
+             return 1u;
+         }
+@@ -3071,6 +3130,13 @@
+             ? [NSDate distantPast]
+             : [NSDate dateWithTimeIntervalSinceNow:(double)wait_ms / 1000.0];
+ 
++        // A loop that does not know about kept presses must not lose one.
++        NSEvent *late = pond_take_press();
++        if (late) {
++            tl_live_poll.in_appkit_send = true;
++            [NSApp sendEvent:late];
++            tl_live_poll.in_appkit_send = false;
++        }
+         NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+         while (e) {
+             NSEventType t = e.type;
+@@ -3134,6 +3200,8 @@
+                             // RightMouse*) so native resize-edge tracking, titlebar hover, and cursor
+                             // rects stay live without leaking through an active overlay.
+                             if (!dst->is_panel && !over_overlay && !sibling_drag) {
++                                // AppKit can hold a press back and start the resize from a later drag.
++                                if (t == NSEventTypeLeftMouseDragged && pond_hold_drag(e)) break;
+                                 end_shell_borrow(dst);
+                                 dst = NULL;
+                                 tl_live_poll.in_appkit_send = true;
+@@ -3181,6 +3249,8 @@
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                                 inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                             }
++                            // Leave the pump, so that the app can start a resize itself.
++                            if (!hit_sibling && !dst->is_panel && pond_hold_press(dst->window, dst->metal_view, e, inv_ui)) break;
+                             end_shell_borrow(dst);
+                             dst = NULL;
+                             tl_live_poll.in_appkit_send = true;
+@@ -3204,7 +3274,8 @@
+                             // drag that ended somewhere else.
+                             if (dst->metal_view) {
+                                 NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+-                                inbox_push(dst, (HostEvent){ .kind = 5u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                inbox_push(dst, (HostEvent){ .kind = 5u, .mods = pond_secondary ? POND_SECONDARY : 0u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                                pond_secondary = false;
+                                 if (!NSPointInRect(pt, dst->metal_view.bounds)) {
+                                     inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
+                                 } else {
+@@ -3247,6 +3318,16 @@
+                         }
+                     } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
+                         bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
++                        if (dst->metal_view && t != NSEventTypeRightMouseDragged) {
++                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
++                            bool down = t == NSEventTypeRightMouseDown;
++                            // The empty part of the title bar belongs to the window.
++                            bool own = !down || !pond_in_titlebar(dst->window, pt) || pond_control_at(pt.x * inv_ui, pt.y * inv_ui);
++                            if (own && (down || pond_right_down)) inbox_push(dst, (HostEvent){ .kind = down ? 4u : 5u,
++                                .mods = translate_mods(e.modifierFlags) | POND_SECONDARY,
++                                .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
++                            pond_right_down = down && own;
++                        }
+                         if (!over_overlay) {
+                             end_shell_borrow(dst);
+                             dst = NULL;
+@@ -3288,7 +3369,7 @@
+                             if (!by_menu) dst = borrow_shell(dst_handle);
+                         }
+                         bool by_ime = false;
+-                        if (dst && !by_menu && (mods & (1u | 8u)) == 0 && dst->metal_view) {
++                        if (dst && !by_menu && (mods & (1u | 8u)) == 0 && !pond_option_chord(e) && dst->metal_view) {
+                             pthread_mutex_lock(&dst->mu);
+                             bool ime_on = dst->ime_cursor.active != 0u && (named == 0 || dst->ime_preedit_len > 0u);
+                             // Default to true so candidate-panel navigation keys consumed silently by
+--- a/a11y_mac.m
++++ b/a11y_mac.m
+@@ -11,7 +11,7 @@
+ #include <stdatomic.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#include "ui_abi.h"
++#include "../mac/ui_abi.h"
+ 
+ typedef struct {
+     int32_t x;
+@@ -122,6 +122,8 @@
+ }
+ 
+ - (NSAccessibilityRole)accessibilityRole {
++    // Bit 6 is PondPilot's DESKTOP_MULTILINE (app/desktop_access.blood).
++    if (self.roleRaw == UI_A11Y_ROLE_TEXT_FIELD && (self.flagsRaw & 64u)) return NSAccessibilityTextAreaRole;
+     return ns_role_for(self.roleRaw);
+ }
+ 

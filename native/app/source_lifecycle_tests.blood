@@ -1,0 +1,1125 @@
+namespace pond
+
+// Minimal OOXML fixtures keep the tests independent of office applications and
+// exercise the real Excel reader. Zero means a worksheet with no rows at all.
+priv fn write_test_book(path: str, sheets: [str], values: [u64], extra: bool = false)
+    needs { std.sys.Fs } fails { zip.Error, std.sys.IoError } {
+    let archive = zip.Archive.new()
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let types = "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'>"
+    types.push("<Override PartName='/xl/workbook.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/>")
+    let doc = "<workbook xmlns='$ns' xmlns:r='$rel'><sheets>"
+    let links = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+    for i in 0..sheets.len() {
+        let id = i + 1
+        let name = sheets[i].replace("&", "&amp;").replace("'", "&apos;")
+        doc.push("<sheet name='$name' sheetId='$id' r:id='rId$id'/>")
+        types.push("<Override PartName='/xl/worksheets/sheet$id.xml' ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'/>")
+        links.push("<Relationship Type='$rel/worksheet' Id='rId$id' Target='worksheets/sheet$id.xml'/>")
+        let rows = "<worksheet xmlns='$ns'><sheetData>"
+        if values[i] != 0 {
+            rows.push("<row r='1'><c r='A1' t='inlineStr'><is><t>id</t></is></c>")
+            if extra { rows.push("<c r='B1' t='inlineStr'><is><t>qty</t></is></c>") }
+            rows.push("</row><row r='2'><c r='A2'><v>${values[i]}</v></c>")
+            if extra { rows.push("<c r='B2'><v>5</v></c>") }
+            rows.push("</row>")
+        }
+        rows.push("</sheetData></worksheet>")
+        archive.put("xl/worksheets/sheet$id.xml", rows, .Deflated)?
+    }
+    doc.push("</sheets></workbook>")
+    links.push("</Relationships>")
+    types.push("</Types>")
+    archive.put("[Content_Types].xml", types, .Deflated)?
+    archive.put("xl/workbook.xml", doc, .Deflated)?
+    archive.put("xl/_rels/workbook.xml.rels", links, .Deflated)?
+    std.sys.Fs.write(path, archive.to_bytes())?
+}
+
+priv fn source_idle(mut s: State, turns: u64) needs { Duck, std.sys.Fs, std.sys.Clock } {
+    for i in 0..turns {
+        refresh_watched(mut s)
+        wait_sources(mut s)
+        assert !catalog_busy(s)
+    }
+}
+
+test "workbook refresh and restart reconcile the actual sheets and retain renamed aliases" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-sheets")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let book = temp.join("sales.xlsx")?
+        let folder = temp.path()
+        write_test_book(book, ["Employees", "Products", "Empty"], [1, 2, 0])?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, book, false)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 2 && s.catalog.registered.len() == 2
+        assert s.status.contains("Skipped empty sheets") && s.status.contains("Empty")
+        assert s.catalog.registered.contains("sales_Products")
+        let alias = "employees \"24\""
+        refresh_source(mut s, "sales_Employees", SourceChange { name: alias.clone() })
+        wait_sources(mut s)
+        let .Some(index) = source_index(s, alias) else { assert false; return }
+        let stable = s.sources[index].clone()
+        open_source_tab(mut s, stable)
+        wait_sources(mut s)
+        assert s.grid.headers == ["id"] && s.grid.rows[0][0] == .Some("1.0")
+        write_test_book(book, ["Orders", "Employees", "Products"], [7, 11, 0], true)?
+        refresh_watched(mut s)
+        assert s.catalog.queue.len() == 1 && s.catalog.queue[0].kind == "workbook"
+        wait_sources(mut s)
+        assert s.catalog.failure.is_empty() && s.sources.len() == 2
+        assert source_index(s, "sales_Products").is_none() && s.catalog.registered.contains("sales_Orders")
+        assert s.grid.headers == ["id", "qty"] && s.grid.rows[0] == [.Some("11.0"), .Some("5.0")]
+        remove_source(mut s, "sales_Orders")
+        wait_sources(mut s)
+        assert s.sources.len() == 1 && s.catalog.exclusions.len() == 1
+        if std.os.target() is .Windows {
+            s.catalog.exclusions[0].path = std.text.upper(book).replace("/", "\\")
+        }
+        assert flush(mut s)
+        release_grids(mut s)
+        write_test_book(book, ["Orders", "New & next", "Employees", "Blank"], [12, 13, 14, 0])?
+        let bytes = std.sys.Fs.read(book)?
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure.is_empty() && s.catalog.errors.is_empty()
+        assert s.sources.len() == 2 && s.catalog.registered.contains(alias)
+        assert !s.catalog.registered.contains("sales_Orders") && s.catalog.registered.contains("sales_New & next")
+        assert s.tabs[s.active].meta.info.binding == alias && s.grid.rows[0][0] == .Some("14.0")
+        assert std.sys.Fs.read(book)? == bytes
+        assert flush(mut s)
+        release_grids(mut s)
+        write_test_book(book, ["Unrelated", "Blank"], [15, 0])?
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.sources.len() == 1 && s.sources[0].sheet == "Unrelated"
+        assert s.catalog.registered.len() == 1 && s.catalog.errors.is_empty()
+        assert s.tabs[s.active].meta.info.kind == "guide"
+    }
+}
+
+test "idle discovery resumes in nested folders with bounded work, filters hidden entries and respects active queries" {
+    provide { std.sys.MemFs } {
+        let s = State { db: 1 }
+        std.sys.Fs.make_dir_all("files/nested")?
+        for dir in [".giT", ".svn", ".hg", "Node_Modules", ".venv", ".env", ".idea", ".vscode",
+            ".settings", ".project", ".cache", "__PYCACHE__", ".private"] {
+            std.sys.Fs.make_dir_all("files/nested/$dir")?
+            std.sys.write_text("files/nested/$dir/private.csv", "id\n1\n")?
+        }
+        std.sys.write_text("files/nested/.secret.csv", "id\n2\n")?
+        std.sys.write_text("files/nested/other.sql", "SELECT 3")?
+        add_folder(mut s, "files")
+        assert s.catalog.queue.is_empty() && s.folders == ["files"]
+        for i in 0..(WATCH_BUDGET * 3) { std.sys.write_text("files/nested/curve$i.csv", "id\n$i\n")? }
+        s.grid.busy = true
+        refresh_watched(mut s)
+        assert s.catalog.scan.stack.is_empty()
+        s.grid.busy = false
+        let seen = Set.new<str>()
+        for turn in 0..8 {
+            refresh_watched(mut s)
+            assert s.catalog.queue.len() <= WATCH_BUDGET
+            for job in s.catalog.queue {
+                assert job.source.folder == "files" && job.source.alias.starts_with("curve")
+                assert seen.insert(job.source.alias.clone())
+                s.sources.push(job.source.clone())
+                s.catalog.stamps.insert(job.source.alias.clone(), file_stamp(job.source.path))
+            }
+            s.catalog.queue.clear()
+            if seen.len() == WATCH_BUDGET * 3 { break }
+        }
+        assert seen.len() == WATCH_BUDGET * 3
+    }
+}
+
+test "folder additions, removals and quoted aliases survive refresh and restart with no automatic regrant" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-discovery")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let files = temp.join("input")?
+        let a = "$files/a/orders.csv"
+        let b = "$files/b/Orders.tsv"
+        let c = "$files/c/orders.json"
+        std.sys.Fs.make_dir_all("$files/a")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, files)
+        wait_sources(mut s)
+        assert s.sources.is_empty() && s.folders == [files.clone()]
+        std.sys.Fs.make_dir_all("$files/b")?
+        std.sys.write_text(b, "id\tqty\n1\t3\n")?
+        std.sys.write_text(a, "id,amount\n1,2\n")?
+        source_idle(mut s, 1)
+        assert s.catalog.registered.len() == 2 && s.catalog.failure.is_empty()
+        assert s.catalog.registered.contains("orders") && s.catalog.registered.contains("Orders_1")
+        new_script(mut s, "test", "")
+        execute_sql(mut s, "SELECT amount + qty FROM orders JOIN Orders_1 USING(id)")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("5")
+        refresh_source(mut s, "orders", SourceChange { name: "First \"Order\"" })
+        wait_sources(mut s)
+        remove_source(mut s, "Orders_1")
+        wait_sources(mut s)
+        assert !protected_path(s.db, b)
+        source_idle(mut s, 3)
+        add_folder(mut s, files)
+        wait_sources(mut s)
+        assert s.sources.len() == 1 && s.catalog.registered.contains("First \"Order\"")
+        assert !protected_path(s.db, b)
+        assert flush(mut s)
+        release_grids(mut s)
+        std.sys.Fs.make_dir_all("$files/c")?
+        std.sys.write_text(c, "[{\"id\":1,\"qty\":4}]")?
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure.is_empty() && s.catalog.registered.len() == 2
+        assert !protected_path(s.db, b) && selected_source(s, b).is_none()
+        assert s.catalog.registered.contains("First \"Order\"") && s.catalog.registered.contains("orders")
+        execute_sql(mut s, "SELECT amount + qty FROM \"First \"\"Order\"\"\" JOIN orders USING(id)")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("6")
+        import_path(mut s, b, false)
+        wait_sources(mut s)
+        assert s.sources.len() == 3 && protected_path(s.db, b) && s.catalog.exclusions.is_empty()
+        source_dialog(mut s, "forget", files)
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.sources.len() == 1 && s.sources[0].path == b && s.folders.is_empty()
+        assert !protected_path(s.db, a) && !protected_path(s.db, c)
+        assert std.sys.Fs.read_text(a)? == "id,amount\n1,2\n" && std.sys.Fs.read_text(b)? == "id\tqty\n1\t3\n"
+    }
+}
+
+test "an older workspace without source exclusions restores saved files and folders" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("old")?
+        let raw = r#"{"version":1,"tabs":[],"folders":["root"],"sources":[{"path":"root/one.csv","alias":"one","folder":"root"}]}"#
+        std.sys.write_text("old/workspace.json", raw)?
+        let s = restore("old", "")
+        assert s.folder == "old" && s.sources.len() == 1 && s.sources[0].alias == "one"
+        assert s.folders == ["root"] && s.catalog.exclusions.is_empty()
+        assert s.sources[0].identity.is_empty() && s.sources[0].workbook.is_empty()
+    }
+}
+
+test "a queued child or restored source cannot follow a substituted symlink at any component" {
+    provide { std.sys.Host, Duck } {
+        if std.os.target() is .Windows { return }
+        let temp = std.r#test.TempDir.with_prefix("pond-links")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let root = temp.join("files")?
+        let outside = temp.join("outside")?
+        std.sys.Fs.make_dir_all("$root/nested")?
+        std.sys.Fs.make_dir_all(outside)?
+        let leaf = "$root/leaf.csv"
+        let nested = "$root/nested/inside.csv"
+        let other = "$outside/inside.csv"
+        let pending = "$root/pending.csv"
+        std.sys.write_text(leaf, "id\n1\n")?
+        std.sys.write_text(nested, "id\n2\n")?
+        std.sys.write_text(other, "id\n3\n")?
+        std.sys.write_text(pending, "id\n4\n")?
+        std.sys.write_text("$root/ok.csv", "id\n5\n")?
+        std.sys.Fs.symlink(root, "$root/nested/cycle")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        assert s.catalog.queue.len() == 4
+        std.sys.Fs.remove(pending)?
+        std.sys.Fs.symlink(other, pending)?
+        wait_sources(mut s)
+        assert s.catalog.registered.len() == 3 && !protected_path(s.db, other)
+        std.sys.Fs.remove(leaf)?
+        std.sys.Fs.symlink(other, leaf)?
+        std.sys.Fs.rename("$root/nested", "$folder/saved")?
+        std.sys.Fs.symlink(outside, "$root/nested")?
+        source_idle(mut s, 2)
+        assert s.catalog.registered.len() == 1 && s.catalog.registered.contains("ok")
+        assert s.catalog.errors.contains("leaf") && s.catalog.errors.contains("inside")
+        assert !protected_path(s.db, other) && selected_source(s, other).is_none()
+        assert flush(mut s)
+        release_grids(mut s)
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.registered.len() == 1 && !protected_path(s.db, other)
+        assert s.catalog.errors.contains("leaf") && s.catalog.errors.contains("inside")
+        assert s.catalog.registered.contains("ok") && selected_source(s, other).is_none()
+        new_script(mut s, "", "")
+        execute_sql(mut s, "SELECT * FROM ok")
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("5")
+        assert std.sys.Fs.read_text(other)? == "id\n3\n"
+    }
+}
+
+test "forgetting a folder while a batch runs also revokes the newly committed files" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-forget")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("files")?
+        std.sys.Fs.make_dir_all(root)?
+        for name in ["a", "b", "c"] { std.sys.write_text("$root/$name.csv", "id\n1\n")? }
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        add_folder(mut s, root)
+        step_catalog(mut s)
+        assert s.catalog.batch.len() == 3
+        source_dialog(mut s, "forget", root)
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.sources.is_empty() && s.folders.is_empty() && s.catalog.registered.is_empty()
+        assert s.catalog.exclusions.is_empty()
+        source_idle(mut s, 2)
+        for name in ["a", "b", "c"] {
+            assert !protected_path(s.db, "$root/$name.csv")
+            assert std.sys.Fs.read_text("$root/$name.csv")? == "id\n1\n"
+        }
+    }
+}
+
+test "a mixed folder joins CSV TSV Parquet and a read-only database after restart" {
+    provide { std.sys.Host, Duck, Exporter } {
+        let temp = std.r#test.TempDir.with_prefix("pond-mixed")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let root = temp.join("files")?
+        std.sys.Fs.make_dir_all(root)?
+        let db = "$root/metrics.duckdb"
+        let parquet = "$root/measure.parquet"
+        let fixture = open_database(db)
+        assert fixture != 0
+        assert catalog_query(fixture, "CREATE SCHEMA report; CREATE TABLE report.metrics AS SELECT 1 AS id, 4 AS c; SELECT 1 AS id, 5 AS d", 1)?
+        Duck.wait(fixture)
+        assert duck_error(fixture) == ""
+        let job = export_prepare(ExportState { path: parquet.clone(), format: "parquet" }, fixture, false, [], [])?
+        assert job != 0
+        Exporter.launch(job, false)
+        Exporter.wait(job)
+        let status = Exporter.status(job)
+        Exporter.finish(job)
+        Duck.close(fixture)
+        assert status == 1
+        let csv = "$root/details.csv"
+        let tsv = "$root/details.tsv"
+        std.sys.write_text(csv, "id,a\n1,2\n")?
+        std.sys.write_text(tsv, "id\tb\n1\t3\n")?
+        let before_db = std.sys.Fs.read(db)?
+        let before_parquet = std.sys.Fs.read(parquet)?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 4 && s.catalog.registered.len() == 4
+        let renamed = "O'Brien \"details\""
+        refresh_source(mut s, "details", SourceChange { name: renamed.clone() })
+        wait_sources(mut s)
+        assert s.catalog.registered.contains(renamed)
+        new_script(mut s, "four inputs", "")
+        let sql = "SELECT a + b + c, d FROM ${sql_name(renamed)} JOIN details_1 USING(id) JOIN metrics.report.metrics USING(id) JOIN measure USING(id)"
+        execute_sql(mut s, sql)
+        wait_sources(mut s)
+        assert s.grid.error == ""
+        assert s.grid.rows[0] == [.Some("9"), .Some("5")]
+        assert flush(mut s)
+        release_grids(mut s)
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        source_idle(mut s, 1)
+        assert s.catalog.registered.len() == 4 && s.catalog.errors.is_empty()
+        execute_sql(mut s, sql)
+        wait_sources(mut s)
+        assert s.grid.error == ""
+        assert s.grid.rows[0] == [.Some("9"), .Some("5")]
+        assert std.sys.Fs.read(db)? == before_db && std.sys.Fs.read(parquet)? == before_parquet
+        assert std.sys.Fs.read_text(csv)? == "id,a\n1,2\n" && std.sys.Fs.read_text(tsv)? == "id\tb\n1\t3\n"
+    }
+}
+
+test "a sheet and queued file with the same alias are both bound to the right input after restart" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-alias")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let book = temp.join("datafile.xlsx")?
+        let other = temp.join("datafile_Department.csv")?
+        let folder = temp.path()
+        write_test_book(book, ["Department", "Orders"], [9, 15])?
+        std.sys.write_text(other, "id\n123\n")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, book, false)
+        import_path(mut s, other, false)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 3 && s.catalog.registered.len() == 3
+        let .Some(csv) = selected_source(s, other) else { assert false; return }
+        let name = s.sources[csv].alias.clone()
+        assert name == "datafile_Department_1"
+        assert flush(mut s)
+        release_grids(mut s)
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        new_script(mut s, "", "")
+        execute_sql(mut s, "SELECT a.id,b.id FROM datafile_Department a, datafile_Department_1 b")
+        wait_sources(mut s)
+        assert s.grid.error == ""
+        assert s.grid.rows[0] == [.Some("9.0"), .Some("123")]
+    }
+}
+
+test "empty workbook imports and failed relinks never publish phantom sheets or replace a working binding" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-empty-book")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let blank = temp.join("empty.xlsx")?
+        let book = temp.join("orders.xlsx")?
+        write_test_book(blank, ["First", "Second"], [0, 0])?
+        write_test_book(book, ["Stable", "Old"], [1, 2])?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, blank, false)
+        wait_sources(mut s)
+        assert s.catalog.failure.contains("no data") && s.sources.is_empty() && !protected_path(s.db, blank)
+        import_path(mut s, book, true)
+        wait_sources(mut s)
+        assert s.sources.len() == 2 && s.grid.rows[0][0] == .Some("1.0")
+        refresh_source(mut s, "orders_Stable", SourceChange { path: blank.clone() })
+        wait_sources(mut s)
+        assert s.catalog.failure.contains("no data") && s.catalog.registered.len() == 2
+        assert protected_path(s.db, book) && !protected_path(s.db, blank)
+        assert s.catalog.errors.is_empty() && s.grid.rows[0][0] == .Some("1.0")
+        write_test_book(book, ["Gone"], [0])?
+        source_idle(mut s, 1)
+        assert s.catalog.failure.contains("no data") && s.catalog.registered.is_empty() && s.sources.is_empty()
+        assert !protected_path(s.db, book) && s.tabs[s.active].meta.info.kind == "guide"
+    }
+}
+
+test "real folder worker enumerates nested sources without blocking catalog polling" {
+    provide { std.sys.Host, Duck, std.sys.Threads.Live } {
+        let temp = std.r#test.TempDir.with_prefix("pond-folder-worker")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let files = temp.join("files")?
+        std.sys.Fs.make_dir_all("$files/child")?
+        std.sys.write_text("$files/child/orders.csv", "id\n33\n")?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        s.catalog.background = true
+        start_catalog(mut s)
+        wait_sources(mut s)
+        add_folder(mut s, files)
+        assert s.catalog.queue.is_empty() && catalog_busy(s)
+        let code = with_folder_worker { jobs, results =>
+            let until = std.sys.Clock.now() + 5000000000
+            while catalog_busy(s) && std.sys.Clock.now() < until {
+                folder_poll(mut s, jobs, results)
+                if !s.catalog.current.kind.is_empty() { Duck.wait(s.db) }
+                step_catalog(mut s)
+            }
+            assert !catalog_busy(s) && s.catalog.registered.contains("orders")
+            assert s.sources.len() == 1 && s.sources[0].folder == files
+            0
+        }
+        assert code == 0
+    }
+}
+
+test "a late listing cannot restore registrations after forgetting and re-adding the same folder" {
+    provide { std.sys.MemFs } {
+        let jobs = std.sync.Channel.new<FolderPage>(1)
+        let results = std.sync.Channel.new<FolderPage>(1)
+        defer std.sync.Channel.release<FolderPage>(move jobs)
+        defer std.sync.Channel.release<FolderPage>(move results)
+        let s = State {}
+        s.catalog.background = true
+        std.sys.Fs.make_dir_all("input")?
+        std.sys.write_text("input/gone.csv", "id\n1\n")?
+        add_folder(mut s, "input")
+        s.chart.open = true
+        s.chart.busy = true
+        folder_poll(mut s, jobs, results)
+        assert s.catalog.ticket == 0
+        s.chart.busy = false
+        folder_poll(mut s, jobs, results)
+        let .Ok(stale) = jobs.try_recv() else { assert false; return }
+        read_folder(mut stale)
+        forget_if_empty(mut s, "input")
+        std.sys.Fs.remove("input/gone.csv")?
+        std.sys.write_text("input/new.csv", "id\n2\n")?
+        add_folder(mut s, "input")
+        folder_poll(mut s, jobs, results)
+        let .Ok(latest) = jobs.try_recv() else { assert false; return }
+        read_folder(mut latest)
+        assert results.try_send(move stale) is .Ok(_)
+        folder_poll(mut s, jobs, results)
+        discover_folders(mut s, WATCH_BUDGET)
+        assert s.catalog.queue.is_empty()
+        assert results.try_send(move latest) is .Ok(_)
+        folder_poll(mut s, jobs, results)
+        discover_folders(mut s, WATCH_BUDGET)
+        assert s.catalog.queue.len() == 1 && s.catalog.queue[0].source.alias == "new"
+    }
+}
+
+test "a new sheet cannot take an alias held by a later restored workbook" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-owned-alias")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let first = temp.join("sales.xlsx")?
+        let second = temp.join("other.xlsx")?
+        write_test_book(first, ["Original", "Products"], [1, 2])?
+        write_test_book(second, ["Cost", "Items"], [3, 4])?
+        let folder = temp.path()
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, first, false)
+        import_path(mut s, second, false)
+        wait_sources(mut s)
+        refresh_source(mut s, "other_Cost", SourceChange { name: "sales_Future" })
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert flush(mut s)
+        release_grids(mut s)
+        write_test_book(first, ["Original", "Products", "Future"], [5, 6, 7])?
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        let .Some(index) = source_index(s, "sales_Future") else { assert false; return }
+        assert s.sources[index].path == second
+        assert s.catalog.registered.len() == 5
+        new_script(mut s, "", "")
+        execute_sql(mut s, "SELECT a.id,b.id FROM sales_Future a, sales_Future_1 b")
+        wait_sources(mut s)
+        assert s.grid.error == ""
+        assert s.grid.rows[0] == [.Some("3.0"), .Some("7.0")]
+    }
+}
+
+test "changed CSV files retry on new bytes, retain repair choices and clear invalid previews" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-csv-repair")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("input")?
+        std.sys.Fs.make_dir_all(root)?
+        let file = "$root/invalid.csv"
+        let bytes = Vec.filled<u8>(1000, 255)
+        std.sys.Fs.write(file, bytes)?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        assert s.status.contains("Cannot add files") && s.sources.is_empty()
+        assert !protected_path(s.db, file) && std.sys.Fs.read(file)? == bytes
+        s.status = ""
+        source_idle(mut s, 3)
+        assert s.status == "" && s.sources.is_empty()
+        std.sys.write_text(file, "id,name\n1,Jane\n")?
+        source_idle(mut s, 1)
+        assert s.catalog.failure == "" && s.catalog.registered.contains("invalid")
+        let item = s.sources[0].clone()
+        open_source_tab(mut s, item)
+        wait_sources(mut s)
+        s.chart.notice = "old"
+        std.sys.Fs.write(file, bytes)?
+        source_idle(mut s, 1)
+        assert s.sources.len() == 1 && s.catalog.errors.contains("invalid")
+        assert s.grid.stale && s.chart.notice.is_empty()
+        assert std.sys.Fs.read(file)? == bytes
+        let fixed = "age,city,id\n20,London,1\n40,Denver,2\n"
+        std.sys.write_text(file, fixed)?
+        source_idle(mut s, 2)
+        assert !s.grid.stale && s.grid.total == 2 && s.grid.headers == ["age", "city", "id"]
+        assert s.grid.rows[1] == [.Some("40"), .Some("Denver"), .Some("2")]
+        assert s.catalog.errors.is_empty() && s.sources.len() == 1
+        refresh_source(mut s, "invalid", SourceChange { option: "csv:noheader" })
+        wait_sources(mut s)
+        assert s.grid.total == 3 && s.grid.rows[0][0] == .Some("age")
+        refresh_source(mut s, "invalid", SourceChange { option: "csv:header" })
+        wait_sources(mut s)
+        assert s.grid.total == 2 && s.grid.headers == ["age", "city", "id"]
+        assert std.sys.Fs.read_text(file)? == fixed
+    }
+}
+
+test "a moved file keeps its alias and tab, an atomic replacement refreshes it, and removal follows a rename" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-move")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let root = temp.join("files")?
+        std.sys.Fs.make_dir_all("$root/nested")?
+        let file = "$root/sales.csv"
+        let moved = "$root/nested/new.csv"
+        let renamed = "$root/elsewhere.csv"
+        std.sys.write_text(file, "id\n133\n")?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        refresh_source(mut s, "sales", SourceChange { name: "July" })
+        wait_sources(mut s)
+        let item = s.sources[0].clone()
+        open_source_tab(mut s, item)
+        wait_sources(mut s)
+        let tab = s.tabs[s.active].meta.info.id
+        std.sys.Fs.rename(file, moved)?
+        source_idle(mut s, 3)
+        assert s.sources.len() == 1 && s.catalog.registered.contains("July")
+        assert s.sources[0].path == moved && s.sources[0].folder == root
+        assert s.tabs[s.active].meta.info.id == tab && s.tabs[s.active].path == moved
+        assert !s.grid.stale && s.grid.rows[0][0] == .Some("133")
+        assert !protected_path(s.db, file) && protected_path(s.db, moved) && s.catalog.exclusions.is_empty()
+        let scratch = temp.join("temp")?
+        std.sys.write_text(scratch, "id\n234\n")?
+        std.sys.Fs.rename(scratch, moved)?
+        source_idle(mut s, 1)
+        assert s.grid.rows[0][0] == .Some("234") && s.tabs[s.active].meta.info.id == tab
+        remove_source(mut s, "July")
+        wait_sources(mut s)
+        assert !protected_path(s.db, moved)
+        std.sys.Fs.rename(moved, renamed)?
+        source_idle(mut s, 2)
+        assert s.sources.is_empty() && !protected_path(s.db, renamed)
+        assert flush(mut s)
+        release_grids(mut s)
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.sources.is_empty() && !protected_path(s.db, renamed)
+        import_path(mut s, renamed, true)
+        wait_sources(mut s)
+        assert s.sources.len() == 1 && s.catalog.registered.contains("elsewhere") && s.catalog.exclusions.is_empty()
+        assert s.grid.rows[0][0] == .Some("234") && std.sys.Fs.read_text(renamed)? == "id\n234\n"
+    }
+}
+
+test "a removed worksheet stays excluded after all other sheets disappear and the workbook regains data" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-sheet-revocation")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("files")?
+        std.sys.Fs.make_dir_all(root)?
+        let book = "$root/book.xlsx"
+        write_test_book(book, ["First", "Second"], [11, 22])?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        remove_source(mut s, "book_Second")
+        wait_sources(mut s)
+        assert s.sources.len() == 1 && s.sources[0].sheet == "First"
+        write_test_book(book, ["Second"], [22])?
+        source_idle(mut s, 2)
+        assert s.sources.is_empty() && !protected_path(s.db, book)
+        write_test_book(book, ["Second", "Third"], [23, 34])?
+        source_idle(mut s, 2)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 1 && s.sources[0].sheet == "Third"
+        assert s.catalog.registered.contains("book_Third") && !s.catalog.registered.contains("book_Second")
+    }
+}
+
+test "six same-stem ReadStat sources keep their schemas and values after folder restore" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-readstat")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let root = temp.join("input")?
+        std.sys.Fs.make_dir_all(root)?
+        let formats = ["dta", "por", "sas7bdat", "sav", "xpt", "zsav"]
+        for ext in formats { std.sys.Fs.write("$root/sample.$ext", std.sys.Fs.read("../tests/fixtures/readstat/sample.$ext")?)? }
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.catalog.registered.len() == 6 && s.sources.len() == 6 && s.catalog.errors.is_empty()
+        assert flush(mut s)
+        release_grids(mut s)
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.catalog.registered.len() == 6 && s.sources.len() == 6 && s.catalog.errors.is_empty()
+        for i in 0..formats.len() {
+            let ext = formats[i]
+            let path = "$root/sample.$ext"
+            let .Some(index) = selected_source(s, path) else { assert false; return }
+            let file = s.sources[index].clone()
+            assert file.alias == (if i == 0 { "sample" } else { "sample_$i" })
+            open_source_tab(mut s, file)
+            wait_sources(mut s)
+            assert s.grid.error == ""
+            if ext is "dta" | "sas7bdat" {
+                assert s.grid.headers == ["mychar", "mynum", "mydate", "dtime", "mylabl", "myord", "mytime"]
+                assert s.grid.total == 5 && s.grid.rows[3][2] == .Some("1583-01-01")
+                assert s.grid.rows[1][2] == .Some("1880-05-06") && s.grid.rows[1][6] == .Some("23:10:10")
+                assert s.grid.rows[2][1] == .Some("-1000.3")
+                assert s.grid.rows[4][2].is_none() && s.grid.rows[4][3].is_none() && s.grid.rows[4][6].is_none()
+            } else {
+                if ext == "por" { assert s.grid.headers == ["NAME", "AGE", "SCORE"] }
+                else { assert s.grid.headers == ["name", "age", "score"] }
+                assert s.grid.total == 3 && s.grid.rows[0][0] == .Some("Alice")
+                assert s.grid.rows[1][0] == .Some("Bob") && s.grid.rows[1][2] == .Some("87.3")
+                assert s.grid.rows[2][0] == .Some("Carol")
+            }
+            assert std.sys.Fs.read(path)? == std.sys.Fs.read("../tests/fixtures/readstat/sample.$ext")?
+        }
+    }
+}
+
+test "a load that finishes keeps the dialog that was opened meanwhile" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-load-dialog")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let first = temp.join("first.csv")?
+        let second = temp.join("second.csv")?
+        std.sys.write_text(first, "id\n54\n")?
+        std.sys.write_text(second, "id\n81\n")?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, first, true)
+        show_dialog(mut s, "path")
+        s.dialog.value = "/half/typed"
+        wait_sources(mut s)
+        assert s.dialog.kind == "path" && s.dialog.value == "/half/typed"
+        assert s.tabs[s.active].meta.info.binding == "first" && s.grid.rows[0][0] == .Some("54")
+        // This one belongs to the script that was active before.
+        close_dialog(mut s)
+        new_script(mut s, "", "")
+        import_path(mut s, second, true)
+        show_dialog(mut s, "version-name")
+        wait_sources(mut s)
+        assert s.dialog.kind.is_empty() && s.tabs[s.active].meta.info.binding == "second"
+    }
+}
+
+test "large CSV rows keep their full values in the file preview, inspector and SQL" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-long-csv")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("long.csv")?
+        let text = "id,payload\n1,'${std.text.repeat("x", 3200000)}'\n2,'small data'\n"
+        for i in 0..3 {
+            let letter = ["a", "b", "c"][i]
+            text.push("${i + 3},'${std.text.repeat(letter, 1500000)}'\n")
+        }
+        std.sys.write_text(path, text)?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, path, true)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.grid.error == "" && s.grid.total == 5 && s.grid.headers == ["id", "payload"]
+        assert s.grid.rows[1] == [.Some("2"), .Some("small data")]
+        for i in 0..5 {
+            if i == 1 { continue }
+            let letter = ["x", "", "a", "b", "c"][i]
+            let .Some(preview) = s.grid.rows[i][1] else { assert false; return }
+            assert preview.starts_with(std.text.repeat(letter, 64)) && preview.len() < 4096
+            assert cell_text(s.grid, i, 1) == std.text.repeat(letter, if i == 0 { 3200000 } else { 1500000 })
+        }
+        new_script(mut s, "", "")
+        execute_sql(mut s, "SELECT length(payload) FROM data ORDER BY id")
+        wait_sources(mut s)
+        assert s.grid.error == "" && s.grid.total == 5
+        assert s.grid.rows[0][0] == .Some("3200000") && s.grid.rows[1][0] == .Some("10")
+        for index in 2..5 { assert s.grid.rows[index][0] == .Some("1500000") }
+        assert std.sys.Fs.read_text(path)? == text
+    }
+}
+
+test "relinking a flat file to a multi-sheet workbook follows the first sheet without a phantom source" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-cross-format")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let flat = temp.join("old.csv")?
+        let book = temp.join("book.xlsx")?
+        std.sys.write_text(flat, "id\n11\n")?
+        write_test_book(book, ["First", "Second"], [22, 33])?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, flat, true)
+        wait_sources(mut s)
+        let tab = s.tabs[s.active].meta.info.id
+        refresh_source(mut s, "old", SourceChange { path: book.clone() })
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 2 && s.catalog.registered.len() == 2
+        assert s.tabs[s.active].meta.info.id == tab && s.tabs[s.active].path == book
+        assert s.catalog.registered.contains(s.tabs[s.active].meta.info.binding)
+        assert s.grid.rows[0][0] == .Some("22.0")
+        assert !protected_path(s.db, flat) && protected_path(s.db, book)
+        assert std.sys.Fs.read_text(flat)? == "id\n11\n"
+    }
+}
+
+test "a folder rename while closed keeps aliases for files and sheets without adopting another directory" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-offline-move")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("files")?
+        let before = "$root/before"
+        let after = "$root/after"
+        std.sys.Fs.make_dir_all(before)?
+        std.sys.write_text("$before/orders.csv", "id,amount\n1,7\n")?
+        write_test_book("$before/book.xlsx", ["Alpha", "Beta"], [1, 2])?
+        let folder = temp.path()
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        refresh_source(mut s, "orders", SourceChange { name: "Items" })
+        wait_sources(mut s)
+        remove_source(mut s, "book_Beta")
+        wait_sources(mut s)
+        let .Some(index) = source_index(s, "book_Alpha") else { assert false; return }
+        let selected = s.sources[index].clone()
+        open_source_tab(mut s, selected)
+        wait_sources(mut s)
+        let tab = s.tabs[s.active].meta.info.id
+        assert s.sources.len() == 2 && !selected.identity.is_empty()
+        assert flush(mut s)
+        release_grids(mut s)
+        std.sys.Fs.rename(before, after)?
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure == "" && s.catalog.errors.is_empty()
+        assert s.catalog.registered.len() == 2 && s.sources.len() == 2
+        assert s.catalog.registered.contains("Items") && s.catalog.registered.contains("book_Alpha")
+        assert s.tabs[s.active].meta.info.id == tab && s.tabs[s.active].path == "$after/book.xlsx"
+        assert s.grid.rows[0][0] == .Some("1.0") && !s.grid.stale
+        assert excluded_source(s, "$after/book.xlsx", "Beta")
+        // The write guard correctly refuses any destination whose parent
+        // cannot be inspected. Recreate an empty parent to check revocation.
+        std.sys.Fs.make_dir_all(before)?
+        assert protected_path(s.db, "$after/orders.csv") && !protected_path(s.db, "$before/orders.csv")
+        std.sys.Fs.rename("$after/orders.csv", temp.join("outside.csv")?)?
+        source_idle(mut s, 2)
+        assert s.catalog.errors.contains("Items") && !s.catalog.registered.contains("Items")
+        assert !protected_path(s.db, temp.join("outside.csv")?)
+    }
+}
+
+test "a stale session cannot restore revoked or ignored children and discovery skips private state" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-previous")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let parent = temp.path()
+        let folder = temp.join("workspace")?
+        let refused = temp.join("removed.csv")?
+        let hidden = temp.join("Node_MODULES/private.csv")?
+        let visible = temp.join("visible.csv")?
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.make_dir_all(temp.join("Node_MODULES")?)?
+        for path in [refused.clone(), hidden.clone(), visible.clone()] { std.sys.write_text(path, "id\n1\n")? }
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        s.folders.push(parent.clone())
+        s.sources.push(LocalSource { path: refused.clone(), folder: parent.clone(), alias: "removed" })
+        s.sources.push(LocalSource { path: hidden.clone(), folder: parent.clone(), alias: "private" })
+        s.catalog.exclusions.push(SourceExclusion { path: refused.clone() })
+        assert flush(mut s)
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        source_idle(mut s, 2)
+        assert s.catalog.registered.len() == 1 && s.sources.len() == 1 && s.sources[0].path == visible
+        assert !protected_path(s.db, hidden) && !protected_path(s.db, refused)
+        assert selected_source(s, "$folder/workspace.json").is_none() && selected_source(s, "$folder/pondpilot.db").is_none()
+    }
+}
+
+test "an empty database is skipped in a mixed batch and a failed database relink retains the original source" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-empty-db")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("input")?
+        std.sys.Fs.make_dir_all(root)?
+        let empty = "$root/empty.duckdb"
+        let csv = "$root/working.csv"
+        let fixture = open_database(empty)
+        assert fixture != 0 && catalog_query(fixture, "CREATE SCHEMA report", 1)?
+        Duck.wait(fixture)
+        assert duck_error(fixture) == ""
+        Duck.close(fixture)
+        let before = std.sys.Fs.read(empty)?
+        std.sys.write_text(csv, "id\n7\n")?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        assert s.status == "Skipped empty database   empty.duckdb"
+        assert s.sources.len() == 1 && s.catalog.registered.len() == 1 && s.sources[0].path == csv
+        assert !protected_path(s.db, empty) && std.sys.Fs.read(empty)? == before
+        s.status = ""
+        source_idle(mut s, 2)
+        assert s.status == ""
+        let working = s.sources[0].clone()
+        open_source_tab(mut s, working)
+        wait_sources(mut s)
+        refresh_source(mut s, "working", SourceChange { path: empty.clone() })
+        wait_sources(mut s)
+        assert s.catalog.failure == "This database has no user tables or views."
+        assert s.sources.len() == 1 && s.sources[0].path == csv && s.catalog.errors.is_empty()
+        assert s.grid.rows[0][0] == .Some("7") && protected_path(s.db, csv) && !protected_path(s.db, empty)
+        assert std.sys.Fs.read(empty)? == before
+        let populated = open_database(empty)
+        assert populated != 0 && catalog_query(populated, "CREATE TABLE report.items AS SELECT 42 AS x", 1)?
+        Duck.wait(populated)
+        assert duck_error(populated) == ""
+        Duck.close(populated)
+        let after = std.sys.Fs.read(empty)?
+        source_idle(mut s, 2)
+        assert s.catalog.registered.len() == 2 && s.catalog.registered.contains("empty")
+        new_script(mut s, "", "")
+        execute_sql(mut s, "SELECT x FROM \"empty\".report.items")
+        wait_sources(mut s)
+        assert s.grid.error == "" && s.grid.rows[0][0] == .Some("42")
+        assert std.sys.Fs.read(empty)? == after && std.sys.Fs.read_text(csv)? == "id\n7\n"
+    }
+}
+
+test "a missing workbook revokes all sheet views together and stales both active and parked previews" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-missing-book")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let book = temp.join("items.xlsx")?
+        let moved = temp.join("renamed.xlsx")?
+        write_test_book(book, ["First", "Second"], [11, 22])?
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, book, false)
+        wait_sources(mut s)
+        select_source(mut s, "items_First", ui.Mods {}, true)
+        wait_sources(mut s)
+        s.chart.data.keys = ["First"]
+        let first = s.active
+        select_source(mut s, "items_Second", ui.Mods {}, true)
+        wait_sources(mut s)
+        s.chart.data.keys = ["Second"]
+        assert s.tabs.len() == 2 && s.tabs[first].meta.parked_chart.data.keys == ["First"]
+        std.sys.Fs.rename(book, moved)?
+        refresh_watched(mut s)
+        assert s.catalog.queue.len() == 1 && s.catalog.queue[0].kind == "missing-book"
+        wait_sources(mut s)
+        assert s.sources.len() == 2 && s.catalog.errors.len() == 2 && s.catalog.registered.is_empty()
+        assert s.grid.stale && s.tabs[first].meta.parked.stale
+        assert s.chart.data.keys.is_empty() && s.tabs[first].meta.parked_chart.data.keys.is_empty()
+        assert !protected_path(s.db, book) && !protected_path(s.db, moved)
+        open_menu(mut s, .Source { key: book.clone() }, MenuAnchor {})
+        assert menu_items(s)[0].key == "problem"
+        close_dialog(mut s)
+        assert (s.catalog.errors.get(s.sources[0].alias) ?? "").contains("File unavailable")
+        refresh_source(mut s, book, SourceChange { path: moved.clone() })
+        wait_sources(mut s)
+        assert s.catalog.failure == "" && s.catalog.errors.is_empty() && s.catalog.registered.len() == 2
+        assert s.tabs[s.active].path == moved && !s.grid.stale && s.grid.rows[0][0] == .Some("22.0")
+        switch_to(mut s, first)
+        wait_sources(mut s)
+        assert s.tabs[s.active].path == moved && !s.grid.stale && s.grid.rows[0][0] == .Some("11.0")
+    }
+}
+
+test "single sheets and later additions follow the workbook alias without taking managed SQL table names" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-sheet-prefix")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let book = temp.join("sales.xlsx")?
+        let folder = temp.path()
+        write_test_book(book, ["Alpha"], [3])?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        new_script(mut s, "local tables", "")
+        execute_sql(mut s, "CREATE TABLE sales_Alpha AS SELECT 99 id; CREATE TABLE incoming_TAX AS SELECT 88 id")
+        wait_sources(mut s)
+        assert s.grid.error == ""
+        import_path(mut s, book, false)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 1 && s.sources[0].alias == "sales_Alpha_1"
+        assert rename_workbook(mut s, 0, "incoming")
+        wait_sources(mut s)
+        assert s.catalog.failure == "" && s.catalog.registered.contains("incoming_Alpha")
+        assert flush(mut s)
+        release_grids(mut s)
+        write_test_book(book, ["Tax", "Alpha"], [4, 5])?
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure == ""
+        assert s.sources.len() == 2 && s.catalog.registered.contains("incoming_Tax_1")
+        assert s.catalog.registered.contains("incoming_Alpha") && !s.catalog.registered.contains("sales_Tax")
+        execute_sql(mut s, "SELECT a.id,b.id,c.id,d.id FROM sales_Alpha a, incoming_TAX b, incoming_Alpha c, incoming_Tax_1 d")
+        wait_sources(mut s)
+        assert s.grid.error == ""
+        assert s.grid.rows[0] == [.Some("99"), .Some("88"), .Some("5.0"), .Some("4.0")]
+        write_test_book(book, ["Alpha", "Tax", "Cost"], [6, 7, 8])?
+        source_idle(mut s, 2)
+        assert s.catalog.registered.contains("incoming_Cost") && s.catalog.registered.contains("incoming_Tax_1")
+    }
+}
+
+test "suffixed workbook names and punctuation survive online and offline sheet discovery" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-book-names")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let flat = temp.join("Stock Q3.csv")?
+        let book = temp.join("Stock Q3.xlsx")?
+        std.sys.write_text(flat, "id\n5\n")?
+        write_test_book(book, ["Q1", "Q2"], [1, 2])?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        import_path(mut s, flat, false)
+        import_path(mut s, book, false)
+        wait_sources(mut s)
+        assert s.catalog.failure == "" && s.catalog.registered.contains("Stock Q3_1_Q2")
+        write_test_book(book, ["Q1", "Q2", "Q3"], [1, 2, 3])?
+        source_idle(mut s, 2)
+        assert s.catalog.registered.contains("Stock Q3_1_Q3")
+        assert flush(mut s)
+        release_grids(mut s)
+        write_test_book(book, ["Q4"], [4])?
+        s = restore(folder, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        assert s.catalog.failure == "" && s.catalog.registered.len() == 2
+        assert s.catalog.registered.contains("Stock Q3_1_Q4") && s.catalog.registered.contains("Stock Q3")
+    }
+}
+
+test "picker and engine spellings keep one nested registration through repeated folder refresh and restart" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-folder-spelling")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let workspace = temp.path()
+        let folder = picker_path(temp.join("Folder 2")?)
+        let picked = if std.os.target() is .Windows { folder.replace("/", "\\") } else { folder.clone() }
+        let file = "$folder/subfolder/units.csv"
+        let native_file = if std.os.target() is .Windows { file.replace("/", "\\") } else { file.clone() }
+        std.sys.Fs.make_dir_all("$folder/subfolder")?
+        std.sys.write_text(file, "units\n1\n")?
+        let s = restore(workspace, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        add_folder(mut s, picked)
+        queue_source(mut s, native_file, picked, false, "")
+        assert s.folders == [folder.clone()] && s.catalog.queue.len() == 1
+        assert s.catalog.queue[0].source.path == file && s.catalog.queue[0].source.folder == folder
+        step_catalog(mut s)
+        queue_source(mut s, native_file, picked, false, "")
+        assert s.catalog.queue.is_empty()
+        wait_sources(mut s)
+        for turn in 0..3 {
+            add_folder(mut s, picked)
+            add_folder(mut s, folder)
+            source_idle(mut s, 2)
+        }
+        assert s.folders.len() == 1 && s.sources.len() == 1 && s.sources[0].alias == "units"
+        assert s.sources[0].folder == folder && s.catalog.registered.len() == 1 && s.catalog.stamps.contains("units")
+        assert selected_source(s, native_file) == .Some(0)
+        let rows = explorer_files(s, "")
+        assert rows.len() == 1 && rows[0].dirs == ["subfolder"]
+        std.sys.write_text("$folder/subfolder/other.csv", "n\n2\n")?
+        std.sys.write_text("$folder/subfolder/last.csv", "n\n3\n")?
+        add_folder(mut s, picked)
+        step_catalog(mut s)
+        assert s.catalog.batch.len() == 2
+        wait_sources(mut s)
+        assert s.sources.len() == 3 && s.catalog.stamps.len() == 3
+        for source in s.sources { assert source.folder == folder }
+        if std.os.target() is .Windows {
+            // Older saved sessions can contain a picker root, a filesystem
+            // path and the engine's path spelling in the same snapshot.
+            s.folders = [picked.clone(), folder.clone()]
+            s.sources[0].path = native_file.clone()
+            s.sources[1].folder = picked.clone()
+        }
+        assert flush(mut s)
+        release_grids(mut s)
+        s = restore(workspace, "")
+        start_catalog(mut s)
+        wait_sources(mut s)
+        source_idle(mut s, 4)
+        assert s.catalog.failure == "" && s.catalog.errors.is_empty()
+        assert s.folders == [folder.clone()] && s.sources.len() == 3 && s.catalog.registered.len() == 3
+        assert s.catalog.registered.contains("units") && !s.catalog.registered.contains("units_1")
+        for source in s.sources { assert source.folder == folder && s.catalog.stamps.contains(source.alias) }
+        source_dialog(mut s, "forget", folder)
+        file_confirm(mut s)
+        wait_sources(mut s)
+        assert s.folders.is_empty() && s.sources.is_empty() && !protected_path(s.db, file)
+        assert std.sys.Fs.read_text(file)? == "units\n1\n"
+    }
+}
+
+test "many files leave the workspace together, and a failure is narrowed down" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-removals")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("files")?
+        std.sys.Fs.make_dir_all(root)?
+        for i in 0..20 { std.sys.write_text("$root/part$i.csv", "id\n$i\n")? }
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        add_folder(mut s, root)
+        wait_sources(mut s)
+        assert s.sources.len() == 20
+        source_dialog(mut s, "forget", root)
+        file_confirm(mut s)
+        step_catalog(mut s)
+        assert s.catalog.current.kind == "removals" && s.catalog.batch.len() == 20
+        wait_sources(mut s)
+        assert s.sources.is_empty() && s.folders.is_empty() && s.catalog.registered.is_empty()
+        for i in 0..20 {
+            assert !protected_path(s.db, "$root/part$i.csv")
+            assert std.sys.Fs.read_text("$root/part$i.csv")? == "id\n$i\n"
+        }
+        for i in 0..5 { s.catalog.batch.push(SourceJob { kind: "remove", source: LocalSource { alias: "a$i", path: "a$i.csv" } }) }
+        finish_removals(mut s, "The source view changed outside the explorer.")
+        assert s.catalog.batch.is_empty() && s.catalog.queue.len() == 5 && s.catalog.queue[4].batch_limit == 3
+        s.catalog.queue.clear()
+    }
+}

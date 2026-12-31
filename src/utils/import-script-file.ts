@@ -7,9 +7,9 @@ export const importSQLFiles = async (): Promise<void> => {
   try {
     const result = await fileSystemService.pickFiles({
       accept: {
-        'application/octet-stream': ['.sql'],
+        'application/octet-stream': ['.sql', '.prql'],
       },
-      description: 'Import SQL Files',
+      description: 'Import Query Files',
       multiple: true,
       excludeAcceptAllOption: false,
     });
@@ -24,14 +24,14 @@ export const importSQLFiles = async (): Promise<void> => {
     } else if (!result.success && !result.userCancelled) {
       showError({
         title: 'Import Error',
-        message: result.error || 'Failed to import SQL files',
+        message: result.error || 'Failed to import query files',
       });
     }
   } catch (error) {
     console.error('Error importing SQL files: ', error);
     showError({
       title: 'Cannot import script',
-      message: 'Failed to import SQL files',
+      message: 'Failed to import query files',
     });
   }
 };

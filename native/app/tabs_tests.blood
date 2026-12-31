@@ -1,0 +1,140 @@
+namespace pond
+
+priv fn tabs_scene(s: State) -> ui.Scene<Msg> needs { ui.WindowHost } {
+    let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+    move scene
+}
+
+test "tab strip exposes the full name, selects the active script again and keeps its selection" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.live_width = 850.0
+        s.live_height = 550.0
+        let name = "Profit analysis with a name that cannot fit on this tab"
+        new_script(mut s, name, "SELECT 15")
+        place(mut s.tabs[0], 7, false)
+        place(mut s.tabs[0], 9, true)
+        let scene = tabs_scene(s)
+        let row = ui.key("root").child("body").child("workspace").child("tabs").child("tab0").child("row")
+        let title = row.child("name")
+        let .Some(item) = scene.a11y.node(title) else { assert false; return }
+        assert item.role is .Button && item.flags & ui.SELECTED != 0
+        assert scene.a11y.speak(title).contains(name)
+        assert scene.a11y.speak(row.child("type")).contains("Move $name")
+        assert scene.a11y.node(title.child("label")).is_none()
+        scene_test_click(mut scene, mut s, title)
+        assert scene.focused() == editor_id().child("code") && s.focused && selected(s.tabs[0]) == "15"
+        scene_test_input(mut scene, mut s, .Commit { text: "42" })
+        assert s.tabs[0].doc.text() == "SELECT 42" && !s.grid.busy
+    }
+}
+
+test "tab strip names its keyboard stop and arrow navigation focuses the chosen document" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        for name in ["A", "B", "C"] { new_script(mut s, name, "select 1") }
+        let scene = tabs_scene(s)
+        let strip = ui.key("root").child("body").child("workspace").child("tabs")
+        assert scene.a11y.speak(strip).contains("Open tabs. C selected.")
+        for _i in 0..64 {
+            if scene.focused() == strip { break }
+            scene_test_input(mut scene, mut s, .Key { key: .Tab })
+        }
+        assert scene.focused() == strip && scene.focus_visible()
+        let row = strip.child("tab0").child("row")
+        for id in [row.child("type"), row.child("name")] {
+            scene_test_input(mut scene, mut s, .Key { key: .Tab })
+            assert scene.focused() == id && scene.focus_visible()
+            assert scene.slab.shown.focus_anchor != ui.NO_NODE
+        }
+        for _i in 0..2 { scene_test_input(mut scene, mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }) }
+        assert scene.focused() == strip && s.active == 2
+        scene_test_input(mut scene, mut s, .Key { key: .Left })
+        assert s.active == 1 && scene.a11y.speak(strip).contains("Open tabs. B selected.")
+        assert scene.focused() == editor_id().child("code") && !s.grid.busy
+        scene_test_input(mut scene, mut s, .Activate { id: row.child("type") })
+        assert s.active == 0 && scene.focused() == editor_id().child("code") && !s.grid.busy
+        scene_test_input(mut scene, mut s, .Key { key: .PageDown, mods: ui.Mods { cmd: true, shift: true } })
+        assert s.active == 1 && s.tabs[1].meta.info.name == "A" && s.tabs[0].meta.info.name == "B"
+    }
+}
+
+test "tab strip cancels a captured drag before release and the next drop and keyboard reorder follow identity" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        for name in ["A", "B", "C"] { new_script(mut s, name, "SELECT '$name'") }
+        let scene = tabs_scene(s)
+        let strip = ui.key("root").child("body").child("workspace").child("tabs")
+        let row = strip.child("tab1").child("row")
+        scene_test_click(mut scene, mut s, row.child("name"))
+        let editor = editor_id().child("code")
+        assert s.active == 1 && scene.focused() == editor
+        scene_test_input(mut scene, mut s, .Key { key: .Home, mods: ui.Mods { cmd: true } })
+        scene_test_input(mut scene, mut s, .Key { key: .End, mods: ui.Mods { shift: true } })
+        let original = s.tabs[1].meta.info.id
+        let .Some(start) = scene.rect_of(row.child("type")) else { assert false; return }
+        let .Some(stop) = scene.rect_of(strip.child("tab2").child("row").child("type")) else { assert false; return }
+        let x = start.x + start.w / 2.0
+        let y = start.y + start.h / 2.0
+        let end = stop.x + stop.w / 2.0
+        for attempt in 0..3 {
+            s.dirty = false
+            scene_test_input(mut scene, mut s, .Down { x, y })
+            scene_test_input(mut scene, mut s, .Move { x: end, y })
+            assert s.tab_drag_id == original && s.move_tab == 2 && s.active == 1
+            if attempt == 0 { scene_test_input(mut scene, mut s, .Cancel) }
+            if attempt == 1 { scene_test_input(mut scene, mut s, .Key { key: .Escape }) }
+            if attempt < 2 { assert s.tab_drag_id == 0 }
+            scene_test_input(mut scene, mut s, .Up { x: end, y })
+            let index: u64 = if attempt < 2 { 1 } else { 2 }
+            assert s.active == index && s.tab_drag_id == 0 && s.tabs[index].meta.info.id == original
+            assert selected(s.tabs[index]) == "SELECT 'B'" && scene.focused() == editor && s.focused
+            assert s.dirty == (attempt == 2)
+        }
+        scene_test_input(mut scene, mut s, .Key { key: .PageUp, mods: ui.Mods { cmd: true, shift: true } })
+        assert s.active == 1 && s.tabs[1].meta.info.id == original && scene.focused() == editor
+        assert s.tabs[0].meta.info.name == "A" && s.tabs[2].meta.info.name == "C"
+        assert selected(s.tabs[1]) == "SELECT 'B'" && !s.grid.busy
+    }
+}
+
+test "tab strip ignores late releases after a modal opens or a different document occupies the slot" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        for name in ["A", "B", "C"] { new_script(mut s, name, "select 1") }
+        let event = ui.DragEvent { kind: .End, x: 175.0, y: 10.0, start_x: 10.0, start_y: 10.0, dx: 165.0, dy: 0.0,
+            rect: ui.Rect.new(0.0, 0.0, 24.0, 24.0) }
+        let release = TabAction.Move { index: 1, event, width: 165.0 }
+        s.tab_drag_id = s.tabs[1].meta.info.id
+        let _ = scene_test_dispatch(mut s, .Search, ui.Cmds.new<Msg>())
+        assert s.tab_drag_id == 0
+        let _ = scene_test_dispatch(mut s, .Tab { action: release }, ui.Cmds.new<Msg>())
+        assert s.dialog.kind == "spotlight" && s.tabs[1].meta.info.name == "B"
+        close_dialog(mut s)
+        s.tab_drag_id = s.tabs[1].meta.info.id
+        reorder(mut s, 1, 0)
+        let _ = scene_test_dispatch(mut s, .Tab { action: release }, ui.Cmds.new<Msg>())
+        assert s.tab_drag_id == 0 && s.tabs[0].meta.info.name == "B" && s.tabs[1].meta.info.name == "A"
+        assert s.active == 2 && !s.grid.busy
+    }
+}
+
+test "tab strip restores script focus without a visit, rerun or focus through a dialog" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        new_script(mut s, "Query", "SELECT 13")
+        let recent = s.tabs[0].meta.info.recent
+        s.dirty = false
+        let cmds = scene_test_dispatch(mut s, .ResumeTab, ui.Cmds.new<Msg>())
+        let .Some(.Focus { key }) = cmds.pop() else { assert false; return }
+        assert key == editor_id().child("code") && s.focused && !s.dirty
+        assert s.tabs[0].meta.info.recent == recent && !s.grid.busy
+        s.focused = false
+        show_dialog(mut s, "attach")
+        let blocked = scene_test_dispatch(mut s, .ResumeTab, ui.Cmds.new<Msg>())
+        assert blocked.is_empty() && !s.focused && s.dialog.kind == "attach"
+    }
+}

@@ -1,0 +1,381 @@
+namespace pond
+
+priv fn chart_distance(hit: ChartHit, x: f32, y: f32, kind: ChartType) -> f32 {
+    let dx = (hit.anchor.x - x).abs()
+    let dy = (hit.anchor.y - y).abs()
+    if kind == .Scatter { return std.f32.sqrt(dx * dx + dy * dy) }
+    if kind == .Horizontal { return dy + dx * 0.0001 }
+    dx + dy * 0.0001
+}
+
+priv fn chart_pick(plot: ChartPlot, x: f32, y: f32) -> ChartHover {
+    let selected = ChartHover {}
+    let best = std.f32.MAX
+    for hit in plot.hits {
+        if hit.box.contains(x, y) && (plot.kind == .Pie || plot.kind == .Bar || plot.kind == .Stacked || plot.kind == .Horizontal) {
+            return ChartHover { index: .Some(hit.index), series: hit.series }
+        }
+        if plot.kind == .Pie { continue }
+        let distance = chart_distance(hit, x, y, plot.kind)
+        if distance < best {
+            best = distance
+            selected = ChartHover { index: .Some(hit.index), series: hit.series }
+        }
+    }
+    if plot.kind == .Pie {
+        for i in 0..plot.slices.len() {
+            let arc = plot.slices[i]
+            let dx = x - arc.center.x
+            let dy = y - arc.center.y
+            if dx * dx + dy * dy > arc.radius * arc.radius { return ChartHover {} }
+            let angle = std.f32.atan2(dy, dx)
+            if angle > 0.0 { angle -= std.f32.TAU }
+            if angle > arc.start && angle <= arc.end { return ChartHover { index: .Some(i) } }
+        }
+    }
+    if plot.kind == .Scatter && best > 18.0 { return ChartHover {} }
+    for box in plot.panels {
+        if x >= box.x - 1.0 && y >= box.y - 1.0 && x <= box.right() + 1.0 && y <= box.bottom() + 1.0 { return selected }
+    }
+    ChartHover {}
+}
+
+priv fn chart_pointer(move e: ui.InputEvent, plot: ChartPlot, hover: ChartHover) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } | .Move => {
+            let pin = e.kind is .Down { .. }
+            if pin && plot.legend_area.contains(e.x, e.y) { return .Send(chart_message(.Menu { which: .Legend })) }
+            if !pin && hover.pinned { return .Take }
+            let hit = chart_pick(plot, e.x, e.y)
+            if !pin && hit == hover { return .Take }
+            .Send(chart_message(.Highlight { index: hit.index, series: hit.series, pin }))
+        }
+        .Leave | .Cancel => {
+            if hover.pinned || hover.index.is_none() { return .Pass }
+            .Send(chart_message(.Highlight { index: .None, series: 0, pin: false }))
+        }
+        .Key { key, .. } => match key {
+            .Left | .Up => .Send(chart_message(.Step { direction: -1 }))
+            .Right | .Down => .Send(chart_message(.Step { direction: 1 }))
+            .Home => .Send(chart_message(.Step { direction: -10000 }))
+            .End => .Send(chart_message(.Step { direction: 10000 }))
+            .Space | .Enter => .Send(chart_message(.Highlight { index: .Some(hover.index ?? 0), series: hover.series, pin: true }))
+            _ => .Pass
+        }
+        _ => .Pass
+    }
+}
+
+priv fn chart_highlight_marks(mut overlay: ChartPlot, plot: ChartPlot, c: ChartConfig, p: Palette,
+    index: u64, primary: u64) -> Option<ui.canvas.Pt> {
+    let selected: Option<ui.canvas.Pt> = .None
+    for hit in plot.hits {
+        if hit.index != index { continue }
+        if selected.is_none() || hit.series == primary { selected = .Some(hit.anchor) }
+        let color = chart_color(c.scheme, hit.series)
+        match plot.kind {
+            .Bar | .Horizontal | .Stacked => {
+                overlay.rects.push(ui.PaintRect { at: hit.box, fill: p.ink.with_alpha(0.07),
+                    border_color: p.ink.with_alpha(0.72), border_w: 1.0, radius: 2.0 })
+            }
+            .Line | .Area | .Scatter => {
+                let dot = ui.Rect.new(hit.anchor.x - 5.0, hit.anchor.y - 5.0, 10.0, 10.0)
+                overlay.rects.push(ui.PaintRect { at: dot, fill: color, border_w: 1.8, border_color: p.surface, radius: 5.0 })
+            }
+            .Pie => {
+                chart_rect(mut overlay, hit.box, p.accent.with_alpha(0.14), 4.0)
+                if index < plot.slices.len() {
+                    let arc = plot.slices[index]
+                    let marker = chart_polar(arc.center, arc.radius + 5.0, (arc.start + arc.end) * 0.5)
+                    chart_rect(mut overlay, ui.Rect.new(marker.x - 3.5, marker.y - 3.5, 7.0, 7.0), p.ink, 3.5)
+                }
+            }
+        }
+    }
+    if selected is .Some(anchor) {
+        if plot.kind == .Line || plot.kind == .Area || plot.kind == .Scatter {
+            for panel in plot.panels {
+                chart_line(mut overlay, anchor.x - 0.5, panel.y, 1.0, panel.h, p.ink.with_alpha(0.25))
+            }
+        }
+    }
+    selected
+}
+
+// Preserve the category in the tooltip after both axis truncation and
+// interval sampling. Split by actual UTF-8 boundaries, with a height limit
+// so a very long result never hides the values below it.
+priv fn chart_key_lines(text: str, width: f32, max_lines: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let row = ""
+    let used: f32 = 3.0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.text.next_grapheme(text, at)
+        let cluster = text[at..end]
+        at = end
+        let span: f32 = 0.0
+        for ch in cluster.chars() { span += chart_advance(ch) * 14.17 }
+        if !row.is_empty() && (used + span > width || row.len() > 96) {
+            if lines.len() + 1 == max_lines {
+                row.push("…")
+                break
+            }
+            lines.push(std.mem.take(mut row))
+            used = 3.0
+        }
+        if cluster.byte(0) < 32 { row.push(" ") } else { row.push(cluster) }
+        used += span
+    }
+    if !row.is_empty() { lines.push(move row) }
+    if lines.is_empty() { lines.push("(empty)") }
+    move lines
+}
+
+priv fn chart_overlay(plot: ChartPlot, c: ChartConfig, d: ChartData, p: Palette, hover: ChartHover) -> ChartPlot {
+    let overlay = ChartPlot { size: plot.size, kind: plot.kind, background: p.surface }
+    let .Some(index) = hover.index else { return move overlay }
+    if index >= d.keys.len() { return move overlay }
+    let .Some(anchor) = chart_highlight_marks(mut overlay, plot, c, p, index, hover.series) else { return move overlay }
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    let colors: Vec<ui.Color> = []
+    let remaining: u64 = 0
+    let visible_h = if plot.viewport > 0.0 { plot.viewport } else { plot.size.h }
+    let max_lines = std.num.clamp((std.num.max(0.0, visible_h - 66.0) / 21.0).to_u64(), 2, 8)
+    for i in 0..d.series.len() {
+        let series = d.series[i]
+        for point in series.points {
+            if point.index != index { continue }
+            if names.len() >= max_lines {
+                remaining += 1
+                if i != hover.series { break }
+                names[names.len() - 1] = series.name.clone()
+                values[values.len() - 1] = chart_tooltip_value(point)
+                colors[colors.len() - 1] = chart_color(c.scheme, i)
+            } else {
+                names.push(series.name.clone())
+                values.push(chart_tooltip_value(point))
+                colors.push(chart_color(c.scheme, if plot.kind == .Pie { index } else { i }))
+            }
+            break
+        }
+    }
+    let right = std.num.max(100.0, plot.size.w - 18.0)
+    let w = std.num.clamp(chart_width(chart_fit(d.keys[index], 41), 13.0, true) + 24.0, 185.0, 382.0)
+    for i in 0..names.len() {
+        let name = chart_width(chart_fit(names[i], 26), 12.0)
+        let value = chart_width(values[i], 12.0, true)
+        w = std.num.max(w, name + value + 56.0)
+    }
+    w = std.num.min(w, right)
+    let rows = names.len().to_f32() * 21.0 + (if remaining > 0 { 20.0 } else { 0.0 })
+    let room = std.num.max(1.0, (visible_h - 27.0 - rows) / 18.0)
+    let lines = chart_key_lines(d.keys[index], w - 24.0, std.num.min(7, room.to_u64()))
+    let head_h = 18.0 * lines.len().to_f32()
+    let h = head_h + 20.0 + rows
+    let x = std.num.clamp(if anchor.x + w + 18.0 < plot.size.w { anchor.x + 13.0 } else { anchor.x - w - 13.0 },
+        5.0, plot.size.w - w - 5.0)
+    // Only the highlighted marks scroll with the panels. Keep every
+    // metric in the shared tooltip readable at any scroll position.
+    overlay.tooltip_start = overlay.rects.len()
+    let center_y = if plot.size.h > visible_h { visible_h * 0.5 } else { anchor.y }
+    let y = std.num.clamp(center_y - h * 0.5, 4.0, std.num.max(4.0, visible_h - h - 4.0))
+    let dark = p.surface.g < 0.5
+    chart_rect(mut overlay, ui.Rect.new(x + 1.0, y + 3.0, w, h), rgb(0x000000).with_alpha(if dark { 0.31 } else { 0.12 }), 8.0)
+    overlay.rects.push(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: p.surface, radius: 8.0,
+        border_w: 1.0, border_color: if dark { rgb(0x5b6b86) } else { p.border } })
+    for i in 0..lines.len() {
+        chart_text(mut overlay, ui.Rect.new(x + 12.0, y + 6.0 + 18.0 * i.to_f32(), w - 24.0, 18.0), lines[i],
+            p.ink, 13.0, .Left, true)
+    }
+    for i in 0..names.len() {
+        let row = y + head_h + 11.0 + i.to_f32() * 21.0
+        let value_width = std.num.clamp(chart_width(values[i], 12.0, true), 30.0, w - 76.0)
+        chart_mark(mut overlay, ui.Rect.new(x + 12.0, row + 5.0, 9.0, 9.0), colors[i], 2.0)
+        chart_text(mut overlay, ui.Rect.new(x + 28.0, row, w - value_width - 46.0, 18.0), names[i], p.muted, 12.0, .Left)
+        chart_text(mut overlay, ui.Rect.new(x + w - value_width - 12.0, row, value_width, 18.0), values[i], p.ink, 12.0, .Right, true)
+    }
+    if remaining > 0 {
+        chart_text(mut overlay, ui.Rect.new(x + 12.0, y + h - 24.0, w - 24.0, 18.0), "+$remaining more", p.muted, 11.0, .Left)
+    }
+    move overlay
+}
+
+priv fn chart_triangle(mut v: ui.View<Msg>, a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, fill: ui.Color, edges: u32 = 0) {
+    v.tri(ui.engine.tri_solid(a.x, a.y, b.x, b.y, c.x, c.y, fill, 1.0, ui.engine.NO_CLIP, edges))
+}
+
+// An arc stroke shades its entire bounding square, even for a 1% slice.
+// Use a mesh for the fill and a single circular stroke for the perimeter.
+// Limit each chord's radial error to 1/16 pt (r * angle² / 8). Group the
+// outer triangles along short chords to bound overdraw on backends that
+// compute antialiasing over each triangle's bounding rectangle.
+priv fn chart_wedge(mut v: ui.View<Msg>, arc: ChartSlice) {
+    let edges = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    let span = arc.end - arc.start
+    if span <= 0.0 || arc.radius <= 0.0 { return }
+    let count = std.f32.ceil(span * std.f32.sqrt(2.0 * arc.radius)).to_u64()
+    let a = chart_polar(arc.center, arc.radius, arc.start)
+    let b = a
+    for j in 1..=count {
+        let angle = if j == count { arc.end } else { arc.start + span * j.to_f32() / count.to_f32() }
+        let next = chart_polar(arc.center, arc.radius, angle)
+        if j % 8 != 1 { chart_triangle(mut v, a, b, next, arc.color, edges) }
+        if j % 8 == 0 || j == count {
+            chart_triangle(mut v, arc.center, a, next, arc.color, edges)
+            a = next
+        }
+        b = next
+    }
+}
+
+// The desktop compositor blends in linear RGB. Solve for a translucent
+// source that produces the same 30% sRGB fill as SVG over the chart surface.
+// Dark colors over a light surface may require raising the source alpha.
+priv fn chart_area_fill(bg: ui.Color, color: ui.Color) -> ui.Color {
+    let target = ui.Color.over_srgb(bg, color, 0.3)
+    let a: f32 = 0.3
+    if bg.r > 0.0 { a = std.num.max(a, 1.0 - target.r / bg.r) }
+    if bg.g > 0.0 { a = std.num.max(a, 1.0 - target.g / bg.g) }
+    if bg.b > 0.0 { a = std.num.max(a, 1.0 - target.b / bg.b) }
+    ui.Color {
+        r: ui.clamp01(bg.r + (target.r - bg.r) / a)
+        g: ui.clamp01(bg.g + (target.g - bg.g) / a)
+        b: ui.clamp01(bg.b + (target.b - bg.b) / a)
+        a
+    }
+}
+
+priv fn chart_area(mut v: ui.View<Msg>, path: ChartPath, bg: ui.Color) {
+    let fill = chart_area_fill(bg, path.color)
+    for j in 1..path.pts.len() {
+        let a = path.pts[j - 1]
+        let b = path.pts[j]
+        let bot_a = ui.canvas.Pt.new(a.x, path.zero)
+        let bot_b = ui.canvas.Pt.new(b.x, path.zero)
+        if (a.y - path.zero) * (b.y - path.zero) < 0.0 {
+            let cross = ui.canvas.Pt.new(a.x + (b.x - a.x) * (path.zero - a.y) / (b.y - a.y), path.zero)
+            chart_triangle(mut v, bot_a, a, cross, fill)
+            chart_triangle(mut v, cross, b, bot_b, fill)
+        } else {
+            chart_triangle(mut v, bot_a, a, b, fill)
+            chart_triangle(mut v, bot_a, b, bot_b, fill)
+        }
+    }
+}
+
+// Use the same registered fallback faces as the SQL editor. Switching the
+// entire label to an emoji font loses the surrounding words, so group runs
+// at grapheme boundaries and position them as one aligned line.
+priv fn chart_native_text(label: ChartText, fonts: EditorFonts, mut v: ui.View<Msg>) {
+    let font = label.mark.font
+    let box = label.mark.at
+    let text = label.text
+    if text_face(fonts, text, font.face) == font.face {
+        let origin = box.offset(0.0, (box.h - font.size_pt * 1.2) * 0.5)
+        let fitted = grid_fit(text, box.w, font, mut v)
+        let _ = v.paint_text(fitted, ui.PaintText { at: origin, ..label.mark })
+        return
+    }
+    let runs: Vec<(u64, u64, u8, f32)> = []
+    let at: u64 = 0
+    let width: f32 = 0.0
+    while at < text.len() {
+        let face = editor_face_at(fonts, text, at, font.face)
+        let end = std.text.next_grapheme(text, at)
+        while end < text.len() && editor_face_at(fonts, text, end, font.face) == face {
+            end = std.text.next_grapheme(text, end)
+        }
+        let advance = v.measure_text(text[at..end], ui.Font.sized(font.size_pt, face))
+        runs.push((at, end, face, advance))
+        width += advance
+        at = end
+    }
+    let scale = std.num.min(1.0, box.w / std.num.max(width, 1.0))
+    let size = font.size_pt * scale
+    let y = box.y + (box.h - size * 1.2) * 0.5
+    let x = match font.align {
+        .Left => box.x
+        .Center => box.x + (box.w - width * scale) * 0.5
+        .Right => box.right() - width * scale
+    }
+    for run in runs {
+        let (start, end, face, advance) = run
+        let origin = ui.Rect.new(x, y, advance * scale + 1.0, box.h)
+        let _ = v.paint_text(text[start..end], ui.PaintText {
+            at: origin, font: ui.Font.aligned(size, face, .Left), color: label.mark.color })
+        x += advance * scale
+    }
+}
+
+priv fn chart_curve(i: u64, path: ChartPath, size: ui.Size, ink: ui.Color, width: f32, mut v: ui.View<Msg>) {
+    let first: u64 = 1
+    while first < path.pts.len() {
+        let end = std.num.min(first + ui.canvas.CTX_STROKES, path.pts.len())
+        v.canvas_static("curve$i-$first-$width", size) { mut ctx =>
+            for j in first..end {
+                ctx.line(path.pts[j - 1], path.pts[j], ui.canvas.StrokeStyle { ink, width, caps: ui.CAP_ROUND })
+            }
+        }
+        first = end
+    }
+}
+
+priv fn chart_native(plot: ChartPlot, count: u64, hover: ChartHover, marks: [ui.PaintRect],
+    mut v: ui.View<Msg>, fonts: EditorFonts = EditorFonts {}) {
+    let size = plot.size
+    v.stack("plot", ui.Box.fixed(size.w, size.h)) { mut v =>
+        // A group's paint marks precede its children, so grid and data
+        // occupy separate layers. Dash lengths are in logical points.
+        let offset: u64 = 0
+        while offset < plot.grid.len() {
+            let end = std.num.min(offset + ui.canvas.CTX_STROKES, plot.grid.len())
+            v.canvas_static("grid$offset", size) { mut ctx =>
+                for i in offset..end {
+                    let g = plot.grid[i]
+                    ctx.line(g.a, g.b, ui.canvas.StrokeStyle { ink: g.color, dash_period: 6.0, dash_duty: 0.5, caps: ui.CAP_DASH })
+                }
+            }
+            offset = end
+        }
+        v.stack("marks", ui.Box.fixed(size.w, size.h)) { mut v =>
+            for mark in plot.rects { let _ = v.paint_rect(mark) }
+            if plot.kind == .Area {
+                for path in plot.paths { chart_area(mut v, path, plot.background) }
+            }
+        }
+        if !plot.slices.is_empty() {
+            for arc in plot.slices { chart_wedge(mut v, arc) }
+            v.canvas_static("slices", size) { mut ctx =>
+                let stroke = ui.canvas.StrokeStyle { ink: rgb(0xffffff), width: 1.0 }
+                let ring = plot.slices[0]
+                ctx.arc(ring.center, ring.radius, 0.0, std.f32.TAU, stroke)
+                for arc in plot.slices {
+                    if arc.end > arc.start && arc.end - arc.start < std.f32.TAU - 0.000001 {
+                        ctx.line(arc.center, chart_polar(arc.center, arc.radius, arc.start), stroke)
+                    }
+                }
+            }
+        }
+        // A Blood UI canvas has a fixed stroke buffer. Chunk paths at the
+        // segment boundary and attach area triangles to their retained group.
+        for i in 0..plot.paths.len() {
+            let path = plot.paths[i]
+            if chart_edge(plot.background, path.color) is .Some(edge) {
+                chart_curve(i, path, size, edge, 3.6, mut v)
+            }
+            chart_curve(i, path, size, path.color, 2.0, mut v)
+        }
+        v.stack("labels", ui.Box.fixed(size.w, size.h)) { mut v =>
+            for label in plot.labels { chart_native_text(label, fonts, mut v) }
+        }
+        if !marks.is_empty() {
+            v.stack("highlight", ui.Box.fixed(size.w, size.h)) { mut v =>
+                for mark in marks { let _ = v.paint_rect(mark) }
+            }
+        }
+    }
+    v.on_input { move e => chart_pointer(move e, plot, hover) }
+    v.describe(ui.READ_ONLY | ui.SELECTABLE, "${chart_type_label(plot.kind)} chart, $count points. Use arrow keys to inspect values.")
+}

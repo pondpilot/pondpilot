@@ -1,0 +1,247 @@
+namespace pond
+
+// The canvas, hit testing and overview all use the same world-to-screen transform.
+@derive(Copy)
+priv struct SchemaCamera {
+    frame: ui.Rect = ui.Rect.zero()
+    x: f32 = 0.0
+    y: f32 = 0.0
+    zoom: f32 = 1.0
+}
+
+priv fn schema_world_x(camera: SchemaCamera, x: f32) -> f32 {
+    camera.x + (x - camera.frame.x - camera.frame.w / 2.0) / camera.zoom
+}
+
+priv fn schema_world_y(camera: SchemaCamera, y: f32) -> f32 {
+    camera.y + (y - camera.frame.y - camera.frame.h / 2.0) / camera.zoom
+}
+
+priv fn schema_project(camera: SchemaCamera, box: ui.Rect) -> ui.Rect {
+    ui.Rect.new(camera.frame.x + camera.frame.w / 2.0 + (box.x - camera.x) * camera.zoom,
+        camera.frame.y + camera.frame.h / 2.0 + (box.y - camera.y) * camera.zoom,
+        box.w * camera.zoom, box.h * camera.zoom)
+}
+
+priv fn schema_visible(camera: SchemaCamera) -> ui.Rect {
+    ui.Rect.new(schema_world_x(camera, camera.frame.x), schema_world_y(camera, camera.frame.y),
+        camera.frame.w / camera.zoom, camera.frame.h / camera.zoom)
+}
+
+priv fn schema_fit(bounds: ui.Rect, frame: ui.Rect) -> SchemaCamera {
+    let fit = std.num.min(frame.w / std.num.max(1.0, bounds.w), frame.h / std.num.max(1.0, bounds.h))
+    SchemaCamera { frame, x: bounds.x + bounds.w / 2.0, y: bounds.y + bounds.h / 2.0, zoom: std.num.max(0.000001, fit) }
+}
+
+priv fn schema_camera(g: SchemaGraph, c: SchemaConfig, w: f32, h: f32) -> SchemaCamera {
+    let frame = ui.Rect.new(0.0, 0.0, w, h)
+    // Keep saved state intact while sources are still arriving on restore.
+    // A removed selection must not leave the replacement catalog offscreen.
+    let bounds = g.bounds
+    if c.zoom > 0.0 && !schema_stale(g, c) {
+        return SchemaCamera { frame, x: c.x, y: c.y, zoom: std.num.clamp(c.zoom, 0.05, 2.0) }
+    }
+    schema_auto_fit(bounds, frame, c.minimap, 1.25)
+}
+
+priv fn schema_auto_fit(bounds: ui.Rect, frame: ui.Rect, minimap: bool, max_zoom: f32) -> SchemaCamera {
+    let camera = schema_fit(bounds, frame.inset(22.0))
+    camera.frame = frame
+    camera.zoom = std.num.clamp(camera.zoom, 0.05, max_zoom)
+    // Keep the entire graph clickable at Fit. Choose the larger usable scale
+    // beside or above the overview only if the centered graph would be covered.
+    let map = schema_map_frame(frame)
+    let content = schema_project(camera, bounds)
+    if minimap && content.right() > map.x && content.bottom() > map.y {
+        let left = schema_fit(bounds, frame.with_w(map.x).inset(16.0))
+        let above = schema_fit(bounds, frame.with_h(map.y).inset(16.0))
+        if left.zoom >= above.zoom {
+            camera.zoom = std.num.clamp(left.zoom, 0.05, max_zoom)
+            camera.x += (frame.w - map.x) / (2.0 * camera.zoom)
+        } else {
+            camera.zoom = std.num.clamp(above.zoom, 0.05, max_zoom)
+            camera.y += (frame.h - map.y) / (2.0 * camera.zoom)
+        }
+    }
+    camera
+}
+
+priv fn schema_map_frame(frame: ui.Rect) -> ui.Rect {
+    let w = std.num.min(164.0, frame.w * 0.26)
+    let h = std.num.min(100.0, frame.h * 0.26)
+    ui.Rect.new(frame.w - w - 12.0, frame.h - h - 12.0, w, h)
+}
+
+priv fn schema_minimap(camera: SchemaCamera, bounds: ui.Rect) -> SchemaCamera {
+    let frame = schema_map_frame(camera.frame)
+    let map = schema_fit(schema_union(schema_visible(camera), bounds), frame.inset(8.0))
+    map.frame = frame
+    map
+}
+
+priv fn schema_zoom(mut c: SchemaConfig, camera: SchemaCamera, x: f32, y: f32, amount: f32) {
+    c.zoom = std.num.clamp(camera.zoom * amount, 0.05, 2.0)
+    let ratio = camera.zoom / c.zoom
+    c.x = camera.x + (schema_world_x(camera, x) - camera.x) * (1.0 - ratio)
+    c.y = camera.y + (schema_world_y(camera, y) - camera.y) * (1.0 - ratio)
+}
+
+priv fn schema_near(x: f32, lo: f32, hi: f32, margin: f32) -> bool {
+    x >= std.num.min(lo, hi) - margin && x <= std.num.max(lo, hi) + margin
+}
+
+priv fn schema_route_contains(route: SchemaRoute, x: f32, y: f32, zoom: f32) -> bool {
+    let margin = 6.0 / zoom
+    (zoom >= 0.52 && route.label.contains(x, y)) ||
+        (std.f32.abs(y - route.y1) <= margin && schema_near(x, route.x1, route.lane, margin)) ||
+        (std.f32.abs(x - route.lane) <= margin && schema_near(y, route.y1, route.turn, margin)) ||
+        (std.f32.abs(y - route.turn) <= margin && schema_near(x, route.lane, route.other, margin)) ||
+        (std.f32.abs(x - route.other) <= margin && schema_near(y, route.turn, route.y2, margin)) ||
+        (std.f32.abs(y - route.y2) <= margin && schema_near(x, route.other, route.x2, margin))
+}
+
+priv fn schema_hit(g: SchemaGraph, tables: Vec<CatalogTable>, relations: Vec<Relation>,
+    camera: SchemaCamera, px: f32, py: f32) -> SchemaSelection {
+    let x = schema_world_x(camera, px)
+    let y = schema_world_y(camera, py)
+    // The selected table is painted last and therefore receives the first hit.
+    for k in 0..=g.nodes.len() {
+        let i = if k == 0 { g.active ?? g.nodes.len() } else { g.nodes.len() - k }
+        if i >= g.nodes.len() || !g.nodes[i].box.contains(x, y) { continue }
+        let t = g.nodes[i].table
+        let row = (y - g.nodes[i].box.y - SCHEMA_HEADER) / SCHEMA_ROW
+        let hit = SchemaSelection { table: tables[t].qualified.clone() }
+        if row >= 0.0 && row < tables[t].columns.len().to_f32() {
+            hit.column = tables[t].columns[row.to_u64()].name.clone()
+        }
+        return move hit
+    }
+    if camera.zoom >= 0.52 {
+        for i in 0..g.routes.len() {
+            if g.routes[i].label.contains(x, y) { return schema_relation(relations[g.edges[i].relation]) }
+        }
+    }
+    for k in 0..g.edges.len() {
+        let i = g.edges.len() - k - 1
+        if schema_route_contains(g.routes[i], x, y, camera.zoom) {
+            return schema_relation(relations[g.edges[i].relation])
+        }
+    }
+    SchemaSelection {}
+}
+
+// Edges leave the foreign-key row horizontally and terminate on the exact
+// referenced row. A second lane lets long links detour around intervening cards.
+@derive(Copy)
+priv struct SchemaRoute {
+    x1: f32, y1: f32, x2: f32, y2: f32
+    lane: f32, other: f32, turn: f32
+    label: ui.Rect = ui.Rect.zero()
+}
+
+priv fn schema_overlaps(a: ui.Rect, b: ui.Rect) -> bool {
+    a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+}
+
+priv fn schema_span(x1: f32, y1: f32, x2: f32, y2: f32) -> ui.Rect {
+    ui.Rect.new(std.num.min(x1, x2), std.num.min(y1, y2), std.f32.abs(x1 - x2), std.f32.abs(y1 - y2))
+}
+
+priv fn schema_intersects_nodes(nodes: Vec<SchemaNode>, path: SchemaRoute) -> bool {
+    let first = schema_span(path.x1, path.y1, path.lane, path.y1)
+    let second = schema_span(path.lane, path.y1, path.lane, path.turn)
+    let middle = schema_span(path.lane, path.turn, path.other, path.turn)
+    let fourth = schema_span(path.other, path.turn, path.other, path.y2)
+    let last = schema_span(path.other, path.y2, path.x2, path.y2)
+    for node in nodes {
+        let box = node.box
+        if schema_overlaps(box, first) || schema_overlaps(box, second) || schema_overlaps(box, middle)
+            || schema_overlaps(box, fourth) || schema_overlaps(box, last) { return true }
+    }
+    false
+}
+
+priv fn schema_path(g: SchemaGraph, i: u64) -> SchemaRoute {
+    let edge = g.edges[i]
+    let a = g.nodes[edge.source].box
+    let b = g.nodes[edge.target].box
+    let x1 = a.right()
+    let x2 = b.x
+    let y1 = a.y + SCHEMA_HEADER + SCHEMA_ROW * (edge.column.to_f32() + 0.5)
+    let y2 = b.y + SCHEMA_HEADER + SCHEMA_ROW * (edge.referenced.to_f32() + 0.5)
+    let offset = (i % 5).to_f32() * 7.0
+    let lane = (x1 + x2) / 2.0 + offset - 14.0
+    if b.right() + 34.0 < a.x {
+        x1 = a.x
+        x2 = b.right()
+        lane = (x1 + x2) / 2.0 - offset + 14.0
+    } else if a.right() + 34.0 >= b.x {
+        if a.x + b.x + SCHEMA_WIDTH < g.bounds.x + g.bounds.right() {
+            x1 = a.x
+            x2 = b.x
+            lane = std.num.min(x1, x2) - 56.0 - offset
+        } else {
+            x2 = b.right()
+            lane = std.num.max(x1, x2) + 56.0 + offset
+        }
+        if y1 == y2 { y1 -= 5.0; y2 += 5.0 }
+    }
+    let direct = SchemaRoute { x1, y1, x2, y2, lane, other: lane, turn: (y1 + y2) / 2.0 }
+    if !schema_intersects_nodes(g.nodes, direct) { return direct }
+    let sign_a: f32 = if x1 == a.x { -1.0 } else { 1.0 }
+    let sign_b: f32 = if x2 == b.x { -1.0 } else { 1.0 }
+    let detour = direct
+    detour.lane = x1 + sign_a * (24.0 + offset)
+    detour.other = x2 + sign_b * (24.0 + offset)
+    // Prefer a nearby gap in the layout to a long route around the outside.
+    for turn in [direct.turn, a.bottom() + 22.0, b.y - 22.0, a.y - 22.0, b.bottom() + 22.0,
+        g.bounds.y - 24.0 - offset, g.bounds.bottom() + 24.0 + offset] {
+        detour.turn = turn
+        if !schema_intersects_nodes(g.nodes, detour) { return detour }
+    }
+    // A deliberate overlap after dragging can obscure ports on either card.
+    direct
+}
+
+priv fn schema_label_free(g: SchemaGraph, label: ui.Rect) -> bool {
+    let padded = label.inset(-3.0)
+    for n in g.nodes { if schema_overlaps(n.box, padded) { return false } }
+    for old in g.routes { if schema_overlaps(old.label, padded) { return false } }
+    true
+}
+
+priv fn schema_label(g: SchemaGraph, path: SchemaRoute, name: str) -> ui.Rect {
+    let width = std.num.clamp(std.text.char_count(name).to_f32() * 6.5 + 17.0, 44.0, 106.0)
+    let base = ui.Rect.new(-width / 2.0, -10.0, width, 20.0)
+    let center = base.offset((path.lane + path.other) / 2.0, path.turn)
+    if schema_label_free(g, center) { return center }
+    for k in 0..10 {
+        let y = path.turn + (k / 2 + 1).to_f32() * if k % 2 == 0 { -24.0 } else { 24.0 }
+        if schema_near(y, path.turn, path.y1, 0.0) && schema_label_free(g, base.offset(path.lane, y)) {
+            return base.offset(path.lane, y)
+        }
+        if schema_near(y, path.turn, path.y2, 0.0) && schema_label_free(g, base.offset(path.other, y)) {
+            return base.offset(path.other, y)
+        }
+    }
+    let start = base.offset((path.x1 + path.lane) / 2.0, path.y1)
+    if schema_label_free(g, start) { return start }
+    let end = base.offset((path.x2 + path.other) / 2.0, path.y2)
+    if schema_label_free(g, end) { return end }
+    // Keep the route and exact endpoints selectable even in a dense bundle.
+    ui.Rect.zero()
+}
+
+priv fn schema_route_bounds(route: SchemaRoute) -> ui.Rect {
+    let span = schema_span(route.lane, route.turn, route.other, route.turn).inset(-1.0)
+    if route.label.w > 0.0 { schema_union(span, route.label) } else { span }
+}
+
+priv fn schema_routes(mut g: SchemaGraph, relations: Vec<Relation>) {
+    for i in 0..g.edges.len() {
+        let route = schema_path(g, i)
+        route.label = schema_label(g, route, relations[g.edges[i].relation].column)
+        g.routes.push(route)
+    }
+    for route in g.routes { g.bounds = schema_union(g.bounds, schema_route_bounds(route)) }
+}

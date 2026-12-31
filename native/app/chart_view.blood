@@ -1,0 +1,127 @@
+namespace pond
+
+priv fn chart_prompt(chart: ChartState, c: ChartConfig) -> (str, str) {
+    if chart.busy {
+        if chart.job == .Leave || chart.job == .Cancel { return ("Cancelling…", "") }
+        return ("Loading chart data…", if chart.seconds > 0 { "Reading the full filtered result · ${chart.seconds}s" } else { "Reading the full filtered result" })
+    }
+    if chart.error.starts_with("Too many data points") {
+        return ("Chart limit of 10,000 points exceeded", "Filter the results or aggregate by fewer categories and retry.")
+    }
+    if !chart.error.is_empty() { return ("Could not display chart", chart.error.clone()) }
+    if chart_first(chart.columns, .Number, "").is_empty() {
+        return ("No numeric columns available", "Choose a result with a numeric Y-axis column.")
+    }
+    if c.x.is_empty() || c.y.is_empty() { return ("Configure your chart", "Choose X and Y columns above.") }
+    ("No data to display", "Check the filter and the selected columns for NULL or non-finite values.")
+}
+
+priv fn chart_empty(chart: ChartState, c: ChartConfig, width: f32, p: Palette, mut v: ui.View<Msg>) {
+    let (title, detail) = chart_prompt(chart, c)
+    let limit = std.num.max(20.0, (width - 36.0) / 7.5).to_u64()
+    v.col("message", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 9.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.text("title", title, v.style(ink(if chart.error.is_empty() { p.ink } else { p.red }, 15.0, ui.FACE_SEMIBOLD)))
+        if !detail.is_empty() {
+            v.text("detail", chart_fit(detail, limit), v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
+        }
+        if chart.busy && chart.job != .Leave && chart.job != .Cancel {
+            v.button_styled("cancel", "Cancel", v.style(button(p, true)), chart_message(.Cancel))
+        } else if !chart.busy && !chart.error.is_empty() {
+            v.button_styled("retry", "Reload", v.style(button(p, true)), chart_message(.Retry))
+        }
+    }
+}
+
+priv fn chart_status(chart: ChartState, c: ChartConfig) -> str {
+    if chart.busy || !chart.error.is_empty() { return "" }
+    if chart.data.truncated { return "Showing the first 1,000 rows after sorting. Filter or aggregate to show all data." }
+    if chart.data.skipped > 0 { return "${chart.data.skipped} non-finite values omitted" }
+    if chart_comparing(c) && chart_effective_type(c) != c.kind { return "Comparing metrics as bars on a shared X-axis" }
+    ""
+}
+
+priv fn chart_content(chart: ChartState, c: ChartConfig, width: f32, height: f32, p: Palette, fonts: EditorFonts, mut v: ui.View<Msg>) {
+    if chart.busy || !chart.error.is_empty() || chart.data.count == 0 {
+        chart_empty(chart, c, width, p, mut v)
+        return
+    }
+    let plot = chart_plot(c, chart.data, p, width, height)
+    let tip = chart_overlay(plot, c, chart.data, p, chart.hover)
+    v.scroll("plotScroll", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        chart_native(plot, chart.data.count, chart.hover, tip.rects[0..tip.tooltip_start], mut v, fonts)
+    }
+    if !tip.labels.is_empty() {
+        v.stack("tooltip", ui.Box.fill()) { mut v =>
+            for i in tip.tooltip_start..tip.rects.len() { let _ = v.paint_rect(tip.rects[i]) }
+            for label in tip.labels { chart_native_text(label, fonts, mut v) }
+        }
+        v.decorative()
+    }
+}
+
+priv fn chart_menu_position(menu: ChartMenu, t: ChartToolbar, width: f32) -> f32 {
+    let axes: f32 = t.pad + if t.rows == 1 { 187.0 } else { 0.0 }
+    let step = t.axes / (if t.group { 3.0 } else { 2.0 })
+    let x = match menu {
+        .X => axes
+        .Y => axes + step
+        .Group => axes + step * 2.0
+        .Type => if t.compact { t.pad } else { t.pad + 148.0 }
+        _ => if t.rows == 1 { axes + t.axes + t.tools - CHART_DRAWER }
+            else if t.compact { t.pad } else { width - CHART_DRAWER - t.pad }
+    }
+    std.num.clamp(x, 4.0, std.num.max(4.0, width - CHART_DRAWER - 4.0))
+}
+
+// A confirmation must not resize the plot. Copy followed by Save should
+// produce the very same image, including while a data-limit warning is shown.
+priv fn chart_notice(notice: str, width: f32, p: Palette, mut v: ui.View<Msg>) {
+    let font = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+    let label = grid_fit(notice, width - 52.0, font, mut v)
+    let style = v.style(ui.Style { font, color: .Some(p.ink), bg: .Some(p.panel),
+        border: .Some(p.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(12.0, 7.0),
+        shadow_alpha: 0.15, shadow_dy: 2.0, shadow_blur: 5.0,
+        hover_bg: .Some(p.border), pressed_bg: .Some(p.active) })
+    v.col("confirmation", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(9.0) }) { mut v =>
+        v.button_styled("notice", label, style, chart_message(.Menu { which: .Hidden }))
+        v.describe(0, "Dismiss  $notice")
+    }
+}
+
+priv fn chart_view_sized(s: State, p: Palette, width: f32, height: f32, mut v: ui.View<Msg>) {
+    if s.active >= s.tabs.len() { return }
+    let c = s.tabs[s.active].meta.info.chart
+    let chart = s.chart
+    let t = chart_toolbar_size(chart, c, width)
+    let status = chart_status(chart, c)
+    let body_h = std.num.max(100.0, height - t.height - (if status.is_empty() { 0.0 } else { 24.0 }))
+    v.col("chart", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
+        chart_toolbar(chart, c, t, width, body_h, p, mut v)
+        v.stack("chartBody", ui.Box.fill()) { mut v =>
+            chart_content(chart, c, width, body_h, p, s.fonts, mut v)
+            if chart.menu != .Hidden {
+                v.rect("backdrop", ui.Box.fill())
+                v.on_click(chart_message(.Menu { which: .Hidden }))
+                v.decorative()
+                let left = chart_menu_position(chart.menu, t, width)
+                v.col("popover", ui.Box { h: .Fill, pad: ui.Insets { left, bottom: 5.0 } }) { mut v =>
+                    chart_drawer(chart, c, t.compact, p, mut v)
+                }
+            }
+            if !chart.notice.is_empty() { chart_notice(chart.notice, width, p, mut v) }
+        }
+        if !status.is_empty() {
+            let font = ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
+            let text = grid_fit(status, width - 24.0, font, mut v)
+            v.text_box("status", text, .Fill, .Fixed { pt: 24.0 }, v.style(ui.Style {
+                font, color: .Some(p.muted) }))
+            v.describe(0, status)
+        }
+    }
+}
+
+priv fn chart_view(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let width = v.width() - if s.chart.fullscreen { 0.0 } else { s.sidebar + 1.0 }
+    let height = v.height() - if s.chart.fullscreen { 0.0 } else { 108.0 }
+    chart_view_sized(s, p, width, height, mut v)
+}

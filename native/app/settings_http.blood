@@ -1,0 +1,86 @@
+namespace pond
+
+// Only fixed repository paths go to a browser. No report fields, workspace
+// metadata or query strings are appended, including on submission failure.
+priv fn settings_link(mut s: State, path: str) needs { std.sys.Process } {
+    let url = "https://github.com/pondpilot/pondpilot$path"
+    let cmd = std.sys.command("xdg-open")
+    cmd.args = [url.clone()]
+    if std.os.target_os() == 1 { cmd.program = "/usr/bin/open" }
+    if std.os.target_os() == 2 {
+        cmd.program = "rundll32.exe"
+        cmd.args = ["url.dll,FileProtocolHandler", url.clone()]
+    }
+    cmd.timeout_ns = 5_000_000_000
+    let completed: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let notice = if completed.is_some() { "" } else { "Could not open your browser. Visit $url" }
+    if s.settings.open { s.settings.notice = move notice }
+    else { s.status = move notice }
+}
+
+priv fn settings_report_endpoint() -> str needs { std.sys.Env } {
+    let fallback = std.sys.Env.var("VITE_BUG_REPORT_PROXY_URL") ?? ""
+    let url = (std.sys.Env.var("POND_BUG_REPORT_PROXY_URL") ?? move fallback).trim()
+    if url.starts_with("https://") && remote_proxy_valid(url) { move url } else { "" }
+}
+
+// Ignore curlrc, disable URL expansion and never follow redirects. An
+// endpoint must confirm success in its JSON body as well as its HTTP status.
+priv fn settings_request(url: str, post: bool) -> std.sys.Command {
+    settings_bounded_request(url, post, 65536)
+}
+
+priv fn settings_bounded_request(url: str, post: bool, limit: u64) -> std.sys.Command {
+    let cmd = std.sys.command(if std.os.target_os() == 2 { "curl.exe" } else { "curl" })
+    let proto = if post || url.starts_with("https://") { "=https" } else { "=http" }
+    cmd.timeout_ns = 6_000_000_000
+    cmd.args = ["--disable", "--silent", "--globoff", "--fail", "--proto", proto.clone(),
+        "--connect-timeout", "3", "--max-time", "5", "--max-filesize", "$limit", "--write-out", "\n%{http_code}"]
+    if post {
+        cmd.args.push("--header")
+        cmd.args.push("Content-Type: application/json")
+        cmd.args.push("--data-binary")
+        cmd.args.push("@-")
+    }
+    cmd.args.push("--url")
+    cmd.args.push(url.clone())
+    move cmd
+}
+
+@derive(std.Json)
+priv struct SettingsResponse { success: bool = false, status: str = "" }
+
+priv fn settings_response(output: std.sys.Output) -> Option<u64> {
+    if output.timed_out || !(output.status is .Code { code: 0 }) { return .None }
+    let .Some(at) = (try std.text.rfind(output.stdout, "\n")).ok() else { return .None }
+    let code = std.num.parse_u64(output.stdout[at + 1..]) ?? 0
+    if code < 200 || code >= 300 { return .None }
+    .Some(at)
+}
+
+priv fn settings_accepted(output: std.sys.Output, post: bool) -> bool {
+    let .Some(at) = settings_response(output) else { return false }
+    let body = std.json.decode<SettingsResponse>(output.stdout[..at]) catch {
+        std.json.Bad { .. } => return false
+    }
+    if post { body.success } else { body.status == "ok" }
+}
+
+priv fn settings_health(base: str) -> bool needs { std.sys.Process } {
+    if base.is_empty() || !remote_proxy_valid(base) { return false }
+    let cmd = settings_request("$base/health", false)
+    let response = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    settings_accepted(response, false)
+}
+
+priv fn settings_send(review: SettingsReview) -> bool needs { std.sys.Process } {
+    if !review.endpoint.starts_with("https://") || !remote_proxy_valid(review.endpoint) { return false }
+    let cmd = settings_request(review.endpoint, true)
+    // Report contents never enter command arguments, a temporary file or logs.
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return false }
+    child.write_all(std.json.encode(review.payload)) catch {
+        std.sys.IoError { .. } => { std.sys.PipeChild.abort(move child); return false }
+    }
+    let response = std.sys.PipeChild.close(move child) catch { std.sys.IoError { .. } => return false }
+    settings_accepted(response, true)
+}

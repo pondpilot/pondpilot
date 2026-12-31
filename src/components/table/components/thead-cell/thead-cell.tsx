@@ -115,6 +115,8 @@ export const TableHeadCell = memo(
     };
 
     const handleMouseEvent = (e: React.MouseEvent) => {
+      // The right button opens a menu for the selected columns, so it keeps them.
+      if (e.button === 2) return;
       isIndexColumn ? null : onHeadCellClick(header.column.id, e);
     };
 
@@ -146,6 +148,7 @@ export const TableHeadCell = memo(
 
     return (
       <div
+        data-column-id={header.column.id}
         data-testid={setDataTestId(`data-table-header-cell-container-${header.column.id}`)}
         className={cn(
           'relative z-10 flex items-center justify-between gap-1 pl-2 pr-4 py-[11px] h-[40px] text-sm font-medium text-textPrimary-light dark:text-textPrimary-dark whitespace-nowrap select-none border-transparent',

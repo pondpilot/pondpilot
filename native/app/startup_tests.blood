@@ -1,0 +1,262 @@
+namespace pond
+
+test "startup accepts edits before the database reply and only runs on an explicit subsequent request" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver, DatabaseOpen } {
+        let s = restore("", "")
+        defer release_grids(mut s)
+        let replies = std.sync.Channel.new<DatabaseResult>(1)
+        defer std.sync.Channel.release<DatabaseResult>(move replies)
+        s.catalog.opening = true
+        prepare_catalog(mut s)
+        let scene = spotlight_scene(mut s)
+        let cmd = ui.Mods { cmd: true }
+        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 't' }, mods: cmd })
+        scene_test_input(mut scene, mut s, .Commit { text: "SELECT 42 AS answer" })
+        let id = s.tabs[s.active].meta.info.id
+        assert s.tabs[s.active].doc.text() == "SELECT 42 AS answer" && s.dirty
+        let bar = editor_id().child("actions")
+        for key in ["run", "other"] {
+            let .Some(node) = scene.a11y.node(bar.child(key)) else { assert false; return }
+            assert (node.flags & ui.DISABLED) != 0
+        }
+        scene_test_input(mut scene, mut s, .Key { key: .Enter, mods: cmd })
+        run_editor(mut s, true)
+        database_poll(mut s, replies)
+        assert s.catalog.opening && s.grid.id == 0 && !s.grid.busy && s.status == RUN_TOO_EARLY
+        assert replies.try_send(database_open(DatabaseJob { file: "" })) is .Ok(_)
+        database_poll(mut s, replies)
+        assert !database_unavailable(s) && s.db != 0 && s.grid.id == 0 && !s.grid.busy
+        assert s.status == "DuckDB is ready. Run the query again."
+        assert s.tabs[s.active].meta.info.id == id && s.tabs[s.active].doc.text() == "SELECT 42 AS answer"
+        let sh = ui.Window.headless(.Dark)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, scene_test_draw)
+        let .Some(node) = scene.a11y.node(bar.child("run")) else { assert false; return }
+        assert (node.flags & ui.DISABLED) == 0
+        scene_test_input(mut scene, mut s, .Key { key: .Enter, mods: cmd })
+        assert s.grid.busy && s.status.is_empty()
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("42")
+    }
+}
+
+test "startup reports an opening failure from the worker and leaves the document editable" {
+    provide { std.sys.Host, std.sys.Threads.Live, DatabaseOpen, Duck } {
+        let .Some(worker) = start_worker<DatabaseJob, DatabaseResult>("opening", database_worker) else { assert false; return }
+        defer finish_worker(move worker)
+        let s = restore("", "")
+        s.catalog.opening = true
+        prepare_catalog(mut s)
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let file = "$root/missing-${std.time.wall_ns()}/test.db"
+        assert worker.jobs.try_send(DatabaseJob { file }) is .Ok(_)
+        new_script(mut s, "Draft", "SELECT 99")
+        let result = worker.replies.recv() catch { std.sync.ChannelClosed {} => { assert false; return } }
+        database_ready(mut s, move result)
+        assert !s.catalog.opening && !catalog_busy(s) && s.db == 0
+        assert s.catalog.open_error.contains("test.db") && s.status == s.catalog.open_error
+        run_editor(mut s, false)
+        assert !s.grid.busy && s.grid.id == 0 && s.tabs[s.active].doc.text() == "SELECT 99"
+    }
+}
+
+test "startup recovery refuses changing originals, ambiguous sidecars and non-corruption failures" {
+    provide { std.sys.Host } {
+        assert !corrupt_wal("IO Error: Permission denied while replaying WAL file")
+        assert !corrupt_wal("Data Corruption Error: database header")
+        assert corrupt_wal("Data Corruption Error: Failure while replaying WAL file x: Corrupt WAL file")
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pondpilot-preserve-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let path = "$folder/pondpilot.db"
+        std.sys.write_text(path, "known good pages")?
+        std.sys.write_text("$path.wal", "bad log")?
+        let .Some(before) = recovery_files(path) else { assert false; return }
+        std.sys.write_text("$path.wal", "different log")?
+        assert !preserve_checkpoint(path, before, "$folder/old").is_empty()
+        assert !std.sys.Fs.exists("$folder/old")?
+        let .Some(now) = recovery_files(path) else { assert false; return }
+        for extra in ["checkpoint", "recovery"] {
+            std.sys.write_text("$path.wal.$extra", "pending")?
+            assert recovery_files(path).is_none()
+            assert !preserve_checkpoint(path, now, "$folder/skip").is_empty()
+            std.sys.Fs.remove("$path.wal.$extra")?
+        }
+        assert !preserve_checkpoint(path, now, folder).is_empty()
+        assert std.sys.Fs.read_text("$path.wal")? == "different log"
+        assert preserve_checkpoint(path, now, "$folder/saved").is_empty()
+        assert std.sys.Fs.read(path)? == std.sys.Fs.read("$folder/saved/pondpilot.db")?
+        assert !std.sys.Fs.exists("$path.wal")?
+        assert std.sys.Fs.read_text("$folder/saved/pondpilot.db.wal")? == "different log"
+    }
+}
+
+test "startup initializes an empty database only when there is no companion log" {
+    provide { std.sys.Host, DatabaseOpen } {
+        let root = std.sys.Env.var("TMPDIR") ?? "."
+        let folder = "$root/pondpilot-empty-${std.time.wall_ns()}"
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        defer { let _ = try std.sys.Fs.remove_tree(folder) }
+        let file = "$folder/pondpilot.db"
+        let job = DatabaseJob { file: file.clone() }
+        std.sys.write_text("$file.wal", "pending")?
+        assert database_open(job).db == 0 && !std.sys.Fs.exists(file)?
+        std.sys.write_text(file, "")?
+        assert database_open(job).db == 0
+        assert std.sys.Fs.stat(file)?.len == 0 && std.sys.Fs.stat("$file.wal")?.len == 7
+        std.sys.Fs.remove("$file.wal")?
+        let opened = database_open(job)
+        assert opened.db != 0
+        DatabaseOpen.discard(opened.db)
+        assert std.sys.Fs.stat(file)?.len > 0
+        let copies = 0u64
+        for entry in std.sys.Fs.list(folder)? {
+            if !entry.name.starts_with("empty-") { continue }
+            let stat = std.sys.Fs.stat("$folder/${entry.name}/pondpilot.db")?
+            assert stat.len == 0
+            copies += 1
+        }
+        assert copies == 1
+        let again = database_open(job)
+        assert again.db != 0
+        DatabaseOpen.discard(again.db)
+    }
+}
+
+test "startup recovery offers cancel and explicit confirmation while preserving the draft and tab" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = State { folder: "saved" }
+        s.catalog.damaged_wal = .Some(SourceStamp {})
+        s.catalog.open_error = "Damaged write-ahead log"
+        let t = document_tab(mut s, "", "SELECT 902", "query")
+        let id = t.meta.info.id
+        s.tabs.push(move t)
+        let scene = spotlight_scene(mut s)
+        let root = ui.key("root")
+        scene_test_click(mut scene, mut s, root.child("body").child("explorer").child("footer").child("preferences"))
+        scene_test_click(mut scene, mut s, root.child("settings").child("panes").child("navigation").child("Saved Data"))
+        let recover = settings_controls_id(.Storage).child("saved").child("retry").child("recover")
+        scene_test_click(mut scene, mut s, recover)
+        assert s.dialog.kind == "recover-wal" && !s.catalog.opening
+        scene_test_input(mut scene, mut s, .Key { key: .Escape })
+        assert s.dialog.kind.is_empty() && scene.focused() == recover && !s.catalog.opening
+        scene_test_click(mut scene, mut s, recover)
+        scene_test_click(mut scene, mut s, dialog_panel("dialog").child("actions").child("confirm"))
+        assert s.catalog.opening && s.catalog.recovering && s.dialog.kind.is_empty()
+        assert s.tabs[s.active].meta.info.id == id && s.tabs[s.active].doc.text() == "SELECT 902"
+        let jobs = std.sync.Channel.new<DatabaseJob>(1)
+        defer std.sync.Channel.release<DatabaseJob>(move jobs)
+        submit_database(mut s, jobs)
+        let .Ok(job) = jobs.try_recv() else { assert false; return }
+        assert job.recover.is_some() && job.file == "saved/pondpilot.db"
+    }
+}
+
+test "an inaccessible log retries without polling the file on each tick" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pond-checkpoint-retry")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("state")?
+        std.sys.write_text(path, "busy")?
+        let s = State { folder: path.clone(), db: 1 }
+        s.catalog.changes = 100
+        checkpoint_if_due(mut s, 42)
+        assert s.catalog.changes == 1 && s.catalog.checkpoint_at == 5000000042
+        assert s.status.contains("permissions") && s.catalog.queue.is_empty()
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.create_dir_mode(path, 448)?
+        std.sys.write_text("$path/pondpilot.db.wal", "pending")?
+        checkpoint_if_due(mut s, 5000000041)
+        assert s.catalog.queue.is_empty()
+        checkpoint_if_due(mut s, 5000000042)
+        assert s.catalog.changes == 0 && s.catalog.queue.len() == 1
+        assert s.catalog.queue[0].kind == "auto-checkpoint"
+    }
+}
+
+test "checkpoints keep live SQL suggestions but a preceding catalog change still invalidates them" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let temp = std.r#test.TempDir.with_prefix("pond-editor-checkpoint")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = restore(temp.path(), "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        poll_app(mut s)
+        new_script(mut s, "Completion", "SELECT d.reg FROM data d")
+        let i = s.active
+        place(mut s.tabs[i], 12, false)
+        complete(mut s.tabs[i], [flowscope.ColumnSchema { name: "region" }])
+        assert !s.tabs[i].suggestions.is_empty()
+        s.tabs[i].ticket = 42
+        for kind in ["auto-checkpoint", "checkpoint"] {
+            s.catalog.queue.push(SourceJob { kind: kind.clone() })
+            poll_app(mut s)
+            assert s.catalog.current.kind == kind
+            Duck.wait(s.db)
+            poll_app(mut s)
+            assert !catalog_busy(s) && duck_error(s.db).is_empty()
+            assert s.tabs[i].ticket == 42 && !s.tabs[i].suggestions.is_empty()
+        }
+        s.catalog.queue.push(SourceJob { kind: "describe" })
+        s.catalog.queue.push(SourceJob { kind: "checkpoint" })
+        poll_app(mut s)
+        Duck.wait(s.db)
+        poll_app(mut s)
+        assert s.catalog.current.kind == "checkpoint" && s.tabs[i].ticket == 42
+        Duck.wait(s.db)
+        poll_app(mut s)
+        assert !catalog_busy(s) && s.tabs[i].ticket == 0 && s.tabs[i].suggestions.is_empty()
+    }
+}
+
+test "automatic checkpoint targets pondpilot and leaves a read-only session selected" {
+    provide { std.sys.Host, Duck } {
+        let temp = std.r#test.TempDir.with_prefix("pond-checkpoint")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let db = temp.join("rates.duckdb")?
+        let folder = temp.join("state")?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+        let fixture = open_database(db)
+        assert fixture != 0
+        assert catalog_query(fixture, "CREATE TABLE prices AS SELECT 42 AS price", 1)?
+        Duck.wait(fixture)
+        assert duck_error(fixture).is_empty()
+        Duck.close(fixture)
+        let original = std.sys.Fs.read(db)?
+        let s = restore(folder, "")
+        defer release_grids(mut s)
+        start_catalog(mut s)
+        wait_sources(mut s)
+        import_path(mut s, db, true)
+        wait_sources(mut s)
+        new_script(mut s, "Current catalog", "")
+        execute_sql(mut s, "USE rates; CREATE TABLE pondpilot.main.marker AS SELECT 617 AS n; SELECT current_database()")
+        wait_sources(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][0] == .Some("rates")
+        let wal = "$folder/pondpilot.db.wal"
+        assert std.sys.Fs.exists(wal)?
+        let due = s.catalog.checkpoint_at
+        assert s.catalog.changes > 0 && due > 0
+        checkpoint_if_due(mut s, due - 1)
+        assert s.catalog.queue.is_empty()
+        s.remote.busy = true
+        checkpoint_if_due(mut s, due)
+        assert s.catalog.queue.is_empty() && s.catalog.changes > 0
+        s.remote.busy = false
+        checkpoint_if_due(mut s, due)
+        checkpoint_if_due(mut s, due + 1)
+        assert s.catalog.queue.len() == 1 && s.catalog.queue[0].kind == "auto-checkpoint"
+        let prior = s.status.clone()
+        wait_sources(mut s)
+        assert s.catalog.changes == 0 && s.status == prior
+        assert !std.sys.Fs.exists(wal)? && std.sys.Fs.read(db)? == original
+        execute_sql(mut s, "SELECT current_database(), (SELECT n FROM pondpilot.main.marker)")
+        wait_sources(mut s)
+        assert s.grid.rows[0][0] == .Some("rates") && s.grid.rows[0][1] == .Some("617")
+        checkpoint_if_due(mut s, s.catalog.checkpoint_at)
+        assert s.catalog.queue.is_empty() && s.catalog.changes == 0
+    }
+}

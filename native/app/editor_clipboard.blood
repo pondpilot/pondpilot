@@ -1,0 +1,96 @@
+namespace pond
+
+priv fn editor_html_color(c: ui.Color) -> str {
+    "rgb(${ui.linear_to_srgb_u8(c.r)},${ui.linear_to_srgb_u8(c.g)},${ui.linear_to_srgb_u8(c.b)})"
+}
+
+priv fn editor_html_escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+priv fn editor_copy_html(t: Tab, p: Palette) -> str {
+    let selected = editor_copy_spans(t)
+    let sql = t.doc.text()
+    let html = "<pre style=\"font-family:monospace;white-space:pre;color:${editor_html_color(p.ink)};background:${editor_html_color(p.surface)}\">"
+    for n in 0..selected.len() {
+        if n != 0 { html.push("\n") }
+        let span = selected[n]
+        let at = span.start
+        let i = token_at(t, at)
+        while i < t.tokens.len() && t.tokens[i].start < span.end {
+            let token = t.tokens[i]
+            let start = std.num.max(at, token.start)
+            let end = std.num.min(span.end, token.end)
+            if at < start { html.push(editor_html_escape(sql[at..start].clone())) }
+            let color = editor_html_color(editor_token_color(t, i, p))
+            html.push("<span style=\"color:$color\">")
+            html.push(editor_html_escape(sql[start..end].clone()))
+            html.push("</span>")
+            at = end
+            i += 1
+        }
+        if at < span.end { html.push(editor_html_escape(sql[at..span.end].clone())) }
+    }
+    if editor_copy_line(t) && selected[0].end == sql.len() &&
+        (selected[0].start == sql.len() || !sql.ends_with("\n")) { html.push("\n") }
+    html.push("</pre>")
+    move html
+}
+
+// CF_HTML offsets count bytes in the final UTF-8 payload, including its header.
+priv fn editor_clip_index(n: u64) -> str {
+    let result = "$n"
+    while result.len() < 10 { result = "0$result" }
+    move result
+}
+
+priv fn editor_windows_html(fragment: str) -> str {
+    let header = "Version:1.0\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n"
+    let open = "<html><body><!--StartFragment-->"
+    let close = "<!--EndFragment--></body></html>"
+    let start = header.len() + open.len()
+    let end = start + fragment.len()
+    "Version:1.0\r\nStartHTML:${editor_clip_index(header.len())}\r\nEndHTML:${editor_clip_index(end + close.len())}\r\nStartFragment:${editor_clip_index(start)}\r\nEndFragment:${editor_clip_index(end)}\r\n$open$fragment$close"
+}
+
+priv fn editor_send_html(host: u64, html: str, plain: str) -> bool needs { Duck } {
+    let text = std.bytes.of_str(plain)
+    match std.os.target() {
+        .Linux => Duck.linux_copy_html(host, std.bytes.of_str(html), text)
+        .MacOs => Duck.copy_html(std.bytes.of_str(html), text)
+        .Windows => Duck.win_copy_html(std.bytes.of_str(editor_windows_html(html)), text)
+        .Wasm => false
+    }
+}
+
+test "copy with syntax highlighting escapes SQL and preserves UTF-8 selection bounds" {
+    let t = tab("", "select '<script>&🦆' as name")
+    editor_select(mut t, 2, t.doc.len() - 3)
+    let html = editor_copy_html(t, palette(false))
+    assert html.starts_with("<pre ") && html.ends_with("</pre>")
+    assert html.contains("lect</span>") && html.contains("n</span>")
+    assert html.contains("&lt;script&gt;&amp;🦆") && !html.contains("<script>")
+    let windows = editor_windows_html(html)
+    let lines = windows.split("\r\n")
+    let first = std.num.parse_u64(lines[1].split(":")[1]) ?? 0
+    let last = std.num.parse_u64(lines[2].split(":")[1]) ?? 0
+    assert last == windows.len() && windows[first..last].starts_with("<html><body><!--StartFragment-->")
+    let a = std.num.parse_u64(lines[3].split(":")[1]) ?? 0
+    let b = std.num.parse_u64(lines[4].split(":")[1]) ?? 0
+    assert windows[a..b] == html
+}
+
+test "plain and highlighted copies preserve full lines and ordered multi-selections" {
+    let t = tab("", "x<&🦆\nselect")
+    place(mut t, 1, false)
+    assert editor_copy_text(t) == "x<&🦆\n"
+    place(mut t, t.doc.len(), false)
+    assert editor_copy_text(t) == "select\n"
+    assert editor_copy_html(t, palette(true)).ends_with("\n</pre>")
+    editor_select(mut t, 1, 7)
+    t.extra.push(ui.doc.Selection { anchor: 8, caret: t.doc.len() })
+    assert editor_copy_text(t) == "<&🦆\nselect"
+    assert editor_copy_html(t, palette(false)).contains("&amp;")
+    t.extra.push(ui.doc.Selection {})
+    assert editor_copy_text(t) == "\n<&🦆\nselect"
+}

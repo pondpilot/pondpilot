@@ -1,0 +1,157 @@
+namespace pond
+
+priv fn chart_svg_color(c: ui.Color) -> str {
+    "rgb(${ui.linear_to_srgb_u8(c.r)},${ui.linear_to_srgb_u8(c.g)},${ui.linear_to_srgb_u8(c.b)})"
+}
+
+priv fn chart_svg_text(mut svg: str, label: ChartText) {
+    let mark = label.mark
+    let font = mark.font
+    let box = mark.at
+    let (anchor, x) = match font.align {
+        .Left => ("start", box.x)
+        .Center => ("middle", box.x + box.w * 0.5)
+        .Right => ("end", box.right())
+    }
+    let y = box.y + box.h * 0.5 + font.size_pt * 0.34
+    let weight = if font.face == ui.FACE_SEMIBOLD { "600" } else { "400" }
+    let text = label.text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    svg.push("<text x='$x' y='$y' font-size='${font.size_pt}' font-weight='$weight' text-anchor='$anchor' fill='${chart_svg_color(mark.color)}'>$text</text>")
+}
+
+priv fn chart_svg_slice(mut svg: str, slice: ChartSlice) {
+    let r = slice.radius
+    let cx = slice.center.x
+    let cy = slice.center.y
+    let fill = chart_svg_color(slice.color)
+    let angle = slice.end - slice.start
+    if angle <= 0.0 { return }
+    if angle >= std.f32.TAU - 0.000001 {
+        svg.push("<circle cx='$cx' cy='$cy' r='$r' fill='$fill' stroke='white'/>")
+        return
+    }
+    let a = chart_polar(slice.center, r, slice.start)
+    let b = chart_polar(slice.center, r, slice.end)
+    let large = if angle > std.f32.PI { "1" } else { "0" }
+    svg.push("<path d='M $cx $cy L ${a.x} ${a.y} A $r $r 0 $large 1 ${b.x} ${b.y} Z' fill='$fill' stroke='white'/>")
+}
+
+// SVG is the in-memory interchange with the PNG renderer. No temporary file,
+// external resource references, or interpolation of SQL data into markup.
+priv fn chart_svg(plot: ChartPlot) -> str {
+    let w = plot.size.w
+    let h = plot.size.h
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='$w' height='$h' viewBox='0 0 $w $h' font-family='DejaVu Sans, sans-serif'>"
+    svg.push("<rect width='100%' height='100%' fill='${chart_svg_color(plot.background)}'/>")
+    for line in plot.grid {
+        svg.push("<path d='M ${line.a.x} ${line.a.y} L ${line.b.x} ${line.b.y}' stroke='${chart_svg_color(line.color)}' stroke-dasharray='3 3'/>")
+    }
+    for rect in plot.rects {
+        let r = rect.at
+        svg.push("<rect x='${r.x}' y='${r.y}' width='${r.w}' height='${r.h}' rx='${rect.radius}' fill='${chart_svg_color(rect.fill)}'/>")
+    }
+    for arc in plot.slices { chart_svg_slice(mut svg, arc) }
+    let strokes = ""
+    for path in plot.paths {
+        let coordinates = ""
+        for pt in path.pts { coordinates.push("${pt.x},${pt.y} ") }
+        let color = chart_svg_color(path.color)
+        if plot.kind == .Area {
+            let start = path.pts[0].x
+            let end = path.pts[path.pts.len() - 1].x
+            svg.push("<polygon points='$start,${path.zero} $coordinates$end,${path.zero}' fill='$color' fill-opacity='0.3'/>")
+        }
+        if chart_edge(plot.background, path.color) is .Some(edge) {
+            strokes.push("<polyline points='$coordinates' fill='none' stroke='${chart_svg_color(edge)}' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round'/>")
+        }
+        strokes.push("<polyline points='$coordinates' fill='none' stroke='$color' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/>")
+    }
+    svg.push(strokes)
+    for label in plot.labels { chart_svg_text(mut svg, label) }
+    svg.push("</svg>")
+    move svg
+}
+
+priv fn chart_process_ok(status: std.sys.Exit) -> bool {
+    if status is .Code { code } { return code == 0 }
+    false
+}
+
+priv fn chart_png(plot: ChartPlot) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let cmd = std.sys.command("rsvg-convert")
+    cmd.args = ["--format=png", "--zoom=2"]
+    if std.os.target() is .MacOs | .Windows {
+        // Finder launches without the developer's PATH. Resolve the bundled
+        // renderer next to the executable, including after an app move.
+        let bin = std.path.parent(picker_path(std.sys.Process.self_path() ?? "")) ?? ""
+        if std.os.target() is .Windows && bin.is_empty() { return .None }
+        cmd.program = if std.os.target() is .Windows { std.path.join(bin, "resvg.exe") }
+            else if bin.ends_with("/Contents/MacOS") { "$bin/resvg" } else { "resvg" }
+        if std.os.target() is .Windows {
+            // A minimal Windows installation may have no generic sans-serif
+            // match. Use the same bundled fonts as the desktop view.
+            let fonts = std.path.join(bin, "../share/pondpilot/fonts")
+            cmd.args = ["--zoom", "2", "--use-fonts-dir", fonts, "--sans-serif-family", "JuliaMono", "-", "-c"]
+        } else { cmd.args = ["--zoom", "2", "-", "-c"] }
+    }
+    cmd.timeout_ns = 15000000000
+    let svg = chart_svg(plot)
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return .None }
+    child.write_all(svg) catch { std.sys.IoError { .. } => { child.abort(); return .None } }
+    child.close_stdin()
+    let png = std.bytes.Bytes.new()
+    loop {
+        let n = child.read_some(mut png) catch { std.sys.IoError { .. } => { child.abort(); return .None } }
+        if n == 0 { break }
+        if png.len() > 134217728 { child.abort(); return .None }
+    }
+    let status = child.close_exit() catch { std.sys.IoError { .. } => return .None }
+    if !chart_process_ok(status) || png.len() < 33 { return .None }
+    let bytes = std.bytes.Bytes.into_vec(move png)
+    if bytes[0] != 137 || bytes[1] != 80 || bytes[2] != 78 || bytes[3] != 71 { return .None }
+    .Some(move bytes)
+}
+
+// Clipboard tools may fork a selection owner. Never capture those descendants'
+// output pipes or waiting for EOF will block until the selection is replaced.
+priv fn clipboard_pipe(program: str, move args: Vec<str>, data: [u8]) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 5000000000
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return false }
+    child.write_all(data) catch { std.sys.IoError { .. } => { child.abort(); return false } }
+    let status = child.close_exit() catch { std.sys.IoError { .. } => return false }
+    chart_process_ok(status)
+}
+
+priv fn chart_copy_png(png: [u8]) -> bool needs { Duck, std.sys.Process } {
+    match std.os.target() {
+        .Linux => clipboard_pipe("wl-copy", ["--type", "image/png"], png)
+            || clipboard_pipe("xclip", ["-selection", "clipboard", "-target", "image/png", "-in"], png)
+        .MacOs => Duck.copy_png(png)
+        .Windows => Duck.win_copy_png(png)
+        .Wasm => false
+    }
+}
+
+priv fn chart_export(mut s: State, width: f32, height: f32, clipboard: bool) -> str needs { Duck, std.sys.Process } {
+    let c = s.tabs[s.active].meta.info.chart
+    let plot = chart_plot(c, s.chart.data, palette(s.light), width, height)
+    let .Some(png) = chart_png(plot) else {
+        if std.os.target() is .MacOs | .Windows { return "PNG export failed. Check the bundled resvg renderer." }
+        return "PNG export failed. Check rsvg-convert."
+    }
+    chart_deliver_png(mut s, move png, clipboard)
+}
+
+priv fn chart_deliver_png(mut s: State, move png: Vec<u8>, clipboard: bool) -> str needs { Duck, std.sys.Process } {
+    if clipboard {
+        if chart_copy_png(png) { return "PNG copied" }
+        if std.os.target() is .Linux { return "Clipboard unavailable. Check wl-copy or xclip." }
+        return "Image clipboard unavailable"
+    }
+    write_export(mut s, "chart.png", move png, true)
+    ""
+}

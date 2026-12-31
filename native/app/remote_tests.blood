@@ -1,0 +1,555 @@
+namespace pond
+
+test "remote plans keep credentials out of SQL and JSON" {
+    let auth = RemoteInput { id: "synthetic_id", secret: "unsafe'phrase", session: "temp-key" }
+    let source = RemoteSource { alias: "sales\"db", url: "s3://bucket/report.duckdb",
+        auth: "sigv4", s3_endpoint: "localhost:9000" }
+    let d = remote_clean(source)
+    assert remote_validate(d, auth) == ""
+    let plan = remote_plan(d, true, false)
+    assert plan.target == source.url
+    assert plan.create.contains("CREATE TEMPORARY SECRET \"pond_remote_sales\"\"db\" IN pondpilot (")
+    assert plan.create.contains("ENDPOINT 'localhost:9000'")
+    assert plan.create.contains("SESSION_TOKEN $3")
+    assert plan.attach == "ATTACH 's3://bucket/report.duckdb' AS \"sales\"\"db\" (READ_ONLY)"
+    for secret in [auth.id.clone(), auth.secret.clone(), auth.session.clone()] {
+        assert !std.json.encode(d).contains(secret)
+        assert !plan.create.contains(secret) && !plan.attach.contains(secret)
+    }
+}
+
+test "remote state validates before connecting and clears credentials on close" {
+    provide { std.sys.Host, Duck, RemoteDriver, ui.WindowHost } {
+        let s = State {}
+        remote_update(mut s, .Open)
+        remote_update(mut s, .Choose { kind: "quack" })
+        assert s.remote.open && s.remote.details
+        remote_update(mut s, .Field { name: "alias", value: "sample" })
+        remote_update(mut s, .Field { name: "url", value: "not-a-host" })
+        remote_set_private(mut s.remote, "token", "temporary")
+        remote_update(mut s, .Test)
+        assert !s.remote.busy && s.remote.failed && !s.remote.notice.contains("temporary")
+        remote_update(mut s, .Close)
+        assert s.remote.input.secret.is_empty() && !s.remote.open && s.remotes.is_empty()
+        remote_finish(mut s.remote)
+    }
+}
+
+test "remote SQL opens a review and ignores unrelated or local statements" {
+    let s = State {}
+    assert !remote_statement(mut s, "ATTACH 'data.duckdb' AS localdb")
+    assert !remote_statement(mut s, "SELECT 'ATTACH ''md:'''")
+    assert !remote_statement(mut s, "DETACH missing")
+    assert remote_statement(mut s, "/* review */ ATTACH DATABASE IF NOT EXISTS 'proxy:s3://bucket/data.duckdb' AS \"Sales\"\" 2\" (READ_ONLY);")
+    assert s.remote.open && s.remote.details && !s.remote.busy
+    assert s.remote.draft.alias == "Sales\" 2" && s.remote.draft.url == "s3://bucket/data.duckdb"
+    assert s.remote.draft.proxy == "manual"
+    assert remote_statement(mut s, "ATTACH 'w' AS remote (TYPE ICEBERG, ENDPOINT 'https://api.example.com')")
+    assert s.remote.draft.kind == "iceberg" && s.remote.draft.url == "https://api.example.com"
+    assert remote_statement(mut s, "ATTACH 'quack:localhost:9494' AS q (TOKEN 'private')")
+    assert s.remote.input.secret.is_empty() && s.remote.failed && !s.remote.notice.contains("private")
+    assert remote_statement(mut s, "ATTACH 'https://u:password@example.com/db?token=t' AS q")
+    assert s.remote.draft.url == "" && !s.remote.notice.contains("password")
+    assert remote_statement(mut s, "ATTACH 'https://example.com/db' AS db; SELECT 2")
+    assert s.status == "Run one connection statement at a time."
+    assert s.remotes.is_empty() && s.remote.handle == 0
+}
+
+test "remote sensitive SQL detection protects an editor save before Run" {
+    assert remote_sensitive_sql("CREATE TEMPORARY SECRET remote (TYPE S3, KEY_ID 'id', SECRET 'secret')")
+    assert remote_sensitive_sql("SET motherduck_token='synthetic'")
+    assert remote_sensitive_sql("ATTACH 'md:?motherduck_token=abc'")
+    assert remote_sensitive_sql("SELECT * FROM read_csv('https://files.example/a.csv?sig=abc')")
+    assert remote_sensitive_sql("SELECT * FROM quack_query('quack:host', 'SELECT 1', token => 'synthetic')")
+    assert !remote_sensitive_sql("SELECT token, password, client_id FROM fake")
+    assert !remote_sensitive_sql("ATTACH 'https://files.example/db' AS a (READ_ONLY)")
+}
+
+test "remote proxy accepts only configured public routes or loopback HTTP" {
+    for url in ["", "https://proxy.example", "https://proxy.example:443/base/", "http://localhost:8000",
+        "http://127.0.0.1:8080", "http://[::1]:9000"] {
+        assert remote_proxy_valid(url)
+    }
+    for url in ["http://proxy.example", "http://localhost.example:8000", "http://127.0.0.1@example.com",
+        "https://u:p@example.com", "https://:80", "https://example.com:0", "https://example.com:65536",
+        "https://example.com:+443", "https://example.com:%20", "http://[::1]x:1234", "https://proxy.example/..",
+        "https://proxy.example/base%2f..", "https://proxy.example/%2e%2E", "https://proxy.example/?access_key=s",
+        "https://proxy.example/#token", "https://proxy.example/\\", "s3://bucket/key", "file:///export"] {
+        assert !remote_proxy_valid(url)
+    }
+    let s = State { proxy_url: "https://proxy.example/base/" }
+    assert remote_statement(mut s, "ATTACH 's3://reports/orders.duckdb' AS sales")
+    let auto = remote_clean(s.remote.draft)
+    assert auto.proxy == "auto"
+    assert remote_plan(auto, false, false).target == auto.url
+    assert remote_plan(auto, false, true).target == "https://proxy.example/base/proxy-path/https/reports.s3.amazonaws.com/orders.duckdb"
+    s.proxy_manual = true
+    assert remote_statement(mut s, "ATTACH 'https://files.example/data.csv' AS sales")
+    assert s.remote.draft.proxy == "direct"
+    assert remote_statement(mut s, "ATTACH 'proxy:https://files.example/data.csv' AS sales")
+    let manual = remote_clean(s.remote.draft)
+    assert manual.proxy == "manual"
+    let plan = remote_plan(manual, false, true)
+    assert plan.kind == "flat" && plan.create.is_empty()
+    assert plan.target == "https://proxy.example/base/proxy-path/https/files.example/data.csv"
+    assert plan.attach.contains("read_csv_auto")
+    assert remote_reader("https://files.example/DATA.CSV.GZ") == "read_csv_auto"
+    let form = RemoteState { draft: RemoteSource { auth: "bearer" }, input: RemoteInput { secret: "token" } }
+    remote_field(mut form, "url", "proxy:https://files.example/data.csv")
+    assert form.input.secret.is_empty() && form.draft.auth == "none" && form.draft.proxy == "manual"
+    manual.auth = "bearer"
+    assert remote_validate(manual, RemoteInput { secret: "value" }).contains("direct")
+}
+
+test "remote URLs keep credentials out of settings and reject mixed transport" {
+    let input = RemoteInput { id: "id", secret: "session" }
+    for url in ["http://example.com/data.csv", "https://id:password@example.com/data.csv",
+        "https://a/?token=sensitive", "https://example.com/file#hash", "https://bucket.example/",
+        "https://example.com/../data", "https://example.com/x%0D%0Ay", "file:///data",
+        "https://example.com/**.csv"] {
+        let d = RemoteSource { alias: "sample", auth: "bearer", url: url.clone() }
+        let reason = remote_validate(d, input)
+        assert !reason.is_empty() && !reason.contains("sensitive") && !reason.contains("password")
+    }
+    let source = RemoteSource { alias: "sample", auth: "sigv4", url: "s3://bucket/file", s3_endpoint: "http://untrusted.example" }
+    assert remote_validate(source, input).contains("HTTPS")
+    source.s3_endpoint = "https://server.example/private"
+    assert remote_validate(source, input).contains("host")
+    source.s3_endpoint = "https://server.example:9000"
+    assert remote_validate(source, input) == ""
+    source.alias = "PoNd_SnApShOt"
+    assert !remote_validate(source, input).is_empty()
+    let form = RemoteState { draft: source.clone(), input: input.clone() }
+    remote_field(mut form, "endpoint", "other.example")
+    assert form.input.secret.is_empty() && form.input.id.is_empty()
+}
+
+test "remote masked input handles unicode movement clearing and changing auth" {
+    provide { ui.WindowHost } {
+        let r = RemoteState {}
+        let e = ui.InputEvent { kind: .Text { text: "abcñd" }, rect: ui.Rect.new(0.0, 0.0, 100.0, 32.0),
+            mods: ui.Mods {}, time_ns: 1000000, x: 0.0, y: 0.0 }
+        remote_private(mut r, "secret", e.clone(), 0)
+        assert r.input.secret == "abcñd"
+        assert remote_mask(r.input.secret, false, r.selection) == "•••••"
+        e.kind = .Key { key: .Left, repeat: false }
+        remote_private(mut r, "secret", e.clone(), 0)
+        e.kind = .Key { key: .Backspace, repeat: false }
+        remote_private(mut r, "secret", e.clone(), 0)
+        assert r.input.secret == "abcd"
+        assert remote_mask(r.input.secret, true, r.selection) == "•••│•"
+        e.kind = .Blur
+        remote_private(mut r, "secret", move e, 0)
+        assert r.focus.is_empty() && r.input.secret == "abcd"
+        remote_field(mut r, "auth", "none")
+        assert r.input.secret.is_empty()
+    }
+}
+
+test "remote lake plans scope storage credentials to approved roots" {
+    let d = RemoteSource { kind: "ducklake", alias: "lake", url: "https://example.com/a.ducklake",
+        auth: "bearer", storage: "https://example.com/data///" }
+    let p = remote_plan(d, false, false)
+    assert p.storage == "https://example.com/data/"
+    assert p.attach.contains("DATA_PATH 'https://example.com/data/', OVERRIDE_DATA_PATH true")
+    assert p.create.contains("SCOPE ['https://example.com/a.ducklake', 'https://example.com/data/']")
+    d.storage = "https://elsewhere.example/data/"
+    assert !remote_plan(d, false, false).create.contains("elsewhere")
+    d.storage = ""
+    assert remote_plan(d, false, false).storage == "https://example.com/a.ducklake.files/"
+}
+
+test "remote Iceberg modes and managed endpoints build supported DuckDB options" {
+    let d = RemoteSource { kind: "iceberg", alias: "orders", url: "https://ice.example/root", warehouse: "west's" }
+    let input = RemoteInput { id: "synthetic", secret: "pass" }
+    assert remote_plan(d, false, false).attach.contains("AUTHORIZATION_TYPE 'none'")
+    assert remote_plan(d, false, false).attach.contains("'west''s'")
+    d.auth = "bearer"
+    assert remote_plan(d, false, false).create.contains("TYPE ICEBERG, TOKEN $1")
+    d.auth = "oauth2"
+    assert remote_plan(d, false, false).oauth == "https://ice.example/root/v1/oauth/tokens"
+    d.oauth_uri = "https://oauth.example/access"
+    let p = remote_plan(d, false, false)
+    assert p.oauth == d.oauth_uri
+    assert p.create.contains("CLIENT_ID $1, CLIENT_SECRET $2")
+    d.auth = "sigv4"
+    let signed = remote_plan(d, false, false)
+    assert signed.attach.contains("SIGV4_SERVICE 'execute-api'")
+    assert signed.attach.contains("SIGV4_REGION 'us-east-1'")
+    d.endpoint_type = "GLUE"
+    d.warehouse = "123456789012"
+    let glue = remote_clean(d)
+    assert glue.url.is_empty() && glue.oauth_uri.is_empty() && glue.auth == "sigv4"
+    assert remote_validate(glue, input).is_empty()
+    assert remote_plan(glue, false, false).target == "https://glue.us-east-1.amazonaws.com/iceberg"
+    d.endpoint_type = "S3_TABLES"
+    assert !remote_validate(remote_clean(d), input).is_empty()
+    d.warehouse = "arn:aws:s3tables:us-east-1:123456789012:bucket/sales"
+    let tables = remote_clean(d)
+    assert remote_validate(tables, input).is_empty()
+    let bucket = remote_plan(tables, true, false)
+    assert bucket.target == "https://s3tables.us-east-1.amazonaws.com/iceberg"
+    assert bucket.create.contains("TYPE S3") && bucket.create.contains("SESSION_TOKEN $3")
+    assert bucket.attach.contains("ENDPOINT_TYPE 'S3_TABLES'") && !bucket.attach.contains("URI ")
+}
+
+test "remote SQL detach uses the selected catalog and cannot forget another live handle" {
+    provide { std.sys.Host, Duck, RemoteDriver, ui.WindowHost } {
+        let s = State {}
+        s.remotes.push(RemoteSource { alias: "offline", url: "https://files.example/a.duckdb" })
+        s.remotes.push(RemoteSource { alias: "account", kind: "motherduck", auth: "token" })
+        s.remote.live.push(RemoteLink { alias: "account", handle: 0, catalogs: ["north", "south"] })
+        assert remote_catalog_connected(s.remote, "NORTH") && remote_catalog_connected(s.remote, "south")
+        assert !remote_catalog_connected(s.remote, "account") && remote_connected(s.remote, "account")
+        assert remote_statement(mut s, "SELECT 1; DETACH north;")
+        assert !s.remote.open && s.status == "Run one connection statement at a time."
+        assert !remote_statement(mut s, "SELECT '; DETACH north'; DETACH unrelated")
+        assert remote_statement(mut s, "DETACH DATABASE IF EXISTS \"NoRtH\";")
+        assert s.remote.selected == 1 && s.remote.confirm == "disconnect"
+        remote_update(mut s, .Keep)
+        remote_update(mut s, .Manage { index: 0 })
+        remote_update(mut s, .Field { name: "alias", value: "account" })
+        remote_update(mut s, .Forget)
+        remote_update(mut s, .Confirm)
+        assert s.remotes.len() == 1 && s.remotes[0].alias == "account"
+        assert s.remote.live.len() == 1 && !s.remote.busy && s.dirty
+        remote_finish(mut s.remote)
+    }
+}
+
+test "remote MotherDuck asks before its download and keeps the session token outside persistence" {
+    provide { std.sys.Host, Duck, RemoteDriver, ui.WindowHost } {
+        let s = State { db: Duck.open() }
+        assert s.db != 0
+        defer Duck.close(s.db)
+        defer remote_finish(mut s.remote)
+        remote_update(mut s, .Choose { kind: "motherduck" })
+        remote_set_private(mut s.remote, "secret", "synthetic-session-token")
+        assert remote_problem(s, remote_clean(s.remote.draft)).is_empty()
+        s.remote.download = 5285020
+        let plan = remote_plan(remote_clean(s.remote.draft), false, false)
+        assert plan.create.is_empty() && plan.attach.is_empty()
+        assert remote_error(17, "motherduck").contains("Reopen")
+        remote_update(mut s, .Test)
+        // Nothing contacts MotherDuck before the extension is installed.
+        assert !s.remote.busy && s.remote.handle == 0 && plugin_running(s) && s.plugin.name == "motherduck"
+        assert !s.remote.notice.contains("synthetic-session-token") && s.remotes.is_empty()
+        remote_update(mut s, .Close)
+        assert s.remote.input.secret.is_empty() && s.plugin.cancelled
+    }
+}
+
+test "remote SQL recognizes partial credentials and authorization headers" {
+    for statement in [
+        "SET s3_secret_access_key = 'not-finished",
+        "ATTACH 'quack:localhost' AS con (TOKEN 'not-finished",
+        "ATTACH 'motherduck:db?token=token'",
+        "SELECT * FROM read_json('https://data.example/items', headers={'Authorization': 'Basic abc'})",
+        "SELECT * FROM read_csv('https://data.example/items', headers={'X-Api-Key': 'abc'})",
+        "CREATE OR REPLACE SECRET scoped (TYPE S3, KEY_ID 'abc', SECRET 'abc')",
+        "SET s3_session_token TO 'abc'",
+        "SET http_proxy_password='abc'",
+    ] { assert remote_sensitive_sql(statement) }
+    assert !remote_sensitive_sql("SELECT 'password' AS field, client_secret FROM example")
+}
+
+test "remote plans never forward authentication through the path proxy" {
+    let d = RemoteSource { kind: "file", alias: "sales", url: "https://sales.example/a.duckdb",
+        auth: "bearer", proxy: "auto", proxy_url: "https://proxy.example" }
+    assert remote_plan(d, false, true).target == d.url
+    d.kind = "iceberg"
+    d.storage = "s3://warehouse/path"
+    d.auth = "sigv4"
+    let plan = remote_plan(d, false, true)
+    assert !plan.attach.contains("proxy.example")
+    assert plan.create.contains("SCOPE ['https://sales.example/a.duckdb', 's3://warehouse/path/']")
+}
+
+test "remote diagnostics never show reflected headers signed URLs or secrets" {
+    for message in [
+        "HTTP Error: 400 response body with sensitive text",
+        "Error: Authorization: Basic sensitive", "Error: Bearer sensitive",
+        "HTTP 403 GET https://example.com/x?signature=sensitive",
+        "Invalid connection quack:example sensitive", "SET motherduck_token='sensitive'",
+        "POST https://ice.example/v1/ sensitive", "Permission Error: Cannot access s3://bucket/sensitive",
+    ] { assert !remote_diagnostic(message).contains("sensitive") }
+    assert remote_diagnostic("") == ""
+    assert remote_diagnostic("Binder Error: Missing column") == "Binder Error: Missing column"
+}
+
+test "remote workspace reopen restores metadata without live handles credentials or credential SQL" {
+    provide { std.sys.MemFs } {
+        let s = restore("connections", "")
+        let t = document_tab(mut s, "", "ATTACH 'quack:localhost' AS db (TOKEN 'synthetic-sql-token')", "review")
+        push_tab(mut s, move t)
+        s.remotes.push(RemoteSource { kind: "quack", alias: "office", url: "quack:localhost", auth: "token" })
+        s.remote.live.push(RemoteLink { alias: "office", handle: 1234, catalogs: ["office"] })
+        s.remote.input = RemoteInput { secret: "synthetic-draft-token", id: "synthetic-id", session: "synthetic-session" }
+        assert save(s)
+        let stored = std.sys.Fs.read_text("connections/workspace.json")?
+        assert !stored.contains("synthetic-") && !stored.contains("handle") && !stored.contains("password")
+        let reopened = restore("connections", "")
+        assert reopened.remotes.len() == 1 && reopened.remotes[0].alias == "office"
+        assert reopened.remotes[0].url == "quack:localhost" && reopened.remotes[0].auth == "token"
+        assert reopened.remote.live.is_empty() && reopened.remote.input.secret.is_empty()
+        assert !reopened.remote.busy && !reopened.remote.open
+        assert reopened.tabs[reopened.active].doc.text().is_empty()
+    }
+}
+
+test "remote masked controls expose accessible labels without credential values" {
+    let s = State { sidebar: 0.0 }
+    s.remote.open = true
+    s.remote.details = true
+    s.remote.draft = RemoteSource { kind: "iceberg", alias: "accounts", endpoint_type: "GLUE",
+        warehouse: "123456789012", auth: "sigv4" }
+    s.remote.input = RemoteInput { id: "synthetic-key", secret: "synthetic-secret", session: "synthetic-token" }
+    let scene = ui.Scene.new<Msg>(900.0, 1100.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
+        remote_view(state, palette(false), mut v)
+    })
+    let bytes = scene.a11y.curr.name_bytes()
+    assert !std.text.from_utf8_slice(bytes)?.contains("synthetic-")
+    let form = ui.key("remote").child("center").child("page").child("panel").child("iceberg").child("body")
+    let fields = ["id", "secret", "session"]
+    let labels = ["Access key ID", "Secret access key", "AWS session token (optional)"]
+    for i in 0..fields.len() {
+        let .Some(node) = scene.a11y.node(form.child(fields[i]).child("entry").child("input")) else { assert false; return }
+        assert node.role is .TextField
+        let start = node.label_at.to_u64()
+        assert std.text.from_utf8_slice(bytes[start..start + node.label_len.to_u64()])? == labels[i]
+        let at = node.value_at.to_u64()
+        assert std.text.from_utf8_slice(bytes[at..at + node.value_len.to_u64()])? == "Hidden"
+    }
+}
+
+test "remote cloud ATTACH resolves public objects directly and preserves the original source" {
+    let s = State { proxy_url: "https://proxy.example" }
+    assert !remote_statement(mut s, "ATTACH \"relative/local.duckdb\" AS localdb")
+    assert remote_statement(mut s, "ATTACH DATABASE \"gcs://my-bucket/file.duckdb\" AS report")
+    assert s.remote.draft.alias == "report" && s.remote.draft.url == "gcs://my-bucket/file.duckdb"
+    assert remote_statement(mut s, "ATTACH 'proxy:GCS://my.bucket/reports/Q1.duckdb' AS orders (READ_ONLY)")
+    let gcs = remote_clean(s.remote.draft)
+    assert remote_validate(gcs, RemoteInput {}).is_empty()
+    assert gcs.proxy == "direct" && gcs.proxy_url.is_empty() && gcs.url == "gcs://my.bucket/reports/Q1.duckdb"
+    let plan = remote_plan(gcs, false, true)
+    assert plan.kind == "file" && plan.create.is_empty()
+    assert plan.target == "https://storage.googleapis.com/my.bucket/reports/Q1.duckdb"
+    assert plan.attach == "ATTACH 'https://storage.googleapis.com/my.bucket/reports/Q1.duckdb' AS \"orders\" (READ_ONLY)"
+    assert remote_statement(mut s, "ATTACH 'azure://orders/north/store.duckdb'")
+    assert s.remote.draft.alias == "store" && !s.remote.busy
+    assert remote_problem(s, s.remote.draft).contains("Azure storage account")
+    remote_field(mut s.remote, "azure_account", "  sampleacct  ")
+    let az = remote_clean(s.remote.draft)
+    assert remote_problem(s, az).is_empty()
+    let public = remote_plan(az, false, false)
+    assert public.target == "https://sampleacct.blob.core.windows.net/orders/north/store.duckdb"
+    assert public.create.contains("x-ms-version") && !public.create.contains("BEARER_TOKEN")
+    assert remote_statement(mut s, "ATTACH 'proxy:azure://sampleacct.blob.core.windows.net/orders/north/store.duckdb' AS north")
+    let full = remote_clean(s.remote.draft)
+    assert full.proxy == "direct" && full.azure_account.is_empty() && remote_problem(s, full).is_empty()
+    assert remote_plan(full, false, true).target == public.target
+    s.remotes.push(az.clone())
+    s.remote.live.push(RemoteLink { alias: "store", handle: 0 })
+    assert remote_problem(s, full).contains("already")
+    let other = RemoteSource { alias: "south", url: az.url.clone(), azure_account: "otheracct" }
+    assert remote_problem(s, other).is_empty()
+}
+
+test "remote cloud tokens are bound to direct HTTPS requests and cleared on account change" {
+    let s = State { proxy_url: "https://proxy.example" }
+    for url in ["azure://orders/2026/Q1.parquet", "gcs://my-bucket/2026/Q1.parquet"] {
+        let r = RemoteState {}
+        remote_field(mut r, "url", url)
+        remote_field(mut r, "alias", "orders")
+        remote_field(mut r, "azure_account", "sampleacct")
+        remote_field(mut r, "auth", "bearer")
+        remote_set_private(mut r, "secret", "synthetic-cloud-token")
+        let d = remote_clean(r.draft)
+        assert remote_validate(d, r.input).is_empty()
+        let plan = remote_plan(d, false, true)
+        assert plan.kind == "flat" && plan.attach.contains("read_parquet") && plan.attach.contains(plan.target)
+        assert plan.target.starts_with("https://") && !plan.target.contains("proxy")
+        assert plan.create.contains("TYPE HTTP, BEARER_TOKEN $1") && plan.create.contains(plan.target)
+        assert plan.create.contains("x-ms-version") == url.starts_with("azure://")
+        assert !plan.create.contains(r.input.secret) && !plan.attach.contains(r.input.secret)
+        assert !std.json.encode(d).contains(r.input.secret)
+        r.draft = d.clone()
+        remote_field(mut r, "azure_account", "differentacct")
+        assert r.input.secret.is_empty()
+        s.remote = move r
+        assert !remote_problem(s, d).is_empty()
+    }
+    assert remote_statement(mut s, "ATTACH 'azure://orders/sales.duckdb?sig=synthetic' AS sales")
+    assert s.remote.failed && s.remote.draft.url.is_empty() && !s.remote.notice.contains("synthetic")
+    assert remote_sensitive_sql("SET azure_storage_connection_string='synthetic'")
+    assert remote_sensitive_sql("SET gcs_secret_access_key='synthetic'")
+    assert remote_sensitive_sql("ATTACH 'azure://orders/report' AS x (SAS_TOKEN 'synthetic')")
+    assert remote_sensitive_sql("ATTACH \"azure://orders/report\" AS x (TOKEN \"synthetic\")")
+}
+
+test "remote cloud validation requires a named object and a trusted provider host" {
+    for url in ["gcs://", "gcs://my-bucket", "gcs://my-bucket/", "gcs://my-bucket:8080/db",
+        "gcs://user@my-bucket/db", "gcs://my-bucket/key?signature=abc", "gcs://my-bucket/%2e%2e/file",
+        "azure://", "azure://container", "azure://container/", "azure://my-container/path#secret",
+        "azure://account.blob.core.windows.net/container", "azure://account.blob.core.windows.net/a--b/db",
+        "azure://account.blob.core.windows.net.example.org/container/db", "azure://bad.account.blob.core.windows.net/container/db",
+        "azure://container/../db", "azure://user:password@host/db"] {
+        let d = RemoteSource { alias: "datafile", url: url.clone(), azure_account: "sampleacct" }
+        assert !remote_validate(d, RemoteInput {}).is_empty() && remote_cloud_target(d).is_empty()
+    }
+    for name in ["", "ab", "TooLongOrUppercase", "bad-name", "sample.evil", "user@host", "sample/path",
+        "sample:8000", "1234567890123456789012345"] {
+        let d = RemoteSource { alias: "orders", url: "azure://reports/file.duckdb", azure_account: name.clone() }
+        assert !remote_validate(d, RemoteInput {}).is_empty() && remote_cloud_target(d).is_empty()
+    }
+}
+
+test "remote anonymous HTTP is limited to loopback for every connection and storage location" {
+    let d = RemoteSource { alias: "sample", url: "http://files.example/sales.duckdb" }
+    assert remote_validate(d, RemoteInput {}).contains("HTTPS")
+    d.url = "s3://test-bucket/sales.duckdb"
+    d.s3_endpoint = "http://files.example"
+    assert remote_validate(d, RemoteInput {}).contains("HTTPS")
+    d.s3_endpoint = "http://127.0.0.1:9000"
+    assert remote_validate(d, RemoteInput {}).is_empty()
+    d.kind = "iceberg"
+    d.warehouse = "sales"
+    d.url = "http://rest.example"
+    assert remote_validate(d, RemoteInput {}).contains("HTTPS")
+    d.url = "http://localhost:8080"
+    d.storage = "http://files.example/data/"
+    assert remote_validate(d, RemoteInput {}).contains("HTTPS")
+    d.storage = "http://[::1]:9000/data/"
+    assert remote_validate(d, RemoteInput {}).is_empty()
+}
+
+test "remote Azure form shows the account only when needed and protects the access token" {
+    let s = State { sidebar: 0.0, proxy_url: "https://proxy.example" }
+    assert remote_statement(mut s, "ATTACH 'azure://reports/orders.duckdb' AS orders")
+    remote_field(mut s.remote, "url", "  Azure://reports/orders.duckdb  ")
+    assert s.remote.draft.url == "azure://reports/orders.duckdb"
+    remote_field(mut s.remote, "azure_account", "sampleacct")
+    let scene = ui.Scene.new<Msg>(450.0, 960.0)
+    let shell = ui.FakeShell {}
+    let body = ui.key("remote").child("center").child("page").child("panel").child("file").child("body")
+    let account = body.child("azure_account").child("value")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
+        remote_view(state, palette(false), mut v)
+    })
+    assert scene.rect_of(account).is_some() && scene.rect_of(body.child("routing")).is_none()
+    let details = std.text.from_utf8_slice(scene.a11y.curr.name_bytes())?
+    assert details.contains("sampleacct.blob.core.windows.net")
+    remote_field(mut s.remote, "auth", "bearer")
+    remote_set_private(mut s.remote, "secret", "synthetic-private-token")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
+        remote_view(state, palette(false), mut v)
+    })
+    let auth = std.text.from_utf8_slice(scene.a11y.curr.name_bytes())?
+    assert auth.contains("Azure Storage access token") && !auth.contains("synthetic-private-token")
+    remote_field(mut s.remote, "url", "azure://sampleacct.blob.core.windows.net/reports/orders.duckdb")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
+        remote_view(state, palette(false), mut v)
+    })
+    assert scene.rect_of(account).is_none() && s.remote.input.secret.is_empty()
+    assert remote_clean(s.remote.draft).azure_account.is_empty()
+}
+
+test "remote workspace restores Azure locations and reads older remote metadata" {
+    provide { std.sys.MemFs } {
+        let s = restore("cloud", "")
+        assert remote_statement(mut s, "ATTACH 'azure://reports/orders.duckdb' AS orders")
+        remote_field(mut s.remote, "azure_account", "sampleacct")
+        remote_field(mut s.remote, "auth", "bearer")
+        remote_set_private(mut s.remote, "secret", "synthetic-private-token")
+        remote_store(mut s)
+        assert save(s)
+        let raw = std.sys.Fs.read_text("cloud/workspace.json")?
+        assert !raw.contains("synthetic-private-token")
+        let saved = restore("cloud", "")
+        assert saved.remotes.len() == 1 && saved.remote.input.secret.is_empty()
+        assert remote_target(saved.remotes[0], false) == "https://sampleacct.blob.core.windows.net/reports/orders.duckdb"
+        assert remote_validate(saved.remotes[0], saved.remote.input).contains("credentials")
+        let old = std.json.decode<RemoteSource>("{\"alias\":\"db\",\"url\":\"https://files.example/data.duckdb\"}")?
+        assert old.azure_account.is_empty() && remote_target(old, false) == old.url
+    }
+}
+
+test "remote authority changes discard all temporary authorization fields" {
+    let input = RemoteInput { id: "fixture-id", secret: "fixture-secret", session: "fixture-session" }
+    for field in ["url", "endpoint", "oauth", "azure_account", "region", "warehouse",
+        "storage", "service", "ssl", "auth", "endpoint_type"] {
+        let r = RemoteState { input: input.clone() }
+        remote_field(mut r, field, "changed")
+        assert r.input.secret.is_empty() && r.input.id.is_empty() && r.input.session.is_empty()
+    }
+    let r = RemoteState { input: input.clone() }
+    remote_field(mut r, "alias", "different_name")
+    remote_field(mut r, "note", "Temporary fixture")
+    assert r.input.id == input.id && r.input.secret == input.secret && r.input.session == input.session
+}
+
+test "remote missing extension messages identify the library and a recovery action" {
+    assert remote_error(15, "file").contains("HTTPFS")
+    assert remote_error(16, "iceberg").contains("Avro")
+    assert remote_error(6, "iceberg").contains("Iceberg")
+    assert remote_error(6, "ducklake").contains("DuckLake")
+    for code in [15u32, 16u32] { assert remote_error(code, "quack").contains("Reinstall PondPilot.") }
+    for code in [6u32, 13u32] { assert remote_error(code, "motherduck").contains("download it") }
+}
+
+test "remote Quack request failures account for server version incompatibility" {
+    assert remote_error(3, "quack").contains("server supports Quack protocol 3")
+    assert !remote_error(3, "file").contains("Quack")
+    assert remote_error(2, "quack").starts_with("Access denied.")
+}
+
+test "remote copy endpoint keeps routing and private input outside the clipboard" {
+    let d = RemoteSource { url: "https://files.example/sample.duckdb",
+        proxy: "manual", proxy_url: "https://proxy.example" }
+    assert remote_public_url(d) == d.url
+    d.auth = "bearer"
+    assert remote_public_url(d) == d.url
+    d.url = "gcs://sample-bucket/test.csv"
+    assert remote_public_url(d) == "https://storage.googleapis.com/sample-bucket/test.csv"
+    for bad in ["https://user:pw@host/file", "https://host/file?auth=abc", "https://host/file#private",
+        "http://files.example/file", "file:///workspace.db"] {
+        d.url = bad.clone()
+        assert remote_public_url(d).is_empty()
+    }
+    d.kind = "quack"
+    d.url = "quack:localhost:9494"
+    assert remote_public_url(d) == d.url
+    d.url = "quack:localhost:9494?token=abc"
+    assert remote_public_url(d).is_empty()
+    d.kind = "motherduck"
+    assert remote_public_url(d).is_empty()
+}
+
+test "remote disabled actions preserve readable contrast and cannot be clicked" {
+    for light in [true, false] {
+        let s = State { sidebar: 0.0, light }
+        s.remote = RemoteState { open: true, details: true }
+        let scene = ui.Scene.new<Msg>(600.0, 530.0)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
+            remote_view(state, palette(state.light), mut v)
+        })
+        let actions = ui.key("remote").child("center").child("page").child("panel").child("footer").child("actions")
+        for key in ["test", "connect"] {
+            let id = actions.child(key)
+            let .Some(node) = scene.a11y.node(id) else { assert false; return }
+            assert node.role is .Button
+            assert (node.flags & ui.DISABLED) != 0
+            let .Some(r) = scene.rect_of(id) else { assert false; return }
+            assert scene.pick(.Control, r.x + r.w / 2.0, r.y + r.h / 2.0).is_none()
+        }
+        let issues: Vec<ui.LayoutFinding> = []
+        let theme: ui.tokens.Theme = if light { .Light } else { .Dark }
+        ui.lint_contrast(scene, ui.ContrastConfig { theme }, mut issues)
+        for issue in issues { assert issue.rule != ui.LayoutRule.LowContrast }
+    }
+}
