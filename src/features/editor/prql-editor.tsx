@@ -41,7 +41,8 @@ interface PrqlEditorProps {
   value: string;
   schema?: SchemaMetadata;
   path?: string;
-  /** Changes when the data may have changed. */
+  active: boolean;
+  /** Changes when the query may find other data than before. */
   dataVersion: unknown;
   isLive: boolean;
   remoteCatalogs: Set<string>;
@@ -49,6 +50,8 @@ interface PrqlEditorProps {
   onBlur: () => void;
   onRun: () => void;
   onRunToCursor: () => void;
+  /** The SQL of the result in the table. */
+  getShownSql: () => string | null;
   onLiveStep: (step: PrqlLiveStep) => void;
   onLiveStatus: (status: PrqlLiveStatus) => void;
   onKeyDown: (event: monaco.IKeyboardEvent) => void;
@@ -93,13 +96,17 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
     [],
   );
 
-  const { isLive, remoteCatalogs, dataVersion } = props;
+  const { active, isLive, dataVersion } = props;
   useEffect(() => {
     liveRef.current?.setPool(pool);
   }, [pool]);
+  const knownVersionRef = useRef(dataVersion);
   useDidUpdate(() => {
+    // Hidden editors stay mounted. They catch up when somebody looks at them.
+    if (!active || knownVersionRef.current === dataVersion) return;
+    knownVersionRef.current = dataVersion;
     liveRef.current?.refresh();
-  }, [dataVersion, remoteCatalogs]);
+  }, [dataVersion, active]);
   useDidUpdate(() => {
     liveRef.current?.toggle();
   }, [isLive]);
@@ -124,6 +131,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
         isEnabled: latestRef.current.isLive,
         remoteCatalogs: latestRef.current.remoteCatalogs,
         currentCatalog: currentSchema?.defaultCatalog,
+        getShownSql: latestRef.current.getShownSql,
         onStep: onLiveStep,
         onStatus: onLiveStatus,
       };
@@ -172,7 +180,7 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
       }),
       monaco.languages.registerCodeActionProvider(PRQL_LANGUAGE_ID, {
         provideCodeActions: (target, range) => {
-          const actions = target === model ? live.problems : [];
+          const actions = target === model ? live.getProblems() : [];
           return {
             dispose: () => undefined,
             actions: actions.flatMap(({ message, span, fixes }) => {
@@ -228,23 +236,28 @@ export const PrqlEditor = forwardRef<PrqlEditorHandle, PrqlEditorProps>((props, 
               : [];
             if (target.isDisposed()) return { suggestions: [] };
             const from = target.getPositionAt(start);
-            // Take the closing quote along, so that the cursor ends up behind it.
-            const isClosed = target.getValue()[target.getOffsetAt(position)] === '"';
+            // Replace the rest of the text as well, up to the closing quote.
+            const behind = target.getLineContent(position.lineNumber).slice(position.column - 1);
+            const rest = /^(?:\\.|[^"\\])*"/.exec(behind)?.[0].length ?? 0;
             return {
-              suggestions: values.map(({ value: text, count }, index) => ({
-                label: text,
-                insertText: `${toPrqlLiteral('string', text)?.slice(1, -1) ?? text}"`,
-                filterText: text,
-                detail: `${count.toLocaleString('en-US')} ${count === 1 ? 'row' : 'rows'}`,
-                kind: monaco.languages.CompletionItemKind.Value,
-                sortText: String(index).padStart(6, '0'),
-                range: new monaco.Range(
-                  from.lineNumber,
-                  from.column,
-                  position.lineNumber,
-                  position.column + (isClosed ? 1 : 0),
-                ),
-              })),
+              suggestions: values.flatMap(({ value: text, count }, index) => {
+                const literal = toPrqlLiteral('string', text);
+                if (literal === null) return [];
+                return {
+                  label: text,
+                  insertText: literal.slice(1),
+                  filterText: text,
+                  detail: `${count.toLocaleString('en-US')} ${count === 1 ? 'row' : 'rows'}`,
+                  kind: monaco.languages.CompletionItemKind.Value,
+                  sortText: String(index).padStart(6, '0'),
+                  range: new monaco.Range(
+                    from.lineNumber,
+                    from.column,
+                    position.lineNumber,
+                    position.column + rest,
+                  ),
+                };
+              }),
             };
           }
 

@@ -1,13 +1,19 @@
 import { compilePrqlSource, formatPrqlSource, PrqlBindings, PrqlResult } from './compiler';
+import { maskPrqlText } from './fixes';
 import { getPrqlComments, getPrqlStatements, hasPrqlComments } from './pipeline';
 
+/** The numbers as they are written, without the ones in strings and names. */
+const getNumbers = (text: string) =>
+  maskPrqlText(text).match(/(?<![\p{L}\p{N}_.])\d[\d_]*(?:\.\d[\d_]*)?(?:e[+-]?\d+)?/giu) ?? [];
+
 /**
- * Formats a query and keeps its comments, which the compiler would drop: every
- * step is formatted by itself, and a step with a comment inside stays as it is.
+ * Formats a query and keeps what the compiler would change. It drops comments,
+ * and it writes 1e10 and 1.0 in another way. So every step is formatted by
+ * itself, and a step that would suffer stays as it is.
  */
 export function formatPrqlWithComments(bindings: PrqlBindings, source: string): PrqlResult {
   const whole = formatPrqlSource(bindings, source);
-  if (!whole.ok || !hasPrqlComments(source)) return whole;
+  if (!whole.ok) return whole;
 
   let result = '';
   let position = 0;
@@ -15,7 +21,9 @@ export function formatPrqlWithComments(bindings: PrqlBindings, source: string): 
     result += formatGap(source.slice(position, start), position === 0);
     const text = source.slice(start, end);
     const formatted = hasPrqlComments(text) ? null : formatPrqlSource(bindings, text);
-    result += formatted?.ok ? formatted.output.trim() : text;
+    const isKept =
+      formatted?.ok && getNumbers(formatted.output).join(' ') === getNumbers(text).join(' ');
+    result += isKept ? formatted.output.trim() : text;
     position = end;
   }
   const end = formatGap(`${source.slice(position)}\n`, false).trimEnd();

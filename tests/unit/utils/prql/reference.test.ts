@@ -105,6 +105,15 @@ describe('PRQL formatter', () => {
     expect(format(`from   x\n${step}\ntake   5`)).toBe(`from x\n${step}\ntake 5\n`);
   });
 
+  it('keeps numbers as they are written', () => {
+    expect(format('from   x\nfilter a>1e10\nderive b=1.0*c\ntake   5')).toBe(
+      'from x\nfilter a>1e10\nderive b=1.0*c\ntake 5\n',
+    );
+    expect(format('from x\nfilter a>1.5 && b == "1.0"')).toBe(
+      'from x\nfilter a > 1.5 && b == "1.0"\n',
+    );
+  });
+
   it('is stable', () => {
     const once = format('# a\nlet x=(from a|take 5) # b\n\nfrom x # c\nfilter b=="# no comment"');
     expect(format(once)).toBe(once);

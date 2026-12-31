@@ -26,8 +26,32 @@ type Token = {
   text: string;
 };
 
-const TOKEN =
-  /(?<comment>#[^\n]*)|(?<newline>\r?\n)|(?<string>[a-z]?(?:"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|`[^`\n]*`?)|(?<word>[\p{L}_][\p{L}\p{N}_]*)|(?<open>[([{])|(?<close>[)\]}])|(?<pipe>\|\|?)|(?<other>[^\s])/gu;
+const PREFIX = String.raw`(?:(?<![\p{L}\p{N}_])[a-z])?`;
+/** Strings and quoted names. While somebody types, the last one may have no end. */
+const QUOTED = [
+  // Raw strings have no escapes: r"C:\" is complete.
+  String.raw`(?<![\p{L}\p{N}_])r(?:"[^"]*"|'[^']*')`,
+  String.raw`${PREFIX}"""(?:\\[\s\S]|(?!""")[^\\])*(?:"""|$)`,
+  String.raw`${PREFIX}'''(?:\\[\s\S]|(?!''')[^\\])*(?:'''|$)`,
+  String.raw`${PREFIX}"(?:\\[\s\S]|[^"\\])*"`,
+  String.raw`${PREFIX}'(?:\\[\s\S]|[^'\\])*'`,
+  '`[^`]*`',
+  `${PREFIX}["'\`][^\\n]*`,
+].join('|');
+
+/** Everything in which a character means nothing for PRQL: strings, quoted names, comments. */
+export const PRQL_OPAQUE_TEXT = new RegExp(`#[^\\n]*|${QUOTED}`, 'gu');
+
+const TOKEN = new RegExp(
+  [
+    String.raw`(?<comment>#[^\n]*)`,
+    String.raw`(?<newline>\r?\n)`,
+    `(?<string>${QUOTED})`,
+    String.raw`(?<word>[\p{L}_][\p{L}\p{N}_]*)`,
+    String.raw`(?<open>[([{])|(?<close>[)\]}])|(?<pipe>\|\|?)|(?<other>[^\s])`,
+  ].join('|'),
+  'gu',
+);
 
 /** All steps of the language, also the ones that do not compile for DuckDB. */
 export const PRQL_TRANSFORMS = new Set([

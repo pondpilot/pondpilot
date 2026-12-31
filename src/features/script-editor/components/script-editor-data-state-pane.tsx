@@ -22,6 +22,13 @@ import { ReactNode, useRef, useState } from 'react';
 
 import { RunQueryButton } from './components';
 
+const LIVE_HINTS: Record<PrqlLiveStatus, string> = {
+  on: 'Live: the table follows the cursor',
+  error: 'Live: the table follows the cursor',
+  remote: 'Live is paused, as this query reads remote data',
+  unsafe: 'Live is paused, as this query may do more than read data',
+};
+
 interface ScriptEditorDataStatePaneProps {
   scriptState: ScriptExecutionState;
   dirty: boolean;
@@ -69,6 +76,7 @@ export const ScriptEditorDataStatePane = ({
   const running = scriptState === 'running';
   const error = scriptState === 'error';
   const executedSuccess = scriptState === 'success';
+  const isLivePaused = liveMode?.status === 'remote' || liveMode?.status === 'unsafe';
 
   const [scriptExecutionTimeInSec, setScriptExecutionTimeInSec] = useState(0);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
@@ -266,18 +274,12 @@ export const ScriptEditorDataStatePane = ({
                   position="bottom"
                   label={
                     liveMode.isEnabled
-                      ? liveMode.status === 'remote'
-                        ? 'Live is paused, as this query reads remote data'
-                        : 'Live: the table follows the cursor'
+                      ? LIVE_HINTS[liveMode.status]
                       : 'Turn on Live: the table follows the cursor'
                   }
                 >
                   <ActionIcon
-                    c={
-                      liveMode.isEnabled && liveMode.status !== 'remote'
-                        ? 'background-accent'
-                        : 'icon-disabled'
-                    }
+                    c={liveMode.isEnabled && !isLivePaused ? 'background-accent' : 'icon-disabled'}
                     aria-label="Live"
                     aria-pressed={liveMode.isEnabled}
                     onClick={liveMode.onToggle}

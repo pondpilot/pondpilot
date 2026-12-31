@@ -71,6 +71,26 @@ describe('PRQL steps from clicks', () => {
     expect(add('from a\nsort c\ntake 5¦', request).text).toBe('from a\nsort c\ntake 5\nsort {-b}');
   });
 
+  it('never replaces a comment', () => {
+    const sort: PrqlStepRequest = { type: 'sort', column: column('b'), descending: true };
+    expect(add('from a\nsort {\n  c, # first\n}¦', sort).text).toBe(
+      'from a\nsort {\n  c, # first\n}\nsort {-b}',
+    );
+    const exclude: PrqlStepRequest = {
+      type: 'exclude',
+      columns: [column('c')],
+      remaining: [column('d')],
+    };
+    expect(add('from a\nselect !{\n  b, # secret\n}¦', exclude).text).toBe(
+      'from a\nselect !{\n  b, # secret\n}\nselect {d}',
+    );
+  });
+
+  it('reads excluded names with commas', () => {
+    const exclude: PrqlStepRequest = { type: 'exclude', columns: [column('c')], remaining: [] };
+    expect(add('from a\nselect !{`a, b`}¦', exclude).text).toBe('from a\nselect !{`a, b`, c}');
+  });
+
   it('shows the biggest groups first', () => {
     const { text, shown } = add('from a¦', {
       type: 'count',
@@ -152,6 +172,7 @@ describe('PRQL steps from clicks', () => {
   it.each([
     ['float', Number.NaN],
     ['string', 'a\u0000b'],
+    ['string', "it''s"],
     ['object', { a: 1 }],
     ['bytes', new Uint8Array([1])],
     ['date', 8.64e15 + 1],

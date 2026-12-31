@@ -1,10 +1,13 @@
 import { describe, expect, it } from '@jest/globals';
+import { compilePrqlSource } from '@utils/prql/compiler';
 import {
   findPrqlStep,
   getPrqlUpToStep,
   hasPrqlComments,
   parsePrqlPipelines,
 } from '@utils/prql/pipeline';
+
+import { bindings } from './bindings';
 
 /** `¦` marks the cursor. */
 const upTo = (marked: string) => {
@@ -30,6 +33,28 @@ describe('PRQL pipelines', () => {
     expect(
       steps('from `a|b` # x | y (\nfilter c == "| # (" || d\nderive {e = s"""\n|"""}'),
     ).toEqual([['from `a|b`', 'filter c == "| # (" || d', 'derive {e = s"""\n|"""}']]);
+  });
+
+  it('knows where every kind of text ends', () => {
+    const list = [
+      'from a',
+      'filter b == r"C:\\"',
+      'filter b == "x | y\n# z"',
+      'filter b == "a \\" | b"',
+      'select {`c | d\ne`, f}',
+      "filter b == '''it's | a'''",
+      'filter b == ""',
+      'take 5',
+    ];
+    expect(steps(list.join('\n'))).toEqual([list]);
+    for (const step of list.slice(1)) {
+      expect(compilePrqlSource(bindings, `from a\n${step}`).ok).toBe(true);
+    }
+  });
+
+  it('goes on behind a text without an end', () => {
+    expect(steps('from a\nfilter b == "x\ntake 5')[0]).toHaveLength(3);
+    expect(steps("from a\nfilter b == 'it\ntake 5")[0]).toHaveLength(3);
   });
 
   it('joins lines with a backslash', () => {

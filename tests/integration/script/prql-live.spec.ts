@@ -5,6 +5,7 @@ import { test as baseTest } from '../fixtures/page';
 import { test as scriptEditorTest } from '../fixtures/script-editor';
 import { test as scriptExplorerTest } from '../fixtures/script-explorer';
 import { test as spotlightTest } from '../fixtures/spotlight';
+import { test as tabTest } from '../fixtures/tab';
 
 const test = mergeTests(
   baseTest,
@@ -12,6 +13,7 @@ const test = mergeTests(
   scriptEditorTest,
   dataViewTest,
   spotlightTest,
+  tabTest,
 );
 
 const SETUP = `CREATE TABLE orders AS SELECT * FROM (VALUES (1, 'north', 10), (2, 'south', 200), (1, 'north', 300)) t(customer_id, region, amount);
@@ -136,4 +138,93 @@ test('a SQL habit gets a correction', async ({
   await page.keyboard.press('Enter');
   await expect(scriptEditorContent).toContainText('filter amount > 50');
   await expect(activeScriptEditor.locator('.squiggly-error')).toBeHidden();
+});
+
+test('the table follows changes that a SQL script makes', async ({
+  fillScript,
+  runScript,
+  createScriptAndSwitchToItsTab,
+  switchToTab,
+  assertDataTableMatches,
+  activeScriptEditor,
+  scriptEditorContent,
+  page,
+}) => {
+  await fillScript('from orders\nfilter amount > 250\nselect amount');
+  await assertDataTableMatches({ data: [[300]], columnNames: ['amount'] });
+
+  await createScriptAndSwitchToItsTab();
+  await fillScript("INSERT INTO orders VALUES (3, 'west', 900)");
+  await runScript();
+
+  await switchToTab('query_1');
+  await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
+  await expect(scriptEditorContent.getByText('4 → 2 rows')).toBeVisible();
+  // The hidden tab has a table as well.
+  const table = page.getByTestId('data-table').filter({ visible: true });
+  await expect(table.getByText('300', { exact: true })).toBeVisible();
+  await expect(table.getByText('900', { exact: true })).toBeVisible();
+});
+
+test('Live waits for a click if a query reads remote data or could change something', async ({
+  fillScript,
+  activeScriptEditor,
+  page,
+}) => {
+  await fillScript('from orders\ntake 1');
+  await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
+
+  for (const [query, reason] of [
+    ['from s"SELECT * FROM \'https://example.invalid/a.parquet\'"', 'reads remote data'],
+    ['from s"SELECT nextval(\'numbers\') AS n"', 'may do more than read data'],
+  ]) {
+    await fillScript(query);
+    await expect(activeScriptEditor.getByText(/^Live/)).toBeHidden();
+    await activeScriptEditor.getByTestId('prql-live-button').hover();
+    await expect(page.getByText(`Live is paused, as this query ${reason}`)).toBeVisible();
+    await fillScript('from orders\ntake 1');
+    await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
+  }
+});
+
+test('the label says that the table is older than a broken query', async ({
+  fillScript,
+  activeScriptEditor,
+  page,
+}) => {
+  await fillScript('from orders\ntake 1');
+  await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
+  await page.keyboard.insertText('\nsort nothing');
+  await expect(activeScriptEditor.getByText(/Live: the last result/)).toBeVisible();
+});
+
+test('an unknown table is marked before anything ran', async ({
+  fillScript,
+  activeScriptEditor,
+  scriptEditorContent,
+  page,
+}) => {
+  await fillScript('from ordes');
+  await expect(activeScriptEditor.locator('.squiggly-error')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+.');
+  await expect(page.getByText('Replace with orders')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(scriptEditorContent).toContainText('from orders');
+  await expect(activeScriptEditor.getByText('Live: all steps')).toBeVisible();
+});
+
+test('the counts follow the schema of the session', async ({
+  fillScript,
+  activeScriptEditor,
+  scriptEditorContent,
+  page,
+}) => {
+  await fillScript('from orders');
+  await expect(scriptEditorContent.getByText('3 rows', { exact: true })).toBeVisible();
+
+  await activeScriptEditor.getByTestId('script-session-selector-trigger').click();
+  await page.getByTestId('script-session-catalog-memory').click();
+  // This database has no such table.
+  await expect(activeScriptEditor.locator('.squiggly-error')).toBeVisible();
+  await expect(scriptEditorContent.getByText('3 rows', { exact: true })).toBeHidden();
 });

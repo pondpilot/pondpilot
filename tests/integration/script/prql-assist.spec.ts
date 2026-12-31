@@ -69,6 +69,26 @@ test('suggests the values of a column, the most frequent first', async ({
   });
 });
 
+test('replaces the whole text with a suggested value', async ({
+  page,
+  fillScript,
+  scriptEditorContent,
+}) => {
+  await fillScript('from orders\nfilter region == "north" && amount > 1');
+  await scriptEditorContent.locator('.view-line', { hasText: 'filter' }).click();
+  await page.keyboard.press('Home');
+  // Into the text, behind `no`.
+  for (let index = 0; index < 'filter region == "no'.length; index += 1) {
+    await page.keyboard.press('ArrowRight');
+  }
+  await page.keyboard.press('Control+Space');
+  await expect(page.locator('.suggest-widget.visible .monaco-list-row').first()).toContainText(
+    'north west',
+  );
+  await page.keyboard.press('Enter');
+  await expect(scriptEditorContent).toContainText('filter region == "north west" && amount > 1');
+});
+
 test('suggests a join with its condition', async ({ page, fillScript, scriptEditorContent }) => {
   await fillScript('from orders\njoin ');
   await page.keyboard.press('Control+Space');
