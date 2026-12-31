@@ -6,7 +6,7 @@ import { createScriptVersionController } from '@controllers/script-version';
 import { persistDeleteTab } from '@controllers/tab/persist';
 import { deleteTabImpl } from '@controllers/tab/pure';
 import { SQL_SCRIPT_TABLE_NAME } from '@models/persisted-store';
-import { SQLScript, SQLScriptId } from '@models/sql-script';
+import { ScriptLanguage, SQLScript, SQLScriptId } from '@models/sql-script';
 import { TabId } from '@models/tab';
 import { getCurrentDuckDBConnectionPool } from '@services/duckdb-pool/current-pool';
 import { useAppStore } from '@store/app-store';
@@ -23,7 +23,11 @@ import { deleteSqlScriptImpl } from './pure';
  * ------------------------------------------------------------
  */
 
-export const createSQLScript = (name: string = 'query', content: string = ''): SQLScript => {
+export const createSQLScript = (
+  name: string = 'query',
+  content: string = '',
+  language: ScriptLanguage = 'sql',
+): SQLScript => {
   const { sqlScripts, comparisons } = useAppStore.getState();
 
   // Generate unique name checking both SQL scripts and comparisons
@@ -35,6 +39,7 @@ export const createSQLScript = (name: string = 'query', content: string = ''): S
     id: sqlScriptId,
     name: fileName,
     content,
+    ...(language !== 'sql' && { language }),
   };
 
   // Add the new SQL script to the store

@@ -1,5 +1,6 @@
 import { showError, showWarning } from '@components/app-notifications';
 import { NamedIcon } from '@components/named-icon';
+import { formatAndApplyPrqlScript } from '@controllers/prql-formatter';
 import { formatAndApplySQLScript } from '@controllers/sql-formatter';
 import { createSQLScript } from '@controllers/sql-script';
 import {
@@ -52,6 +53,7 @@ import {
 import { fileSystemService } from '@utils/file-system-adapter';
 import { importSQLFiles } from '@utils/import-script-file';
 import { getFlatFileDataSourceName } from '@utils/navigation';
+import { getScriptFileName, getScriptLanguage } from '@utils/script-language';
 import {
   getDataSourceAccessTime,
   getScriptAccessTime,
@@ -409,7 +411,7 @@ export const SpotlightMenu = () => {
   const sortedScriptActions = useMemo(() => {
     const scriptActions = Array.from(sqlScripts.values()).map((script) => ({
       id: `open-script-${script.id}`,
-      label: `${script.name}.sql`,
+      label: getScriptFileName(script),
       icon: <NamedIcon iconType="code-file" size={20} className={ICON_CLASSES} />,
       metadata: { lastUsed: getScriptAccessTime(script.id) },
       handler: () => {
@@ -489,6 +491,16 @@ export const SpotlightMenu = () => {
       },
     },
     {
+      id: 'create-new-prql-script',
+      label: `New PRQL ${SCRIPT_DISPLAY_NAME}`,
+      icon: <IconPlus size={20} className={ICON_CLASSES} />,
+      handler: () => {
+        getOrCreateTabFromScript(createSQLScript('query', '', 'prql'), true);
+        resetSpotlight();
+        ensureHome();
+      },
+    },
+    {
       id: 'create-new-comparison',
       label: 'New Comparison',
       icon: <IconScale size={20} className={ICON_CLASSES} />,
@@ -521,7 +533,7 @@ export const SpotlightMenu = () => {
     },
     {
       id: 'format-sql',
-      label: 'Format SQL',
+      label: 'Format Query',
       icon: <IconCode size={20} className={ICON_CLASSES} />,
       hotkey: [control, 'Shift', 'F'],
       handler: () => {
@@ -540,7 +552,7 @@ export const SpotlightMenu = () => {
         const activeTab = tabs.get(activeTabId);
         if (!activeTab || activeTab.type !== 'script') {
           showWarning({
-            title: 'Format SQL is only available in SQL script tabs',
+            title: 'Formatting is only available in query tabs',
             message: '',
             autoClose: 3000,
           });
@@ -559,7 +571,11 @@ export const SpotlightMenu = () => {
           return;
         }
 
-        formatAndApplySQLScript(sqlScript);
+        if (getScriptLanguage(sqlScript) === 'prql') {
+          formatAndApplyPrqlScript(sqlScript);
+        } else {
+          formatAndApplySQLScript(sqlScript);
+        }
         Spotlight.close();
       },
     },

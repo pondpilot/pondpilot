@@ -27,10 +27,11 @@ import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import { ExportFormat } from '@models/export-options';
 import { LocalEntry, LocalEntryId, LocalFile } from '@models/file-system';
 import { AppIdbSchema } from '@models/persisted-store';
-import { SQLScript, SQLScriptId, SQLScriptSession } from '@models/sql-script';
+import { ScriptLanguage, SQLScript, SQLScriptId, SQLScriptSession } from '@models/sql-script';
 import { AnyTab, ComparisonTab, ScriptTab, TabId, TabReactiveState, TabType } from '@models/tab';
 import { getDatabaseIdentifier, isFlatFileDataSource } from '@utils/data-source';
 import { getTabIcon, getTabName } from '@utils/navigation';
+import { getScriptLanguage } from '@utils/script-language';
 import { IDBPDatabase } from 'idb';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
@@ -588,6 +589,20 @@ export function useLocalDBLocalEntriesMap(): Map<LocalEntryId, LocalFile> {
             // unless our state is inconsistent state. But for safety we check it.
             .filter((entry): entry is LocalFile => !!entry && entry.kind === 'file')
             .map((entry) => [entry.id, entry]),
+        ),
+    ),
+  );
+}
+
+export function useScriptLanguageMap(): Map<SQLScriptId, ScriptLanguage> {
+  return useAppStore(
+    useShallow(
+      (state) =>
+        new Map(
+          Array.from(state.sqlScripts).map(([id, script]): [SQLScriptId, ScriptLanguage] => [
+            id,
+            getScriptLanguage(script),
+          ]),
         ),
     ),
   );
