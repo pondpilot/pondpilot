@@ -189,6 +189,7 @@ typedef struct {
     bool follow, following; // see pond_follow. The second one is for the run that goes on now.
     bool untouched; // this run ended before it replaced the previous result
     bool only_reads, must_read; // see pond_reads. The second one is for the run that goes on now.
+    struct Check { char *sql, *label; struct Check *next; } *checks, *checking; // see pond_check_first, likewise
     char error[4096];
 } Query;
 
@@ -495,6 +496,29 @@ bool pond_reads(uint64_t id, const char *sql) {
     if (!q || q->running || !sql || !pond_statement_reads(q->conn, sql)) return false;
     q->only_reads = true;
     return true;
+}
+
+static void free_checks(struct Check **list) {
+    while (*list) {
+        struct Check *check = *list;
+        *list = check->next;
+        free(check->sql);
+        free(check->label);
+        free(check);
+    }
+}
+
+void pond_check_first(uint64_t id, const char *sql, const char *label) {
+    Query *q = (Query *)(uintptr_t)id;
+    if (!q || q->running || !sql || !label) return;
+    struct Check *check = calloc(1, sizeof(*check));
+    if (!check) return;
+    check->sql = strdup(sql);
+    check->label = strdup(label);
+    if (!check->sql || !check->label) { free_checks(&check); return; }
+    struct Check **last = &q->checks;
+    while (*last) last = &(*last)->next;
+    *last = check;
 }
 
 bool pond_plugin_installed(const char *name) {
@@ -1064,6 +1088,10 @@ static bool start(Query *q, Operation op, const char *path, const char *alias,
     q->follow = false;
     q->must_read = q->only_reads;
     q->only_reads = false;
+    free_checks(&q->checking);
+    q->checking = q->must_read ? q->checks : NULL;
+    if (!q->must_read) free_checks(&q->checks);
+    q->checks = NULL;
     atomic_store(&q->cancelled, false);
     atomic_store(&q->phase, Q_WORKING);
     q->running = pthread_create(&q->thread, NULL, worker, q) == 0;
@@ -1251,6 +1279,8 @@ void pond_close(uint64_t id) {
     release(&q->inspection);
     free_labels(q);
     free(q->path);
+    free_checks(&q->checks);
+    free_checks(&q->checking);
     free(q->alias);
     free(q->sheet);
     free(q->old_alias);

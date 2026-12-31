@@ -324,6 +324,16 @@ static bool materialize(Query *q) {
         if (!pond_statement_follows(q->conn, q->sql, q->error, sizeof(q->error))) return false;
     }
     q->untouched = false;
+    if (q->checking && !restore_session(q)) return false;
+    for (struct Check *check = q->checking; check; check = check->next) {
+        char why[sizeof(q->error)];
+        if (atomic_load(&q->cancelled)) return fail(q, "Query cancelled.");
+        if (!pond_statement_plans(q->conn, check->sql, why, sizeof(why))) {
+            if (atomic_load(&q->cancelled)) return fail(q, "Query cancelled.");
+            snprintf(q->error, sizeof(q->error), "%s%.*s", check->label, (int)(sizeof(q->error) / 2), why);
+            return false;
+        }
+    }
     if (q->must_read && (!restore_session(q) || !pond_statement_harmless(q->conn, q->sql, q->error, sizeof(q->error)))) return false;
     free_labels(q);
     q->has_result = false;

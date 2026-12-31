@@ -406,7 +406,7 @@ priv fn edit(mut t: Tab, move op: ui.doc.Edit) {
     if undo { t.redo.push(move record) } else { t.undo.push(move record) }
     editor_trim_history(mut t.undo, t.doc.undo_len())
     editor_trim_history(mut t.redo, t.doc.redo_len())
-    if is_prql(t) { prql_edited(mut t, if applied == 1 { delta.at } else { 0 }) }
+    if is_prql(t) { if applied == 1 { prql_edited(mut t, delta.at, delta.deleted_len, delta.inserted_len) } else { prql_edited(mut t, 0, 0, 0) } }
     if applied == 1 && !is_prql(t) && (editor_incremental_index(mut t, delta) || editor_statement_edit(mut t, delta) ||
         editor_comment_edit(mut t, delta)) { editor_changed(mut t) }
     else { index_sql(mut t) }

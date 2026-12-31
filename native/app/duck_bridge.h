@@ -124,6 +124,8 @@ bool pond_statement_reads(duckdb_connection conn, const char *sql);
 bool pond_statement_follows(duckdb_connection conn, const char *sql, char *error, size_t size);
 #define POND_ONLY_READS "A PRQL query can only read data. Use a SQL query for other statements."
 bool pond_statement_harmless(duckdb_connection conn, const char *sql, char *error, size_t size);
+// The same, and the statement can be planned. Otherwise `error` says why not.
+bool pond_statement_plans(duckdb_connection conn, const char *sql, char *error, size_t size);
 bool pond_parse_error_location(duckdb_connection conn, const char *sql, uint64_t *statement, PondLocation *location);
 
 // Adapt only the owned type returned by duckdb_column_logical_type. Preserve

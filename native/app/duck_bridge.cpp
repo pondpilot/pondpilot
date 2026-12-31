@@ -1307,7 +1307,7 @@ static bool plan_changes(LogicalOperator &op) {
     return found;
 }
 
-bool pond_statement_harmless(duckdb_connection conn, const char *sql, char *error, size_t size) {
+static bool plans(duckdb_connection conn, const char *sql, char *error, size_t size, bool strict) {
     bool changes = false;
     try {
         auto &connection = *reinterpret_cast<Connection *>(conn);
@@ -1318,11 +1318,24 @@ bool pond_statement_harmless(duckdb_connection conn, const char *sql, char *erro
             planner.CreatePlan(std::move(statements[0]));
             changes = plan_changes(*planner.plan);
         });
+    } catch (const std::exception &e) {
+        // Otherwise, running the query reports what is wrong with it.
+        if (strict) std::snprintf(error, size, "%s", ErrorData(e).Message().c_str());
+        if (strict) return false;
     } catch (...) {
-        // Running the query reports what is wrong with it.
+        if (strict) std::snprintf(error, size, "DuckDB cannot read this query.");
+        if (strict) return false;
     }
     if (changes) std::snprintf(error, size, "%s", POND_ONLY_READS);
     return !changes;
+}
+
+bool pond_statement_harmless(duckdb_connection conn, const char *sql, char *error, size_t size) {
+    return plans(conn, sql, error, size, false);
+}
+
+bool pond_statement_plans(duckdb_connection conn, const char *sql, char *error, size_t size) {
+    return plans(conn, sql, error, size, true);
 }
 
 // A step of a PRQL query runs while somebody moves the cursor. So it has to

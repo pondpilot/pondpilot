@@ -192,7 +192,8 @@ priv fn prql_test_follow(mut s: State, at: u64) needs { Duck, std.sys.Clock, std
                 counted: if prql_follows(s, i) && s.tabs[i].meta.follow.counted.is_empty() { prql_counted_steps(s.tabs[i]) } else { [] } }
             s.tabs[i].dirty = false
             s.tabs[i].ticket = 1
-            let _ = editor_deliver(mut s, analyze_prql(job))
+            let known: Map<str, PrqlResult> = Map.new()
+            let _ = editor_deliver(mut s, analyze_prql(job, mut known))
         }
         prql_follow_run(mut s)
         if s.grid.busy { Duck.wait(s.grid.id) }
@@ -538,7 +539,8 @@ priv fn prql_test_start(mut s: State, at: u64) needs { Duck, std.sys.Clock, std.
     let job = EditorJob { ticket: 1, sql: s.tabs[i].doc.to_str(), program: prql_program(), part: s.tabs[i].meta.follow.wanted.clone() }
     s.tabs[i].dirty = false
     s.tabs[i].ticket = 1
-    let _ = editor_deliver(mut s, analyze_prql(job))
+    let known: Map<str, PrqlResult> = Map.new()
+    let _ = editor_deliver(mut s, analyze_prql(job, mut known))
     prql_follow_run(mut s)
 }
 
@@ -989,5 +991,164 @@ test "Summarize works for any name, and a step goes in front of an empty list" {
         prql_test_start(mut s, 44)
         prql_add_step(mut s, .Sort { down: true }, 2, .None)
         assert s.status == PRQL_REFUSED
+    }
+}
+
+priv fn prql_test_queries(source: str) -> str {
+    let parts: Vec<str> = []
+    for query in prql_queries(tab("", source, PRQL)) {
+        // The lines that are left, without the empty ones.
+        let lines: Vec<str> = []
+        for line in query.text.split("\n") { if !line.trim().is_empty() { lines.push(line.trim().clone()) } }
+        parts.push(std.text.join(lines, " / "))
+    }
+    std.text.join(parts, " || ")
+}
+
+test "a PRQL script can have several queries" {
+    assert prql_test_queries("from a\ntake 1\n\nfrom b\ntake 2") == "from a / take 1 || from b / take 2"
+    assert prql_test_queries("from a | take 1; from b | take 2;") == "from a | take 1 || from b | take 2"
+    assert prql_test_queries("from a;\n\n# second\nfrom b # ; from c\n;") == "from a || # second / from b # ; from c"
+    assert prql_test_queries("from a\n\nlet x = (from c)\n\nfrom x") == "from a || let x = (from c) / from x"
+    assert prql_test_queries("let x = (from a)\nfrom x\n\nfrom x\ntake 1") == "let x = (from a) / from x || let x = (from a) / from x / take 1"
+    assert prql_test_queries("let x = (from a)\nx\n\nfrom b") == "let x = (from a) / x || let x = (from a) / from b"
+    assert prql_test_queries("from a\ninto x\n\nfrom x\n\nfrom b") == "from a / into x / from x || from a / into x / from b"
+    assert prql_test_queries("let n = 5; let m = 6; from a") == "let n = 5 / let m = 6 / from a"
+    // One query stays as it is, letter by letter.
+    for source in ["from a\ntake 1", "prql target:sql.duckdb\nlet x = (from a)\nfrom x # end\n", "from a\nderive b = \"x; from y\"\n", "let f = x -> x + 1",
+        "filter b > 1\nfrom a", "select {b}\nfrom a\ntake 5", "from a\nappend b\njoin c (==d)", "from a\n\n\nlet broken = (", ""] {
+        let queries = prql_queries(tab("", source, PRQL))
+        assert queries.len() == 1 && queries[0].text == source
+    }
+    // All positions stay, also behind other letters.
+    let source = "from a\nfilter b == \"ä🦆\";\n\nfrom c\nfilter d"
+    let queries = prql_queries(tab("", source, PRQL))
+    assert queries[1].text.len() == source.len() && std.text.find(queries[1].text, "filter d")? == std.text.rfind(source, "filter")?
+}
+
+test "a PRQL query without an end leaves the ones below alone" {
+    assert prql_test_queries("from a\nfilter (b > 1\n\n# next\nfrom b").ends_with(" || # next / from b")
+    assert prql_test_queries("from a\ngroup {c} (\n  aggregate {\n\nfrom b\ntake 1;\n\nfrom c").ends_with(" || from b / take 1 || from c")
+    // Here the bracket has an end.
+    assert prql_test_spans("let x = (\n\nfrom a\n\n)\nfrom x") == "from a || from x"
+}
+
+test "a PRQL query can define a name again" {
+    assert prql_test_queries("let x = (from a)\nfrom x\n\nlet x = (from b)\nfrom x") == "let x = (from a) / from x || let x = (from b) / from x"
+    // There is no query yet that uses the second one.
+    assert prql_test_queries("let x = (from a)\nfrom x\n\nlet x = (from b)") == "let x = (from a) / from x"
+    // `y` still needs the first one, so nobody can tell what is meant.
+    assert prql_test_queries("let x = (from a)\nlet y = (from x)\nfrom y\n\nlet x = (from b)\nfrom y").ends_with(" || let x = (from a) / let y = (from x) / let x = (from b) / from y")
+    assert prql_test_queries("prql target:sql.duckdb\nfrom a\n\nprql target:sql.duckdb\nfrom b") == "prql target:sql.duckdb / from a || prql target:sql.duckdb / from b"
+}
+
+// `<` and `>` mark the selection.
+priv fn prql_test_selected(marked: str) -> str {
+    let start = std.text.find(marked, "«") ?? 0
+    let end = (std.text.find(marked, "»") ?? 0) - 2
+    let t = tab("", marked.replace("«", "").replace("»", ""), PRQL)
+    if prql_selected(t, start, end) is .Some(range) { prql_test_queries(range.text) } else { "" }
+}
+
+test "a selection runs the PRQL queries in it" {
+    assert prql_test_selected("from a\ntake 1\n\n«from b\ntake 2»") == "from b / take 2"
+    assert prql_test_selected("«from a\ntake 1\n»\nfrom b\ntake 2") == "from a / take 1"
+    assert prql_test_selected("from a\n«take 1»\nsort c\n\nfrom b") == "from a / take 1"
+    assert prql_test_selected("from a\n\n«from b\n\nfrom c\ntake 1»\nsort d") == "from b || from c / take 1"
+    assert prql_test_selected("«from a;\nfrom b;»\nfrom c") == "from a || from b"
+    assert prql_test_selected("let x = (from a)\n\nfrom b\n\n«from x»") == "let x = (from a) / from x"
+    assert prql_test_selected("let x = (\n  «from a\n  take 1»\n  sort b\n)\nfrom x") == "from a / take 1"
+}
+
+test "the results follow the cursor from query to query" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE orders AS SELECT * FROM (VALUES (1, 'north', 10), (2, 'south', 200), (1, 'north', 300)) t(id, region, amount); CREATE TABLE names AS SELECT * FROM (VALUES (1, 'Ann'), (2, 'Bob')) t(id, name)")
+        defer release_grids(mut s)
+        let source = "from orders\nfilter region == \"north\"\ntake 1;\n\nfrom names\ntake 1"
+        new_script(mut s, "two", source, PRQL)
+        // Run shows the last result.
+        prql_test_run(mut s)
+        assert s.grid.error.is_empty() && s.grid.headers.len() == 2 && s.grid.rows[0][1] == .Some("Ann")
+        prql_test_follow(mut s, 1)
+        assert prql_state(s) == "Live: after line 1" && s.grid.total == 3
+        prql_test_follow(mut s, 40)
+        assert prql_state(s) == "Live: all steps" && s.grid.total == 1 && s.grid.headers.len() == 3
+        assert prql_test_labels(s.tabs[s.active]) == "1: 3 rows, 2: 3 → 2 rows, 3: 2 → 1 row, 5: 2 rows, 6: 2 → 1 row"
+
+        // A click goes into the first query, in front of its semicolon.
+        prql_test_click(mut s, .Sort { down: false }, 2)
+        let i = s.active
+        assert s.tabs[i].doc.text().contains("take 1\nsort {amount};\n\nfrom names")
+
+        // Typing in one query keeps the counts of the other, wherever they are now.
+        let at = std.text.find(s.tabs[i].doc.text(), "\nsort") ?? 0
+        editor_replace(mut s.tabs[i], flowscope.Span { start: at, end: at }, "\nfilter amuont > 1")
+        assert prql_test_labels(s.tabs[i]).ends_with("7: 2 rows, 8: 2 → 1 row")
+
+        // An error stays in its query.
+        prql_test_follow(mut s, at + 5)
+        assert prql_state(s).starts_with("Last result. Line 4: ") && prql_state(s).contains("amuont")
+        prql_test_follow(mut s, s.tabs[i].doc.len())
+        assert prql_state(s) == "Live: all steps" && s.grid.rows[0][1] == .Some("Ann")
+
+        // Run says which query is wrong, although it only shows the last one.
+        prql_test_run(mut s)
+        assert "${s.grid.error}".starts_with("Line 1: ") && s.grid.error.contains("amuont")
+
+        // Only the selected one runs.
+        editor_select(mut s.tabs[i], std.text.find(s.tabs[i].doc.text(), "from names") ?? 0, s.tabs[i].doc.len())
+        run_editor(mut s, true)
+        Duck.wait(s.grid.id)
+        poll_tabs(mut s)
+        assert s.grid.error.is_empty() && s.grid.rows[0][1] == .Some("Ann")
+    }
+}
+
+test "no query of a PRQL script can write, and then none runs" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE orders AS SELECT 1 AS id; CREATE SEQUENCE ticks; CREATE VIEW ticking AS SELECT nextval('ticks') AS n")
+        defer release_grids(mut s)
+        for first in ["from s\"SELECT 1 AS n; DELETE FROM orders\"", "from s\"SELECT nextval('ticks') AS n\"", "from ticking"] {
+            new_script(mut s, "a", "$first\n\nfrom orders", PRQL)
+            prql_test_run(mut s)
+            assert "$first ${s.grid.error}".contains("can only read data")
+        }
+        // A check belongs to one run only.
+        new_script(mut s, "b", "SELECT nextval('ticks'), count(*) FROM orders")
+        prql_test_run(mut s)
+        assert s.grid.error == "" && s.grid.rows[0][0] == .Some("1") && s.grid.rows[0][1] == .Some("1")
+    }
+}
+
+test "every PRQL query of a script is formatted, shown as SQL and explained" {
+    provide { Duck, std.sys.Host, ui.WindowHost, Exporter, RemoteDriver } {
+        let s = prql_test_state("CREATE TABLE orders AS SELECT 1 AS id, 2 AS amount")
+        defer release_grids(mut s)
+        new_script(mut s, "a", "from   orders\nderive   net=amount*2;\nfrom orders\n\n\nfrom   orders\nderive   net=amount*3", PRQL)
+        format_prql(mut s)
+        let i = s.active
+        assert s.tabs[i].doc.text() == "from orders\nderive net = amount * 2;\n\nfrom orders\n\nfrom orders\nderive net = amount * 3"
+        let last = s.tabs[i].doc.len()
+        assert prql_calculation(s.tabs[i], "net", 25, false) == "net = amount * 2" && prql_calculation(s.tabs[i], "net", last, false) == "net = amount * 3"
+        assert prql_calculation(s.tabs[i], "net", std.text.find(s.tabs[i].doc.text(), ";\n\nfrom") ?? 0, false) == "net = amount * 2"
+        assert prql_summary(s.tabs[i]) == "PRQL, 3 queries"
+        show_prql_sql(mut s)
+        let sql = s.tabs[s.active].doc.to_str()
+        assert sql.split(";\n\n").len() == 3 && !is_prql(s.tabs[s.active])
+    }
+}
+
+test "the compiler only sees PRQL queries that it does not know" {
+    provide { Duck, std.sys.Host } {
+        let program = prql_test_program()
+        let known: Map<str, PrqlResult> = Map.new()
+        let first = prql_compile_known(program, ["from a", "from b\nselect {x}\nfilter yy > 1"], mut known)
+        assert first[0].sql == "SELECT * FROM a" && first[1].start == 25 && known.len() == 2
+        // The place moves with the text in front of it.
+        let moved = prql_compile_known("no such program", ["    \nfrom b\nselect {x}\nfilter yy > 1", "from a"], mut known)
+        assert moved[0].start == 30 && moved[0].error == first[1].error && moved[1].sql == first[0].sql
+        // It can work the next time.
+        assert prql_compile_known("no such program", ["from c"], mut known)[0].error == PRQL_NO_COMPILER
+        assert prql_compile_known(program, ["from c"], mut known)[0].sql == "SELECT * FROM c"
     }
 }

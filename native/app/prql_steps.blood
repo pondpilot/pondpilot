@@ -205,6 +205,8 @@ priv fn prql_insert(mut t: Tab, at: u64, text: str) {
     let line = line_at(t, at)
     let end = line_end(t, line)
     let rest = source[at..end].clone().trim().clone()
+    // The semicolon behind a query stays behind it.
+    if rest.starts_with(";") { end = at }
     if rest.starts_with("|") || rest.starts_with(")") {
         // `from a | take 5`: more steps, or the bracket of a `let`, follow.
         let piped = " | ${prql_reflow(text, .None)}"

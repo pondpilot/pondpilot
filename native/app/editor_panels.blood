@@ -389,7 +389,7 @@ priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) 
     let t = s.tabs[s.active]
     let area = v.width() - s.sidebar
     let btn = v.style(editor_button(p, false))
-    let run = if is_prql(t) { "Run up to cursor" } else if t.selection.anchor != t.selection.caret { "Run selection" } else { "Run current" }
+    let run = if t.selection.anchor != t.selection.caret { "Run selection" } else if is_prql(t) { "Run up to cursor" } else { "Run current" }
     let current = s.prefs.run_current
     let busy = grid_long(s.grid) || s.chart.busy
     v.row("actions", ui.Box { h: .Fixed { pt: EDITOR_BAR }, align: .Center,
