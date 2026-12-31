@@ -138,12 +138,23 @@ type LocalFileBase = {
   uniqueAlias: string;
 };
 
+/** Where an Excel file came from that the app downloaded from Google Sheets. */
+export type GoogleSheetOrigin = {
+  spreadsheetId: string;
+  /** Whether the link is from "Publish to web". */
+  isPublished: boolean;
+  /** When it was downloaded, in milliseconds. */
+  updatedAt: number;
+};
+
 /**
  * A data source file in the local file system registered in the app.
  */
 export type DataSourceLocalFile = LocalFileBase & {
   ext: supportedDataSourceFileExt;
   fileType: 'data-source';
+  /** Only for Google Sheets. Their file is in the storage of the browser. */
+  googleSheet?: GoogleSheetOrigin;
 };
 
 type DataSourceLocalFilePersistence = Omit<DataSourceLocalFile, 'handle'> & {

@@ -50,6 +50,7 @@ PondPilot is a blazing-fast, lightweight, 100% client-side AI-enabled data explo
 ### 📊 Data Sources & Formats
 
 - **Local Files**: CSV, Parquet, JSON, XLSX, DuckDB databases, Stata (.dta), SAS (.sas7bdat, .xpt), and SPSS (.sav, .zsav, .por)
+- **Google Sheets**: Add a sheet that is shared by link. Every tab becomes a table, which you can refresh
 - **Remote Databases**: Connect to HTTP/HTTPS endpoints and S3-compatible storage with custom endpoint support
 - **Apache Iceberg**: Browse and query Iceberg catalogs with REST, OAuth2, Bearer token, and SigV4 authentication
 - **Clipboard Import**: Paste CSV or JSON data directly from your clipboard

@@ -14,6 +14,7 @@ import { TabId } from '@models/tab';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { useAppStore } from '@store/app-store';
 import { getDatabaseIdentifier, isDatabaseDataSource, isMotherDuckDbKey } from '@utils/data-source';
+import { removeGoogleSheetFile } from '@utils/google-sheets-storage';
 import { parseTableAccessKey } from '@utils/table-access';
 
 import { persistDeleteDataSource } from './persist';
@@ -300,6 +301,12 @@ export const deleteDataSources = async (
       'AppStore/deleteDataSourceRollback',
     );
     throw error;
+  }
+
+  for (const entry of new Set(deletedLocalEntries)) {
+    if (entry.kind === 'file' && entry.fileType === 'data-source' && entry.googleSheet) {
+      await removeGoogleSheetFile(entry.googleSheet);
+    }
   }
 
   if (iDbConn) {

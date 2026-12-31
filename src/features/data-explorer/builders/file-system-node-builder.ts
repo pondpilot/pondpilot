@@ -1,10 +1,11 @@
-import { showError } from '@components/app-notifications';
+import { showAlert, showError, showSuccess } from '@components/app-notifications';
 import { TreeNodeData, TreeNodeMenuItemType } from '@components/explorer-tree';
 import { IconType } from '@components/named-icon';
 import { getIconTypeForSQLType } from '@components/named-icon/utils';
 import { deleteDataSources } from '@controllers/data-source';
 import { renameFile, renameXlsxFile } from '@controllers/file-explorer';
 import { deleteLocalFileOrFolders } from '@controllers/file-system';
+import { refreshGoogleSheet } from '@controllers/google-sheets';
 import { createSQLScript } from '@controllers/sql-script';
 import {
   findTabFromFlatFileDataSource,
@@ -16,15 +17,18 @@ import {
   deleteTabByDataSourceId,
 } from '@controllers/tab';
 import { dataSourceToComparisonSource } from '@features/comparison/utils/source-selection';
+import { notifications } from '@mantine/notifications';
 import { AnyFlatFileDataSource, XlsxSheetView } from '@models/data-source';
 import { DBColumn, DataBaseModel } from '@models/db';
 import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import { ExportFormat } from '@models/export-options';
-import { LocalEntry, LocalEntryId } from '@models/file-system';
+import { GoogleSheetOrigin, LocalEntry, LocalEntryId } from '@models/file-system';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { copyToClipboard } from '@utils/clipboard';
 import { getFileViewIdentifier } from '@utils/data-source';
 import { toDuckDBIdentifier } from '@utils/duckdb/identifier';
+import { getGoogleSheetUrl } from '@utils/google-sheets';
+import { describeGoogleSheetResult } from '@utils/google-sheets-messages';
 import {
   getFlatFileDataSourceIcon,
   getFlatFileDataSourceName,
@@ -253,6 +257,45 @@ function buildXlsxSheetNode(
   };
 }
 
+async function refreshSheet(
+  conn: AsyncDuckDBConnectionPool,
+  { id, uniqueAlias }: LocalEntry,
+): Promise<void> {
+  const progress = showAlert({
+    title: `Refreshing ${uniqueAlias}`,
+    message: '',
+    loading: true,
+    autoClose: false,
+  });
+  try {
+    const result = await refreshGoogleSheet(conn, id);
+    showSuccess({ title: `Refreshed ${result.name}`, message: describeGoogleSheetResult(result) });
+  } catch (error) {
+    showFileOperationError(`Could not refresh ${uniqueAlias}`, error);
+  } finally {
+    notifications.hide(progress);
+  }
+}
+
+const buildGoogleSheetMenuItems = (
+  conn: AsyncDuckDBConnectionPool,
+  entry: LocalEntry,
+  origin: GoogleSheetOrigin,
+): TreeNodeMenuItemType<TreeNodeData<DataExplorerNodeTypeMap>>[] => [
+  {
+    label: 'Refresh from Google',
+    onClick: () => {
+      refreshSheet(conn, entry);
+    },
+  },
+  {
+    label: 'Open in Google Sheets',
+    onClick: () => {
+      window.open(getGoogleSheetUrl(origin), '_blank', 'noopener,noreferrer');
+    },
+  },
+];
+
 /**
  * Builds an XLSX file node with its constituent sheet nodes as children
  *
@@ -322,6 +365,9 @@ export function buildXlsxFileNode(
     contextMenu: [
       {
         children: [
+          ...(entry.fileType === 'data-source' && entry.googleSheet
+            ? buildGoogleSheetMenuItems(conn, entry, entry.googleSheet)
+            : []),
           {
             label: 'Copy name',
             onClick: () => {

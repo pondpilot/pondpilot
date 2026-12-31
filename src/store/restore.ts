@@ -71,7 +71,7 @@ import { fileSystemService } from '@utils/file-system-adapter';
 import { findUniqueName } from '@utils/helpers';
 import { buildIcebergSecretPayload } from '@utils/iceberg-catalog';
 import { shouldResetRestoredScriptQuery } from '@utils/script-query-persistence';
-import { getXlsxSheetNames } from '@utils/xlsx';
+import { getXlsxSheetNames, isSheetWithoutTable } from '@utils/xlsx';
 import { IDBPDatabase, openDB } from 'idb';
 
 async function getAppDataDBConnection(): Promise<IDBPDatabase<AppIdbSchema>> {
@@ -401,10 +401,23 @@ async function restoreLocalEntries(
   // + tracking removed ones.
 
   // First, find all root entries (those with stored handles) and classify them
+  // Google Sheets are in the storage of the browser, which needs no permission. Not
+  // all browsers can even answer the question for such a file.
+  const isStored = (entry: LocalEntryPersistence) =>
+    entry.kind === 'file' && entry.fileType === 'data-source' && !!entry.googleSheet;
   const { errorHandles, grantedHandles, deniedHandles, promptHandles } =
     await collectFileHandlePersmissions(
-      localEntriesArray.map((entry) => entry.handle).filter((handle) => handle !== null),
+      localEntriesArray
+        .filter((entry) => !isStored(entry))
+        .map((entry) => entry.handle)
+        .filter((handle) => handle !== null),
     );
+  grantedHandles.push(
+    ...localEntriesArray
+      .filter(isStored)
+      .map((entry) => entry.handle)
+      .filter((handle) => handle !== null),
+  );
 
   // We will report errors and remove denied handles i the caller, but first we
   // need to re-request permissions for the prompt handles and get the final list of roots
@@ -948,7 +961,12 @@ export const restoreAppDataFromIDB = async (
           const fileName = `${localEntry.uniqueAlias}.${localEntry.ext}`;
 
           // Register file handle - this may throw NotFoundError if the file no longer exists
-          const regFile = await registerFileHandle(conn, localEntry.handle, fileName);
+          const regFile = await registerFileHandle(
+            conn,
+            localEntry.handle,
+            fileName,
+            !!localEntry.googleSheet,
+          );
           registeredFiles.set(localEntry.id, regFile);
 
           // Find all data sources associated with this file
@@ -981,8 +999,7 @@ export const restoreAppDataFromIDB = async (
               validDataSources.add(sheetDataSource.id);
               succeededSheets.push(sheetName);
             } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              if (msg.includes('No rows found')) {
+              if (isSheetWithoutTable(err)) {
                 skippedSheets.push(sheetName);
                 continue;
               }
@@ -997,8 +1014,7 @@ export const restoreAppDataFromIDB = async (
               validDataSources.add(dataSource.id);
               succeededSheets.push(dataSource.sheetName);
             } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              if (msg.includes('No rows found')) {
+              if (isSheetWithoutTable(err)) {
                 skippedSheets.push(dataSource.sheetName);
                 continue;
               }

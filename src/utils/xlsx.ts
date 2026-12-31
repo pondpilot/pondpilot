@@ -176,6 +176,12 @@ export async function getXlsxSheetNames(file: File): Promise<string[]> {
   return getSheetNamesWithSheetJS(arrayBuffer);
 }
 
+/** Whether a sheet is empty, or has only a chart, which DuckDB does not see as a sheet. */
+export const isSheetWithoutTable = (error: unknown): boolean =>
+  /No rows found|Sheet ".*" not found/s.test(
+    error instanceof Error ? error.message : String(error),
+  );
+
 /**
  * Creates a DuckDB view query for a specific sheet in an XLSX file
  * @param fileName XLSX file name in DuckDB's file system
