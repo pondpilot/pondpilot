@@ -5,7 +5,7 @@ priv enum Msg {
     Takeover, Checkpoint, RetryDatabase, ClearDatabase, ClearApp, RefreshCatalog, ComparisonSQL, ComparisonReport
     Tip { id: ui.Id }
     ShowTip
-    Dismiss, Confirm, PickerReplace, Toggle, Fullscreen, Welcome, Search, NewComparison, NewPrql, PrqlSql, FilterFocus
+    Dismiss, Confirm, PickerReplace, Toggle, Fullscreen, Welcome, Search, NewComparison, NewPrql, PrqlSql, PrqlLive, FilterFocus
     Switch { index: u64 }
     CancelTabDrag, ResumeTab
     Size { width: f32, height: f32 }
@@ -89,7 +89,7 @@ priv fn run_editor(mut s: State, current: bool) needs { Duck, std.sys.Clock, std
         s.status = if s.catalog.opening { RUN_TOO_EARLY.clone() } else { s.catalog.open_error.clone() }
         return
     }
-    if s.grid.busy || s.chart.busy { return }
+    if prql_run_later(mut s, current) || s.grid.busy || s.chart.busy { return }
     let i = s.active
     let kind = s.tabs[i].meta.info.kind
     if kind == "file" { refresh_file_preview(mut s); return }
@@ -246,6 +246,7 @@ priv fn poll_app(mut s: State)
         if !s.chart.busy { s.dirty = true }
     }
     poll_functions(mut s)
+    prql_count_poll(mut s)
     poll_tabs(mut s)
     if !s.grid.busy && s.status == "Cancelling…" { s.status = "" }
     if s.picker.kind.is_empty() && !s.exporting.open && s.exporting.job == 0 && !s.chart.busy && !s.remote.busy {
@@ -346,7 +347,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Run => run_editor(mut s, false)
         .RunCurrent => run_editor(mut s, true)
         .ErrorSource => show_error_source(mut s, mut cmds)
-        .Cancel => if s.grid.busy { Duck.cancel(s.grid.id); s.status = "Cancelling…" }
+        .Cancel => if s.grid.busy { prql_stop_waiting(mut s.tabs[i]); Duck.cancel(s.grid.id); s.status = "Cancelling…" }
         .Complete => editor_complete(mut s)
         .Suggest { index } => if index < s.tabs[i].suggestions.len() { accept(mut s.tabs[i], index) }
         .Edit { action } => {
@@ -356,7 +357,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
             editor_update(mut s, move action, mut cmds)
         }
         .New => new_script(mut s, "", "")
-        .NewPrql => new_script(mut s, "", "", PRQL)
+        .NewPrql => { new_script(mut s, "", "", PRQL); let i = s.active; s.tabs[i].meta.follow.ready = true }
+        .PrqlLive => prql_toggle_live(mut s)
         .PrqlSql => { close_dialog(mut s); show_prql_sql(mut s) }
         .NewComparison => open_comparison(mut s)
         .NewSchema { scope, objects } => open_diagram(mut s, scope, objects)
@@ -646,7 +648,7 @@ priv fn tree_moved(mut s: State, scene: ui.Scene<Msg>) -> bool {
 
 priv fn working(s: State) -> bool {
     has_jobs(s) || s.refresh_catalog || catalog_busy(s) || s.functions_job != 0 ||
-        s.exporting.job != 0 || s.chart.busy || s.remote.busy
+        s.exporting.job != 0 || s.chart.busy || s.remote.busy || prql_count_due(s)
 }
 
 priv fn grid_news(g: Grid) -> bool needs { Duck } {
@@ -668,7 +670,7 @@ priv fn work_news(s: State, now: u64) -> bool needs { Duck } {
     let catalog = s.db != 0 && !s.catalog.current.kind.is_empty() && s.catalog.discovering.is_empty()
     if catalog { if Duck.ready(s.db) { return true } }
     let waiting = !catalog && (s.refresh_catalog || catalog_busy(s))
-    since >= 24000000 && (waiting || s.chart.busy || s.remote.busy || s.functions_job != 0 ||
+    since >= 24000000 && (waiting || prql_count_due(s) || s.chart.busy || s.remote.busy || s.functions_job != 0 ||
         (s.tabs.any { t => t.meta.parked_chart.busy }))
 }
 
@@ -742,7 +744,7 @@ priv fn run_window(mut s: State) -> u8
                 pending_save(mut s, receipts, reset || msg is .Quit | .Save)
             }
             if msg is .Flush { autosave(mut s, saves); return }
-            if msg is .Edit { action: .Tick } { editor_poll(mut s, jobs, reports, mut cmds); return }
+            if msg is .Edit { action: .Tick } { editor_poll(mut s, jobs, reports, mut cmds); prql_run_waiting(mut s); return }
             if msg is .Tick && plugin_running(s) && plugin_poll(mut s, plugin_jobs, plugin_replies) { plugin_finish(mut s) }
             if msg is .Tick && settings_pending(s) {
                 let before = s.status.clone()

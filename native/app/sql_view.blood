@@ -143,6 +143,9 @@ priv fn editor_spans(t: Tab, row: EditorLine, m: EditorMetrics, p: Palette, acti
             }
             ix = j
         }
+        if row.last == line_end(t, line) && prql_label(t, line) is .Some(label) {
+            v.text("rows", "    ${label.text}", v.style(ink(if label.growing { p.gold } else { p.muted }, 12.0, ui.FACE_REGULAR)))
+        }
         if row.folded {
             v.text("hidden", "    ...  ${editor_fold_end(t, line) - line} lines", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
         }

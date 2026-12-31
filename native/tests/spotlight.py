@@ -554,7 +554,7 @@ def exercise(mode, stack):
             key("Escape")
         query = "from sales\nfilter amount > 50\nderive net = amount / 2\nsort net"
         entry("SQL editor", query)
-        key("ctrl+Return")
+        # Nobody pressed Run. The results follow the cursor.
         state = persisted("PRQL result", lambda state, tab: tab["cache"]["headers"] == ["region", "amount", "net"])
         tab = state["tabs"][state["active"]]
         assert tab["cache"]["rows"] == [["south", "200", "100.0"], ["north", "300", "150.0"]]
@@ -562,9 +562,14 @@ def exercise(mode, stack):
         screenshot("prql")
         for _ in range(2):
             key("Up")
-        key("ctrl+shift+Return")
         persisted("rows up to the cursor", lambda state, tab: tab["cache"]["headers"] == ["region", "amount"]
                   and len(tab["cache"]["rows"]) == 2)
+        screenshot("prql-step")
+        key("ctrl+Return")
+        persisted("PRQL run", lambda state, tab: tab["cache"]["headers"] == ["region", "amount", "net"])
+        key("Up")
+        key("ctrl+shift+Return")
+        persisted("run up to the cursor", lambda state, tab: len(tab["cache"]["rows"]) == 3)
         key("ctrl+a")
         text("from sales")
         key("Return")

@@ -277,9 +277,9 @@ priv fn editor_hint(s: State, signature: EditorSignature) -> str {
     }
     if chosen { return "${std.text.grapheme_count(selected(t))} selected" }
     if t.overwrite { return "Overwrite" }
-    if t.ticket != 0 { return if is_prql(t) { prql_summary(t) } else { "Checking SQL…" } }
+    if t.ticket != 0 { return if is_prql(t) { prql_state(s) } else { "Checking SQL…" } }
     if !t.source_hint.is_empty() { return t.source_hint.clone() }
-    if is_prql(t) { prql_summary(t) } else if t.statements.len() == 1 { "DuckDB SQL" } else { "${t.statements.len()} statements" }
+    if is_prql(t) { prql_state(s) } else if t.statements.len() == 1 { "DuckDB SQL" } else { "${t.statements.len()} statements" }
 }
 
 // If a floating completion cannot fit above or below the caret, use the
@@ -418,6 +418,10 @@ priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) 
                 v.button_styled("run", "Run all", primary, .Run)
                 v.button_styled("other", run, btn, .RunCurrent)
             }
+        }
+        if is_prql(t) {
+            let live = prql_follows(s, s.active)
+            side_icon(s, p, mut v, "live", .Bolt, if live { "Live: the results follow the cursor" } else { "Turn on Live: the results follow the cursor" }, .PrqlLive, live, false, true)
         }
         if area >= 770.0 {
             let shortcut = if busy { "Esc   /   Alt+Q" } else { "Ctrl+Enter   /   Ctrl+Shift+Enter" }

@@ -186,6 +186,8 @@ typedef struct {
     char *indexed; // the filter and order that pond_rows was built for
     PondLocation failure;
     bool used_session_state;
+    bool follow, following; // see pond_follow. The second one is for the run that goes on now.
+    bool untouched; // this run ended before it replaced the previous result
     bool only_reads, must_read; // see pond_reads. The second one is for the run that goes on now.
     char error[4096];
 } Query;
@@ -481,6 +483,11 @@ static char *extension_file(const char *name) {
     if (file && !extension_access(file)) return file;
     free(file);
     return NULL;
+}
+
+void pond_follow(uint64_t id) {
+    Query *q = (Query *)(uintptr_t)id;
+    if (q && !q->running) q->follow = true;
 }
 
 bool pond_reads(uint64_t id, const char *sql) {
@@ -1053,6 +1060,8 @@ static bool start(Query *q, Operation op, const char *path, const char *alias,
     atomic_store(&q->first_page, false);
     q->error[0] = 0;
     q->failure = (PondLocation){0};
+    q->untouched = q->following = q->follow;
+    q->follow = false;
     q->must_read = q->only_reads;
     q->only_reads = false;
     atomic_store(&q->cancelled, false);
@@ -1208,7 +1217,7 @@ bool pond_ready(uint64_t id) {
         q->failure = (PondLocation){0};
         fail(q, q->committed ? "Query cancelled. Earlier changes were committed." : "Query cancelled.");
     }
-    if (q->op == RUN && q->error[0]) {
+    if (q->op == RUN && q->error[0] && !q->untouched) {
         q->has_result = false;
         q->total = 0;
         release(&q->page);
@@ -1329,6 +1338,7 @@ uint64_t pond_count(uint64_t id, uint32_t kind) {
         case 22: return q->workspace->revision;
         case 23: return atomic_load(&q->workspace->writes) - atomic_load(&q->workspace->checkpoints);
         case 24: return q->catalog.revision;
+        case 25: return q->has_result;
         case 17: return q->failure.start;
         case 18: return q->failure.end;
         case 1: case 6: return q->width;

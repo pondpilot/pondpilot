@@ -105,6 +105,7 @@ priv fn switch_to(mut s: State, index: u64) needs { Duck, std.sys.Clock } {
     s.tabs[index].meta.info.recent = std.time.wall_ns()
     record_source_visit(mut s)
     s.history = History {}
+    prql_returned(mut s)
     select_active_item(mut s)
     let shown = std.mem.replace(mut s.leaving, .None)
     if catalog_busy(s) { return }

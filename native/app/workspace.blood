@@ -108,6 +108,9 @@ priv struct TabMeta {
     transient: bool = false
     pending_preview: bool = false
     pending_restore: bool = false
+    follow: PrqlFollow = PrqlFollow {}
+    // The table from before a step that runs now. It comes back if that fails.
+    kept: Option<Grid> = .None
 }
 
 priv struct CatalogTable {
@@ -196,6 +199,8 @@ priv struct State {
     titlebar: Vec<f32> = []
     cancel_key: bool = false
     leaving: Option<Grid> = .None
+    // The result from before a step that follows the cursor, until that one is there.
+    counter: PrqlCounter = PrqlCounter {}
     focused: bool = false
     editor_cursor_pending: bool = false
     dragging: bool = false
@@ -274,6 +279,7 @@ priv fn activate(mut s: State, i: u64) {
     let opening = s.tabs[old].meta.info.kind == "file" && s.tabs[i].meta.info.kind == "file" && s.tabs[i].meta.pending_preview
     s.leaving = if opening && !s.chart.open { grid_lend(s.grid) } else { .None }
     s.tabs[old].meta.convert = ""
+    s.tabs[old].meta.follow.later = .None
     grid_blur(mut s.grid)
     s.chart.fullscreen = false
     chart_menu(mut s.chart, .Hidden)
