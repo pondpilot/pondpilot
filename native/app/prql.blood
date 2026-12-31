@@ -516,6 +516,20 @@ priv fn prql_warnings(source: str) -> Vec<flowscope.Issue> {
         for span in pipeline.steps {
             let first = editor_token_from(t, span.start)
             let name = t.tokens[first].text.clone()
+            // `filter a = null` gives the condition `null` the name `a`, and finds nothing.
+            let last = editor_token_from(t, span.end)
+            for i in first + 1..last {
+                let token = t.tokens[i]
+                let before = t.tokens[i - 1].text.clone()
+                if name == "filter" && token.text == "=" && !(before is "=" | "!" | "<" | ">" | "~") && (i + 1 == last || t.tokens[i + 1].text != "=" || t.tokens[i + 1].start != token.end) {
+                    issues.push(prql_warning("PRQL compares with ==. A single = gives something a name, so this filter does not compare.", token.span()))
+                }
+                if token.text == "count" && token.kind == "word" && before != "." && i + 1 < last && t.tokens[i + 1].ident() && t.tokens[i + 1].text != "this" {
+                    let column = t.tokens[i + 1].text.clone()
+                    let place = flowscope.Span { start: token.start, end: t.tokens[i + 1].end }
+                    issues.push(prql_warning("This counts all rows, also those where $column is empty. For the others, write s\"count({$column})\".", place))
+                }
+            }
             let excludes = name == "select" && first + 1 < t.tokens.len() && t.tokens[first + 1].text.starts_with("!")
             if excludes && excluded { issues.push(prql_warning("PRQL forgets the earlier select !{...}, so those columns come back. Exclude all columns in one step.", span)) }
             if excludes { excluded = true }
