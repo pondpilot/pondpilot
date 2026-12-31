@@ -562,7 +562,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
       const client = getFlowScopeClient();
       cache.sql = sqlText;
       cache.promise = client
-        .split(sqlText)
+        .splitForEditor(sqlText)
         .then((result) => {
           const elapsed = performance.now() - splitStart;
           debugLog(
