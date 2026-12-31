@@ -36,7 +36,7 @@ type PendingRequest<T> = {
   timeoutId?: ReturnType<typeof setTimeout>;
 };
 
-type RequestKey = FlowScopeRequestType | 'interactiveAnalyze';
+type RequestKey = FlowScopeRequestType | 'interactiveAnalyze' | 'editorSplit';
 
 // Default timeout for worker requests (30 seconds)
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
@@ -198,18 +198,22 @@ class FlowScopeClient {
   }
 
   /**
-   * Split SQL into individual statements.
-   * Cancels previous split requests since only the latest result matters.
+   * Split SQL into individual statements. Nothing cancels this, as a query
+   * that somebody runs waits for it.
    */
   async split(sql: string, dialect: string = 'duckdb'): Promise<StatementSplitResult> {
+    return this.sendRequest<StatementSplitResult>('split', { type: 'split', sql, dialect });
+  }
+
+  /**
+   * Split SQL while somebody types. Cancels the previous request of this kind,
+   * since only the latest result matters.
+   */
+  async splitForEditor(sql: string, dialect: string = 'duckdb'): Promise<StatementSplitResult> {
     return this.sendRequest<StatementSplitResult>(
-      'split',
-      {
-        type: 'split',
-        sql,
-        dialect,
-      },
-      true, // Cancel previous split requests
+      'editorSplit',
+      { type: 'split', sql, dialect },
+      true,
     );
   }
 
