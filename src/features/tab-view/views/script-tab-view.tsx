@@ -160,12 +160,13 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
   );
 
   const runScriptQuery = useCallback(
-    async (query: string) => {
+    async (query: string, isWholeScript: boolean) => {
       setScriptExecutionState('running');
 
-      // Format query if preference is enabled
+      // Format query if preference is enabled. The result replaces the script,
+      // so this must not happen when only a part of it runs.
       let queryToExecute = query;
-      if (preferences.formatOnRun) {
+      if (preferences.formatOnRun && isWholeScript) {
         const formatResult = formatSQLSafe(query);
         if (formatResult.success) {
           queryToExecute = formatResult.result;
