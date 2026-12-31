@@ -118,20 +118,34 @@ priv fn analyze_sql(move job: EditorJob) -> EditorReport {
 }
 
 
-priv fn analyze_prql(job: EditorJob) -> EditorReport needs { std.sys.Process } {
-    let result = prql_compile(job.program, job.sql)
-    let sql = if job.part.is_empty() { "" } else if job.part == job.sql { result.sql.clone() } else { prql_compile(job.program, job.part).sql }
+// Each query of the script by itself, so that an error in one says nothing about
+// the others.
+priv fn analyze_prql(job: EditorJob, mut known: Map<str, PrqlResult>) -> EditorReport needs { std.sys.Process } {
+    let queries = prql_queries(tab("", job.sql, PRQL))
+    let sources: Vec<str> = queries.map { query => query.text.clone() }
+    sources.push(job.part.clone())
+    for step in job.counted { sources.push(step.text.clone()) }
+    let results = prql_compile_known(job.program, sources, mut known)
+    let issues: Vec<flowscope.Issue> = []
+    for i in 0..queries.len() {
+        let found: Vec<flowscope.Issue> = if results[i].error.is_empty() { prql_warnings(queries[i].text) } else { [prql_issue(results[i])] }
+        // Every query below a definition finds its problems again.
+        for issue in found {
+            if !(issues.any { other => other.message == issue.message && editor_problem_span(other).start == editor_problem_span(issue).start }) { issues.push(issue.clone()) }
+        }
+    }
     let counted = job.counted.clone()
-    for step in mut counted { step.sql = prql_compile(job.program, step.text).sql }
-    EditorReport { ticket: job.ticket, part: job.part.clone(), part_sql: move sql, counted: move counted,
-        issues: if result.error.is_empty() { prql_warnings(job.sql) } else { [prql_issue(result)] } }
+    for i in 0..counted.len() { counted[i].sql = results[queries.len() + 1 + i].sql.clone() }
+    EditorReport { ticket: job.ticket, part: job.part.clone(), part_sql: if job.part.is_empty() { "" } else { results[queries.len()].sql.clone() },
+        counted: move counted, issues: move issues }
 }
 
 priv fn analyze_jobs(move worker: Worker<EditorJob, EditorReport>) needs { std.sys.Process } {
     defer release_worker(move worker)
+    let known: Map<str, PrqlResult> = Map.new()
     loop {
         let job = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
-        let report = if job.program.is_empty() { analyze_sql(move job) } else { analyze_prql(job) }
+        let report = if job.program.is_empty() { analyze_sql(move job) } else { analyze_prql(job, mut known) }
         if worker.replies.send(move report) is .Err(_) { return }
     }
 }
@@ -208,6 +222,7 @@ priv fn editor_deliver(mut s: State, move report: EditorReport) -> Option<u64> {
         if !report.counted.is_empty() {
             t.meta.follow.counted = move report.counted
             t.meta.follow.next = 0
+            prql_keep_counted(mut t)
         }
         return .None
     }
