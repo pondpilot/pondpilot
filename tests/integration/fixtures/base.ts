@@ -50,6 +50,13 @@ export const test = base.extend<{ forEachTest: void }>({
               contentType: 'application/json',
               body: JSON.stringify([
                 {
+                  body: '# PondPilot Desktop',
+                  tag_name: 'desktop-v0.1.0',
+                  name: 'PondPilot Desktop 0.1.0',
+                  html_url: 'https://github.com/pondpilot/pondpilot/releases/tag/desktop-v0.1.0',
+                  published_at: '2025-02-01T00:00:00Z',
+                },
+                {
                   body: '# Test Release v1.0.0\n\n## Features\n- Mock feature 1\n- Mock feature 2\n\n## Bug Fixes\n- Fixed mock issue',
                   tag_name: 'v1.0.0',
                   name: 'Test Release v1.0.0',

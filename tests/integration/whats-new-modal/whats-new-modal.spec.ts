@@ -58,6 +58,10 @@ test('Open the "What\'s New" modal and verify its content', async ({
   // Verify the modal content
   await expect(whatsNewModalContent).toBeVisible();
 
+  // The desktop app has release notes of its own
+  await expect(whatsNewModal).toContainText('v0.9.0');
+  await expect(whatsNewModal).not.toContainText('desktop-v0.1.0');
+
   // Submit
   await whatsNewModalSubmitButton.click();
 
