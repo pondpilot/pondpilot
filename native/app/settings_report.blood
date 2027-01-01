@@ -142,9 +142,11 @@ priv fn settings_review(s: State) -> SettingsReview {
     SettingsReview { endpoint: form.endpoint.clone(), payload: ReportPayload { message: ReportBlocks { blocks: move blocks } } }
 }
 
-priv fn settings_report_text(review: SettingsReview) -> str {
+// An issue is public, so that text leaves out who wrote it.
+priv fn settings_report_text(review: SettingsReview, public: bool = false) -> str {
     let lines: Vec<str> = []
-    for block in review.payload.message.blocks { lines.push(block.text.text.clone()) }
+    let blocks = review.payload.message.blocks
+    for i in 0..blocks.len() { if !public || i != 1 { lines.push(blocks[i].text.text.clone()) } }
     std.text.join(lines, "\n\n")
 }
 
@@ -222,7 +224,7 @@ priv fn settings_report_form(form: SettingsReport, width: f32, fonts: EditorFont
         }
         settings_hint("sensitive", "Leave out passwords, private links, file paths and sensitive data. You can review every field before sending.", p, mut v)
         if form.endpoint.is_empty() {
-            settings_hint("missing", "Bug reporting is not configured. You can still review and copy your report.", p, mut v)
+            settings_hint("missing", "Reports go to GitHub. You review yours first, then post it there yourself.", p, mut v)
         }
     }
 }
@@ -230,7 +232,7 @@ priv fn settings_report_form(form: SettingsReport, width: f32, fonts: EditorFont
 priv fn settings_report_review(review: SettingsReview, width: f32, fonts: EditorFonts, p: Palette, mut v: ui.View<Msg>) {
     v.col("review", ui.Box { gap: 14.0, pad: ui.Insets.all(8.0) }) { mut v =>
         if review.endpoint.is_empty() {
-            settings_hint("offline", "Sending is unavailable. Set POND_BUG_REPORT_PROXY_URL to a trusted HTTPS endpoint or copy your report.", p, mut v)
+            settings_hint("offline", "Post this as an issue on GitHub, where anyone can read it. PondPilot copies the report without your email address, and you paste it there.", p, mut v)
         } else {
             settings_hint("endpoint", "The following report will go to ${review.endpoint}", p, mut v)
         }
@@ -281,11 +283,12 @@ priv fn settings_report_view(s: State, p: Palette, mut v: ui.View<Msg>) {
                 settings_action("edit", "Edit report", false, .Back, p, mut v)
                 stretch(mut v)
                 settings_action("copy", "Copy report", true, .Feedback { action: .Copy }, p, mut v)
-                if form.endpoint.is_empty() || !form.consent || settings_pending(s) {
+                if form.endpoint.is_empty() {
+                    settings_primary("issue", "Copy and open GitHub", .ReportIssue, p, mut v)
                     settings_dialog_tab(mut v, false)
-                    if !form.endpoint.is_empty() {
-                        settings_disabled("submit", "Submit Bug Report", settings_message(.Feedback { action: .Submit }), p, mut v)
-                    }
+                } else if !form.consent || settings_pending(s) {
+                    settings_dialog_tab(mut v, false)
+                    settings_disabled("submit", "Submit Bug Report", settings_message(.Feedback { action: .Submit }), p, mut v)
                 } else {
                     settings_primary("submit", "Submit Bug Report", .Feedback { action: .Submit }, p, mut v)
                     settings_dialog_tab(mut v, false)

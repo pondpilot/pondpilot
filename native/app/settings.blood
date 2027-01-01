@@ -29,7 +29,7 @@ priv struct SettingsState {
 
 priv enum SettingsAction {
     Open, Close, Back, Find, Report, SidebarReport, WhatsNew, DismissRelease
-    GitHub, Docs, Issues, Releases, ViewRelease
+    GitHub, Docs, Issues, ReportIssue, Releases, ViewRelease
     Section { section: SettingsSection }
     Search { text: str }
     Theme { system: bool, light: bool }
@@ -239,6 +239,12 @@ priv fn settings_update(mut s: State, move action: SettingsAction)
         .GitHub => settings_link(mut s, "")
         .Docs => settings_link(mut s, "/blob/main/README.md")
         .Issues => settings_link(mut s, "/issues")
+        .ReportIssue => if s.settings.report.review is .Some(review) {
+            if ui.engine.host_clipboard_write(s.host, settings_report_text(review, true)) {
+                settings_link(mut s, "/issues/new")
+                if s.settings.notice.is_empty() { s.settings.notice = "Report copied. Paste it into the new issue." }
+            } else { s.settings.notice = "Clipboard unavailable" }
+        }
         .Releases => settings_link(mut s, "/releases?q=desktop&expanded=true")
         .ViewRelease => {
             let tag = settings_entry(s, s.settings.release).tag

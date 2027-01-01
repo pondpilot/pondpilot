@@ -402,6 +402,11 @@ test "settings report context never includes workspace names statements URLs or 
     s.settings.report.include_context = false
     let minimal = settings_report_text(settings_review(s))
     assert !minimal.contains("Technical context") && !minimal.contains("Data sources")
+    s.settings.report.email = "reporter@example.org"
+    let signed = settings_review(s)
+    assert settings_report_text(signed).contains("reporter@example.org")
+    assert !settings_report_text(signed, true).contains("Reporter") && settings_report_text(signed, true).contains("Grid wraps")
+    s.settings.report.email = ""
     assert minimal.contains("Grid wraps") && minimal.contains("Anonymous")
 }
 

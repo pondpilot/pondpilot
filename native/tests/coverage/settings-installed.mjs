@@ -172,7 +172,7 @@ const reporting = {
     click('Edit report'), discard, ...restart(), report, discard,
   ]),
   'nav.report-unavailable': reportCase([
-    paste(description, feedback), click(review, { wait: reviewed, show: ['^Sending is unavailable', 'Copy report',
+    paste(description, feedback), click(review, { wait: reviewed, show: ['^Post this as an issue on GitHub', 'Copy report', 'Copy and open GitHub',
       feedback, 'Reporter\nAnonymous', '^Technical context'],
       hide: [submit, consent, success], ...shot }), click('Edit report'), discard, ...restart(), report, discard,
   ], guard),

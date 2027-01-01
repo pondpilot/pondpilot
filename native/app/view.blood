@@ -208,9 +208,8 @@ priv fn guide_action(p: Palette, mut v: ui.View<Msg>, key: str, label: str, icon
         pad: ui.Insets.xy(10.0, 0.0), gap: 13.0, align: .Center, style }) { mut v =>
         app_icon(mut v, icon, if hover { p.accent } else { p.ink })
         v.text_box("name", label, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
-        if keys.is_empty() {
-            v.text("hint", "36 rows", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
-        } else { shortcut_hint(mut v, p, keys, false) }
+        if key == "sample" { v.text("hint", "36 rows", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))) }
+        else if !keys.is_empty() { shortcut_hint(mut v, p, keys, false) }
     }
     v.on_click(move msg)
     v.describe(0, label)
@@ -229,7 +228,7 @@ priv fn guide_release_id(s: State) -> ui.Id {
 priv fn start_guide(s: State, p: Palette, mut v: ui.View<Msg>) {
     let wide = guide_wide(s, v.width())
     let small = v.height() < 650.0
-    let top = std.num.clamp((v.height() - if wide { 550.0 } else { 668.0 }) * 0.5, 22.0, 220.0)
+    let top = std.num.clamp((v.height() - if wide { 591.0 } else { 709.0 }) * 0.5, 22.0, 220.0)
     v.scroll("start", ui.Box { h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
         let margin = std.num.clamp((v.width() - s.sidebar - 350.0) * 0.5, 20.0, 56.0)
         v.row("center", ui.Box { pad: ui.Insets.xy(margin, top), justify: .Center }) { mut v =>
