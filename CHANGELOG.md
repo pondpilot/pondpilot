@@ -12,7 +12,7 @@ This release is focused on reliability: your data now survives reloads, scripts 
 
 - **💾 Reliable Persistence**: Fixed a critical issue where all locally persisted data could be lost on page reload (a regression in the underlying DuckDB-WASM engine, worked around client-side). Checkpointing is also hardened — writes now reach durable storage within seconds, including right before a reload or tab close.
 
-- **📑 Per-Tab Script Sessions**: Each script tab now runs in its own session with  support — switching the active database or schema in one tab no longer affects the others.
+- **📑 Per-Tab Script Sessions**: Each script tab now runs in its own session with `USE` support — switching the active database or schema in one tab no longer affects the others.
 
 - **⚡ Faster Repeat Loads**: The app bundle is now split into cache-friendly chunks, so returning visitors only download what actually changed instead of one monolithic bundle. A size budget in CI keeps it that way.
 
@@ -50,9 +50,9 @@ This release is focused on reliability: your data now survives reloads, scripts 
 
 This release adds four things: **MotherDuck**, **DuckLake**, **Quack**, and **SQL Linting**.
 
-- **☁️ MotherDuck**: Connect to MotherDuck cloud databases with a service token. The extension loads dynamically — no special build needed. The token is stored in the encrypted secret store and auto-reconnects on reload. COOP/COEP headers are now enabled in production so  is available for the extension.
+- **☁️ MotherDuck**: Connect to MotherDuck cloud databases with a service token. The extension loads dynamically — no special build needed. The token is stored in the encrypted secret store and auto-reconnects on reload. COOP/COEP headers are now enabled in production so `SharedArrayBuffer` is available for the extension.
 
-- **🌊 DuckLake Catalogs**: New DuckLake Catalog data source for browsing remote  catalogs. Paste a URL, the alias auto-derives from the path, and tables appear in the sidebar with schema browsing, spotlight search, and reconnection on reload. Comes with a DuckDB-WASM upgrade to DuckDB v1.5.1, which also fixes the storage version compatibility issue with newer DuckDB files.
+- **🌊 DuckLake Catalogs**: New "DuckLake Catalog" data source for browsing remote `.ducklake` catalogs. Paste a URL, the alias auto-derives from the path, and tables appear in the sidebar with schema browsing, spotlight search, and reconnection on reload. Comes with a DuckDB-WASM upgrade to DuckDB v1.5.1, which also fixes the storage version compatibility issue with newer DuckDB files.
 
 - **🦆 Quack Protocol**: Quack Server is now a first-class data source. The token is stored encrypted, databases attach and reconnect on reload, and they work in queries, the data explorer, and comparison flows like a local source.
 

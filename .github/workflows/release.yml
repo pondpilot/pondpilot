@@ -54,6 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # To start the deployment and the Docker image
+      actions: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,11 +96,14 @@ jobs:
             core.setOutput("tag_name", draft.tag_name);
 
       - name: Insert draft content to CHANGELOG.md
+        env:
+          # As part of the script, the shell would run everything in backticks.
+          RELEASE_BODY: ${{ steps.get_draft.outputs.release_body }}
         run: |
           echo "Inserting draft release notes into CHANGELOG.md at <!-- next-header -->..."
           temp_entry=$(mktemp)
           # Write the draft content into temp_entry
-          echo "${{ steps.get_draft.outputs.release_body }}" > "$temp_entry"
+          printf '%s\n' "$RELEASE_BODY" > "$temp_entry"
           echo "" >> "$temp_entry"
           temp_file=$(mktemp)
           # Insert the draft content right after the <!-- next-header --> marker
@@ -152,3 +157,14 @@ jobs:
               draft: false
             });
             core.info("Release published: " + result.data.html_url);
+
+      # The commit above says [skip ci], and a release that a workflow publishes
+      # starts no other workflow. Without this, the app shows the old version.
+      - name: Deploy the released version
+        if: inputs.dry_run == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh workflow run deploy-pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+          gh workflow run docker-build.yml --repo "$GITHUB_REPOSITORY" --ref main -f version="$VERSION"

@@ -4,6 +4,9 @@ import { useEffect, useState } from 'react';
 
 import { GitHubReleaseData } from './types';
 
+// The desktop app has releases of its own in the same repository, such as `desktop-v0.1.0`.
+const isWebRelease = (release: GitHubReleaseData) => /^v\d/.test(release.tag_name);
+
 export const useReleases = () => {
   const [releases, setReleases] = useState<GitHubReleaseData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -19,7 +22,7 @@ export const useReleases = () => {
           throw new Error(`Error fetching releases: ${data.message}`);
         }
 
-        setReleases(data);
+        setReleases(data.filter(isWebRelease));
       } catch (err) {
         console.error(err);
         const message = err instanceof Error ? err.message : 'Unknown error';

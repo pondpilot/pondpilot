@@ -2,6 +2,8 @@
 # so this is just a sane default to easy manual touch ups.
 name-template: 'v$NEXT_MINOR_VERSION'
 tag-template: 'v$NEXT_MINOR_VERSION'
+# Leaves out the releases of the desktop app, such as desktop-v0.1.0.
+tag-prefix: 'v'
 template: |
   ## ✨ Highlights
 
