@@ -9,7 +9,7 @@ priv shareable extern service PluginInstaller {
 priv const SQLITE_PLUGIN: str = "sqlite_scanner"
 priv const SQLITE_MISSING: str = "SQLite support isn't installed"
 priv const SNOWFLAKE_DRIVER: str = "snowflake_driver"
-priv const PLUGINS: [str; 12] = ["postgres_scanner", "mysql_scanner", "mssql", "snowflake", "snowflake_driver", "databricks", "iceberg", "ducklake", "motherduck", "quack", "sqlite_scanner", "prql"]
+priv const PLUGINS: [str; 13] = ["postgres_scanner", "mysql_scanner", "mssql", "snowflake", "snowflake_driver", "databricks", "bigquery", "iceberg", "ducklake", "motherduck", "quack", "sqlite_scanner", "prql"]
 
 // What the download was for. It continues as soon as the extension is there.
 priv enum PluginNext {
@@ -46,7 +46,7 @@ priv enum PluginAction {
 // The size of an extension from the DuckDB community is an estimate.
 priv struct PluginJob { name: str = "", url: str = "", file: str = "", total: u64 = 0 }
 
-priv fn plugin_estimated(name: str) -> bool { name is "mssql" | "snowflake" | "databricks" }
+priv fn plugin_estimated(name: str) -> bool { name is "mssql" | "snowflake" | "databricks" | "bigquery" }
 priv fn plugin_limit(job: PluginJob) -> u64 { if plugin_estimated(job.name) { job.total * 4 } else { job.total } }
 priv struct PluginReply { name: str, received: u64, done: bool = false, ok: bool = false }
 
@@ -62,6 +62,7 @@ priv fn plugin_about(name: str) -> str {
         "snowflake" => "Snowflake accounts, by the DuckDB community"
         "snowflake_driver" => "Also needed for Snowflake, by the ADBC project"
         "databricks" => "SQL warehouses, by the DuckDB community"
+        "bigquery" => "Google BigQuery, by the DuckDB community"
         "iceberg" => "Apache Iceberg catalogs and tables"
         "ducklake" => "DuckLake catalogs"
         "motherduck" => "Cloud DuckDB, under MotherDuck's own terms"

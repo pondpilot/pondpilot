@@ -1,6 +1,8 @@
+linux_amd64	bigquery	33378505
 linux_amd64	databricks	24658528
 linux_amd64	mssql	21582592
 linux_amd64	snowflake	16935125
+osx_arm64	bigquery	21684044
 osx_arm64	databricks	17036674
 osx_arm64	mssql	15285602
 osx_arm64	snowflake	11910982

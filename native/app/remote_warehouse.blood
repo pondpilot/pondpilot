@@ -1,8 +1,64 @@
 namespace pond
 
-// Snowflake and Databricks. Their extensions come from the DuckDB community.
-// Both only speak HTTPS, except to an emulator on this computer.
-priv fn remote_warehouse(kind: str) -> bool { kind is "snowflake" | "databricks" }
+// Snowflake, Databricks and BigQuery. Their extensions come from the DuckDB
+// community. All only speak HTTPS, except to an emulator on this computer.
+priv fn remote_warehouse(kind: str) -> bool { kind is "snowflake" | "databricks" | "bigquery" }
+
+// BigQuery signs in with a file on this computer, which the driver reads for
+// each connection. So there is nothing to type or to keep.
+priv fn bigquery_clean(source: RemoteSource) -> RemoteSource {
+    let d = RemoteSource { kind: "bigquery", auth: if source.auth == "key" { "key" } else { "gcloud" }, note: source.note.trim()
+        database: source.database.trim(), dataset: source.dataset.trim(), billing: source.billing.trim() }
+    // People copy project.dataset from the console.
+    let dot = d.database.find(".") ?? d.database.len()
+    if dot < d.database.len() && d.dataset.is_empty() && !d.database.contains(":") {
+        d.dataset = d.database[dot + 1..].clone()
+        d.database = d.database[..dot].clone()
+    }
+    if d.billing == d.database { d.billing = "" }
+    if d.auth == "key" { d.key_file = source.key_file.trim() }
+    let name = if d.dataset.is_empty() { d.database.clone() } else { d.dataset.clone() }
+    d.alias = if source.alias.trim().is_empty() { server_suggest_alias(RemoteSource { kind: "bigquery", database: move name }) } else { source.alias.trim() }
+    move d
+}
+
+// Some old projects belong to a domain, as in example.com:project.
+priv fn bigquery_project_valid(name: str) -> bool {
+    let plain = name[(name.find(":") ?? 0)..].clone()
+    if name.contains(":") {
+        let domain = name[..name.find(":") ?? 0].clone()
+        return remote_word(domain, true) && domain.contains(".") && remote_word(plain[1..].clone(), false)
+    }
+    remote_word(plain, false)
+}
+
+priv fn bigquery_dataset_valid(name: str) -> bool {
+    for c in name.chars() {
+        if !((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45) { return false }
+    }
+    true
+}
+
+priv fn bigquery_validate(d: RemoteSource) -> str {
+    if d.database.is_empty() { return "Enter the ID of the project." }
+    if !bigquery_project_valid(d.database) { return "Check the project. Use its ID, such as my-project-123, not its name." }
+    if !bigquery_dataset_valid(d.dataset) { return "Check the dataset. Use only its name, without the project." }
+    if !d.billing.is_empty() && !bigquery_project_valid(d.billing) { return "Check the project to bill. Use its ID." }
+    if d.auth == "key" && (!d.key_file.starts_with("/") || !remote_printable(d.key_file)) { return "Enter the full path of the key file." }
+    ""
+}
+
+// The driver fills in the login of gcloud, or the content of the key file.
+priv fn bigquery_plan(d: RemoteSource) -> RemotePlan {
+    let name = "pond_remote_${d.alias}"
+    let login = if d.auth == "key" { "SERVICE_ACCOUNT_JSON $1" } else { "REFRESH_TOKEN $1, CLIENT_ID $2, CLIENT_SECRET $3" }
+    let path = "project=${d.database}"
+    if !d.dataset.is_empty() { path.push(" dataset=${d.dataset}") }
+    if !d.billing.is_empty() { path.push(" billing_project=${d.billing}") }
+    RemotePlan { kind: d.kind.clone(), target: warehouse_target(d), storage: d.key_file.clone()
+        create: "CREATE TEMPORARY SECRET ${sql_name(name)} IN pondpilot (TYPE bigquery, $login)"
+        attach: "ATTACH ${remote_literal(path)} AS ${sql_name(d.alias)} (TYPE bigquery, SECRET ${remote_literal(name)}, READ_ONLY, HIDDEN true)" }
+}
 
 // People copy the address bar. Keep what names the account or workspace.
 priv fn warehouse_host(kind: str, value: str) -> str {
@@ -32,6 +88,7 @@ priv fn warehouse_id(value: str) -> str {
 }
 
 priv fn warehouse_clean(source: RemoteSource) -> RemoteSource {
+    if source.kind == "bigquery" { return bigquery_clean(source) }
     let snowflake = source.kind == "snowflake"
     let d = RemoteSource {
         kind: source.kind.clone(), auth: source.auth.clone(), note: source.note.trim(), host: warehouse_host(source.kind, source.host)
@@ -56,6 +113,7 @@ priv fn warehouse_account_valid(host: str) -> bool {
 }
 
 priv fn warehouse_validate(d: RemoteSource, input: RemoteInput, saved: bool) -> str {
+    if d.kind == "bigquery" { return bigquery_validate(d) }
     let snowflake = d.kind == "snowflake"
     if d.host.is_empty() { return if snowflake { "Enter the account, such as myorg-account." } else { "Enter the host name of the workspace." } }
     if !(if snowflake { warehouse_account_valid(d.host) } else { remote_host_valid(d.host) }) {
@@ -79,12 +137,14 @@ priv fn warehouse_validate(d: RemoteSource, input: RemoteInput, saved: bool) -> 
 
 // The driver resolves the host from here, to see whether anything answers.
 priv fn warehouse_target(d: RemoteSource) -> str {
+    if d.kind == "bigquery" { return "bigquery://bigquery.googleapis.com:443/${d.database}" }
     let host = if d.kind == "snowflake" && !remote_local(d.host) { "${d.host}.snowflakecomputing.com" } else { d.host.clone() }
     let port = if host.contains(":") { "" } else { ":443" }
     "${d.kind}://$host$port/${d.database}"
 }
 
 priv fn warehouse_plan(d: RemoteSource) -> RemotePlan {
+    if d.kind == "bigquery" { return bigquery_plan(d) }
     let name = "pond_remote_${d.alias}"
     let secret = "TYPE ${d.kind}"
     let options = "TYPE ${d.kind}, SECRET ${remote_literal(name)}, READ_ONLY, HIDDEN true"
@@ -140,14 +200,37 @@ priv fn remote_expect(mut r: RemoteState, parts: [RemotePart]) {
 priv fn remote_patience(d: RemoteSource, op: str) -> u64 {
     let seconds: u64 = match d.kind {
         "databricks" => 600
+        // A project can have thousands of tables.
+        "bigquery" => 600
         "snowflake" => if d.auth == "browser" { 180 } else { 90 }
         _ => if op == "test" && !remote_server(d.kind) { 10 } else { 30 }
     }
     seconds * 1000000000
 }
 
+priv fn bigquery_form(r: RemoteState, p: Palette, mut v: ui.View<Msg>) {
+    let d = r.draft
+    remote_field_view(mut v, p, RemoteLabel { key: "database", title: "Project" }, "ID of the project, such as my-project-123", d.database)
+    remote_field_view(mut v, p, RemoteLabel { key: "dataset", title: "Dataset (optional)" }, "Leave empty for all datasets", d.dataset)
+    v.col("signin", ui.Box { gap: 5.0 }) { mut v =>
+        remote_caption(mut v, "label", "Sign in with", p)
+        v.row("auth", ui.Box { gap: 5.0 }) { mut v =>
+            remote_option(mut v, p, "auth", if d.auth == "key" { "key" } else { "gcloud" }, RemoteLabel { key: "gcloud", title: "Google account" })
+            remote_option(mut v, p, "auth", if d.auth == "key" { "key" } else { "gcloud" }, RemoteLabel { key: "key", title: "Service account" })
+        }
+        remote_hint(mut v, "about", if d.auth == "key" { "PondPilot reads the file when it connects, and keeps only its path." }
+            else { "Uses the login of Google's command line on this computer: gcloud auth application-default login" }, p.muted)
+    }
+    if d.auth == "key" { remote_field_view(mut v, p, RemoteLabel { key: "key_file", title: "Key file" }, "/home/me/my-project-key.json", d.key_file) }
+    remote_field_view(mut v, p, RemoteLabel { key: "billing", title: "Project to bill (optional)" }, "For data of another project, such as bigquery-public-data", d.billing)
+    remote_field_view(mut v, p, RemoteLabel { key: "alias", title: "Name for SQL queries" }, remote_clean(RemoteSource { alias: "", ..d.clone() }).alias, d.alias)
+    remote_field_view(mut v, p, RemoteLabel { key: "note", title: "Description (optional)" }, "Saved with the connection", d.note)
+    remote_hint(mut v, "read-only", "PondPilot only reads. Google charges for what your queries read, so start with a dataset and few columns.", p.muted)
+}
+
 priv fn warehouse_form(r: RemoteState, p: Palette, mut v: ui.View<Msg>) {
     let d = r.draft
+    if d.kind == "bigquery" { bigquery_form(r, p, mut v); return }
     let snowflake = d.kind == "snowflake"
     if snowflake {
         remote_field_view(mut v, p, RemoteLabel { key: "host", title: "Account" }, "myorg-account, or the address of its page", d.host)

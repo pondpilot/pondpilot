@@ -82,6 +82,7 @@ priv fn wizard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
         servers.push(SourceCard { key: "mssql", icon: remote_icon("mssql"), title: remote_title("mssql"), about: "Also Azure SQL", msg: remote_choose("mssql") })
         cloud.push(SourceCard { key: "snowflake", icon: remote_icon("snowflake"), title: remote_title("snowflake"), about: "Cloud warehouse", msg: remote_choose("snowflake") })
         cloud.push(SourceCard { key: "databricks", icon: remote_icon("databricks"), title: remote_title("databricks"), about: "SQL warehouses", msg: remote_choose("databricks") })
+        cloud.push(SourceCard { key: "bigquery", icon: remote_icon("bigquery"), title: remote_title("bigquery"), about: "Google Cloud", msg: remote_choose("bigquery") })
     }
     cloud.push(SourceCard { key: "motherduck", icon: .Cloud, title: remote_title("motherduck"), about: "Cloud DuckDB", msg: remote_choose("motherduck") })
     servers.push(SourceCard { key: "quack", icon: .Server, title: remote_title("quack"), about: "Live DuckDB server", msg: remote_choose("quack") })

@@ -498,6 +498,12 @@ struct AllowServer {
     ~AllowServer() { settings.ClearSetting(EnableExternalAccessSetting::SettingIndex); }
 };
 
+void set_global(ClientContext &ctx, const char *name, Value value) {
+    ExtensionOption option;
+    if (!DBConfig::GetConfig(ctx).TryGetExtensionOption(name, option)) throw InvalidInputException("Unknown setting %s", name);
+    PhysicalSet::SetExtensionVariable(ctx, name, option, SetScope::GLOBAL, std::move(value));
+}
+
 // Neither service can change a table in one statement that starts with SELECT.
 // A WITH can, and so can what follows a semicolon or Snowflake's ->>. Refuse
 // both wherever they are, as well as a comment in front, rather than follow
@@ -531,12 +537,6 @@ unique_ptr<FunctionData> guarded_databricks(ClientContext &ctx, TableFunctionBin
         throw PermissionException("PondPilot only reads from Databricks. Use a single SELECT here.");
     AllowServer allow(ctx);
     return databricks_bind(ctx, input, types, names);
-}
-
-void set_global(ClientContext &ctx, const char *name, Value value) {
-    ExtensionOption option;
-    if (!DBConfig::GetConfig(ctx).TryGetExtensionOption(name, option)) throw InvalidInputException("Unknown setting %s", name);
-    PhysicalSet::SetExtensionVariable(ctx, name, option, SetScope::GLOBAL, std::move(value));
 }
 
 // DuckDB learns neither keys nor required columns from SQL Server. The rows
@@ -672,6 +672,14 @@ bool pond_guard_warehouse(duckdb_connection conn, const char *kind, const char *
     try {
         auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
         const bool snowflake = !std::strcmp(kind, "snowflake");
+        // BigQuery's functions refuse to write through a read-only connection,
+        // and any other project while external access is off. The client has to
+        // read the certificates of the system from the file that tabs may open.
+        if (!std::strcmp(kind, "bigquery")) {
+            if (*authorities) set_global(ctx, "bq_curl_ca_bundle_path", Value(authorities));
+            set_global(ctx, "bq_experimental_use_info_schema", Value::BOOLEAN(true));
+            return true;
+        }
         // Its HTTP client does not find the certificates of the system.
         if (!snowflake && *authorities) {
             set_global(ctx, "dbx_ca_cert", Value(authorities));
@@ -774,6 +782,8 @@ ORDER BY k.table_schema, k.table_name, k.constraint_name, k.ordinal_position)";
 // Optional. A user without access to them still gets the tables.
 vector<ServerLink> server_keys(Connection &connection, const string &catalog, const string &kind, vector<ServerObject> &objects) {
     vector<ServerLink> links;
+    // Its keys are only hints, and each dataset would need a query for them.
+    if (kind == "bigquery") return links;
     const bool mssql = kind == "mssql";
     const auto sql = mssql ? MSSQL_KEYS : kind == "mysql" ? MYSQL_KEYS : POSTGRES_KEYS;
     auto result = connection.Query("SELECT * FROM " + kind + (mssql ? "_scan(" : "_query(") + Value(catalog).ToSQLString() +
@@ -902,12 +912,18 @@ bool pond_list_server(duckdb_connection conn, const char *alias, const char *sec
         vector<string> spaces;
         vector<ServerObject> objects;
         string kind;
-        ctx.RunFunctionInTransaction([&] {
+        bool each = false;
+        const auto scan = [&] {
+            spaces.clear();
+            objects.clear();
             auto &catalog = Catalog::GetCatalog(ctx, Identifier(alias));
             kind = catalog.GetCatalogType();
             if (kind == "snowflake" || kind == "databricks") return;
             vector<reference<SchemaCatalogEntry>> found;
-            catalog.ScanSchemas(ctx, [&](SchemaCatalogEntry &entry) { found.push_back(entry); });
+            // With a dataset of its own, this connection would still run the query.
+            const auto dataset = catalog.GetDefaultSchema();
+            if (each && dataset && *dataset != DEFAULT_SCHEMA) found.push_back(catalog.GetSchema(ctx, *dataset));
+            else catalog.ScanSchemas(ctx, [&](SchemaCatalogEntry &entry) { found.push_back(entry); });
             for (auto &entry : found) {
                 const auto schema = entry.get().name.GetIdentifierName();
                 if (server_internal(schema)) continue;
@@ -917,7 +933,19 @@ bool pond_list_server(duckdb_connection conn, const char *alias, const char *sec
                         objects.push_back(describe_server(schema, item.Cast<TableCatalogEntry>()));
                 });
             }
-        });
+        };
+        try {
+            ctx.RunFunctionInTransaction(scan);
+        } catch (...) {
+            // Columns take one query, which needs the permission to run any.
+            // Without it, look at each table. That is slower and always allowed.
+            if (kind != "bigquery" || ctx.IsInterrupted()) throw;
+            set_global(ctx, "bq_experimental_use_info_schema", Value::BOOLEAN(false));
+            auto cleared = connection.Query("CALL bigquery_clear_cache()");
+            if (cleared->HasError()) cleared->ThrowError();
+            each = true;
+            ctx.RunFunctionInTransaction(scan);
+        }
         vector<ServerLink> links;
         if (kind == "snowflake" || kind == "databricks") {
             list_warehouse(connection, kind == "snowflake", alias, secret, warehouse_database(ctx, secret), spaces, objects);

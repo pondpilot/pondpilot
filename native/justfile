@@ -67,6 +67,10 @@ test-databases: duck
 test-warehouses: duck
     bash tests/warehouses.sh
 
+# Needs Docker and bwrap, for an emulator. Real logins are not tested.
+test-bigquery: duck
+    bash tests/bigquery.sh
+
 # The store for passwords. Linux only, or CI, as it replaces a Mac's keychain.
 test-vault:
     bash tests/vault.sh

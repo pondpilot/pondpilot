@@ -148,7 +148,7 @@ static bool revoke(Remote *r) {
 }
 
 static bool kind(const Remote *r, const char *name) { return !strcmp(r->kind, name); }
-static bool warehouse(const Remote *r) { return kind(r, "snowflake") || kind(r, "databricks"); }
+static bool warehouse(const Remote *r) { return kind(r, "snowflake") || kind(r, "databricks") || kind(r, "bigquery"); }
 static bool server(const Remote *r) { return kind(r, "postgres") || kind(r, "mysql") || kind(r, "mssql") || warehouse(r); }
 static const char *extension(const Remote *r) {
     return kind(r, "postgres") ? "postgres_scanner" : kind(r, "mysql") ? "mysql_scanner" : r->kind;
@@ -184,6 +184,7 @@ static PondRemoteStatus classify(const char *s) {
 static PondRemoteStatus classify_server(const char *s) {
     static const struct { const char *text; PondRemoteStatus status; } known[] = {
         // Snowflake and Databricks name their errors with numbers and codes.
+        {"Not found: Dataset", REMOTE_DATABASE}, {"Not found: Project", REMOTE_DATABASE}, {"Project ID", REMOTE_DATABASE}, {"Access Denied", REMOTE_AUTH},
         {"HTTP: 404", REMOTE_ACCOUNT_NAME}, {"Multi-factor", REMOTE_FACTOR}, {"MFA", REMOTE_FACTOR},
         {"CATALOG_NOT_FOUND", REMOTE_DATABASE}, {"NO_SUCH_CATALOG", REMOTE_DATABASE}, {"does not exist or not authorized", REMOTE_DATABASE},
         {"endpoint id", REMOTE_WAREHOUSE}, {"RESOURCE_DOES_NOT_EXIST", REMOTE_WAREHOUSE}, {"No active warehouse", REMOTE_WAREHOUSE},
@@ -635,6 +636,63 @@ static bool add_authorities(Remote *r) {
     return r->params[1] != NULL;
 }
 
+// BigQuery signs in with a file: the key of a service account, or the login
+// that Google's command line keeps. The extension could read both on its own,
+// but then the tabs would need the same access. Returns NULL if there is none.
+static char *google_file(const Remote *r) {
+    char *path = NULL;
+    if (*r->storage) path = strdup(r->storage);
+    else {
+        const char *folder = getenv("CLOUDSDK_CONFIG"), *home = getenv("HOME");
+        if (folder && *folder) path = format("%s/application_default_credentials.json", folder);
+        else if (home && *home) path = format("%s/.config/gcloud/application_default_credentials.json", home);
+    }
+    FILE *file = path ? fopen(path, "rb") : NULL;
+    free(path);
+    if (!file) return NULL;
+    enum { LIMIT = 64 * 1024 };
+    char *text = calloc(1, LIMIT + 1);
+    const size_t n = text ? fread(text, 1, LIMIT + 1, file) : 0;
+    const bool ok = n && n <= LIMIT && !memchr(text, 0, n);
+    fclose(file);
+    if (ok) return text;
+    free(text);
+    return NULL;
+}
+
+static char *google_value(Remote *r, const char *json, const char *name) {
+    duckdb_prepared_statement stmt = NULL;
+    duckdb_result result = {0};
+    char *value = NULL;
+    if (duckdb_prepare(r->conn, "SELECT CASE WHEN json_valid($1) THEN json_extract_string($1, $2) END", &stmt) == DuckDBSuccess &&
+        duckdb_bind_varchar(stmt, 1, json) == DuckDBSuccess && duckdb_bind_varchar(stmt, 2, name) == DuckDBSuccess &&
+        duckdb_execute_prepared(stmt, &result) == DuckDBSuccess) {
+        duckdb_data_chunk chunk = duckdb_fetch_chunk(result);
+        if (chunk && duckdb_data_chunk_get_size(chunk) == 1) value = text_at(chunk, 0, 0);
+        duckdb_destroy_data_chunk(&chunk);
+    }
+    duckdb_destroy_result(&result);
+    duckdb_destroy_prepare(&stmt);
+    return value;
+}
+
+static PondRemoteStatus add_google(Remote *r) {
+    const bool key = *r->storage;
+    char *json = google_file(r), *type = json ? google_value(r, json, "$.type") : NULL;
+    PondRemoteStatus code = key ? REMOTE_KEY : REMOTE_LOGIN;
+    if (type && !strcmp(type, key ? "service_account" : "authorized_user")) {
+        clear_params(r);
+        r->params[0] = key ? strdup(json) : google_value(r, json, "$.refresh_token");
+        r->params[1] = key ? strdup("") : google_value(r, json, "$.client_id");
+        r->params[2] = key ? strdup("") : google_value(r, json, "$.client_secret");
+        if (r->params[0] && r->params[1] && r->params[2]) code = REMOTE_OK;
+        for (size_t i = 0; i < 3; i++) if (!r->params[i]) r->params[i] = strdup("");
+    }
+    pond_vault_free(json);
+    free(type);
+    return code;
+}
+
 static PondRemoteStatus open_source(Remote *r);
 
 static PondRemoteStatus connect_source(Remote *r) {
@@ -660,7 +718,8 @@ static PondRemoteStatus open_source(Remote *r) {
         // SQL Server's client reports a refused connection as a timeout.
         if ((warehouse(r) || (kind(r, "mssql") && !strstr(r->target, ":0/"))) && pond_server_reach(r->id, r->alias, stopped, r) < 1)
             return cancelled(r) ? REMOTE_CANCELLED : REMOTE_NETWORK;
-        PondRemoteStatus code = create_secret(r);
+        PondRemoteStatus code = kind(r, "bigquery") ? add_google(r) : REMOTE_OK;
+        if (code == REMOTE_OK) code = create_secret(r);
         clear_params(r);
         return code == REMOTE_OK ? attach_server(r) : code;
     }

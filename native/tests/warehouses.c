@@ -255,4 +255,5 @@ int main(int argc, char **argv) {
     pond_close(db);
     puts("Left with work that never ended");
     pond_leave(0);
+    return 0;
 }
