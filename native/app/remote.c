@@ -149,7 +149,7 @@ static bool revoke(Remote *r) {
 
 static bool kind(const Remote *r, const char *name) { return !strcmp(r->kind, name); }
 static bool warehouse(const Remote *r) { return kind(r, "snowflake") || kind(r, "databricks"); }
-static bool server(const Remote *r) { return kind(r, "postgres") || kind(r, "mysql") || warehouse(r); }
+static bool server(const Remote *r) { return kind(r, "postgres") || kind(r, "mysql") || kind(r, "mssql") || warehouse(r); }
 static const char *extension(const Remote *r) {
     return kind(r, "postgres") ? "postgres_scanner" : kind(r, "mysql") ? "mysql_scanner" : r->kind;
 }
@@ -189,6 +189,8 @@ static PondRemoteStatus classify_server(const char *s) {
         {"endpoint id", REMOTE_WAREHOUSE}, {"RESOURCE_DOES_NOT_EXIST", REMOTE_WAREHOUSE}, {"No active warehouse", REMOTE_WAREHOUSE},
         {"HTTP 401", REMOTE_AUTH}, {"token request failed", REMOTE_AUTH}, {"HTTP 403", REMOTE_AUTH}, {"Incorrect username", REMOTE_AUTH}, {"JWT token", REMOTE_AUTH},
         {"(08004)", REMOTE_AUTH}, {"private key", REMOTE_KEY}, {"SSL CA cert", REMOTE_CERTIFICATE}, {"SSL connect error", REMOTE_CERTIFICATE}, {"resolve hostname", REMOTE_NETWORK},
+        {"error 4060", REMOTE_DATABASE}, {"error 4063", REMOTE_DATABASE}, {"error 18456", REMOTE_AUTH}, {"Login failed", REMOTE_AUTH},
+        {"PRELOGIN", REMOTE_PROTOCOL}, {"Browser", REMOTE_INSTANCE},
         {"no encryption", REMOTE_ENCRYPTED}, {"insecure transport", REMOTE_ENCRYPTED},
         {"does not support SSL", REMOTE_PLAINTEXT}, {"server does not support it", REMOTE_PLAINTEXT},
         {"authentication", REMOTE_AUTH}, {"Access denied", REMOTE_AUTH}, {"no pg_hba.conf entry", REMOTE_AUTH},
@@ -572,9 +574,11 @@ static PondRemoteStatus refresh_source(Remote *r, bool *replacing) {
             *replacing = true;
             return attach_server(r);
         }
-        const char *sql = kind(r, "mysql") ? "CALL mysql_clear_cache()" :
-                          kind(r, "databricks") ? "CALL databricks_clear_cache()" : "CALL postgres_clear_cache()";
-        bool cleared = duckdb_query(r->conn, sql, NULL) == DuckDBSuccess;
+        char *name = quoted(r->alias, '\'');
+        char *sql = !name ? NULL : kind(r, "mssql") ? format("SELECT mssql_refresh_cache(%s)", name) : format("CALL %s_clear_cache()", r->kind);
+        bool cleared = sql && duckdb_query(r->conn, sql, NULL) == DuckDBSuccess;
+        free(name);
+        free(sql);
         return cleared ? list_server(r) : REMOTE_FAILED;
     }
     if (!*r->oauth) {
@@ -650,9 +654,11 @@ static PondRemoteStatus open_source(Remote *r) {
         if (!pond_remote_load(r->id, extension(r))) return REMOTE_EXTENSION;
         if (kind(r, "snowflake") && !pond_plugin_installed("snowflake_driver")) return REMOTE_EXTENSION;
         if (warehouse(r) && !pond_guard_warehouse(r->conn, r->kind, pond_authorities(r->id))) return REMOTE_EXTENSION;
+        if (kind(r, "mssql") && !pond_guard_mssql(r->conn)) return REMOTE_EXTENSION;
         if (!warehouse(r) && !add_authorities(r)) return REMOTE_FAILED;
         if (!append(&r->catalogs, r->alias) || !pond_server_add(r->id, r->alias, r->target)) return REMOTE_FAILED;
-        if (warehouse(r) && pond_server_reach(r->id, r->alias, stopped, r) < 1)
+        // SQL Server's client reports a refused connection as a timeout.
+        if ((warehouse(r) || (kind(r, "mssql") && !strstr(r->target, ":0/"))) && pond_server_reach(r->id, r->alias, stopped, r) < 1)
             return cancelled(r) ? REMOTE_CANCELLED : REMOTE_NETWORK;
         PondRemoteStatus code = create_secret(r);
         clear_params(r);

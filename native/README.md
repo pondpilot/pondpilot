@@ -80,13 +80,14 @@ After a restart, inspect the saved preview and rerun a script when you want fres
 
 **Checkpoint** writes pending changes to the managed database. **Clear Database** removes managed data while keeping scripts, preferences and linked inputs. **Clear all** also resets scripts, versions, sources and preferences. Both actions require confirmation. To back up the entire workspace, close PondPilot and copy its state directory. Keep separate copies of linked files.
 
-### Postgres and MySQL
+### Postgres, MySQL and SQL Server
 
-**Add data → Postgres** or **MySQL** connects to a database server, also MariaDB. **Paste connection URL** fills in the form from a URL such as `postgres://user:password@host:5432/database`. After that, its tables work like any others: query them, join them with local files, or compare a table with its copy on another server.
+**Add data → Postgres**, **MySQL** or **SQL Server** connects to a database server, also MariaDB, Azure SQL and Fabric. **Paste connection URL** fills in the form from a URL such as `postgres://user:password@host:5432/database`. For SQL Server it also takes the connection strings of .NET, JDBC and the Azure portal. After that, its tables work like any others: query them, join them with local files, or compare a table with its copy on another server.
 
-- **Read-only.** DuckDB attaches the server read-only, and each transaction on the server is read-only too.
+- **Read-only.** DuckDB attaches the server read-only, and each transaction on Postgres and MySQL is read-only too. SQL Server has no such transactions. There PondPilot refuses everything but a single `SELECT` in `mssql_scan('name', 'SELECT …')`, which runs T-SQL. A user with read permissions only is the best protection.
 - **Tables open with their first 10,000 rows.** Filters, charts and exports of that tab cover only these rows. Write a query for more. Its result is downloaded.
-- **Encryption.** A new connection is encrypted unless the server runs on this computer. **Required and verified** also checks the certificate. Services with an authority of their own, such as Amazon RDS, need its certificate file. MySQL's client cannot insist on encryption without this check, so the form offers **If available** instead.
+- **Encryption.** A new connection is encrypted unless the server runs on this computer. **Required and verified** also checks the certificate. Services with an authority of their own, such as Amazon RDS, need its certificate file. MySQL's client cannot insist on encryption without this check, so the form offers **If available** instead. SQL Server accepts only certificates that your system already trusts. Many servers have one of their own, for which **Required** encrypts without the check.
+- **SQL Server** signs in with a user and password, not with Windows or Microsoft Entra accounts. `HOST\INSTANCE` finds the port of a named instance through its Browser service. Comparisons of text follow the rules of the server, which often ignore upper and lower case. Its extension comes from the [DuckDB community](https://duckdb.org/community_extensions/extensions/mssql), which calls it experimental.
 - **The list of tables** is read when you connect. Use **Refresh** in the connection to see later changes. DuckDB's own catalog functions, such as `SHOW ALL TABLES`, leave these servers out, so that a server that hangs cannot hold up your other work.
 - **Cancelling** ends the wait for a server after two seconds, by closing PondPilot's connections to it. Other tabs that read from the same server at that moment have to run their query again.
 - **Numbers.** DuckDB reads a Postgres `numeric` without a precision as a floating-point number, which keeps about 15 digits.

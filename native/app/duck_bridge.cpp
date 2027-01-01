@@ -532,6 +532,140 @@ unique_ptr<FunctionData> guarded_databricks(ClientContext &ctx, TableFunctionBin
     AllowServer allow(ctx);
     return databricks_bind(ctx, input, types, names);
 }
+
+void set_global(ClientContext &ctx, const char *name, Value value) {
+    ExtensionOption option;
+    if (!DBConfig::GetConfig(ctx).TryGetExtensionOption(name, option)) throw InvalidInputException("Unknown setting %s", name);
+    PhysicalSet::SetExtensionVariable(ctx, name, option, SetScope::GLOBAL, std::move(value));
+}
+
+// DuckDB learns neither keys nor required columns from SQL Server. The rows
+// are those of the other servers, and "n" marks a column without NULL.
+constexpr const char *MSSQL_KEYS = R"(SELECT s.name a, t.name b, c.name c, 'f' d, rs.name e, rt.name f, rc.name g, 1 h, k.name i, f.constraint_column_id j
+FROM sys.foreign_key_columns f JOIN sys.foreign_keys k ON k.object_id = f.constraint_object_id
+JOIN sys.objects t ON t.object_id = f.parent_object_id JOIN sys.schemas s ON s.schema_id = t.schema_id
+JOIN sys.columns c ON c.object_id = f.parent_object_id AND c.column_id = f.parent_column_id
+JOIN sys.objects rt ON rt.object_id = f.referenced_object_id JOIN sys.schemas rs ON rs.schema_id = rt.schema_id
+JOIN sys.columns rc ON rc.object_id = f.referenced_object_id AND rc.column_id = f.referenced_column_id
+UNION ALL SELECT s.name, t.name, c.name, CASE i.is_primary_key WHEN 1 THEN 'p' ELSE 'u' END, '', '', '',
+(SELECT count(*) FROM sys.index_columns o WHERE o.object_id = i.object_id AND o.index_id = i.index_id AND o.is_included_column = 0), i.name, x.key_ordinal
+FROM sys.indexes i JOIN sys.index_columns x ON x.object_id = i.object_id AND x.index_id = i.index_id AND x.is_included_column = 0
+JOIN sys.objects t ON t.object_id = i.object_id JOIN sys.schemas s ON s.schema_id = t.schema_id
+JOIN sys.columns c ON c.object_id = x.object_id AND c.column_id = x.column_id
+WHERE i.is_unique = 1 AND i.has_filter = 0 AND t.type IN ('U', 'V')
+UNION ALL SELECT s.name, t.name, c.name, 'n', '', '', '', 1, '', c.column_id
+FROM sys.columns c JOIN sys.objects t ON t.object_id = c.object_id JOIN sys.schemas s ON s.schema_id = t.schema_id
+WHERE c.is_nullable = 0 AND t.type IN ('U', 'V')
+ORDER BY 1, 2, 9, 10)";
+
+// Whether T-SQL can only be one query. SQL Server has no read-only mode, and a
+// second statement needs no semicolon. But each one that could come after a
+// query starts with a reserved word, so look for those outside of quotes.
+bool tsql_only_selects(const string &sql) {
+    static const std::set<string> refused = {"INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "EXEC", "EXECUTE", "CREATE", "ALTER", "DROP",
+        "TRUNCATE", "GRANT", "REVOKE", "DENY", "DECLARE", "SET", "SETUSER", "BEGIN", "COMMIT", "ROLLBACK", "SAVE", "USE", "BACKUP", "RESTORE",
+        "DUMP", "LOAD", "DBCC", "KILL", "SHUTDOWN", "RECONFIGURE", "CHECKPOINT", "REVERT", "WAITFOR", "WRITETEXT", "UPDATETEXT", "TRIGGER",
+        "BULK", "OPEN", "CLOSE", "DEALLOCATE", "IF", "WHILE", "GOTO", "RETURN", "PRINT", "RAISERROR", "THROW", "SEND", "RECEIVE",
+        "OPENROWSET", "OPENQUERY", "OPENDATASOURCE"};
+    string word, before;
+    bool started = false;
+    // Neither a comment nor a letter of another script has a place out here.
+    for (idx_t i = 0; i < sql.size();) {
+        const char c = sql[i];
+        const char after = i + 1 < sql.size() ? sql[i + 1] : 0;
+        if (c == '\'' || c == '"' || c == '[') {
+            const char close = c == '[' ? ']' : c;
+            for (i++;; i++) {
+                if (i >= sql.size()) return false;
+                if (sql[i] != close) continue;
+                if (i + 1 >= sql.size() || sql[i + 1] != close) break;
+                i++;
+            }
+            i++;
+            before.clear();
+            continue;
+        }
+        if (static_cast<unsigned char>(c) > 126 || (c < 32 && c != '\n' && c != '\r' && c != '\t') || c == ';' ||
+            (c == '-' && after == '-') || (c == '/' && after == '*')) return false;
+        const auto letter = [](char x) { return StringUtil::CharacterIsAlpha(x) || x == '_' || x == '@' || x == '#' || x == '$'; };
+        if (StringUtil::CharacterIsDigit(c)) {
+            // 1INSERT is a number and a word. Nobody needs to write that.
+            while (i < sql.size() && StringUtil::CharacterIsDigit(sql[i])) i++;
+            idx_t end = i;
+            while (end < sql.size() && (letter(sql[end]) || StringUtil::CharacterIsDigit(sql[end]))) end++;
+            const auto tail = StringUtil::Upper(sql.substr(i, end - i));
+            for (const auto &name : refused) if (tail.find(name) != string::npos) return false;
+            i = end;
+            continue;
+        }
+        if (!letter(c)) {
+            if (!started && c != '(' && !StringUtil::CharacterIsSpace(c)) return false;
+            i++;
+            continue;
+        }
+        idx_t end = i;
+        while (end < sql.size() && (letter(sql[end]) || StringUtil::CharacterIsDigit(sql[end]))) end++;
+        word = StringUtil::Upper(sql.substr(i, end - i));
+        i = end;
+        if (!started && word != "SELECT" && word != "WITH") return false;
+        started = true;
+        if (refused.count(word) || (before == "NEXT" && word == "VALUE")) return false;
+        before = word;
+    }
+    return started;
+}
+
+// These send T-SQL as it is, also on a read-only attachment. The extension
+// uses them itself, to let the server work out totals and joins.
+std::map<string, table_function_bind_t> mssql_binds;
+
+unique_ptr<FunctionData> guarded_mssql(ClientContext &ctx, TableFunctionBindInput &input, vector<LogicalType> &types,
+                                       vector<Identifier> &names) {
+    const auto known = mssql_binds.find(input.table_function.GetName().GetIdentifierName());
+    if (known == mssql_binds.end() || input.inputs.size() < 2 || input.inputs[1].IsNull() || !tsql_only_selects(input.inputs[1].ToString()))
+        throw PermissionException("PondPilot only reads from SQL Server. Use a single SELECT here.");
+    return known->second(ctx, input, types, names);
+}
+}
+
+bool pond_guard_mssql(duckdb_connection conn) {
+    try {
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        // It gives up on a query after 30 seconds. Here the user cancels.
+        set_global(ctx, "mssql_query_timeout", Value::BIGINT(0));
+        set_global(ctx, "mssql_connection_limit", Value::BIGINT(16));
+        // Otherwise a column is an MSSQL_VARCHAR(80) where others are a VARCHAR.
+        set_global(ctx, "mssql_catalog_native_types", Value::BOOLEAN(false));
+        ctx.RunFunctionInTransaction([&] {
+            auto &catalog = Catalog::GetSystemCatalog(ctx);
+            vector<reference<TableFunctionCatalogEntry>> found;
+            // A later version of the extension can have more of them.
+            catalog.GetSchema(ctx, DEFAULT_SCHEMA).Scan(ctx, CatalogType::TABLE_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
+                const auto name = entry.name.GetIdentifierName();
+                if (entry.type == CatalogType::TABLE_FUNCTION_ENTRY && StringUtil::StartsWith(name, "mssql_") &&
+                    name != "mssql_catalog_scan" && name != "mssql_pool_stats")
+                    found.push_back(entry.Cast<TableFunctionCatalogEntry>());
+            });
+            for (auto &entry : found) {
+                const auto name = entry.get().name;
+                TableFunctionSet set(name);
+                for (const auto &known : entry.get().functions.functions) {
+                    TableFunction function(*known);
+                    if (function.bind != guarded_mssql && StringUtil::StartsWith(name.GetIdentifierName(), "mssql_scan"))
+                        mssql_binds[name.GetIdentifierName()] = function.bind;
+                    function.bind = guarded_mssql;
+                    set.AddFunction(function);
+                }
+                CreateTableFunctionInfo info(std::move(set));
+                info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+                catalog.CreateTableFunction(ctx, info);
+            }
+            if (!mssql_binds.count("mssql_scan")) throw InternalException("Missing query function");
+        });
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool pond_guard_warehouse(duckdb_connection conn, const char *kind, const char *authorities) {
@@ -540,9 +674,7 @@ bool pond_guard_warehouse(duckdb_connection conn, const char *kind, const char *
         const bool snowflake = !std::strcmp(kind, "snowflake");
         // Its HTTP client does not find the certificates of the system.
         if (!snowflake && *authorities) {
-            ExtensionOption option;
-            if (!DBConfig::GetConfig(ctx).TryGetExtensionOption("dbx_ca_cert", option)) return false;
-            PhysicalSet::SetExtensionVariable(ctx, "dbx_ca_cert", option, SetScope::GLOBAL, Value(authorities));
+            set_global(ctx, "dbx_ca_cert", Value(authorities));
         }
         ctx.RunFunctionInTransaction([&] {
             auto &catalog = Catalog::GetSystemCatalog(ctx);
@@ -640,11 +772,13 @@ FROM information_schema.key_column_usage k WHERE k.table_schema NOT IN ('mysql',
 ORDER BY k.table_schema, k.table_name, k.constraint_name, k.ordinal_position)";
 
 // Optional. A user without access to them still gets the tables.
-vector<ServerLink> server_keys(Connection &connection, const string &catalog, bool mysql, vector<ServerObject> &objects) {
+vector<ServerLink> server_keys(Connection &connection, const string &catalog, const string &kind, vector<ServerObject> &objects) {
     vector<ServerLink> links;
-    auto result = connection.Query(string("SELECT * FROM ") + (mysql ? "mysql" : "postgres") + "_query(" + Value(catalog).ToSQLString() +
-                                   ", " + Value(mysql ? MYSQL_KEYS : POSTGRES_KEYS).ToSQLString() + ")");
-    if (result->HasError() || result->ColumnCount() != 8) return links;
+    const bool mssql = kind == "mssql";
+    const auto sql = mssql ? MSSQL_KEYS : kind == "mysql" ? MYSQL_KEYS : POSTGRES_KEYS;
+    auto result = connection.Query("SELECT * FROM " + kind + (mssql ? "_scan(" : "_query(") + Value(catalog).ToSQLString() +
+                                   ", " + Value(sql).ToSQLString() + ")");
+    if (result->HasError() || result->ColumnCount() < 8) return links;
     std::map<std::pair<string, string>, ServerObject *> known;
     for (auto &object : objects) known[{object.schema, object.name}] = &object;
     const auto &rows = result->Collection();
@@ -659,7 +793,8 @@ vector<ServerLink> server_keys(Connection &connection, const string &catalog, bo
         }
         for (auto &field : object->second->fields) {
             if (field.label != cell[2]) continue;
-            if (cell[3] == "p") field.pk = true;
+            if (cell[3] == "n") field.required = true;
+            else if (cell[3] == "p") field.pk = true;
             else if (cell[7] == "1") field.uq = true;
         }
     }
@@ -786,7 +921,7 @@ bool pond_list_server(duckdb_connection conn, const char *alias, const char *sec
         vector<ServerLink> links;
         if (kind == "snowflake" || kind == "databricks") {
             list_warehouse(connection, kind == "snowflake", alias, secret, warehouse_database(ctx, secret), spaces, objects);
-        } else links = server_keys(connection, alias, kind == "mysql", objects);
+        } else links = server_keys(connection, alias, kind, objects);
         connection.BeginTransaction();
         try {
             forget_server(connection, alias);

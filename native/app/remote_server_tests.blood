@@ -164,3 +164,55 @@ test "server tables open with a limit and local ones in full" {
     assert object_sql(s, "shop.sales.orders") == "SELECT *\nFROM shop.sales.orders\nLIMIT 10000"
     assert object_sql(s, "pondpilot.main.orders") == "SELECT *\nFROM pondpilot.main.orders"
 }
+
+test "SQL Server connects by host, port or instance and only with a database" {
+    let d = server_clean(RemoteSource { kind: "mssql", host: " db.example.com ", user: "reader", database: "Sales 2026", remember: true })
+    assert d.ssl == "require" && d.alias == "sales_2026" && server_validate(d, RemoteInput {}).is_empty()
+    let plan = server_plan(d)
+    assert plan.target == "mssql://db.example.com:1433/Sales 2026"
+    assert plan.create.contains("HOST 'db.example.com', PORT 1433, DATABASE 'Sales 2026', USER 'reader', PASSWORD $1")
+    assert plan.create.contains("USE_ENCRYPT true, TRUST_SERVER_CERTIFICATE true") && !plan.create.contains("$2")
+    assert plan.attach == "ATTACH '' AS \"sales_2026\" (TYPE mssql, SECRET 'pond_remote_sales_2026', READ_ONLY, HIDDEN true)"
+    let named = server_clean(RemoteSource { kind: "mssql", host: "OFFICE\\SQLEXPRESS", user: "reader", database: "master" })
+    assert named.alias == "mssql" && server_validate(named, RemoteInput {}).is_empty()
+    assert server_plan(named).create.contains("HOST 'OFFICE\\SQLEXPRESS', DATABASE") && server_target(named) == "mssql://OFFICE:0/master"
+    // The port alone finds the instance, and the client would only warn.
+    named.port = "1450"
+    assert server_plan(named).create.contains("HOST 'OFFICE', PORT 1450,") && server_target(named) == "mssql://OFFICE:1450/master"
+    for host in ["OFFICE\\", "\\SQL", "OFFICE\\A\\B", "OFFICE\\A B", "OFFICE\\AN_INSTANCE_WITH_A_LONG_NAME"] {
+        assert !server_host_valid(RemoteSource { kind: "mssql", host: host.clone() })
+    }
+    assert !server_host_valid(RemoteSource { kind: "postgres", host: "OFFICE\\SQL" })
+    assert server_validate(RemoteSource { ssl: "require", database: "", ..d.clone() }, RemoteInput {}) == "Enter the database name."
+    // Only Microsoft's own hosts are sure to have a certificate that checks out.
+    for host in ["shop.database.windows.net", "Shop.DATABASE.windows.net", "x.datawarehouse.fabric.microsoft.com"] {
+        let azure = server_clean(RemoteSource { kind: "mssql", host: host.clone(), user: "u", database: "d" })
+        assert azure.ssl == "verify" && server_plan(azure).create.contains("TRUST_SERVER_CERTIFICATE false")
+    }
+    let plain = server_clean(RemoteSource { kind: "mssql", host: "localhost", user: "u", database: "d", ssl: "off", ca: "/a.pem" })
+    assert plain.ca.is_empty() && server_plan(plain).create.contains("USE_ENCRYPT false")
+}
+
+test "connection strings of SQL Server fill in the form in all three spellings" {
+    let azure = server_url("Server=tcp:shop.database.windows.net,1433;Initial Catalog=sales;Persist Security Info=False;User ID=reader;Password={a;b}}c=};MultipleActiveResultSets=False;Encrypt=True;TrustServerCertificate=False;Connection Timeout=30;")
+    assert azure is .Some(a) && a.source.kind == "mssql" && a.source.host == "shop.database.windows.net" && a.source.port == "1433"
+    assert azure is .Some(a) && a.source.database == "sales" && a.source.user == "reader" && a.password == "a;b}c=" && a.source.ssl == "verify"
+    let local = server_url("Data Source=.\\SQLEXPRESS; Database = shop ;uid=sa;pwd=\"with \"\"quotes\"\"\";TrustServerCertificate=yes")
+    assert local is .Some(a) && a.source.database == "shop" && a.source.user == "sa" && a.password == "with \"quotes\"" && a.source.ssl == "require"
+    let url = server_url("sqlserver://reader:p%40ss@db.example.com:1444/shop?encrypt=false")
+    assert url is .Some(a) && a.source.kind == "mssql" && a.source.port == "1444" && a.source.database == "shop" && a.password == "p@ss" && a.source.ssl == "off"
+    let jdbc = server_url("jdbc:sqlserver://db.example.com\\SHOP:1444;databaseName=shop;user=reader;password=secret;encrypt=true;trustServerCertificate=true")
+    assert jdbc is .Some(a) && a.source.host == "db.example.com\\SHOP" && a.source.port == "1444" && a.source.database == "shop" && a.password == "secret" && a.source.ssl == "require"
+    for text in ["Server=", "server", "jdbc:sqlserver:", "Server;Database=x", "Server=\"", "Password=x;Server=db"] { assert server_url(text).is_none() }
+    let r = RemoteState { open: true, draft: RemoteSource { kind: "mssql", auth: "password" } }
+    server_paste(mut r, "Server=db;Database=shop;User Id=reader;Password=secret-word")
+    assert r.draft.host == "db" && r.input.secret == "secret-word" && !std.json.encode(r.draft).contains("secret-word")
+    let s = State {}
+    assert remote_statement(mut s, "ATTACH 'Server=db.example.com,1444;Database=shop;User Id=reader' AS live (TYPE mssql)")
+    assert s.remote.draft.kind == "mssql" && s.remote.draft.host == "db.example.com" && s.remote.draft.port == "1444" && s.remote.draft.alias == "live"
+    assert remote_statement(mut s, "ATTACH 'mssql://reader@db.example.com/shop' AS live") && s.remote.draft.kind == "mssql"
+    let open = "ATTACH 'Server=db;Database=shop;User Id=reader;Password=hidden-word' AS live (TYPE mssql)"
+    assert remote_sensitive_sql(open) && remote_statement(mut s, open)
+    assert s.remote.input.secret.is_empty() && !std.json.encode(s.remote.draft).contains("hidden-word")
+    assert remote_sensitive_sql("ATTACH 'Server=db;Uid=reader;Pwd=hidden-word' AS live (TYPE mssql)")
+}

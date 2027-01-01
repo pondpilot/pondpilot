@@ -80,6 +80,8 @@ bool pond_list_server(duckdb_connection conn, const char *alias, const char *sec
 // service has read-only transactions. Call this after loading an extension.
 // From then on both take a single SELECT only.
 bool pond_guard_warehouse(duckdb_connection conn, const char *kind, const char *authorities);
+// The same for the functions of SQL Server's extension.
+bool pond_guard_mssql(duckdb_connection conn);
 bool pond_forget_server(duckdb_connection conn, const char *alias);
 bool pond_guard_client(duckdb_connection conn, duckdb_connection owner, const char *managed);
 bool pond_track_result(duckdb_connection conn, bool enabled);

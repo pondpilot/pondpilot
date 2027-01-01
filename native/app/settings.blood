@@ -65,7 +65,7 @@ priv fn settings_matches(section: SettingsSection, query: str, disabled: [str]) 
         .Appearance => "theme light dark system color scheme"
         .Editor => "appearance font size weight text style light regular semibold bold high contrast format on run sql formatting wrap minimap lines height query selection current statement reset editor preferences"
         .Lint => "appearance lint rules disabled re-enable severity filter errors warnings all suggestions diagnostics"
-        .Extensions => "remote databases connectors network cloud postgres postgresql mysql snowflake databricks motherduck sqlite iceberg ducklake quack download"
+        .Extensions => "remote databases connectors network cloud postgres postgresql mysql mssql sql server azure snowflake databricks motherduck sqlite iceberg ducklake quack download"
         .Storage => "export all queries zip archive clear app data reset delete database storage size persistent checkpoint"
         .Help => "documentation docs github issues support feedback report a bug request a feature release notes what's new privacy"
     }

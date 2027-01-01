@@ -434,7 +434,7 @@ static char *extension_folder(void) {
 
 static const char *const extensions[] = {
     "httpfs", "avro", "iceberg", "ducklake", "quack", "motherduck", "sqlite_scanner",
-    "postgres_scanner", "mysql_scanner", "snowflake", "databricks"
+    "postgres_scanner", "mysql_scanner", "mssql", "snowflake", "databricks"
 };
 #define EXTENSION_COUNT (sizeof(extensions) / sizeof(*extensions))
 #define EXTENSION_PATH "/v2.0.1/" POND_PLATFORM "/%s.duckdb_extension"

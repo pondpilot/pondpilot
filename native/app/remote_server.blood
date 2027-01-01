@@ -1,9 +1,9 @@
 namespace pond
 
 // Everything that is attached as a server: read-only, hidden from DuckDB's own
-// lists, and with an own list of its tables. Postgres, MySQL (also MariaDB) and
-// the two warehouses.
-priv fn remote_server(kind: str) -> bool { kind is "postgres" | "mysql" || remote_warehouse(kind) }
+// lists, and with an own list of its tables. Postgres, MySQL (also MariaDB),
+// SQL Server and the two warehouses.
+priv fn remote_server(kind: str) -> bool { kind is "postgres" | "mysql" | "mssql" || remote_warehouse(kind) }
 
 // The file of DuckDB's extension for a connector.
 priv fn remote_plugin(kind: str) -> str {
@@ -11,13 +11,14 @@ priv fn remote_plugin(kind: str) -> str {
 }
 
 priv fn server_port(d: RemoteSource) -> str {
-    if !d.port.is_empty() { d.port.clone() } else if d.kind == "mysql" { "3306" } else { "5432" }
+    if !d.port.is_empty() { return d.port.clone() }
+    match d.kind { "mysql" => "3306", "mssql" => "1433", _ => "5432" }
 }
 
 // Postgres can also listen on a socket file, in a folder of this computer.
 priv fn server_socket(d: RemoteSource) -> bool { d.kind == "postgres" && d.host.starts_with("/") }
 
-priv fn server_local(d: RemoteSource) -> bool { server_socket(d) || remote_local(d.host) || d.host == "::1" }
+priv fn server_local(d: RemoteSource) -> bool { server_socket(d) || remote_local(server_machine(d)) || d.host == "::1" }
 
 priv fn server_ipv6(host: str) -> bool {
     if !host.contains(":") { return false }
@@ -27,17 +28,42 @@ priv fn server_ipv6(host: str) -> bool {
     true
 }
 
+// SQL Server can run more than once on a host, as HOST\NAME. Each instance has
+// a port of its own, which the client looks up, unless the user enters one.
+priv fn server_instance(d: RemoteSource) -> str {
+    let cut = d.host.find("\\") ?? d.host.len()
+    if d.kind != "mssql" || cut == d.host.len() { "" } else { d.host[cut + 1..].clone() }
+}
+
+priv fn server_machine(d: RemoteSource) -> str {
+    if d.kind != "mssql" { return d.host.clone() }
+    d.host[..d.host.find("\\") ?? d.host.len()].clone()
+}
+
 priv fn server_host_valid(d: RemoteSource) -> bool {
     if server_socket(d) { return remote_clean_path(d.host) }
+    if server_machine(d).len() < d.host.len() {
+        let name = server_instance(d)
+        if name.is_empty() || name.len() > 16 { return false }
+        for c in name.chars() {
+            if !((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 36 || c == 35) { return false }
+        }
+        return server_host_valid(RemoteSource { kind: d.kind.clone(), host: server_machine(d) })
+    }
     server_ipv6(d.host) || (!d.host.contains(":") && remote_host_valid(d.host))
 }
 
 // A new connection is encrypted unless it stays on this computer. MySQL's
 // client has no mode that insists on encryption without checking the
 // certificate. It would quietly go on without, so "required" exists only for
-// Postgres, and MySQL starts with the check.
+// Postgres, and MySQL starts with the check. SQL Server always has a
+// certificate, but only Microsoft's own hosts are sure to have a known one.
 priv fn server_ssl(d: RemoteSource) -> str {
     if !d.ssl.is_empty() { return d.ssl.clone() }
+    if d.kind == "mssql" {
+        let host = flowscope.lower(d.host)
+        return if host.ends_with(".database.windows.net") || host.ends_with(".fabric.microsoft.com") { "verify" } else { "require" }
+    }
     if server_local(d) { "off" } else if d.kind == "mysql" { "verify" } else { "require" }
 }
 
@@ -52,7 +78,7 @@ priv fn server_clean(source: RemoteSource) -> RemoteSource {
         ssl: source.ssl.clone(), remember: source.remember
     }
     d.ssl = server_ssl(d)
-    if d.ssl == "verify" { d.ca = source.ca.trim() }
+    if d.ssl == "verify" && d.kind != "mssql" { d.ca = source.ca.trim() }
     d.alias = if source.alias.trim().is_empty() { server_suggest_alias(d) } else { source.alias.trim() }
     move d
 }
@@ -64,7 +90,7 @@ priv fn server_validate(d: RemoteSource, input: RemoteInput) -> str {
     for c in d.port.chars() { if c < 48 || c > 57 { return "Enter a port between 1 and 65535." } }
     let port = std.num.parse_u64(server_port(d)) ?? 0
     if port == 0 || port > 65535 { return "Enter a port between 1 and 65535." }
-    if d.database.is_empty() && d.kind == "postgres" { return "Enter the database name." }
+    if d.database.is_empty() && d.kind is "postgres" | "mssql" { return "Enter the database name." }
     if d.user.is_empty() { return "Enter the user name." }
     for value in [d.database.clone(), d.user.clone(), d.ca.clone(), input.secret.clone()] {
         if !remote_printable(value) { return "The fields cannot contain line breaks or control characters." }
@@ -76,13 +102,27 @@ priv fn server_validate(d: RemoteSource, input: RemoteInput) -> str {
 
 // Names the server, without the user. The driver reads the address from here.
 priv fn server_target(d: RemoteSource) -> str {
-    let host = if server_socket(d) { "" } else if d.host.contains(":") { "[${d.host}]" } else { d.host.clone() }
-    let address = if host.is_empty() { "" } else { "$host:${server_port(d)}" }
+    let host = if server_socket(d) { "" } else if d.host.contains(":") { "[${d.host}]" } else { server_machine(d) }
+    let port = if d.port.is_empty() && !server_instance(d).is_empty() { "0" } else { server_port(d) }
+    let address = if host.is_empty() { "" } else { "$host:$port" }
     "${d.kind}://$address/${d.database}"
+}
+
+priv fn server_mssql_plan(d: RemoteSource) -> RemotePlan {
+    let name = "pond_remote_${d.alias}"
+    let named = d.port.is_empty() && !server_instance(d).is_empty()
+    let secret = "TYPE mssql, HOST ${remote_literal(if named { d.host.clone() } else { server_machine(d) })}"
+    if !named { secret.push(", PORT ${server_port(d)}") }
+    secret.push(", DATABASE ${remote_literal(d.database)}, USER ${remote_literal(d.user)}, PASSWORD $1, APPLICATION_NAME 'PondPilot'")
+    secret.push(", USE_ENCRYPT ${d.ssl != "off"}, TRUST_SERVER_CERTIFICATE ${d.ssl == "require"}")
+    RemotePlan { kind: d.kind.clone(), target: server_target(d)
+        create: "CREATE TEMPORARY SECRET ${sql_name(name)} IN pondpilot ($secret)"
+        attach: "ATTACH '' AS ${sql_name(d.alias)} (TYPE mssql, SECRET ${remote_literal(name)}, READ_ONLY, HIDDEN true)" }
 }
 
 // The driver binds the password as $1 and the certificate file as $2.
 priv fn server_plan(d: RemoteSource) -> RemotePlan {
+    if d.kind == "mssql" { return server_mssql_plan(d) }
     let postgres = d.kind == "postgres"
     let name = "pond_remote_${d.alias}"
     let secret = "TYPE ${d.kind}, HOST ${remote_literal(d.host)}, PORT '${server_port(d)}', USER ${remote_literal(d.user)}, PASSWORD $1"
@@ -130,6 +170,83 @@ priv fn server_unescape(text: str) -> str {
     std.text.from_utf8_slice(out.view_of()) ?? ""
 }
 
+// How Microsoft's clients name the encryption. Without a word about the
+// certificate they check it.
+priv fn server_option(mut d: RemoteSource, key: str, value: str) {
+    let yes = value is "true" | "yes" | "1" | "strict" | "mandatory"
+    if key == "encrypt" { if !yes { d.ssl = "off" } else if d.ssl.is_empty() { d.ssl = "verify" } }
+    if key == "trustservercertificate" && yes && d.ssl != "off" { d.ssl = "require" }
+}
+
+priv fn server_pairs_start(lower: str) -> bool {
+    for name in ["server=", "data source=", "address=", "addr="] { if lower.starts_with(name) { return true } }
+    false
+}
+
+// The connection strings of .NET and the Azure portal, as in
+// Server=tcp:host,1433;Initial Catalog=sales;User ID=reader;Password={a;b};
+priv fn server_pairs(text: str) -> Option<ServerUrl> {
+    let d = RemoteSource { kind: "mssql", auth: "password" }
+    let password = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let equal = text.find_from("=", i) ?? text.len()
+        if equal == text.len() { break }
+        let key = flowscope.lower(text[i..equal].trim()).replace(" ", "")
+        i = equal + 1
+        while i < text.len() && text.byte(i) == ' ' { i += 1 }
+        let open = if i < text.len() { text.byte(i) } else { ';' }
+        let value = ""
+        if open == '"' || open == '\'' || open == '{' {
+            let close = if open == '{' { "}" } else if open == '"' { "\"" } else { "'" }
+            i += 1
+            while i < text.len() {
+                let end = text.find_from(close, i) ?? text.len()
+                value.push(text[i..end])
+                i = end + 1
+                if i >= text.len() || text.byte(i) != close.byte(0) { break }
+                value.push(close)
+                i += 1
+            }
+            i = (text.find_from(";", if i < text.len() { i } else { text.len() }) ?? text.len()) + 1
+        } else {
+            let end = text.find_from(";", i) ?? text.len()
+            value = text[i..end].trim()
+            i = end + 1
+        }
+        match key {
+            "server" | "datasource" | "address" | "addr" => server_address(mut d, value)
+            "database" | "initialcatalog" | "databasename" => d.database = move value
+            "userid" | "uid" | "user" | "username" => d.user = move value
+            "password" | "pwd" => password = move value
+            _ => server_option(mut d, key, flowscope.lower(value))
+        }
+    }
+    if d.host.is_empty() { return .None }
+    .Some(ServerUrl { source: move d, password: move password })
+}
+
+// tcp:host\instance,port
+priv fn server_address(mut d: RemoteSource, value: str) {
+    let text = value.clone()
+    if flowscope.lower(text).starts_with("tcp:") { text = text[4..].trim() }
+    let comma = text.find(",") ?? text.len()
+    if comma < text.len() { d.port = text[comma + 1..].trim() }
+    d.host = text[..comma].trim()
+    if d.host is "." | "(local)" { d.host = "localhost" }
+}
+
+// sqlserver://host\instance:port;databaseName=sales;user=reader
+priv fn server_jdbc(text: str) -> Option<ServerUrl> {
+    let start = (text.find("://") ?? text.len()) + 3
+    if start >= text.len() { return .None }
+    let end = text.find_from(";", start) ?? text.len()
+    let address = text[start..end].clone()
+    let colon = address.find(":") ?? address.len()
+    let port = if colon < address.len() { ",${address[colon + 1..]}" } else { "" }
+    server_pairs("server=${address[..colon]}$port${text[end..]}")
+}
+
 // Hosting services hand out a URL with everything in it. The password goes
 // straight to the private input, and never into a field or a saved setting.
 priv struct ServerUrl { source: RemoteSource, password: str }
@@ -139,10 +256,14 @@ priv fn server_url(text: str) -> Option<ServerUrl> {
     for quote in ["\"", "'", "`"] {
         if raw.len() > 2 && raw.starts_with(quote) && raw.ends_with(quote) { raw = raw[1..raw.len() - 1].clone() }
     }
+    let scheme = flowscope.lower(raw)
+    if scheme.starts_with("jdbc:sqlserver:") { return server_jdbc(raw[5..].clone()) }
+    if server_pairs_start(scheme) { return server_pairs(raw) }
     let cut = raw.find("://") ?? 0
     let kind = match flowscope.lower(raw[..cut].clone()) {
         "postgres" | "postgresql" => "postgres"
         "mysql" | "mariadb" => "mysql"
+        "mssql" | "sqlserver" => "mssql"
         _ => return .None
     }
     let rest = raw[cut + 3..].clone()
@@ -182,7 +303,7 @@ priv fn server_url(text: str) -> Option<ServerUrl> {
                 "require" | "required" => if d.kind == "mysql" { "verify" } else { "require" }
                 _ => ""
             }
-        }
+        } else if d.kind == "mssql" { server_option(mut d, key, value) }
     }
     if d.host.is_empty() { return .None }
     .Some(ServerUrl { source: move d, password: move password })
@@ -190,7 +311,7 @@ priv fn server_url(text: str) -> Option<ServerUrl> {
 
 // A name for queries: the database, unless every project calls it that.
 priv fn server_suggest_alias(d: RemoteSource) -> str {
-    let common = remote_one(flowscope.lower(d.database), ["", "postgres", "postgresdb", "mysql", "db", "defaultdb", "neondb", "main", "data"])
+    let common = remote_one(flowscope.lower(d.database), ["", "postgres", "postgresdb", "mysql", "db", "defaultdb", "neondb", "main", "data", "master"])
     let base = if common { d.kind.clone() } else { flowscope.lower(d.database) }
     let out = ""
     for c in base.chars() {
@@ -202,7 +323,8 @@ priv fn server_suggest_alias(d: RemoteSource) -> str {
 
 priv fn server_paste(mut r: RemoteState, text: str) {
     let .Some(found) = server_url(text) else {
-        remote_alert(mut r, "The clipboard has no connection URL such as postgres://user:password@host:5432/database.", true)
+        remote_alert(mut r, if r.draft.kind == "mssql" { "The clipboard has no connection string such as Server=host,1433;Database=sales;User ID=reader;Password=…" }
+            else { "The clipboard has no connection URL such as postgres://user:password@host:5432/database." }, true)
         return
     }
     let url = found

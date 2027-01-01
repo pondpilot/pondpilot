@@ -131,7 +131,7 @@ priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
             help_line(mut v, p, "intro", "Analyze files and databases on your computer with DuckDB.")
             inset(mut v, "space", 4.0)
             for item in ["Open files and folders. PondPilot reads them where they are.",
-                "Connect Postgres, MySQL, Snowflake, Databricks and more, and join them with your files.",
+                "Connect Postgres, MySQL, SQL Server, Snowflake and more, and join them with your files.",
                 "Write SQL or PRQL, compare two tables, and make charts from any result.",
                 "Press ${shortcut_label("Ctrl K")} to find commands, queries and data."] {
                 v.text_box(item, item, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))

@@ -184,6 +184,7 @@ DESKTOP = {
     "remote-quack": heading("Quack"),
     "remote-postgres": heading("Postgres"),
     "remote-mysql": heading("MySQL"),
+    "remote-mssql": heading("SQL Server"),
     "remote-snowflake": heading("Snowflake"),
     "remote-databricks": heading("Databricks"),
     "remove-source": button("Remove"),

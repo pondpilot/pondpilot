@@ -36,12 +36,22 @@ static uint32_t settle(uint64_t h) {
 static uint64_t login(Login l) {
     const bool pg = !strcmp(l.kind, "postgres"), verify = strstr(l.ssl, "verify") != NULL;
     char secret[800], attach[400], target[200];
+    snprintf(target, sizeof(target), "%s://localhost:%s/%s", l.kind, l.port, l.database);
+    if (!strcmp(l.kind, "mssql")) {
+        // The port can be the name of an instance, whose port the client finds.
+        const bool named = *l.port == '\\';
+        if (named) snprintf(target, sizeof(target), "mssql://localhost:0/%s", l.database);
+        snprintf(secret, sizeof(secret), "CREATE TEMPORARY SECRET pond_remote_probe IN pondpilot (TYPE mssql, HOST 'localhost%s%s, "
+                 "DATABASE '%s', USER '%s', PASSWORD $1, USE_ENCRYPT %s, TRUST_SERVER_CERTIFICATE %s)", named ? l.port : "', PORT ", named ? "'" : l.port, l.database, l.user,
+                 strcmp(l.ssl, "off") ? "true" : "false", strcmp(l.ssl, "require") ? "false" : "true");
+        snprintf(attach, sizeof(attach), "ATTACH '' AS probe (TYPE mssql, SECRET 'pond_remote_probe', READ_ONLY, HIDDEN true)");
+        return pond_remote_begin(db, l.test, l.kind, "probe", target, "", "", secret, attach, l.password, "", "", "", 0);
+    }
     snprintf(secret, sizeof(secret), "CREATE TEMPORARY SECRET pond_remote_probe IN %s (TYPE %s, HOST 'localhost', PORT '%s', "
              "USER '%s', PASSWORD $1, DATABASE '%s', %s '%s'%s%s)", pg ? "pondpilot" : "memory", l.kind, l.port, l.user, l.database, pg ? "SSLMODE" : "SSL_MODE", l.ssl,
              verify ? pg ? ", SSLROOTCERT $2" : ", SSL_CA $2" : "", pg ? ", CONNECT_TIMEOUT '8'" : "");
     snprintf(attach, sizeof(attach), "ATTACH '%s' AS probe (TYPE %s, SECRET 'pond_remote_probe', READ_ONLY, HIDDEN true%s)",
              pg ? "" : "connect_timeout=8", l.kind, pg ? "" : ", SCHEMA 'sales'");
-    snprintf(target, sizeof(target), "%s://localhost:%s/%s", l.kind, l.port, l.database);
     return pond_remote_begin(db, l.test, l.kind, "probe", target, l.ca, "", secret, attach, l.password, "", "", "", 0);
 }
 
@@ -145,15 +155,132 @@ static void failures(const char *kind, const char *port, const char *other) {
     }
 }
 
+// Stands in for the SQL Server Browser, which tells the port of an instance.
+static void *browser(void *arg) {
+    const int fd = socket(AF_INET6, SOCK_DGRAM, 0), both = 0;
+    // localhost can be either address.
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &both, sizeof(both));
+    struct sockaddr_in6 at = { .sin6_family = AF_INET6, .sin6_port = htons(1434) }, from;
+    socklen_t size = sizeof(from);
+    char question[64], answer[200];
+    if (bind(fd, (struct sockaddr *)&at, sizeof(at))) { perror("UDP port 1434"); abort(); }
+    atomic_store((atomic_bool *)((const char **)arg)[1], true);
+    const ssize_t n = recvfrom(fd, question, sizeof(question) - 1, 0, (struct sockaddr *)&from, &size);
+    assert(n > 1 && question[0] == 4 && !memcmp(question + 1, "SHOP", 4));
+    const int length = snprintf(answer + 3, sizeof(answer) - 3, "ServerName;localhost;InstanceName;SHOP;IsClustered;No;Version;16.0.1000.6;tcp;%s;;", ((const char **)arg)[0]);
+    answer[0] = 5;
+    answer[1] = (char)length;
+    answer[2] = 0;
+    assert(sendto(fd, answer, (size_t)length + 3, 0, (struct sockaddr *)&from, size) == length + 3);
+    close(fd);
+    return NULL;
+}
+
+static void instance(const char *port) {
+    const Login shop = {"mssql", "\\SHOP", "sales", "reader", PASSWORD, "require", "", false};
+    uint64_t h = login(shop);
+    uint32_t code = settle(h);
+    if (code != REMOTE_INSTANCE) { fprintf(stderr, "An unknown instance returned %u\n", code); abort(); }
+    pond_remote_close(h);
+    atomic_bool ready = false;
+    const void *data[] = {port, &ready};
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, browser, data));
+    while (!atomic_load(&ready)) usleep(1000);
+    h = login(shop);
+    code = settle(h);
+    if (code != REMOTE_OK) { fprintf(stderr, "An instance returned %u\n", code); abort(); }
+    pthread_join(thread, NULL);
+    expect(a, "SELECT count(*) FROM probe.sales.customers", "100", NULL);
+    assert(pond_start(a, "", "SELECT count(*) FROM probe.sales.orders x, probe.sales.orders y, probe.sales.orders z WHERE x.amount * y.amount > z.amount", "", 0, false, 0, 32));
+    usleep(300000);
+    pond_cancel(a);
+    for (int i = 0; i < 3500 && !pond_ready(a); i++) usleep(1000);
+    assert(pond_ready(a));
+    expect(a, "SELECT count(*) FROM probe.sales.customers", "100", NULL);
+    assert(pond_remote_again(h, true) && settle(h) == REMOTE_OK);
+    pond_remote_close(h);
+}
+
+// The system does not know the authority of the test, so this server can only
+// pass the check in the app of a user who installed it.
+static void failures_mssql(const char *port, const char *other) {
+    const struct { Login login; uint32_t code; } cases[] = {
+        {{"mssql", port, "sales", "reader", "wrong", "require", "", true}, REMOTE_AUTH},
+        {{"mssql", port, "sales", "nobody", "wrong", "require", "", true}, REMOTE_AUTH},
+        {{"mssql", port, "missing", "reader", PASSWORD, "require", "", true}, REMOTE_DATABASE},
+        {{"mssql", "1", "sales", "reader", PASSWORD, "require", "", true}, REMOTE_NETWORK},
+        {{"mssql", port, "sales", "reader", PASSWORD, "verify", "", true}, REMOTE_CERTIFICATE},
+        {{"mssql", port, "sales", "reader", PASSWORD, "off", "", true}, REMOTE_OK},
+        {{"mssql", port, "sales", "reader", PASSWORD, "require", "", true}, REMOTE_OK},
+        {{"mssql", other, "sales", "reader", PASSWORD, "require", "", true}, REMOTE_PROTOCOL},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        uint64_t h = login(cases[i].login);
+        uint32_t code = settle(h);
+        if (code != cases[i].code) { fprintf(stderr, "mssql case %zu returned %u\n", i, code); abort(); }
+        assert(!pond_remote_live(h));
+        pond_remote_close(h);
+    }
+}
+
+// T-SQL needs no semicolon between statements, and quoting can hide the end of
+// one. Every call here would write, if it got through.
+static void refuses_tsql(void) {
+    static const char *const calls[] = {
+        "INSERT INTO sales.untouched OUTPUT inserted.i VALUES (1)",
+        "SELECT 1 a INSERT INTO sales.untouched VALUES (1)",
+        "SELECT 1 a; INSERT INTO sales.untouched VALUES (1)",
+        "SELECT 1INSERT INTO sales.untouched VALUES (1)",
+        "SELECT 1e0INSERT INTO sales.untouched VALUES (1)",
+        "SELECT 0x1INSERT INTO sales.untouched VALUES (1)",
+        "SELECT ''a''''''INSERT INTO sales.untouched VALUES (1)",
+        "SELECT 1 [a]]] INSERT INTO sales.untouched VALUES (1)",
+        "SELECT 1 \"a\"\"\" INSERT INTO sales.untouched VALUES (1)",
+        "SELECT 1 a --''\nINSERT INTO sales.untouched VALUES (1)--''",
+        "SELECT 1 a /*''*/ INSERT INTO sales.untouched VALUES (1)/*''*/",
+        "WITH x AS (SELECT 1 i) INSERT INTO sales.untouched SELECT i FROM x",
+        "(SELECT 1 a) DELETE FROM sales.customers",
+        "SELECT 1 i INTO sales.made",
+        "SELECT 1 a EXEC(''INSERT INTO sales.untouched VALUES (1)'')",
+        "SELECT 1 a EXECUTE sp_executesql N''INSERT INTO sales.untouched VALUES (1)''",
+        "SELECT 1 a IF 1 = 1 TRUNCATE TABLE sales.untouched",
+        "sp_rename ''sales.untouched'', ''touched''",
+        "SELECT NEXT VALUE FOR sales.numbers a",
+        "SELECT * FROM OPENROWSET(BULK ''/etc/passwd'', SINGLE_CLOB) a",
+    };
+    char sql[400];
+    for (size_t i = 0; i < sizeof(calls) / sizeof(*calls); i++) {
+        snprintf(sql, sizeof(sql), "FROM mssql_scan('probe', '%s')", calls[i]);
+        expect(a, sql, NULL, "only reads from SQL Server");
+        snprintf(sql, sizeof(sql), "FROM mssql_scan_unsafe('probe', '%s', columns := {'a': 'INTEGER'})", calls[i]);
+        expect(a, sql, NULL, "only reads from SQL Server");
+    }
+    expect(a, "FROM mssql_scan_params('probe', 'INSERT INTO sales.untouched OUTPUT inserted.i VALUES (@a)', {'a': 1})", NULL, "only reads");
+    expect(a, "FROM mssql_scan_params_unsafe('probe', 'INSERT INTO sales.untouched OUTPUT inserted.i VALUES (@a)', {'a': 1}, columns := {'i': 'INTEGER'})", NULL, "only reads");
+    expect(a, "FROM mssql_scan_params('probe', 'SELECT @a AS a', {'a': 1}, '@a int'', N''INSERT INTO sales.untouched VALUES (1)')", NULL, "");
+    expect(a, "FROM mssql_dml('probe', 'INSERT INTO sales.untouched VALUES (1)', kind := 'INSERT', target_schema := 'sales', target_table := 'untouched')", NULL, "only reads");
+    expect(a, "FROM query('FROM mssql_scan(''probe'', ''DELETE FROM sales.customers'')')", NULL, "only reads");
+    // What is quoted is no statement.
+    expect(a, "SELECT a FROM mssql_scan('probe', 'SELECT ''INSERT; it''''s'' AS a')", "INSERT; it's", NULL);
+    expect(a, "SELECT \"DROP\" FROM mssql_scan('probe', 'WITH [SET] AS (SELECT 7 AS [DROP]) SELECT [DROP] FROM [SET] ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY')", "7", NULL);
+    expect(a, "SELECT b FROM mssql_scan_params('probe', 'SELECT @a + 1 AS b', {'a': 1})", "2", NULL);
+    expect(a, "SELECT mssql_exec('probe', 'INSERT INTO sales.untouched VALUES (1)')", NULL, "read-only");
+    expect(a, "SELECT mssql_exec_params('probe', 'INSERT INTO sales.untouched VALUES (@a)', {'a': 1})", NULL, "read-only");
+    expect(a, "COPY (SELECT 1 AS i) TO 'probe.sales.untouched' (FORMAT bcp)", NULL, "");
+    expect(a, "DELETE FROM probe.sales.untouched", NULL, "read-only");
+    expect(a, "UPDATE probe.sales.customers SET name = 'x'", NULL, "read-only");
+}
+
 static void works(const char *kind, const char *port) {
-    const bool pg = !strcmp(kind, "postgres");
-    uint64_t h = login((Login){kind, port, pg ? "postgres" : "sales", "reader", PASSWORD, pg ? "verify-full" : "verify_identity", certificate, false});
+    const bool pg = !strcmp(kind, "postgres"), ms = !strcmp(kind, "mssql");
+    uint64_t h = login((Login){kind, port, pg ? "postgres" : "sales", "reader", PASSWORD, pg ? "verify-full" : ms ? "require" : "verify_identity", certificate, false});
     assert(settle(h) == REMOTE_OK && pond_remote_live(h) && pond_remote_catalogs(h) == 1);
     locked();
 
     describe(b);
     const uint64_t tables = listed(b, 4, "\"probe\".");
-    if (tables != (pg ? 6 : 5)) { fprintf(stderr, "%s lists %lu tables\n", kind, (unsigned long)tables); abort(); }
+    if (tables != (pg ? 6 : ms ? 7 : 5)) { fprintf(stderr, "%s lists %lu tables\n", kind, (unsigned long)tables); abort(); }
     column(b, "\"probe\".\"sales\".\"customers\"", "id", "INTEGER", "ttf");
     column(b, "\"probe\".\"sales\".\"customers\"", "email", "VARCHAR", "fft");
     column(b, "\"probe\".\"sales\".\"customers\"", "name", "VARCHAR", "ftf");
@@ -181,11 +308,19 @@ static void works(const char *kind, const char *port) {
         expect(a, "SELECT ssl::VARCHAR FROM postgres_query('probe', 'SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()')", "true", NULL);
     }
 
+    if (ms) {
+        expect(a, "SELECT concat_ws('|', u, x, b, t, m, v, n) FROM probe.dbo.kinds", "6f9619ff-8b86-d011-b42d-00c04fc964ff|<a>1</a>|\\xDE\\xAD\\xBE\\xEF|true|12.5000|42|ünï 🦆", NULL);
+        expect(a, "SELECT \"ünï\" FROM probe.\"Odd Schema\".\"Mixed \"\"Case\"\" ]Tbl\"", "ä", NULL);
+        // The server adds these up.
+        expect(a, "SELECT count(*) FROM (SELECT customer, sum(amount) FROM probe.sales.orders GROUP BY customer)", "100", NULL);
+        refuses_tsql();
+    }
+
     expect(a, "INSERT INTO probe.sales.untouched VALUES (1)", NULL, "read-only");
     expect(a, "CREATE TABLE probe.sales.made(i INT)", NULL, "read-only");
     char execute[200];
     snprintf(execute, sizeof(execute), "CALL %s_execute('probe', 'INSERT INTO sales.untouched VALUES (1)')", kind);
-    expect(a, execute, NULL, pg ? "read-only transaction" : "READ ONLY");
+    if (!ms) expect(a, execute, NULL, pg ? "read-only transaction" : "READ ONLY");
     expect(a, "SELECT count(*) FROM probe.sales.untouched", "0", NULL);
     secrets("true", 1);
     secrets("secret_string LIKE '%ss w%'", 0);
@@ -194,8 +329,10 @@ static void works(const char *kind, const char *port) {
     char owner[300];
     snprintf(owner, sizeof(owner), "CREATE TEMPORARY SECRET owner IN %s (TYPE %s, HOST '127.0.0.1', PORT '%s', USER '%s', "
              "PASSWORD 'throwaway', DATABASE '%s')", pg ? "pondpilot" : "memory", kind, port, pg ? "postgres" : "root", pg ? "postgres" : "sales");
+    if (ms) snprintf(owner, sizeof(owner), "CREATE TEMPORARY SECRET owner IN pondpilot (TYPE mssql, HOST 'localhost', PORT %s, USER 'reader', "
+                     "PASSWORD 'pa''ss w\\ord;\"1', DATABASE 'sales', TRUST_SERVER_CERTIFICATE true)", port);
     raw(owner);
-    raw(pg ? "ATTACH '' AS owner (TYPE postgres, SECRET owner, HIDDEN true)" : "ATTACH '' AS owner (TYPE mysql, SECRET owner, HIDDEN true)");
+    raw(ms ? "ATTACH '' AS owner (TYPE mssql, SECRET owner, HIDDEN true)" : pg ? "ATTACH '' AS owner (TYPE postgres, SECRET owner, HIDDEN true)" : "ATTACH '' AS owner (TYPE mysql, SECRET owner, HIDDEN true)");
     raw("DROP TABLE IF EXISTS owner.sales.later");
     assert(pond_remote_again(h, false) && settle(h) == REMOTE_OK);
     raw("CREATE TABLE owner.sales.later(i INT)");
@@ -274,7 +411,7 @@ static void frozen(const char *kind, const char *port) {
     assert(!pthread_create(&r.thread, NULL, relay, &r));
     char local[8];
     snprintf(local, sizeof(local), "%d", ntohs(at.sin_port));
-    uint64_t h = login((Login){kind, local, pg ? "postgres" : "sales", "reader", PASSWORD, pg ? "require" : "preferred", "", false});
+    uint64_t h = login((Login){kind, local, pg ? "postgres" : "sales", "reader", PASSWORD, pg || !strcmp(kind, "mssql") ? "require" : "preferred", "", false});
     assert(settle(h) == REMOTE_OK);
     expect(a, "SELECT count(*) FROM probe.sales.orders", "20000", NULL);
     atomic_store(&r.frozen, true);
@@ -321,7 +458,7 @@ static void frozen(const char *kind, const char *port) {
     assert(pond_remote_again(h, true) && settle(h) == REMOTE_OK);
     pond_remote_close(h);
     quick("Disconnect", since);
-    h = login((Login){kind, local, pg ? "postgres" : "sales", "reader", PASSWORD, pg ? "require" : "preferred", "", false});
+    h = login((Login){kind, local, pg ? "postgres" : "sales", "reader", PASSWORD, pg || !strcmp(kind, "mssql") ? "require" : "preferred", "", false});
     usleep(50000);
     since = seconds();
     pond_remote_close(h);
@@ -333,27 +470,31 @@ static void frozen(const char *kind, const char *port) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 4);
+    assert(argc == 5);
     setbuf(stdout, NULL);
-    certificate = argv[3];
+    certificate = argv[4];
     db = pond_workspace("workspace.duckdb");
     assert(db);
     a = pond_session(db);
     b = pond_session(db);
     assert(a && b);
-    const char *kinds[] = {"postgres", "mysql"};
-    for (int i = 0; i < 2; i++) {
+    const char *kinds[] = {"postgres", "mysql", "mssql"}, *only = getenv("POND_TEST_ONLY");
+    for (int i = 0; i < 3; i++) {
+        if (only && strcmp(only, kinds[i])) continue;
         printf("%s: refused, misconfigured and verified connections\n", kinds[i]);
-        failures(kinds[i], argv[1 + i], argv[2 - i]);
+        if (i == 2) { failures_mssql(argv[3], argv[1]); instance(argv[3]); }
+        else failures(kinds[i], argv[1 + i], argv[2 - i]);
         printf("%s: tables, reads, joins, refused writes, refresh and disconnect\n", kinds[i]);
         works(kinds[i], argv[1 + i]);
         printf("%s: a server that stops answering\n", kinds[i]);
         frozen(kinds[i], argv[1 + i]);
     }
-    puts("Both servers at once, closed with the workspace");
-    uint64_t h = login((Login){"postgres", argv[1], "postgres", "reader", PASSWORD, "require", "", false});
-    assert(settle(h) == REMOTE_OK);
-    pond_remote_close(h);
+    if (!only) {
+        puts("A server that is still connected, closed with the workspace");
+        uint64_t h = login((Login){"postgres", argv[1], "postgres", "reader", PASSWORD, "require", "", false});
+        assert(settle(h) == REMOTE_OK);
+        pond_remote_close(h);
+    }
     pond_close(a);
     pond_close(b);
     pond_close(db);

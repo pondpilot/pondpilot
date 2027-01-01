@@ -58,6 +58,7 @@ priv fn remote_title(kind: str) -> str {
         "motherduck" => "MotherDuck"
         "postgres" => "Postgres"
         "mysql" => "MySQL"
+        "mssql" => "SQL Server"
         "snowflake" => "Snowflake"
         "databricks" => "Databricks"
         _ => "Files & URLs"
