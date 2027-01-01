@@ -28,8 +28,6 @@ const source = {
   alias,
   url,
   auth: 'bearer',
-  proxy: 'direct',
-  proxy_url: '',
   s3_endpoint: '',
   azure_account: '',
   warehouse: '',
@@ -467,10 +465,10 @@ function recording(id = joined) {
   return { find, observations, artifacts, replay };
 }
 
-test('198 connector procedures, two access checks and five library probes have unique input-only commands', () => {
+test('196 connector procedures, two access checks and five library probes have unique input-only commands', () => {
   const ids = [...remoteIds, ...Object.keys(remoteBlocked)];
-  assert.equal(ids.length, 205);
-  assert.equal(new Set(ids).size, 205);
+  assert.equal(ids.length, 203);
+  assert.equal(new Set(ids).size, 203);
   assert.equal(ids.filter((id) => id.startsWith('library-probe.')).length, 5);
   assert.deepEqual(ids.filter((id) => id.startsWith('access.')).sort(), [
     'access.redaction',
@@ -479,7 +477,7 @@ test('198 connector procedures, two access checks and five library probes have u
   assert.equal(ids.filter((id) => id.startsWith('connector.')).length, 169);
   assert.equal(ids.filter((id) => /^[a-f0-9]{16}$/.test(id)).length, 6);
   assert.equal(ids.filter((id) => id.startsWith('duck.')).length, 6);
-  assert.equal(ids.filter((id) => id.startsWith('remote.')).length, 17);
+  assert.equal(ids.filter((id) => id.startsWith('remote.')).length, 15);
   assert.equal(Object.keys(remoteBlocked).length, 10);
   assert.ok(Object.keys(remoteBlocked).every((id) => id.includes('motherduck')));
   const commands = remoteInputs(remoteIds);
@@ -691,7 +689,7 @@ test('strict replay rejects incomplete, reordered, unbound or mixed installed ob
 test('unexpected origins, authorization, identities, result rows, exports and side effects cannot pass', () => {
   const tampering = [
     (r) => (r.find('launch').inputs['ids.csv'] = sha256('different ids')),
-    (r) => (r.find('submit').requests[0][1] = 'proxy.test'),
+    (r) => (r.find('submit').requests[0][1] = 'other.test'),
     (r) => (r.find('submit').requests[0][2] = 'POST'),
     (r) => (r.find('submit').requests[0][3] = '/other.duckdb'),
     (r) => (r.find('submit').requests[0][4] = 'anonymous'),
@@ -700,7 +698,6 @@ test('unexpected origins, authorization, identities, result rows, exports and si
     (r) => (r.find('submit').requests[1][5] = 200),
     (r) => r.find('open').requests.push(request('HEAD', 200)),
     (r) => (r.find('secret').private['Bearer token'] = 'exposed'),
-    (r) => (r.find('secret').buttons.Proxy = ok),
     (r) => r.find('connected').visible.push('●   finance_test'),
     (r) => (r.find('connected').saved.remotes[0].access_token = 'unexpected'),
     (r) => (r.find('connected').saved.remotes[0].url = 'https://other.test/private.duckdb'),

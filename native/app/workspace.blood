@@ -75,8 +75,6 @@ priv struct Session {
     remotes: Vec<RemoteSource> = []
     version: u64 = 0
     prefs: EditorPrefs = EditorPrefs {}
-    proxy_manual: bool = false
-    proxy_url: str = ""
     onboarded: bool = false
     tabs: Vec<Script>
     closed: Vec<Script> = []
@@ -145,8 +143,6 @@ priv struct State {
     script_inputs: Set<str> = Set.new()
     tree: Explorer = Explorer {}
     history: History = History {}
-    proxy_manual: bool = false
-    proxy_url: str = ""
     onboarded: bool = false
     block: bool = false
     storage_warning: str = ""
@@ -345,7 +341,7 @@ priv fn snapshot(s: State) -> Session {
     let sidebar = s.wide_sidebar ?? s.sidebar
     let saved = Session {
         managed_catalog: "pondpilot", table_access: s.table_access.clone()
-        remotes: s.remotes.clone(), prefs: s.prefs.clone(), proxy_manual: s.proxy_manual, proxy_url: s.proxy_url.clone(), onboarded: s.onboarded
+        remotes: s.remotes.clone(), prefs: s.prefs.clone(), onboarded: s.onboarded
         version: WORKSPACE_VERSION, next_id: s.next_id, tabs: [], closed: s.closed.clone()
         active: s.active, sidebar: if sidebar <= EXPLORER_RAIL { 0 } else { sidebar.to_u64() }
         sidebar_width: s.side_last.to_u64(), explorer: s.tree.layout, light: s.light, system_theme: s.system_theme
@@ -454,8 +450,6 @@ priv fn restore_saved(mut s: State, move saved: Session) {
     s.prefs = move saved.prefs
     s.prefs.font_size = std.num.clamp(s.prefs.font_size, 8, 40)
     s.prefs.lines = std.num.clamp(s.prefs.lines, 2, 120)
-    s.proxy_manual = saved.proxy_manual
-    s.proxy_url = if remote_proxy_valid(saved.proxy_url) { move saved.proxy_url } else { "" }
     if !(s.prefs.font_weight is 300 | 400 | 600 | 700) { s.prefs.font_weight = 400 }
     if s.prefs.severity > 2 { s.prefs.severity = 2 }
     s.onboarded = saved.onboarded

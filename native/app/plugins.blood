@@ -260,8 +260,12 @@ priv fn plugin_dialog(s: State, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn plugin_settings(s: State, p: Palette, mut v: ui.View<Msg>) {
-    settings_title("extensions", "Extensions", 17.0, p, mut v)
-    settings_hint("extensionsHint", "PondPilot downloads these the first time you need them.", p, mut v)
+    v.col("extensions", ui.Box { gap: 13.0 }) { mut v => plugin_rows(s, p, mut v) }
+}
+
+priv fn plugin_rows(s: State, p: Palette, mut v: ui.View<Msg>) {
+    settings_title("title", "Extensions", 17.0, p, mut v)
+    settings_hint("hint", "PondPilot downloads these the first time you need them.", p, mut v)
     for i in 0..PLUGINS.len() {
         let name = PLUGINS[i]
         let missing = s.settings.plugins.get_cloned(i) ?? 0

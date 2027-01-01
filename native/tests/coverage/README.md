@@ -40,7 +40,7 @@ Keep the first 16 hexadecimal characters of the web source SHA-256 in `digest`. 
 
 Use isolated workspaces and disposable copies of the specified data. Run both the pinned reference and the installed candidate where the reference applies. Compare typed values, duplicate labels, ordering where guaranteed, file digests, visible and persisted state, cleanup and other tabs. Capture real keyboard, pointer, IME or accessibility input and rendered output for UI work. Preserve independent output readers, event traces, diagnostics and before/after measurements with the case.
 
-Desktop equivalents preserve the user outcome. Use a managed writable database plus checkpoint and restart for OPFS, a single-writer handoff for browser tab takeover, offline installed launch for PWA startup and a reviewed OS open request for a shared link or invalid launch route. Check unsupported mobile targets against the advertised package matrix and resize a supported desktop. Reproduce first launch, release announcements and dismissals with fresh and upgraded state. Test the corresponding host behavior when a flag changes the web engine, proxy, reporting endpoint or asset route.
+Desktop equivalents preserve the user outcome. Use a managed writable database plus checkpoint and restart for OPFS, a single-writer handoff for browser tab takeover, offline installed launch for PWA startup and a reviewed OS open request for a shared link or invalid launch route. Check unsupported mobile targets against the advertised package matrix and resize a supported desktop. Reproduce first launch, release announcements and dismissals with fresh and upgraded state. Test the corresponding host behavior when a flag changes the web engine, reporting endpoint or asset route.
 
 A registered editor command may have a guard or a higher-priority PondPilot binding. Exercise the recorded focus and provider conditions. Capture both reference and native dispatch for an unavailable web action and verify that other shortcuts still work. A missing native feature alone cannot close a row. In particular, reconcile Ctrl+D and the labeled remote action, disabled Keyboard Shortcuts, documented comparison join choices and public HTTP refusal versus the explicit loopback exception. Record unresolved differences as gaps.
 
@@ -136,7 +136,7 @@ The suite registry in [procedures.mjs](procedures.mjs) owns the case IDs, input 
 | `library` | Script selection, imports, archives, versions, history and transfers. |
 | `workspace` | Startup, handoff, storage faults, interrupted publication, migration, reset and recovery. |
 | `access` | Local approvals, path resolution, restricted reads and revocation. |
-| `remote` | Service requests to private loopback fixtures, retries, TLS, proxy decisions, redaction, session cleanup and library provenance. |
+| `remote` | Service requests to private loopback fixtures, retries, TLS, redaction, session cleanup and library provenance. |
 | `editor` | Editing, multi-selection, SQL analysis, navigation, clipboard, formatting and large documents. |
 | `bindings` | Individual keyboard commands, focus guards, precedence and resulting editor state. |
 | `chart` | Data, labels, marks, tooltips, layouts, persistence and independent PNG inspection. |

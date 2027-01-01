@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import { PNG } from 'playwright-core/lib/utilsBundle';
+import { outOfScope } from './remote-installed.mjs';
 import { settingsIds, settingsInputs, verifySettingsTrace } from './settings-installed.mjs';
 import { read, sha256 } from './source.mjs';
 
@@ -85,8 +86,6 @@ function trace(id) {
     seen_release: version,
     light: false,
     system_theme: false,
-    proxy_url: '',
-    proxy_manual: false,
   };
   const protection = {
     inputs: Object.fromEntries(Object.entries(input.files).map(([n, s]) => [n, sha256(s)])),
@@ -216,7 +215,9 @@ test('settings inventory covers the exact pinned menus, controls and web cases w
       .slice(1)
       .map((s) => s.split('\t'));
   const ids = [
-    ...rows('coverage/menus.tsv').filter(([name]) => name.startsWith('settings.')),
+    ...rows('coverage/menus.tsv').filter(
+      ([name]) => name.startsWith('settings.') && !Object.hasOwn(outOfScope, name),
+    ),
     ...rows('coverage/controls.tsv').filter(([name]) =>
       /^nav\.(help|theme|release-offline|reopen-onboarding|report-(consent|send|unavailable))$/.test(
         name,
@@ -229,7 +230,7 @@ test('settings inventory covers the exact pinned menus, controls and web cases w
         ) || path === 'src/pages/settings-page/settings.config.ts',
     ),
   ].map(([id]) => id);
-  assert.equal(ids.length, 41);
+  assert.equal(ids.length, 40);
   assert.deepEqual([...settingsIds].sort(), ids.sort());
   for (const ids of [null, [], [headerId, headerId], ['constructor'], ['settings.unknown']])
     assert.throws(() => settingsInputs(ids));
@@ -526,61 +527,6 @@ test('release evidence binds the opt-in request to the pinned feed, selection, b
     (events) => events[5].view.push('Initial feature'),
     (events) => (events[5].state.seen_release = version),
     (events) => (events.at(-1).state.seen_release = 'v0.0.0'),
-  ]);
-});
-
-function proxy() {
-  const run = trace('settings.cors-proxy');
-  const { events } = run;
-  const receiver = (path, ns) => ({
-    ns: ns - 40,
-    method: 'GET',
-    path,
-    host: new URL(origin).host,
-    ...receiverHeaders,
-    body: '',
-    headers: ['accept', 'host', 'user-agent'],
-    contentType: null,
-    response: null,
-  });
-  const reply = (e) => ({ ns: e.ns - 20, status: 200, data: { status: 'ok' } });
-  const pending = receiver('/pending/health', events[6].ns);
-  const accepted = receiver('/new/health', events[9].ns);
-  for (const [i, e] of events.entries()) {
-    if (e.target === 'Settings') e.focus = ['Search settings'];
-    if (e.target === 'Remote Databases') {
-      e.view.push('Remote Databases');
-      e.selected = ['Remote Databases'];
-    }
-    if (i >= 6) {
-      if (i === 8) pending.response = reply(e);
-      e.requests.push(structuredClone(pending));
-    }
-    if (i >= 9) {
-      accepted.response ??= reply(e);
-      e.requests.push(structuredClone(accepted));
-    }
-    if (i >= 10) e.state.proxy_url = origin + '/new';
-  }
-  events[8].fields['Trusted proxy URL'] = origin + '/new';
-  events[8].view.push('Discard changes');
-  events[16].fields['Trusted proxy URL'] = origin + '/new';
-  events[12].focus = [editor];
-  return run;
-}
-
-test('a proxy test cannot transfer approval across edits, submit credentials or persist an unsaved URL', () => {
-  rejected(proxy, [
-    (events) => events[4].requests.push(events[6].requests[0]),
-    (events) => (events[6].requests[0].path = '/new/health'),
-    (events) => (events[6].requests[0].response = events[8].requests[0].response),
-    (events) => events[8].view.push('Proxy is healthy'),
-    (events) => events[9].requests[1].headers.push('authorization'),
-    (events) => (events[9].requests[1].accept = sql),
-    (events) => (events[9].requests[1].body = sql),
-    (events) => (events[10].state.proxy_url = ''),
-    (events) => (events[16].fields['Trusted proxy URL'] = origin + '/unsaved'),
-    (events) => (events.at(-1).state.proxy_manual = true),
   ]);
 });
 

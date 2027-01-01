@@ -25,7 +25,7 @@ priv struct SettingsFeedItem {
 // change the request. A non-loopback mirror must support HTTPS.
 priv fn settings_feed_base(value: str) -> str {
     let base = remote_without_slash(value.trim())
-    if base.is_empty() || base.len() > 56 || !remote_proxy_valid(base) { return "" }
+    if base.is_empty() || base.len() > 56 || !remote_base_valid(base) { return "" }
     let host = remote_authority(base)
     if base != "https://$host" && base != "http://$host" { return "" }
     move base

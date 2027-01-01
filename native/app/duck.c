@@ -41,7 +41,6 @@
 
 // libcurl can consult the environment independently of DuckDB. Do this in
 // the application process before Blood, DuckDB or a connector starts threads.
-// The user-selected PondPilot proxy is an explicit URL, independent of these.
 __attribute__((constructor)) static void isolate_proxy_environment(void) {
     static const char *const names[] = {
         "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"

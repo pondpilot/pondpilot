@@ -166,7 +166,7 @@ priv fn scene_evidence(s: State) -> SceneEvidence {
         headers: s.dialog.kind == "clipboard" && s.dialog.flag
         suggestion: std.text.strip_prefix(suggestion, "main.") ?? suggestion.clone()
         url: if source { s.remote.draft.url.clone() } else { "" }
-        readOnly: source && remote_plan(s.remote.draft, true, false).attach.contains("READ_ONLY")
+        readOnly: source && remote_plan(s.remote.draft, true).attach.contains("READ_ONLY")
         before: comparison_revenue(s.grid, "A"), after: comparison_revenue(s.grid, "B")
         sql: s.tabs[s.active].doc.text().to_owned()
         rows: s.grid.total, columns: s.grid.headers.len(), firstRegion: move first_region

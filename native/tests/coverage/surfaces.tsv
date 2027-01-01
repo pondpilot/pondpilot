@@ -78,7 +78,7 @@ src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_WASM_MAIN_WORKER
 src/features/duckdb-context/duckdb-context.tsx	flag	VITE_DUCKDB_WASM_PTHREAD_WORKER	host.clean-build
 src/features/duckdb-context/duckdb-context.tsx	flag	VITE_READ_STAT_EXTENSION_URL	duck.readstat
 src/utils/env.ts	flag	DEV	host.clean-build
-src/utils/env.ts	flag	VITE_CORS_PROXY_URL	remote.proxy-auto remote.proxy-manual
+src/utils/env.ts	flag	VITE_CORS_PROXY_URL	remote.proxy-prefix
 src/utils/env.ts	flag	VITE_QUACK_WASM_EXTENSION_URL	duck.quack-core
 src/services/slack-bug-report.ts	flag	VITE_BUG_REPORT_PROXY_URL	nav.report-unavailable nav.report-send
 src/features/tab-view/components/data-view/data-view.tsx	flag	DEV	grid.page-boundary

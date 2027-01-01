@@ -111,10 +111,9 @@ priv fn remote_sql_source(tokens: [flowscope.Token], index: u64) -> Option<Remot
             d.url = d.url[9..].clone()
             d.storage = remote_sql_option(tokens, "DATA_PATH")
         }
-        if d.url.starts_with("proxy:") {
-            d.proxy = "manual"
-            d.url = d.url[6..].clone()
-        }
+        // Only a browser needs the proxy of the web app. Its scripts run here
+        // with a direct connection.
+        if d.url.starts_with("proxy:") { d.url = d.url[6..].clone() }
         d.url = remote_location(d.url)
         if !(remote_http(d.url) || d.url.starts_with("s3://") || remote_cloud(d.url)) { return .None }
         if d.alias.is_empty() && remote_clean_path(d.url) { d.alias = remote_suggest_alias(d.url, d.kind == "ducklake") }
@@ -170,7 +169,6 @@ priv fn remote_review(mut s: State, sql: str, tokens: [flowscope.Token], multi: 
     }
     s.remote.draft = move d
     s.remote.draft.remember = s.remote.vault
-    remote_default_route(mut s.remote.draft, s.proxy_manual, s.proxy_url)
     remote_alert(mut s.remote, "Review the connection settings. No SQL has run.", false)
     true
 }

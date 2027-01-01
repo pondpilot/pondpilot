@@ -9,7 +9,7 @@ test "window workers deliver without parking the UI on a channel" {
            with_save_worker { saves, receipts =>
             with_folder_worker { folders, pages =>
                 assert analyses.try_send(EditorJob { ticket: 1, sql: "SELECT 1" }) is .Ok(_)
-                assert requests.try_send(SettingsJob { ticket: 2, request: .Test { base: "" } }) is .Ok(_)
+                assert requests.try_send(SettingsJob { ticket: 2, request: .Releases { base: "" } }) is .Ok(_)
                 assert saves.try_send(SaveJob { folder: dir.path().clone(), session: Session { tabs: [] } }) is .Ok(_)
                 assert folders.try_send(FolderPage { ticket: 3, dir: dir.path().clone() }) is .Ok(_)
                 // A blocking recv here would lend the caller's pool token

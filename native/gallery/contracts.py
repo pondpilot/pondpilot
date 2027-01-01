@@ -192,7 +192,7 @@ DESKTOP = {
     "source-submenu": button("XLSX"),
     "settings-help": button("Documentation"),
     "settings-lint": target("switch", "Enable SQL linting"),
-    "settings-remote": field("Trusted proxy URL"),
+    "settings-extensions": button(r"Download SQLite support"),
     "version-changes": button("Next change"),
     "version-choose": label("Choose another version.*"),
     "version-compare": button("End comparison"),

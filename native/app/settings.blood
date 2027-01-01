@@ -6,10 +6,10 @@ namespace pond
 priv enum SettingsPage { Preferences, WhatsNew, Report }
 
 @derive(Eq, Copy)
-priv enum SettingsSection { Appearance, Editor, Lint, Remote, Storage, Help }
+priv enum SettingsSection { Appearance, Editor, Lint, Extensions, Storage, Help }
 
 @derive(Eq, Copy)
-priv enum SettingsToggle { Wrap, Minimap, HighContrast, Format, RunCurrent, Lint, ProxyManual }
+priv enum SettingsToggle { Wrap, Minimap, HighContrast, Format, RunCurrent, Lint }
 
 priv struct SettingsState {
     open: bool = false
@@ -18,9 +18,6 @@ priv struct SettingsState {
     sidebar_report: bool = false
     section: SettingsSection = .Appearance
     search: str = ""
-    proxy: str = ""
-    proxy_status: str = ""
-    proxy_ok: bool = false
     database_size: Option<u64> = .None
     release: u64 = 0
     feed: SettingsFeed = SettingsFeed {}
@@ -42,8 +39,7 @@ priv enum SettingsAction {
     Toggle { setting: SettingsToggle, enabled: bool }
     Severity { level: u64 }
     EnableRule { rule: str }
-    Proxy { text: str }
-    SaveProxy, TestProxy, RefreshStorage, ResetEditor, LoadReleases, CancelReleases
+    RefreshStorage, ResetEditor, LoadReleases, CancelReleases
     Release { index: u64 }
     DialogEdge { last: bool }
     Feedback { action: FeedbackAction }
@@ -56,7 +52,7 @@ priv fn settings_name(section: SettingsSection) -> str {
         .Appearance => "Appearance"
         .Editor => "SQL Editor"
         .Lint => "SQL Linting"
-        .Remote => "Remote Databases"
+        .Extensions => "Extensions"
         .Storage => "Saved Data"
         .Help => "Help & Support"
     }
@@ -69,7 +65,7 @@ priv fn settings_matches(section: SettingsSection, query: str, disabled: [str]) 
         .Appearance => "theme light dark system color scheme"
         .Editor => "appearance font size weight text style light regular semibold bold high contrast format on run sql formatting wrap minimap lines height query selection current statement reset editor preferences"
         .Lint => "appearance lint rules disabled re-enable severity filter errors warnings all suggestions diagnostics"
-        .Remote => "cors proxy test connection url manual automatic mode anonymous network cloud motherduck extensions sqlite iceberg ducklake quack download"
+        .Extensions => "remote databases connectors network cloud postgres postgresql mysql snowflake databricks motherduck sqlite iceberg ducklake quack download"
         .Storage => "export all queries zip archive clear app data reset delete database storage size persistent checkpoint"
         .Help => "documentation docs github issues support feedback report a bug request a feature release notes what's new privacy"
     }
@@ -83,7 +79,7 @@ priv fn settings_matches(section: SettingsSection, query: str, disabled: [str]) 
     true
 }
 
-priv fn settings_sections() -> Vec<SettingsSection> { [.Appearance, .Editor, .Lint, .Remote, .Storage, .Help] }
+priv fn settings_sections() -> Vec<SettingsSection> { [.Appearance, .Editor, .Lint, .Extensions, .Storage, .Help] }
 
 priv fn settings_filter(mut s: State, move text: str) {
     s.settings.search = move text
@@ -114,30 +110,6 @@ priv fn settings_size(bytes: u64) -> str {
     "${bytes / size}.${(bytes % size) * 10 / size} ${units[unit]}"
 }
 
-priv fn settings_proxy(mut s: State, test_connection: bool) needs { std.sys.Clock } {
-    if test_connection && settings_pending(s) { return }
-    let draft = s.settings.proxy.trim()
-    s.settings.proxy_ok = false
-    if !remote_proxy_valid(draft) {
-        s.settings.proxy_status = "Use a trusted HTTPS URL without credentials, a query or a fragment. HTTP is limited to loopback."
-        return
-    }
-    let base = remote_without_slash(draft)
-    if test_connection {
-        if base.is_empty() {
-            s.settings.proxy_status = "Enter a proxy URL before testing."
-            return
-        }
-        s.settings.proxy_status = "Testing proxy connection…"
-        settings_queue(mut s, .Test { base: move base })
-    } else {
-        s.proxy_url = base.clone()
-        s.settings.proxy = move base
-        s.settings.proxy_ok = true
-        s.settings.proxy_status = if s.proxy_url.is_empty() { "Proxy removed. Connections go directly to the source." } else { "Proxy URL saved" }
-    }
-}
-
 priv fn settings_toggle(mut s: State, setting: SettingsToggle, enabled: bool) {
     match setting {
         .Wrap => s.prefs.wrap = enabled
@@ -146,7 +118,6 @@ priv fn settings_toggle(mut s: State, setting: SettingsToggle, enabled: bool) {
         .Format => s.prefs.format_on_run = enabled
         .RunCurrent => s.prefs.run_current = enabled
         .Lint => s.prefs.lint = enabled
-        .ProxyManual => s.proxy_manual = enabled
     }
 }
 
@@ -190,7 +161,6 @@ priv fn settings_update(mut s: State, move action: SettingsAction)
         .Open => {
             settings_reset(mut s)
             s.settings.open = true
-            s.settings.proxy = s.proxy_url.clone()
             s.settings.database_size = settings_storage(s.folder)
             s.settings.plugins = plugin_sizes()
         }
@@ -229,14 +199,6 @@ priv fn settings_update(mut s: State, move action: SettingsAction)
         .Severity { level } => if level <= 2 { s.prefs.severity = level }
         .Toggle { setting, enabled } => settings_toggle(mut s, setting, enabled)
         .EnableRule { rule } => s.prefs.disabled = s.prefs.disabled.filter { code => code != rule }
-        .Proxy { text } => {
-            if !s.settings.transfer.submitting { settings_detach(mut s) }
-            s.settings.proxy = move text
-            s.settings.proxy_status = ""
-            s.settings.proxy_ok = false
-        }
-        .SaveProxy => settings_proxy(mut s, false)
-        .TestProxy => settings_proxy(mut s, true)
         .RefreshStorage => s.settings.database_size = settings_storage(s.folder)
         .WhatsNew | .Report | .SidebarReport => {
             if settings_submitting(s) || settings_loading_releases(s) { settings_detach(mut s) }

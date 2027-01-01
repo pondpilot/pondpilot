@@ -3,7 +3,6 @@ namespace pond
 priv const SETTINGS_REPORT_SENT: str = "Bug report submitted. Thank you for your feedback!"
 
 priv enum SettingsRequest {
-    Test { base: str }
     Releases { base: str }
     Report { review: SettingsReview }
 }
@@ -45,7 +44,7 @@ priv fn settings_queue(mut s: State, move request: SettingsRequest) needs { std.
 priv fn settings_detach(mut s: State) {
     if !settings_pending(s) { return }
     // Closing the form after an explicit submit must not drop an authorized
-    // report between ticks. A proxy test for a discarded URL can be skipped.
+    // report between ticks. Other requests can be skipped.
     if !s.settings.transfer.submitting { s.settings.transfer.queued = .None }
     s.settings.transfer.detached = true
 }
@@ -74,10 +73,6 @@ priv fn settings_finish(mut s: State, result: SettingsResult) {
             s.settings.release = 0
             s.settings.notice = ""
         }
-    } else if !transfer.detached {
-        s.settings.proxy_ok = result.ok
-        s.settings.proxy_status = if result.ok { "Proxy is healthy" }
-            else { "Proxy is not responding. Check the URL, connection and curl installation." }
     }
 }
 
@@ -104,7 +99,6 @@ priv fn settings_worker(move worker: Worker<SettingsJob, SettingsResult>) needs 
         let job = worker.jobs.recv() catch { std.sync.ChannelClosed {} => return }
         let ticket = job.ticket
         let result = match job.request {
-            .Test { base } => SettingsResult { ticket, ok: settings_health(base) }
             .Report { review } => SettingsResult { ticket, ok: settings_send(review) }
             .Releases { base } => {
                 let releases = settings_fetch_releases(base)

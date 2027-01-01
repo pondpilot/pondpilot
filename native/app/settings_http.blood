@@ -21,7 +21,7 @@ priv fn settings_link(mut s: State, path: str) needs { std.sys.Process } {
 priv fn settings_report_endpoint() -> str needs { std.sys.Env } {
     let fallback = std.sys.Env.var("VITE_BUG_REPORT_PROXY_URL") ?? ""
     let url = (std.sys.Env.var("POND_BUG_REPORT_PROXY_URL") ?? move fallback).trim()
-    if url.starts_with("https://") && remote_proxy_valid(url) { move url } else { "" }
+    if url.starts_with("https://") && remote_base_valid(url) { move url } else { "" }
 }
 
 // Ignore curlrc, disable URL expansion and never follow redirects. An
@@ -47,8 +47,8 @@ priv fn settings_bounded_request(url: str, post: bool, limit: u64) -> std.sys.Co
     move cmd
 }
 
-@derive(std.Json)
-priv struct SettingsResponse { success: bool = false, status: str = "" }
+@derive(Copy, std.Json)
+priv struct SettingsResponse { success: bool = false }
 
 priv fn settings_response(output: std.sys.Output) -> Option<u64> {
     if output.timed_out || !(output.status is .Code { code: 0 }) { return .None }
@@ -58,23 +58,16 @@ priv fn settings_response(output: std.sys.Output) -> Option<u64> {
     .Some(at)
 }
 
-priv fn settings_accepted(output: std.sys.Output, post: bool) -> bool {
+priv fn settings_accepted(output: std.sys.Output) -> bool {
     let .Some(at) = settings_response(output) else { return false }
     let body = std.json.decode<SettingsResponse>(output.stdout[..at]) catch {
         std.json.Bad { .. } => return false
     }
-    if post { body.success } else { body.status == "ok" }
-}
-
-priv fn settings_health(base: str) -> bool needs { std.sys.Process } {
-    if base.is_empty() || !remote_proxy_valid(base) { return false }
-    let cmd = settings_request("$base/health", false)
-    let response = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
-    settings_accepted(response, false)
+    body.success
 }
 
 priv fn settings_send(review: SettingsReview) -> bool needs { std.sys.Process } {
-    if !review.endpoint.starts_with("https://") || !remote_proxy_valid(review.endpoint) { return false }
+    if !review.endpoint.starts_with("https://") || !remote_base_valid(review.endpoint) { return false }
     let cmd = settings_request(review.endpoint, true)
     // Report contents never enter command arguments, a temporary file or logs.
     let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return false }
@@ -82,5 +75,5 @@ priv fn settings_send(review: SettingsReview) -> bool needs { std.sys.Process } 
         std.sys.IoError { .. } => { std.sys.PipeChild.abort(move child); return false }
     }
     let response = std.sys.PipeChild.close(move child) catch { std.sys.IoError { .. } => return false }
-    settings_accepted(response, true)
+    settings_accepted(response)
 }

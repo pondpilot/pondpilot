@@ -54,19 +54,15 @@ test "settings preserves editor preferences across close and restart and discard
         settings_test_action(mut s, .Toggle { setting: .Wrap, enabled: false })
         settings_test_action(mut s, .Toggle { setting: .Minimap, enabled: true })
         settings_test_action(mut s, .Toggle { setting: .Format, enabled: true })
-        settings_test_action(mut s, .Toggle { setting: .ProxyManual, enabled: true })
         settings_test_action(mut s, .Lines { value: 23 })
         assert s.settings.plugins.len() == PLUGINS.len()
-        settings_test_action(mut s, .Proxy { text: "https://proxy.example.org/trusted/" })
-        settings_test_action(mut s, .SaveProxy)
-        settings_test_action(mut s, .Proxy { text: "https://user:private@example.org" })
         settings_test_action(mut s, .Report)
         settings_test_action(mut s, .Feedback { action: .Email { text: "review@example.org" } })
         assert s.settings.report.include_context
         provide { std.sys.MemFs } {
             assert save(s)
             let bytes = std.sys.Fs.read_text("saved/workspace.json")?
-            assert !bytes.contains("review@example.org") && !bytes.contains("user:private")
+            assert !bytes.contains("review@example.org")
             let restored = restore("saved", "")
             assert restored.light && !restored.system_theme && restored.prefs.lint
             assert restored.prefs.severity == 0 && restored.prefs.disabled.is_empty()
@@ -74,33 +70,11 @@ test "settings preserves editor preferences across close and restart and discard
             assert restored.prefs.run_current && !restored.settings.open
             assert !restored.prefs.wrap && restored.prefs.minimap && restored.prefs.format_on_run
             assert restored.prefs.lines == 23
-            assert restored.proxy_manual && restored.proxy_url == "https://proxy.example.org/trusted"
         }
         settings_test_action(mut s, .Back)
         assert s.settings.open && s.settings.report.email.is_empty()
         settings_test_action(mut s, .Close)
         assert !s.settings.open
-    }
-}
-
-test "settings separates a validated proxy preference from the draft" {
-    provide { std.sys.Host, ui.WindowHost, Duck } {
-        let s = State { proxy_url: "https://example.org" }
-        settings_test_action(mut s, .Open)
-        assert s.settings.proxy == s.proxy_url
-        for invalid in ["http://remote.test", "https://user:private@example.org", "https://example.org/?token=private", "//", "https://example.org/../"] {
-            settings_test_action(mut s, .Proxy { text: invalid.clone() })
-            settings_test_action(mut s, .SaveProxy)
-            assert s.proxy_url == "https://example.org" && !s.settings.proxy_ok
-        }
-        settings_test_action(mut s, .Proxy { text: " http://127.0.0.1:3000/base/ " })
-        settings_test_action(mut s, .SaveProxy)
-        assert s.proxy_url == "http://127.0.0.1:3000/base"
-        settings_test_action(mut s, .Proxy { text: "" })
-        settings_test_action(mut s, .SaveProxy)
-        assert s.proxy_url.is_empty() && s.settings.proxy_ok
-        settings_test_action(mut s, .TestProxy)
-        assert !s.settings.proxy_ok && s.settings.proxy_status.contains("Enter")
     }
 }
 
@@ -240,7 +214,7 @@ test "settings worker rejects invalid targets and returns results to the matchin
     provide { std.sys.Threads.Live, std.sys.Stdio.Null, std.sys.Process.Test } {
         let code = with_settings_worker { jobs, results =>
             let s = State {}
-            s.settings.transfer.queued = .Some(SettingsJob { ticket: 7, request: .Test { base: "" } })
+            s.settings.transfer.queued = .Some(SettingsJob { ticket: 7, request: .Releases { base: "" } })
             settings_poll(mut s, jobs, results)
             assert settings_pending(s)
             settings_finish(mut s, SettingsResult { ticket: 6, ok: true })
@@ -249,7 +223,6 @@ test "settings worker rejects invalid targets and returns results to the matchin
             assert result.ticket == 7 && !result.ok
             settings_finish(mut s, result)
             assert !settings_pending(s)
-            assert !s.settings.proxy_ok && s.settings.proxy_status.contains("not responding")
             let invalid = SettingsReview { endpoint: "http://invalid.test" }
             assert jobs.try_send(SettingsJob { ticket: 8, request: .Report { review: move invalid } }) is .Ok(_)
             let rejected = results.recv() catch { std.sync.ChannelClosed {} => return 1 }
@@ -345,18 +318,16 @@ test "settings validates report destinations and requires transport and service 
     assert request.args.contains("=https") && request.args.contains("@-")
     assert !request.args.contains("--location") && request.timeout_ns > 0
     let good = std.sys.Output { status: .Code { code: 0 }, stdout: "{\"success\":true}\n201", stderr: "" }
-    assert settings_accepted(good, true) && !settings_accepted(good, false)
-    good.stdout = "{\"status\":\"ok\"}\n200"
-    assert settings_accepted(good, false) && !settings_accepted(good, true)
+    assert settings_accepted(good)
     good.timed_out = true
-    assert !settings_accepted(good, false)
+    assert !settings_accepted(good)
     good.timed_out = false
     good.status = .Code { code: 7 }
-    assert !settings_accepted(good, false)
+    assert !settings_accepted(good)
     good.status = .Code { code: 0 }
     for body in ["{\"success\":true}\n302", "{\"success\":true}\n500", "{\"success\":false}\n200", "not json\n200", "{}", ""] {
         good.stdout = body.clone()
-        assert !settings_accepted(good, true)
+        assert !settings_accepted(good)
     }
 }
 
@@ -403,7 +374,7 @@ test "settings pages fit both themes at minimum and standard window sizes" {
 }
 
 test "settings report context never includes workspace names statements URLs or errors" {
-    let s = State { folder: "private-folder", proxy_url: "https://private-proxy.example.org" }
+    let s = State { folder: "private-folder" }
     s.tabs.push(tab("private-file.csv", "SELECT 'private-statement'"))
     s.tabs.push(tab("private-second.csv", "SELECT 2"))
     s.tabs[1].meta.info.name = "private-name"
@@ -532,7 +503,7 @@ test "settings description projects the focused selection to the platform IME in
     }
 }
 
-test "settings late results cannot clear a new draft or approve an edited proxy" {
+test "settings late results cannot clear a new draft" {
     provide { std.sys.Host, ui.WindowHost, Duck } {
         let s = State { status: SETTINGS_REPORT_SENT }
         settings_test_action(mut s, .Report)
@@ -552,19 +523,6 @@ test "settings late results cannot clear a new draft or approve an edited proxy"
         settings_finish(mut s, SettingsResult { ticket: job.ticket, ok: true })
         assert !settings_pending(s) && s.settings.open && s.settings.page == .Report
         assert s.settings.report.description.doc.text() == "A different report"
-        settings_test_action(mut s, .Open)
-        settings_test_action(mut s, .Proxy { text: "https://proxy.example.org" })
-        settings_test_action(mut s, .TestProxy)
-        let .Some(probe) = s.settings.transfer.queued.take() else { assert false; return }
-        s.settings.transfer.running = .Some(probe.ticket)
-        settings_test_action(mut s, .Proxy { text: "https://another.example.org" })
-        assert s.settings.transfer.detached
-        settings_finish(mut s, SettingsResult { ticket: probe.ticket, ok: true })
-        assert !settings_pending(s) && !s.settings.proxy_ok && s.settings.proxy_status.is_empty()
-        settings_test_action(mut s, .TestProxy)
-        assert settings_pending(s)
-        settings_test_action(mut s, .Close)
-        assert !settings_pending(s)
     }
 }
 

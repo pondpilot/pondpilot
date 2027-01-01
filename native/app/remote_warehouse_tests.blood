@@ -23,7 +23,7 @@ test "warehouse plans bind every secret" {
     let d = snowflake_sample()
     let input = RemoteInput { id: "client'id", secret: "pa'ss" }
     assert remote_validate(d, input).is_empty() && d.alias == "shop"
-    let plan = remote_plan(d, false, false)
+    let plan = remote_plan(d, false)
     assert plan.target == "snowflake://myorg-account.snowflakecomputing.com:443/Shop"
     assert plan.create == "CREATE TEMPORARY SECRET \"pond_remote_shop\" IN pondpilot (TYPE snowflake, ACCOUNT 'myorg-account', USER 'reader', DATABASE 'Shop', PASSWORD $1)"
     assert plan.attach == "ATTACH '' AS \"shop\" (TYPE snowflake, SECRET 'pond_remote_shop', READ_ONLY, HIDDEN true, enable_pushdown true)"
@@ -31,24 +31,24 @@ test "warehouse plans bind every secret" {
     d.key_file = "/keys/it's.p8"
     d.warehouse = "WH"
     d.role = "READER"
-    let key = remote_plan(remote_clean(d), false, false)
+    let key = remote_plan(remote_clean(d), false)
     assert key.create.contains("WAREHOUSE 'WH', ROLE 'READER', AUTH_TYPE 'key_pair', PRIVATE_KEY_FILE '/keys/it''s.p8', PRIVATE_KEY_PASSWORD $1")
     d.auth = "browser"
     let sso = remote_clean(d)
-    assert !sso.remember && sso.key_file.is_empty() && remote_plan(sso, false, false).create.contains("AUTH_TYPE 'ext_browser'")
+    assert !sso.remember && sso.key_file.is_empty() && remote_plan(sso, false).create.contains("AUTH_TYPE 'ext_browser'")
     assert remote_validate(sso, RemoteInput {}).is_empty()
 
     let lake = databricks_sample()
     assert remote_validate(lake, input).is_empty()
-    let token = remote_plan(lake, false, false)
+    let token = remote_plan(lake, false)
     assert token.target == "databricks://dbc-1.cloud.databricks.com:443/main"
     assert token.create.contains("HOST 'https://dbc-1.cloud.databricks.com', WAREHOUSE_ID 'abc123', CATALOG 'main', TOKEN $1")
     lake.auth = "service"
-    assert remote_plan(remote_clean(lake), false, false).create.contains("CLIENT_ID $1, CLIENT_SECRET $2")
+    assert remote_plan(remote_clean(lake), false).create.contains("CLIENT_ID $1, CLIENT_SECRET $2")
     for made in [plan, key, token] { assert !made.create.contains("pa'ss") && !made.create.contains("client'id") }
     // Plain HTTP is only for an emulator on this computer.
     lake.host = "localhost:8080"
-    assert remote_plan(remote_clean(lake), false, false).create.contains("HOST 'http://localhost:8080'")
+    assert remote_plan(remote_clean(lake), false).create.contains("HOST 'http://localhost:8080'")
 }
 
 test "warehouse settings explain what is missing" {

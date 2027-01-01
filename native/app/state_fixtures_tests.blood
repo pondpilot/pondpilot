@@ -115,8 +115,8 @@ priv fn gallery_preferences(mut g: Gallery, mut s: State)
     gallery_action(mut s, .Settings { action: .Open })
     assert s.settings.open
     capture(mut g, s, "settings")
-    let labels = ["editor", "lint", "remote", "storage", "help"]
-    let pages: Vec<SettingsSection> = [.Editor, .Lint, .Remote, .Storage, .Help]
+    let labels = ["editor", "lint", "extensions", "storage", "help"]
+    let pages: Vec<SettingsSection> = [.Editor, .Lint, .Extensions, .Storage, .Help]
     for i in 0..labels.len() {
         gallery_action(mut s, .Settings { action: .Section { section: pages[i] } })
         capture(mut g, s, "settings-${labels[i]}")
