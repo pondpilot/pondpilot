@@ -534,16 +534,17 @@ test('release evidence binds the opt-in request to the pinned feed, selection, b
 function databaseClear() {
   const run = trace('settings.database-storage');
   for (const [i, e] of run.events.entries()) {
-    if (i >= 2) e.state.prefs.font_weight = 700;
-    if (i >= 12) {
+    if (i >= 3) e.state.prefs.font_weight = 700;
+    if (i >= 13) {
       e.dbBytes = 1024;
       if (e.audit) e.audit = { tables: 0, prices: 0, total: null };
     }
     if (e.target === 'Settings') e.focus = ['Search settings'];
+    if (e.target === 'SQL Editor') e.selected = ['SQL Editor'];
     if (e.target === 'Bold') e.selected = ['Bold'];
     if (e.target === 'Saved Data') e.selected = ['Saved Data'];
     if (e.target === 'Saved Data' || e.target === 'Cancel') {
-      e.view.push('Persistent', 'Database size   ' + (i >= 12 ? '1.0' : '4.0') + ' KiB');
+      e.view.push('Persistent', 'Database size   ' + (i >= 13 ? '1.0' : '4.0') + ' KiB');
     }
     if (e.target === 'Cancel') e.focus = ['Clear Database'];
     if (e.target === 'Close   Esc') e.focus = [editor];
@@ -561,17 +562,17 @@ function databaseClear() {
 
 test('database clearing requires a clean reset and independently confirms both sides of Cancel', () => {
   rejected(databaseClear, [
-    (events) => (events[3].dbBytes = 8192),
-    (events) => (events[5].focus = ['Clear all']),
-    (events) => (events[7].audit.prices = 0),
-    (events) => (events[8].state.prefs.font_weight = 400),
-    (events) => (events[8].state.prefs.high_contrast = true),
-    (events) => (events[12].replacement = events[12].owner),
-    (events) => (events[12].lock = false),
-    (events) => events[12].journals.push('workspace.reset'),
-    (events) => (events[14].dbBytes = 4096),
-    (events) => (events[16].audit.tables = 1),
-    (events) => (events[17].state.tabs[0].sql = ''),
+    (events) => (events[4].dbBytes = 8192),
+    (events) => (events[6].focus = ['Clear all']),
+    (events) => (events[8].audit.prices = 0),
+    (events) => (events[9].state.prefs.font_weight = 400),
+    (events) => (events[9].state.prefs.high_contrast = true),
+    (events) => (events[13].replacement = events[13].owner),
+    (events) => (events[13].lock = false),
+    (events) => events[13].journals.push('workspace.reset'),
+    (events) => (events[15].dbBytes = 4096),
+    (events) => (events[17].audit.tables = 1),
+    (events) => (events[18].state.tabs[0].sql = ''),
     (events) => (events.at(-1).state.sources = []),
     (events) => (events.at(-1).protected.inputs['input.csv'] = sha256('replaced')),
     (events) => (events.at(-1).protected.other['workspace.json'] = sha256('replaced')),

@@ -136,7 +136,7 @@ def selector(name):
 
 def show_run(app, name):
     # The button stands for one way to run. The other is in its menu.
-    if name.startswith("Run ") and name != "Run options":
+    if isinstance(name, str) and name.startswith("Run ") and name != "Run options":
         names = labels(app)
         if name not in names and "Run options" in names:
             click(app, "Run options")

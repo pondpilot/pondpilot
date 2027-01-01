@@ -45,7 +45,7 @@ const script = { 'Original.sql': sql };
 const scripts = { 'Résumé.sql': "SELECT 'été' AS label;\r\n", '東京.sql': "SELECT '東京' AS city;\n" };
 const csv = { 'input.csv': 'id,region\n1,West\n2,East\n' };
 const fileGrid = '^Result grid\\.';
-const sqlite = '^(Download|Remove) SQLite support$';
+const sqlite = 'SQLite database files';
 const archive = 'queries.zip';
 const defaultPrefs = {
   font_size: 14, font_weight: 400, wrap: true, minimap: false, high_contrast: false, format_on_run: false,
@@ -336,7 +336,7 @@ const preferences = {
     click(close, { wait: editor, ...shot }), ...restart(),
   ]),
   'settings.database-storage': managed([
-    openSettings, changePrefs, select('Saved Data', { size: true, frame: 'original.png' }),
+    openSettings, select('SQL Editor'), changePrefs, select('Saved Data', { size: true, frame: 'original.png' }),
     ...cancelDatabase, closeSettings, ...restart(), ...openStorage,
     click('Clear Database', { wait: 'Clear the PondPilot database?' }),
     step('reset', { target: 'Clear database' }, { wait: editor, hide: ['Clear the PondPilot database?'], save: true }),
@@ -346,7 +346,7 @@ const preferences = {
   'settings.clear-data': scenario({ ...scripts, ...csv }, [
     launch(fileGrid, { save: true, preview: true, frame: 'preview.png' }),
     click('東京', { wait: editor, save: true }),
-    openSettings, changePrefs, select('Saved Data', { size: true }), ...exportQueries,
+    openSettings, select('SQL Editor'), changePrefs, select('Saved Data', { size: true }), ...exportQueries,
     ...cancelAll, closeSettings, ...restart(), ...openStorage,
     click('Clear all', { wait: 'Clear all PondPilot data?', frame: 'confirm.png' }),
     step('reset', { target: 'Clear app data' }, { wait: welcome, save: true, ...shot }),
