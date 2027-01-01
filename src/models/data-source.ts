@@ -1,5 +1,5 @@
 import { PERSISTENT_DB_NAME } from './db-persistence';
-import { LocalEntryId, ReadStatViewType } from './file-system';
+import { LocalDatabaseFileExt, LocalEntryId, ReadStatViewType } from './file-system';
 import { NewId } from './new-id';
 import type { SecretId } from '../services/secret-store';
 
@@ -189,7 +189,7 @@ export interface LocalDB extends SingleFileDataSourceBase {
   /**
    * Type of the database.
    */
-  dbType: 'duckdb' | 'sqllite';
+  dbType: LocalDatabaseFileExt;
 
   /**
    * valid unique identifier used to attach db as

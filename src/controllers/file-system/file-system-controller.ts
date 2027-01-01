@@ -33,6 +33,7 @@ import {
   addXlsxSheetDataSource,
   isFlatFileDataSource,
 } from '@utils/data-source';
+import { mayMissSqliteChanges, resolveDatabaseEntry } from '@utils/database-file';
 import { localEntryFromHandle } from '@utils/file-system';
 import { findUniqueName } from '@utils/helpers';
 import { sanitizeErrorMessage } from '@utils/sanitize-error';
@@ -59,6 +60,8 @@ export const addLocalFileOrFolders = async (
   skippedEmptyFolders: LocalFolder[];
   skippedEmptySheets: { fileName: string; sheets: string[] }[];
   skippedEmptyDatabases: string[];
+  /** SQLite databases whose newest changes may still be in another file. */
+  staleDatabases: string[];
   newEntries: [LocalEntryId, LocalEntry][];
   newDataSources: [PersistentDataSourceId, AnyDataSource][];
   errors: string[];
@@ -90,6 +93,7 @@ export const addLocalFileOrFolders = async (
   const skippedEmptyFolders: LocalFolder[] = [];
   const skippedEmptySheets: { fileName: string; sheets: string[] }[] = [];
   const skippedEmptyDatabases: string[] = [];
+  const staleDatabases: string[] = [];
   const newEntries: [LocalEntryId, LocalEntry][] = [];
   const newRegisteredFiles: [LocalEntryId, File][] = [];
   const newDataSources: [PersistentDataSourceId, AnyDataSource][] = [];
@@ -115,7 +119,8 @@ export const addLocalFileOrFolders = async (
 
   const addFile = async (file: DataSourceLocalFile): Promise<boolean> => {
     switch (file.ext) {
-      case 'duckdb': {
+      case 'duckdb':
+      case 'sqlite': {
         const dbSource = addLocalDB(file, reservedDbs);
 
         // Assume it will be added, so reserve the name
@@ -268,18 +273,18 @@ export const addLocalFileOrFolders = async (
 
   const addDirectory = async (folder: LocalFolder) => {
     for await (const [_, handle] of folder.handle.entries()) {
-      await processHandle(handle, folder.id);
+      await processHandle(handle, folder);
     }
   };
 
   const processHandle = async (
     handle: FileSystemDirectoryHandle | FileSystemFileHandle,
-    parentId: LocalEntryId | null,
+    parent: LocalFolder | null,
   ) => {
-    const userAdded = parentId === null;
-    const localEntry = localEntryFromHandle(
+    const userAdded = parent === null;
+    const candidate = localEntryFromHandle(
       handle,
-      parentId,
+      parent?.id ?? null,
       userAdded,
       (fileName: string): string =>
         handle.kind === 'file'
@@ -287,17 +292,23 @@ export const addLocalFileOrFolders = async (
           : fileName,
     );
 
+    let localEntry: LocalEntry | null;
+    try {
+      localEntry = candidate && (await resolveDatabaseEntry(candidate));
+    } catch (error) {
+      const message = sanitizeErrorMessage(error instanceof Error ? error.message : String(error));
+      errors.push(`Failed to read ${handle.name}: ${message}`);
+      return;
+    }
+
     if (!localEntry) {
       // Unsupported file type. Nothing to add to store.
       skippedUnsupportedFiles.push(handle.name);
       return;
     }
 
-    const isDir = localEntry.kind === 'directory';
-    const isDataSourceFile = !isDir && localEntry.fileType === 'data-source';
-
     // Silently skip ignored folders
-    if (isDir && ignoredFolders.has(localEntry.name.toUpperCase())) {
+    if (localEntry.kind === 'directory' && ignoredFolders.has(localEntry.name.toUpperCase())) {
       return;
     }
 
@@ -320,7 +331,7 @@ export const addLocalFileOrFolders = async (
       return;
     }
 
-    if (isDir) {
+    if (localEntry.kind === 'directory') {
       await addDirectory(localEntry);
       // Skip empty folders
       if (newEntries.some(([_, entry]) => entry.parentId === localEntry.id)) {
@@ -328,15 +339,19 @@ export const addLocalFileOrFolders = async (
       } else {
         skippedEmptyFolders.push(localEntry);
       }
-    }
-
-    if (isDataSourceFile) {
+    } else if (localEntry.fileType === 'data-source') {
       if (googleSheet) localEntry.googleSheet = googleSheet;
       // Add data source file only if at least one sheet/view was registered
       const added = await addFile(localEntry);
       if (added) {
         newEntries.push([localEntry.id, localEntry]);
         usedEntryNames.add(localEntry.uniqueAlias); // Ensure uniqueAlias is reserved for subsequent files
+        if (
+          localEntry.ext === 'sqlite' &&
+          (await mayMissSqliteChanges(localEntry.handle, parent?.handle ?? null))
+        ) {
+          staleDatabases.push(handle.name);
+        }
       }
     }
   };
@@ -433,6 +448,7 @@ export const addLocalFileOrFolders = async (
     skippedEmptyFolders,
     skippedEmptySheets,
     skippedEmptyDatabases,
+    staleDatabases,
     newEntries,
     newDataSources,
     errors,
@@ -624,6 +640,7 @@ export const syncFiles = async (conn: AsyncDuckDBConnectionPool) => {
     (entry) => entry.kind === 'file' && entry.fileType === 'data-source',
   );
   const newRegisteredFiles = new Map<LocalEntryId, File>();
+  const changedDatabases: string[] = [];
   const localFileToDelete: DataSourceLocalFile[] = [];
 
   for await (const source of localFiles) {
@@ -643,6 +660,12 @@ export const syncFiles = async (conn: AsyncDuckDBConnectionPool) => {
           `${source.uniqueAlias}.${source.ext}`,
         );
         newRegisteredFiles.set(source.id, regFile);
+
+        if (source.ext === 'sqlite') {
+          for (const ds of dataSources.values())
+            if (ds.type === 'attached-db' && ds.fileSourceId === source.id)
+              changedDatabases.push(ds.dbName);
+        }
 
         // Find and recreate all views associated with this file
         const associatedDataSources = Array.from(dataSources.values())
@@ -678,10 +701,22 @@ export const syncFiles = async (conn: AsyncDuckDBConnectionPool) => {
     }
   }
 
+  // Unlike files with one view, databases can get other tables
+  const newMetadata =
+    changedDatabases.length > 0
+      ? await getDatabaseModel(conn, changedDatabases).catch((e) => {
+          console.error('Failed to read the metadata of changed databases:', e);
+          return null;
+        })
+      : null;
+
   // Update state
   useAppStore.setState(
     {
       registeredFiles: new Map([...registeredFiles, ...newRegisteredFiles]),
+      ...(newMetadata && {
+        databaseMetadata: new Map([...useAppStore.getState().databaseMetadata, ...newMetadata]),
+      }),
     },
     undefined,
     'AppStore/syncFiles',

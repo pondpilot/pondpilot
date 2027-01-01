@@ -2,6 +2,7 @@ import * as duckdb from '@duckdb/duckdb-wasm';
 import { CSV_MAX_LINE_SIZE } from '@models/db';
 import { ReadStatViewType, supportedFlatFileDataSourceFileExt } from '@models/file-system';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { MAX_TOTAL_BYTES } from '@services/duckdb-pool/duckdb-with-watched-files';
 import { getFileViewIdentifier, isReadStatViewType } from '@utils/data-source';
 import { quote } from '@utils/helpers';
 import { buildAttachQuery, buildDetachQuery } from '@utils/sql-builder';
@@ -19,6 +20,35 @@ const withContext = (context: string, error: unknown, rollbackError?: unknown): 
     : '';
   return new Error(`${context}: ${errorMessage(error)}${rollbackContext}`, { cause: error });
 };
+
+const isSqliteFileName = (fileName: string): boolean => /\.sqlite$/i.test(fileName);
+
+/**
+ * Files that SQLite may keep next to a database. DuckDB-WASM opens missing files as one random
+ * byte (duckdb/duckdb-wasm#2332), and the SQLite extension takes that for an interrupted write.
+ */
+const SQLITE_COMPANION_SUFFIXES = ['-journal', '-wal'];
+
+async function registerSqliteFile(
+  conn: AsyncDuckDBConnectionPool,
+  handle: FileSystemFileHandle,
+  fileName: string,
+): Promise<File> {
+  const db = conn.bindings;
+  for (const suffix of SQLITE_COMPANION_SUFFIXES) {
+    // A zero byte is an empty journal. The buffer moves to the worker, so each needs its own.
+    await db.registerFileBuffer(`${fileName}${suffix}`, new Uint8Array(1));
+  }
+  return db.registerWatchedFile(fileName, handle, MAX_TOTAL_BYTES);
+}
+
+async function dropDatabaseFile(conn: AsyncDuckDBConnectionPool, fileName: string): Promise<void> {
+  const db = conn.bindings;
+  await db.dropFile(fileName);
+  if (isSqliteFileName(fileName)) {
+    for (const suffix of SQLITE_COMPANION_SUFFIXES) await db.dropFile(`${fileName}${suffix}`);
+  }
+}
 
 /**
  * Helper function to create a view for CSV files with proper configuration
@@ -242,7 +272,8 @@ export async function registerAndAttachDatabase(
   fileName: string,
   dbName: string,
 ): Promise<File> {
-  const file = await handle.getFile();
+  const isSqlite = isSqliteFileName(fileName);
+  let file = await handle.getFile();
   const db = conn.bindings;
 
   /**
@@ -259,7 +290,16 @@ export async function registerAndAttachDatabase(
    * Register file handle
    */
   try {
-    await db.registerFileHandle(fileName, file, duckdb.DuckDBDataProtocol.BROWSER_FILEREADER, true);
+    if (isSqlite) {
+      file = await registerSqliteFile(conn, handle, fileName);
+    } else {
+      await db.registerFileHandle(
+        fileName,
+        file,
+        duckdb.DuckDBDataProtocol.BROWSER_FILEREADER,
+        true,
+      );
+    }
   } catch (error) {
     throw withContext(`Failed to register database file "${fileName}"`, error);
   }
@@ -272,7 +312,7 @@ export async function registerAndAttachDatabase(
     await conn.query(detachQuery);
   } catch (error) {
     try {
-      await db.dropFile(fileName);
+      await dropDatabaseFile(conn, fileName);
     } catch (rollbackError) {
       throw withContext(
         `Failed to prepare database "${dbName}" for attachment`,
@@ -289,9 +329,17 @@ export async function registerAndAttachDatabase(
   const attachQuery = buildAttachQuery(fileName, dbName, { readOnly: true });
   try {
     await conn.query(attachQuery);
+    // DuckDB opens an SQLite file only when something reads it. One that cannot list its tables
+    // would break the lists of all databases.
+    if (isSqlite) {
+      await conn.query(
+        `SELECT count(*) FROM duckdb_columns WHERE database_name = ${quote(dbName, { single: true })}`,
+      );
+    }
   } catch (error) {
     try {
-      await db.dropFile(fileName);
+      if (isSqlite) await conn.query(buildDetachQuery(dbName, true));
+      await dropDatabaseFile(conn, fileName);
     } catch (rollbackError) {
       throw withContext(
         `Failed to attach database "${dbName}" from file "${fileName}"`,
@@ -331,13 +379,11 @@ export async function detachAndUnregisterDatabase(
     return;
   }
 
-  const db = conn.bindings;
-
   /**
    * Unregister file handle
    */
   try {
-    await db.dropFile(fileName);
+    await dropDatabaseFile(conn, fileName);
   } catch (error) {
     throw withContext(`Failed to unregister database file "${fileName}"`, error);
   }
@@ -394,8 +440,8 @@ export async function reAttachDatabase(
 }
 
 /**
- * Register a file handle with DuckDB. Excel files are read from memory, which is
- * a lot faster.
+ * Register a file handle with DuckDB. Excel and SQLite files are read from memory,
+ * which is a lot faster.
  *
  * @param conn - DuckDB connection pool
  * @param handle - File handle to register
@@ -411,6 +457,9 @@ export async function registerFileHandle(
 
   if (/\.xlsx$/i.test(fileName)) {
     return db.registerWatchedFile(fileName, handle);
+  }
+  if (isSqliteFileName(fileName)) {
+    return registerSqliteFile(conn, handle, fileName);
   }
 
   const file = await handle.getFile();

@@ -39,7 +39,7 @@ export const useDataExplorerData = () => {
     [localEntriesValues],
   );
 
-  // Filter out files that are attached as databases (.duckdb files)
+  // Filter out files that are attached as databases (DuckDB and SQLite files)
   const nonLocalDBFileEntries = useMemo(
     () => allLocalEntries.filter((entry) => !localDBLocalEntriesMap.has(entry.id)),
     [allLocalEntries, localDBLocalEntriesMap],

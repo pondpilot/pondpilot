@@ -6,6 +6,9 @@ import {
   LocalEntryId,
   LocalFile,
   LocalFolder,
+  LOCAL_DATABASE_FILE_EXTS,
+  LocalDatabaseFileExt,
+  SQLITE_FILE_EXT_ALIASES,
   supportedDataSourceFileExt,
 } from '@models/file-system';
 
@@ -15,6 +18,10 @@ export const makeLocalEntryId = makeIdFactory<LocalEntryId>();
 
 export function isSupportedDataSourceFileExt(x: unknown): x is supportedDataSourceFileExt {
   return SUPPORTED_DATA_SOURCE_FILE_EXTS.includes(x as supportedDataSourceFileExt);
+}
+
+export function isLocalDatabaseFileExt(x: unknown): x is LocalDatabaseFileExt {
+  return LOCAL_DATABASE_FILE_EXTS.includes(x as LocalDatabaseFileExt);
 }
 
 export function isCodeFileExt(x: unknown): x is CodeFileExt {
@@ -159,7 +166,10 @@ export function localEntryFromHandle(
       handle,
       uniqueAlias: getUniqueAlias(name),
     };
-    const extLower = ext.toLowerCase();
+    const ownExt = ext.toLowerCase();
+    const extLower = (SQLITE_FILE_EXT_ALIASES as readonly string[]).includes(ownExt)
+      ? 'sqlite'
+      : ownExt;
 
     if (isSupportedDataSourceFileExt(extLower)) {
       return {

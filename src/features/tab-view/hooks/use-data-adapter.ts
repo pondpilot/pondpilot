@@ -19,6 +19,7 @@ import { AnyTab, MAX_PERSISTED_STALE_DATA_ROWS, StaleData, TabReactiveState } fr
 import { PoolTimeoutError } from '@services/duckdb-pool/timeout-error';
 import { useAppStore } from '@store/app-store';
 import { convertArrowTable, getArrowTableSchema } from '@utils/arrow';
+import { getSqliteTypeErrorMessage } from '@utils/database-file';
 import {
   isSameSchema,
   isStrictSchemaSubset,
@@ -405,6 +406,18 @@ export const useDataAdapter = ({ tab, sourceVersion }: UseDataAdapterProps): Dat
     [setAppendDataSourceReadError],
   );
 
+  const getReadErrorMessage = useCallback(
+    (error: Error, fallback: string) => {
+      const dataSource =
+        tab.type === 'data-source'
+          ? useAppStore.getState().dataSources.get(tab.dataSourceId)
+          : undefined;
+      const isSqliteTable = dataSource?.type === 'attached-db' && dataSource.dbType === 'sqlite';
+      return getSqliteTypeErrorMessage(error.message, isSqliteTable) ?? fallback;
+    },
+    [tab],
+  );
+
   /**
    * -------------------------------------------------------------
    * Effects & functions related to data source / prop changes
@@ -527,7 +540,10 @@ export const useDataAdapter = ({ tab, sourceVersion }: UseDataAdapterProps): Dat
         } else {
           console.error('Failed to create a reader for the data source:', error);
           setAppendDataSourceReadError(
-            'Failed to create a reader for the data source. See console for technical details.',
+            getReadErrorMessage(
+              error,
+              'Failed to create a reader for the data source. See console for technical details.',
+            ),
           );
         }
       } finally {
@@ -541,6 +557,7 @@ export const useDataAdapter = ({ tab, sourceVersion }: UseDataAdapterProps): Dat
       fetchRowCount,
       canAutoRecoverSchemaMismatch,
       getDataFetchAbortSignal,
+      getReadErrorMessage,
       pool,
       queries,
       reportTerminalSchemaError,
@@ -802,7 +819,10 @@ export const useDataAdapter = ({ tab, sourceVersion }: UseDataAdapterProps): Dat
           } else {
             console.error('Failed to read data from the data source:', error);
             setAppendDataSourceReadError(
-              'Failed to read data from the data source. See console for technical details.',
+              getReadErrorMessage(
+                error,
+                'Failed to read data from the data source. See console for technical details.',
+              ),
             );
           }
         }
@@ -843,6 +863,7 @@ export const useDataAdapter = ({ tab, sourceVersion }: UseDataAdapterProps): Dat
     },
     [
       getDataFetchAbortSignal,
+      getReadErrorMessage,
       setAvailableRowCount,
       pool,
       reset,

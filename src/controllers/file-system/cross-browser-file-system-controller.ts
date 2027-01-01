@@ -31,6 +31,7 @@ export const addLocalFileOrFoldersCompat = async (
   skippedEmptyFolders: LocalFolder[];
   skippedEmptySheets: { fileName: string; sheets: string[] }[];
   skippedEmptyDatabases: string[];
+  staleDatabases: string[];
   newEntries: [LocalEntryId, LocalEntry][];
   newDataSources: [PersistentDataSourceId, AnyDataSource][];
   errors: string[];

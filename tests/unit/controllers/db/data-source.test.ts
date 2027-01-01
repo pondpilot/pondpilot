@@ -64,6 +64,8 @@ const makePool = () => {
     connect: jest.fn(async () => connection),
     dropFile: jest.fn(async (_fileName: string) => undefined),
     registerFileHandle: jest.fn(async () => undefined),
+    registerFileBuffer: jest.fn(async (_fileName: string, _bytes: Uint8Array) => undefined),
+    registerWatchedFile: jest.fn(async (name: string) => new File(['test'], name)),
   };
   const pool = new AsyncDuckDBConnectionPool(bindings as any, 1, undefined, {
     checkpointOnClose: false,
@@ -382,6 +384,44 @@ describe('data-source DDL error handling', () => {
     expect(connection.calls).toContain(
       buildAttachQuery('warehouse.duckdb', 'warehouse', { readOnly: true }),
     );
+  });
+
+  it('hides the files that SQLite looks for, and removes them with the database', async () => {
+    const { bindings, connection, pool } = trackedPool();
+
+    await registerAndAttachDatabase(pool, makeHandle('shop.db'), 'shop.sqlite', 'shop');
+
+    // Empty journals have to be there before anything opens the database.
+    expect(bindings.registerFileBuffer.mock.calls).toEqual([
+      ['shop.sqlite-journal', new Uint8Array([0])],
+      ['shop.sqlite-wal', new Uint8Array([0])],
+    ]);
+    expect(bindings.registerWatchedFile).toHaveBeenCalledTimes(1);
+    expect(bindings.registerFileHandle).not.toHaveBeenCalled();
+    expect(connection.calls).toContain(buildAttachQuery('shop.sqlite', 'shop', { readOnly: true }));
+
+    bindings.dropFile.mockClear();
+    await detachAndUnregisterDatabase(pool, 'shop', 'shop.sqlite');
+    expect(bindings.dropFile.mock.calls.flat()).toEqual([
+      'shop.sqlite',
+      'shop.sqlite-journal',
+      'shop.sqlite-wal',
+    ]);
+  });
+
+  it('detaches an SQLite database that cannot list its tables', async () => {
+    const { bindings, connection, pool } = trackedPool();
+    connection.queryFailures.set(
+      "SELECT count(*) FROM duckdb_columns WHERE database_name = 'shop'",
+      new Error('database disk image is malformed'),
+    );
+
+    await expect(
+      registerAndAttachDatabase(pool, makeHandle('shop.sqlite'), 'shop.sqlite', 'shop'),
+    ).rejects.toThrow('database disk image is malformed');
+
+    expect(connection.calls.at(-1)).toBe(buildDetachQuery('shop', true));
+    expect(bindings.dropFile).toHaveBeenLastCalledWith('shop.sqlite-wal');
   });
 
   it('tolerates a missing pre-registration database file and adds context when registration fails', async () => {

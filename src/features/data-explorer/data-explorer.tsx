@@ -14,6 +14,7 @@ import {
 } from '@models/file-system';
 import { useAppStore } from '@store/app-store';
 import { getDatabaseIdentifier } from '@utils/data-source';
+import { isLocalDatabaseFileExt } from '@utils/file-system';
 import { memo, useMemo, useCallback } from 'react';
 
 import { DataExplorerFilters, DataExplorerContent } from './components';
@@ -92,8 +93,8 @@ export const DataExplorer = memo(() => {
     for (const entry of localEntriesValues.values()) {
       if (entry.kind === 'file' && entry.fileType === 'data-source') {
         const { ext } = entry;
-        // Only include flat file types (exclude .duckdb)
-        if (ext !== 'duckdb' && SUPPORTED_DATA_SOURCE_FILE_EXTS.includes(ext)) {
+        // Only include flat file types (exclude databases)
+        if (!isLocalDatabaseFileExt(ext) && SUPPORTED_DATA_SOURCE_FILE_EXTS.includes(ext)) {
           fileTypes.add(ext);
         }
       }
