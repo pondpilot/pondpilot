@@ -62,17 +62,12 @@ int64_t pond_desktop_theme(void) {
 }
 
 // Another launch asked for the window. A panel of the system stays in front.
-void pond_desktop_show(uint64_t host, const char *token) {
-    (void)host;
-    (void)token;
-    if (![NSThread isMainThread] || !NSApp) return;
+static void pond_show(NSWindow *window) {
     @autoreleasepool {
         [NSApp unhide:nil];
-        for (NSWindow *window in NSApp.windows) {
-            if (NSApp.modalWindow || !window.canBecomeMainWindow) continue;
+        if (!NSApp.modalWindow) {
             if (window.miniaturized) [window deminiaturize:nil];
             [window makeKeyAndOrderFront:nil];
-            break;
         }
         [NSApp activate];
     }

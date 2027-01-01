@@ -186,10 +186,10 @@ function replay(mode, events) {
     );
     return row.pid;
   }
-  function doc(name, pid, sql, request = false) {
+  function doc(name, pid, sql) {
     const e = next(name, pid);
     check(
-      hash(e.owner) && e.locked && e.request === request,
+      hash(e.owner) && e.locked && !e.request,
       'Wrong workspace lock or request during ' + name,
     );
     state(e, sql);
@@ -369,7 +369,8 @@ function replay(mode, events) {
     const a = launch(original);
     const initial = doc('original', a, first);
     const id = unexecuted(initial, first);
-    exit(launch(), 0, true);
+    const again = next('again');
+    check(again.second > 0 && again.second !== a && again.code === 0 && again.locked, 'Another launch did not end');
     const writer = doc('writer', a, second);
     check(
       writer.owner === initial.owner && unexecuted(writer, second) === id,
@@ -398,7 +399,7 @@ function replay(mode, events) {
     );
     const request = next('request');
     check(request.target === prior.owner && request.gone, 'The obsolete request was not withdrawn');
-    const retained = doc('retained', b, last, true);
+    const retained = doc('retained', b, last);
     check(
       retained.owner === recovered.owner &&
         unexecuted(retained, last) === unexecuted(prior, second) &&

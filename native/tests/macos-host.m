@@ -116,7 +116,7 @@ static void shown(void) {
         backing:NSBackingStoreBuffered defer:YES];
     window.releasedWhenClosed = NO;
     window.alphaValue = 0;
-    pond_desktop_show(1, "");
+    pond_show(window);
     assert(window.visible);
     [window close];
     pond_desktop_let_show(0);

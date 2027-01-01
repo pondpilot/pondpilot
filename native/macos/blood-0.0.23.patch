@@ -14,7 +14,7 @@
  
  #define INBOX_CAP 256
  #define BENCH_MAX 512
-@@ -642,7 +643,32 @@
+@@ -642,7 +643,37 @@
      return written;
  }
  
@@ -42,12 +42,17 @@
 +    tl_live_poll = prev;
 +    if (!(NSEvent.pressedMouseButtons & 1u)) pond_press_open = NO;
 +}
++void pond_desktop_show(uint64_t host, const char *token) {
++    (void)token;
++    BORROW_SHELL(s, host);
++    if (s && s->window && [NSThread isMainThread]) pond_show(s->window);
++}
  static bool inbox_push(MacShell *s, HostEvent ev) {
 +    if (ev.kind == 4u && (ev.mods & POND_SECONDARY)) pond_press = ev;
      if (!s) return false;
      pthread_mutex_lock(&s->mu);
      bool pushed = inbox_push_locked(s, ev);
-@@ -1420,6 +1446,15 @@
+@@ -1420,6 +1451,15 @@
  }
  
  @implementation UiMetalView
@@ -63,7 +68,7 @@
  - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
  - (BOOL)isFlipped { return YES; }
  - (BOOL)wantsUpdateLayer { return YES; }
-@@ -1443,23 +1478,32 @@
+@@ -1443,23 +1483,32 @@
  }
  #endif
  
@@ -99,7 +104,7 @@
  }
  
  - (void)updateTrackingAreas {
-@@ -1942,6 +1986,21 @@
+@@ -1942,6 +1991,21 @@
  @end
  
  @implementation UiAppDelegate
@@ -121,7 +126,7 @@
  - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
      (void)sender;
      // shell_mac.m pumps AppKit with nextEventMatchingMask: rather than [NSApp run], so returning
-@@ -2614,6 +2673,7 @@
+@@ -2614,6 +2678,7 @@
          // contentsGravity to top-left instead of kCAGravityResize (preventing frame stretch).
          UiMetalView *mv = [[UiMetalView alloc] initWithFrame:rect];
          mv.shellHandle = handle;
@@ -129,7 +134,7 @@
          mv.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
          mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
          mv.wantsLayer = YES;
-@@ -2884,14 +2944,13 @@
+@@ -2884,14 +2949,13 @@
      }
      bool waited = false;
      if (!ui_shell_core_is_closing(&s->core) && s->inbox_head == s->inbox_tail && !s->fd_overflow && !s->quit_pending) {
@@ -148,7 +153,7 @@
              ev_buf[0] = (HostEvent){ .kind = 10u, .t_ns = quit_ts };
              return 1u;
          }
-@@ -3071,6 +3130,13 @@
+@@ -3071,6 +3135,13 @@
              ? [NSDate distantPast]
              : [NSDate dateWithTimeIntervalSinceNow:(double)wait_ms / 1000.0];
  
@@ -162,7 +167,7 @@
          NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
          while (e) {
              NSEventType t = e.type;
-@@ -3134,6 +3200,8 @@
+@@ -3134,6 +3205,8 @@
                              // RightMouse*) so native resize-edge tracking, titlebar hover, and cursor
                              // rects stay live without leaking through an active overlay.
                              if (!dst->is_panel && !over_overlay && !sibling_drag) {
@@ -171,7 +176,7 @@
                                  end_shell_borrow(dst);
                                  dst = NULL;
                                  tl_live_poll.in_appkit_send = true;
-@@ -3181,6 +3249,8 @@
+@@ -3181,6 +3254,8 @@
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
                                  inbox_push(dst, (HostEvent){ .kind = 4u, .mods = translate_mods(e.modifierFlags), .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
                              }
@@ -180,7 +185,7 @@
                              end_shell_borrow(dst);
                              dst = NULL;
                              tl_live_poll.in_appkit_send = true;
-@@ -3204,7 +3274,8 @@
+@@ -3204,7 +3279,8 @@
                              // drag that ended somewhere else.
                              if (dst->metal_view) {
                                  NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
@@ -190,7 +195,7 @@
                                  if (!NSPointInRect(pt, dst->metal_view.bounds)) {
                                      inbox_push(dst, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = ts });
                                  } else {
-@@ -3247,6 +3318,16 @@
+@@ -3247,6 +3323,16 @@
                          }
                      } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
                          bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
@@ -207,7 +212,7 @@
                          if (!over_overlay) {
                              end_shell_borrow(dst);
                              dst = NULL;
-@@ -3288,7 +3369,7 @@
+@@ -3288,7 +3374,7 @@
                              if (!by_menu) dst = borrow_shell(dst_handle);
                          }
                          bool by_ime = false;

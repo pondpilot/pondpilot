@@ -256,9 +256,11 @@ class Trial:
         a = self.launch(self.seed)
         a.find("●   DuckDB")
         self.document(a, FIRST, "original")
-        b = self.launch()
+        # It can be gone before anything could look at it.
+        b = App(self.header["id"] + "-again")
+        self.apps.append(b)
         b.closed()
-        self.emit("exit", pid=b.process.pid, code=b.process.returncode, locked=locked())
+        self.emit("again", second=b.process.pid, code=b.process.returncode, locked=locked())
         a.edit(NEXT)
         self.document(a, NEXT, "writer")
         self.frame(a)
