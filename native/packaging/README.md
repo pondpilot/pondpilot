@@ -2,7 +2,7 @@
 
 This desktop package requires a window of at least 850 × 550 logical pixels. It does not install on iOS, iPadOS or Android.
 
-A portable, per-user build for a glibc desktop with Wayland or X11 and a Vulkan driver. Keep the extracted directory together. Each archive includes its build ID in VERSION, file digests in SHA256SUMS and the exact ELF requirements in [LINUX-ABI.tsv](share/doc/pondpilot/LINUX-ABI.tsv). This is a local, unsigned build. Check the archive digest from a trusted copy before extracting.
+A portable, per-user build for a glibc desktop with Wayland or X11 and a Vulkan driver. Keep the extracted directory together. Each archive includes its build ID in VERSION, file digests in SHA256SUMS and the exact ELF requirements in [LINUX-ABI.tsv](share/doc/pondpilot/LINUX-ABI.tsv). The archive is not signed. Check its digest against SHA256SUMS of the release before extracting.
 
 ## Start or install
 

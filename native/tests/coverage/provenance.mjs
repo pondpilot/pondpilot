@@ -51,7 +51,7 @@ function contents(record, binary) {
   const readme = read('native/packaging/README.md');
   expected('README.md', sha256(readme));
   check(
-    readme.includes('This is a local, unsigned build.'),
+    readme.includes('The archive is not signed.'),
     'Package signing status is undeclared',
   );
   expected(docs + 'COMPONENTS.tsv', sha256(components));

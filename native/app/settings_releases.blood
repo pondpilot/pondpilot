@@ -15,8 +15,10 @@ priv fn settings_release(_index: u64) -> SettingsRelease {
         tag: SETTINGS_VERSION, date: "Preview", title: "PondPilot on your desktop"
         changes: [
             "PondPilot now runs as a native app with DuckDB 2.0.1. It opens local files in place, uses all processor cores and moves large joins to disk."
-            "Each script tab has its own DuckDB session. Selecting a database or schema in one tab leaves your other tabs alone."
+            "Connect to Postgres, MySQL, SQL Server, Snowflake, Databricks and BigQuery, always read-only, and join their tables with your files. Passwords can stay in the keychain of your system."
             "Query CSV, JSON, Parquet, Excel, SAS, SPSS and Stata files, DuckDB and SQLite databases, and remote sources such as S3, Iceberg, DuckLake, Quack and MotherDuck."
+            "AI agents such as Claude Code and Codex can work in the open app. Add PondPilot with the command “pondpilot mcp”."
+            "Write queries in SQL or PRQL. Each script tab has its own DuckDB session, so selecting a database or schema in one tab leaves your other tabs alone."
             "This is a preview. Desktop versions are numbered separately from those of the web app."
         ]
     }
