@@ -160,7 +160,7 @@ priv fn state_editor(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Wind
         _ => .None
     }
     if panel != .None { gallery_action(mut s, .Edit { action: .Open { panel } }) }
-    if c.panel == "menu" { gallery_menu(mut s, editor_id().child("actions").child("more").child("button")) }
+    if c.panel == "menu" { gallery_menu(mut s, script_bar_id().child("more")) }
 }
 
 // `text` is the query, `panel` what is open over it.
@@ -178,7 +178,7 @@ priv fn state_prql(mut s: State, c: StateCase) needs { Duck, Exporter, ui.Window
         place(mut s.tabs[0], end, false)
         prql_complete(mut s.tabs[0], [], false)
     }
-    if c.panel == "menu" { gallery_menu(mut s, editor_id().child("actions").child("more").child("button")) }
+    if c.panel == "menu" { gallery_menu(mut s, script_bar_id().child("more")) }
     if c.panel == "step" {
         run_query(mut s.grid, "", "SELECT 'North ' || i AS region, i * 1000 AS revenue, DATE '2026-01-02' AS day FROM range(8) t(i)")
         grid_test_poll(mut s.grid)

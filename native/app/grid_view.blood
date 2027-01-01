@@ -2,7 +2,7 @@ namespace pond
 
 // Header, tabs and app status occupy the same room across all result views.
 priv const GRID_FRAME: f32 = 128.0
-priv const GRID_SCRIPT_BAR: f32 = 32.0
+priv const GRID_SCRIPT_BAR: f32 = 44.0
 priv const GRID_TOOLS: f32 = 42.0
 priv const GRID_FOOT: f32 = 38.0
 

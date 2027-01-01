@@ -368,7 +368,6 @@ function recording(id = end, platform = 'linux-x11') {
       // A stale zero reported for the inactive editor must never stand in
       // for the selected match in the independent workspace and status row.
       e.view = [
-        'Run selection',
         counter,
         word.length + ' selected',
         'Ln ' + rows.length + ', Col ' + (rows.at(-1).length + 1),

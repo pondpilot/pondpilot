@@ -323,7 +323,6 @@ priv fn editor(s: State, p: Palette, mut v: ui.View<Msg>) {
         editor_panel(s, p, mut v)
         editor_code(s, owner, editor_palette(s.light, s.prefs.high_contrast), mut v)
         editor_status(s, owner, p, mut v)
-        editor_toolbar(s, owner, p, mut v)
         editor_grip(p, mut v)
     }
 }

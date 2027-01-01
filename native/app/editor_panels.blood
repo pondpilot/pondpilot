@@ -385,56 +385,49 @@ priv fn editor_status(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn editor_toolbar(s: State, owner: ui.Id, p: Palette, mut v: ui.View<Msg>) {
+// What the second way to run does for this text.
+priv fn run_part_label(t: Tab) -> str {
+    if t.selection.anchor != t.selection.caret { "Run selection" } else if is_prql(t) { "Run up to cursor" } else { "Run current" }
+}
+
+priv fn run_half(mut v: ui.View<Msg>, key: str, name: str, enabled: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let hover = Option<ui.Color>.Some(rgb(0xffffff).with_alpha(if enabled { 0.16 } else { 0.0 }))
+    v.row(key, ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(if key == "run" { 15.0 } else { 7.0 }, 0.0),
+        style: v.style(ui.Style { hover_bg: hover, pressed_bg: hover }) }) { mut v => body(mut v) }
+    if enabled { v.on_click(move msg) }
+    v.describe(if enabled { 0 } else { ui.DISABLED }, name)
+}
+
+// In the same place as in the web app. The arrow has the other way to run, and
+// which of the two the button stands for.
+priv fn run_button(s: State, p: Palette, mut v: ui.View<Msg>) {
     let t = s.tabs[s.active]
-    let area = v.width() - s.sidebar
-    let btn = v.style(editor_button(p, false))
-    let run = if t.selection.anchor != t.selection.caret { "Run selection" } else if is_prql(t) { "Run up to cursor" } else { "Run current" }
+    if grid_long(s.grid) || s.chart.busy {
+        let style = ui.Style { bg: .Some(rgb(0xc12146)), color: .Some(rgb(0xffffff)), hover_bg: .Some(rgb(0xd72553)), corners: .Capsule,
+            pressed_bg: .Some(rgb(0xa51b3b)), pad: ui.Insets.xy(16.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), ..button(p, false) }
+        v.button_styled("cancel", "Cancel", v.style(style), if s.chart.busy { chart_message(.Cancel) } else { .Cancel })
+        v.describe(0, shortcut_label("Alt+Q"))
+        return
+    }
     let current = s.prefs.run_current
-    let busy = grid_long(s.grid) || s.chart.busy
-    v.row("actions", ui.Box { h: .Fixed { pt: EDITOR_BAR }, align: .Center,
-        gap: 4.0, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
-        let primary = v.style(ui.Style { bg: .Some(if busy { rgb(0xc12146) } else { rgb(0x4957c1) }),
-            color: .Some(rgb(0xffffff)), hover_bg: .Some(if busy { rgb(0xd72553) } else { rgb(0x4c61ff) }),
-            pressed_bg: .Some(rgb(0x37449e)), ..button(p, false) })
-        if busy {
-            let cancel: Msg = if s.chart.busy { chart_message(.Cancel) } else { .Cancel }
-            v.button_styled("cancel", "Cancel", primary, move cancel)
-            v.describe(0, shortcut_label("Alt+Q"))
-        } else if database_unavailable(s) {
-            let why = if s.catalog.opening { "Opening DuckDB…" } else { s.catalog.open_error.clone() }
-            let waiting = v.style(ui.Style { color: .Some(p.muted), ..editor_button(p, false) })
-            v.button_styled("run", if current { run.clone() } else { "Run all" }, waiting,
-                if current { .RunCurrent } else { .Run })
-            v.describe(ui.DISABLED, why)
-            v.button_styled("other", if current { "Run all" } else { run.clone() }, waiting,
-                if current { .Run } else { .RunCurrent })
-            v.describe(ui.DISABLED, why)
-        } else {
-            if current {
-                v.button_styled("run", run, primary, .RunCurrent)
-                v.button_styled("other", "Run all", btn, .Run)
-            } else {
-                v.button_styled("run", "Run all", primary, .Run)
-                v.button_styled("other", run, btn, .RunCurrent)
-            }
+    let ready = !database_unavailable(s)
+    let name = if current { run_part_label(t) } else { "Run all" }
+    let ink = if ready { rgb(0xffffff) } else { p.muted }
+    let id = v.scope_id().child("execute").child("options")
+    v.row("execute", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, style: v.style(ui.Style { corners: .Capsule, clip_children: true,
+        bg: .Some(if ready { rgb(0x4957c1) } else { p.active }) }) }) { mut v =>
+        run_half(mut v, "run", name, ready, if current { .RunCurrent } else { .Run }) { mut v =>
+            v.text("label", if current { name.clone() } else { "Run" }, v.style(ink_style(ink)))
         }
-        if is_prql(t) {
-            let live = prql_follows(s, s.active)
-            side_icon(s, p, mut v, "live", .Bolt, if live { "Live: the results follow the cursor" } else { "Turn on Live: the results follow the cursor" }, .PrqlLive, live, false, true)
+        v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: v.style(background(ink.with_alpha(0.35))) })
+        v.decorative()
+        run_half(mut v, "options", "Run options", ready, .Popup { target: .Run, at: MenuAnchor { id } }) { mut v =>
+            sized_icon(mut v, "arrow", .ChevronDown, ink, 15.0)
         }
-        if area >= 770.0 {
-            let shortcut = if busy { "Esc   /   Alt+Q" } else { "Ctrl+Enter   /   Ctrl+Shift+Enter" }
-            v.text("shortcut", shortcut_label(shortcut), v.style(ink(p.muted, 11.0, ui.FACE_REGULAR)))
-        }
-        stretch(mut v)
-        // Names open upwards, because the toolbar of the results covers what is below.
-        side_icon(s, p, mut v, "find", .Search, "Find", .Edit { action: .Panel { panel: .Find, owner } }, editor_searching(t), false, true)
-        side_icon(s, p, mut v, "format", .Wand, "Format", .Edit { action: .Format }, false, false, true, true)
-        let id = v.scope_id().child("more").child("button")
-        side_icon(s, p, mut v, "more", .Dots, "More", .Popup { target: .Editor, at: MenuAnchor { id } }, false, false, true, true)
     }
 }
+
+priv fn ink_style(color: ui.Color) -> ui.Style { ink(color, 13.0, ui.FACE_MEDIUM) }
 
 priv fn editor_grip(p: Palette, mut v: ui.View<Msg>) {
     let style = v.style(ui.Style { hover_bg: .Some(p.active), pressed_bg: .Some(p.active) })

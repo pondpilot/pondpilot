@@ -554,7 +554,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     // The menu of the editor opens at the pointer, or at its button.
     let at = match msg {
         .Edit { action: .Input { event, .. } } if event.kind is .Down { button: .Right, .. } => menu_point(event)
-        _ => MenuAnchor { id: editor_id().child("actions").child("more").child("button") }
+        _ => MenuAnchor { id: script_bar_id().child("more") }
     }
     let panel = s.tabs[s.active].panel
     let opening = msg is .Edit { action: .Open { .. } }

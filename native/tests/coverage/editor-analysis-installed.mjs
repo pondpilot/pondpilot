@@ -292,7 +292,7 @@ export function analysisScenarios({ active, shows, receipt }) {
         navigated.editor.focused &&
         navigated.editor.caret === begin &&
         equal(selected.editor.selection, [begin, end]) &&
-        shows(selected, 'Run selection') &&
+        shows(selected, Array.from(statements[2]).length + ' selected') &&
         events.slice(0, -1).every((e) => e.editor.text === outline) &&
         active(quit).sql === outline &&
         !active(quit).versions.length,

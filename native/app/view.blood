@@ -168,12 +168,14 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
     let area = v.width() - s.sidebar
     let narrow = area < 770.0
     let small = v.style(compact(p, false))
-    v.row("session", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0),
+    v.row("session", ui.Box { h: .Fixed { pt: GRID_SCRIPT_BAR }, align: .Center, pad: ui.Insets { left: 9.0, right: 12.0 },
         gap: 5.0 }) { mut v =>
         v.button_styled("database", "${short(db, if area < 450.0 { 12 } else if narrow { 18 } else { 33 })}  ▾", small, .Show { kind: "defaults" })
         v.describe(0, "Session database and schema $db")
-        v.button_styled("binding", "${short(binding, if area < 450.0 { 8 } else if narrow { 15 } else { 33 })}  ▾", small, .Show { kind: "bind" })
-        v.describe(0, "Source for the data alias")
+        if area >= 500.0 || !t.meta.info.binding.is_empty() {
+            v.button_styled("binding", "${short(binding, if area < 450.0 { 8 } else if narrow { 15 } else { 33 })}  ▾", small, .Show { kind: "bind" })
+            v.describe(0, "Source for the data alias")
+        }
         if t.meta.local_only {
             v.text("private", "Session only", v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)))
         }
@@ -184,13 +186,22 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.button_styled("transient", "Session reset", v.style(ui.Style { color: .Some(p.gold), ..compact(p, false) }), .Show { kind: "defaults" })
         }
         stretch(mut v)
-        if area >= 450.0 { side_icon(s, p, mut v, "share", .Share, "Share", .Library { action: .Share }, false, false, false, true) }
+        if is_prql(t) {
+            let live = prql_follows(s, s.active)
+            side_icon(s, p, mut v, "live", .Bolt, if live { "Live: the results follow the cursor" } else { "Turn on Live: the results follow the cursor" }, .PrqlLive, live, false, false, true)
+        }
+        if area >= 560.0 {
+            side_icon(s, p, mut v, "find", .Search, "Find", .Edit { action: .Panel { panel: .Find, owner: editor_id() } }, editor_searching(t), false, false, true)
+            side_icon(s, p, mut v, "format", .Wand, "Format", .Edit { action: .Format }, false, false, false, true)
+        }
+        if area >= 620.0 { side_icon(s, p, mut v, "share", .Share, "Share", .Library { action: .Share }, false, false, false, true) }
         side_icon(s, p, mut v, "save", .Save, "Save", .Save, false, false, false, true)
         if !t.meta.info.versions.is_empty() {
             side_icon(s, p, mut v, "history", .History, "History", .Library { action: .History }, s.history.open, false, false, true)
         }
         dots_menu(mut v, p, "more", .Query)
         v.describe(0, "Query actions")
+        run_button(s, p, mut v)
     }
 }
 

@@ -342,7 +342,7 @@ function replay(mode, events) {
       const e = next(enabled ? 'ready' : 'waiting');
       check(e.paused === !enabled && e.buttons.length === 2, 'Missing real database pause');
       control(e.buttons[0], 'Run all', enabled);
-      control(e.buttons[1], 'Run current', enabled);
+      control(e.buttons[1], 'Run options', enabled);
       if (!enabled) frame(a, 'opening.png');
     }
     const hydrated = doc('hydrated', a, draft);

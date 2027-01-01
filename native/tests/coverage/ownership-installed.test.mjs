@@ -152,7 +152,7 @@ test('installed workspace checks the paused controls, draft identity, process li
   for (const enabled of [false, true]) {
     emit(enabled ? 'ready' : 'waiting', {
       paused: !enabled,
-      buttons: ['Run all', 'Run current'].map((name) => ({ name, enabled, sensitive: enabled })),
+      buttons: ['Run all', 'Run options'].map((name) => ({ name, enabled, sensitive: enabled })),
     });
     if (!enabled) frame('opening.png', 31);
   }
@@ -167,7 +167,7 @@ test('installed workspace checks the paused controls, draft identity, process li
   emit('finish', { input: first, owner: false, request: false, locked: false });
   validate([
     ({ get }) => (get('waiting').buttons[1].sensitive = true),
-    ({ get }) => (get('ready').buttons[0].name = 'Run current'),
+    ({ get }) => (get('ready').buttons[0].name = 'Run options'),
     ({ get }) => (get('early').state.tabs[1].runs = 1),
     ({ get }) => (get('hydrated').owner = sha256('different writer')),
     ({ get }) => (get('restored').owner = owner),

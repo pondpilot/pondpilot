@@ -25,7 +25,7 @@ priv struct MenuState {
 }
 
 priv enum MenuTarget {
-    Query, Selected, Types, Results, Editor
+    Query, Selected, Types, Results, Editor, Run
     Script { id: u64 }
     Tab { index: u64 }
     Source { key: str }
@@ -56,7 +56,7 @@ priv struct MenuItem {
     checked: bool = false
 }
 
-priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" | "results" | "editor" | "step" }
+priv fn menu_kind(kind: str) -> bool { kind is "script" | "query" | "tab" | "multiple" | "source" | "schema-menu" | "types" | "results" | "editor" | "run" | "step" }
 
 priv fn menu_command(key: str, label: str, move msg: Msg, hint: str = "", group: bool = false, danger: bool = false) -> MenuItem {
     MenuItem { key: key.clone(), label: label.clone(), hint: shortcut_label(hint), msg: .Some(move msg), group, danger }
@@ -93,6 +93,7 @@ priv fn open_menu(mut s: State, move target: MenuTarget, at: MenuAnchor) needs {
         .Selected => show_dialog(mut s, "multiple")
         .Results => show_dialog(mut s, "results")
         .Editor => show_dialog(mut s, "editor")
+        .Run => show_dialog(mut s, "run")
         .Types => { s.tree.files = "files"; show_dialog(mut s, "types") }
         .Schema { catalog, schema } => {
             show_dialog(mut s, "schema-menu")
@@ -327,6 +328,7 @@ priv fn menu_items(s: State) -> Vec<MenuItem> {
         "source" => source_menu(s)
         "types" => type_menu(s)
         "editor" => editor_menu(s)
+        "run" => run_menu(s)
         "step" => prql_menu(s)
         "results" => [
             menu_command("csv", "CSV", .Export { action: .QuickCsv }),
@@ -343,6 +345,29 @@ priv fn menu_items(s: State) -> Vec<MenuItem> {
 
 priv fn menu_toggle(key: str, label: str, on: bool, move msg: Msg, hint: str = "", group: bool = false) -> MenuItem {
     MenuItem { checked: on, ..menu_command(key, label, move msg, hint, group) }
+}
+
+priv fn run_menu(s: State) -> Vec<MenuItem> {
+    let part = run_part_label(s.tabs[s.active])
+    [
+        menu_command("all", "Run all", .Run, "Ctrl Enter"),
+        menu_command("part", part, .RunCurrent, "Ctrl Shift Enter"),
+        menu_toggle("mode", "Run current by default", s.prefs.run_current, .Edit { action: .DefaultRun }, "", true)
+    ]
+}
+
+// What the button of the toolbar adds to the commands for the query.
+priv fn editor_view_menu(s: State) -> Vec<MenuItem> {
+    let items: Vec<MenuItem> = [
+        menu_command("find", "Find", .Edit { action: .Open { panel: .Find } }, "Ctrl F"),
+        menu_command("replace", "Replace", .Edit { action: .Open { panel: .Replace } }, "Ctrl H"),
+        menu_command("goto", "Go to line…", .Edit { action: .Open { panel: .GoTo } }),
+        menu_command("outline", "Outline", .Edit { action: .Open { panel: .Outline } }),
+        menu_command("commands", "All commands", .Edit { action: .Open { panel: .Commands } }, "F1"),
+        menu_toggle("wrap", "Wrap lines", s.prefs.wrap, .Edit { action: .Wrap }, "Alt Z", true),
+        menu_toggle("map", "Minimap", s.prefs.minimap, .Edit { action: .Minimap })
+    ]
+    move items
 }
 
 priv fn editor_menu(s: State) -> Vec<MenuItem> {
@@ -366,8 +391,7 @@ priv fn editor_menu(s: State) -> Vec<MenuItem> {
         items.push(menu_command("rename", "Rename symbol", .Edit { action: .Open { panel: .Rename } }, "F2"))
     }
     items.push(menu_command("commands", "All commands", .Edit { action: .Open { panel: .Commands } }, "F1"))
-    items.push(menu_toggle("mode", "Run current by default", s.prefs.run_current, .Edit { action: .DefaultRun }, "", true))
-    items.push(menu_toggle("wrap", "Wrap lines", s.prefs.wrap, .Edit { action: .Wrap }, "Alt Z"))
+    items.push(menu_toggle("wrap", "Wrap lines", s.prefs.wrap, .Edit { action: .Wrap }, "Alt Z", true))
     items.push(menu_toggle("map", "Minimap", s.prefs.minimap, .Edit { action: .Minimap }))
     move items
 }
@@ -406,10 +430,11 @@ priv fn query_menu(s: State) -> Vec<MenuItem> {
     let items: Vec<MenuItem> = []
     if script && s.dialog.kind == "query" {
         let versions = if info.versions.len() == 1 { "1 version" } else { "${info.versions.len()} versions" }
-        items.push(menu_command("format", "Format query", .Edit { action: .Format }, "Alt Shift F"))
+        items.push(menu_command("format", "Format query", .Edit { action: .Format }, "Ctrl Shift F"))
         if info.language == PRQL { items.push(menu_command("sql", "Show generated SQL", .PrqlSql)) }
         items.push(menu_command("saveVersion", "Save version", .Library { action: .SaveVersion }))
         items.push(menu_command("history", "Version history", .Library { action: .History }, versions))
+        items.push(MenuItem { key: "editor", label: "Editor", items: editor_view_menu(s) })
     }
     items.push(menu_command("copy", "Copy name", file_msg(.Copy { text: if script { script_file(info) } else { info.name.clone() } }), "", true))
     if script {

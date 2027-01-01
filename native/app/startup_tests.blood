@@ -14,8 +14,8 @@ test "startup accepts edits before the database reply and only runs on an explic
         scene_test_input(mut scene, mut s, .Commit { text: "SELECT 42 AS answer" })
         let id = s.tabs[s.active].meta.info.id
         assert s.tabs[s.active].doc.text() == "SELECT 42 AS answer" && s.dirty
-        let bar = editor_id().child("actions")
-        for key in ["run", "other"] {
+        let bar = script_bar_id().child("execute")
+        for key in ["run", "options"] {
             let .Some(node) = scene.a11y.node(bar.child(key)) else { assert false; return }
             assert (node.flags & ui.DISABLED) != 0
         }

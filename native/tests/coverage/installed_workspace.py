@@ -235,12 +235,12 @@ class Trial:
         app.edit(DRAFT)
         keys("ctrl+Return")
         self.document(app, DRAFT, "early")
-        self.emit("waiting", buttons=[control(app, n) for n in ("Run all", "Run current")],
+        self.emit("waiting", buttons=[control(app, n) for n in ("Run all", "Run options")],
                   paused=PAUSED.exists())
         self.frame(app, "opening.png")
         PAUSED.unlink()
         app.find("●   DuckDB")
-        self.emit("ready", buttons=[control(app, n) for n in ("Run all", "Run current")],
+        self.emit("ready", buttons=[control(app, n) for n in ("Run all", "Run options")],
                   paused=PAUSED.exists())
         self.document(app, DRAFT, "hydrated")
         self.close(app)

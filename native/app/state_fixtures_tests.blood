@@ -289,7 +289,7 @@ priv fn gallery_editor(mut g: Gallery, mut s: State)
         capture(mut g, s, "editor-${labels[j]}")
     }
     s.tabs[s.active].panel = .None
-    gallery_menu(mut s, editor_id().child("actions").child("more").child("button"))
+    gallery_action(mut s, .Popup { target: .Run, at: MenuAnchor { id: script_bar_id().child("execute").child("options") } })
     capture(mut g, s, "editor-actions")
     close_dialog(mut s)
     new_script(mut s, "都市 🌱", "SELECT '東京' AS 都市, '안녕' AS 例, '👩🏽‍💻' AS emoji,\n       'Καλημέρα' AS greeting, 'مرحبا' AS message")

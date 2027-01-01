@@ -115,7 +115,6 @@ function searchCaret(e, index, anchor = index) {
       shows(
         e,
         'Ln ' + rows.length + ', Col ' + (chars(rows.at(-1)) + 1),
-        index === anchor ? 'Run current' : 'Run selection',
       ) &&
       (index === anchor ||
         shows(e, Math.abs(offset(sql, index) - offset(sql, anchor)) + ' selected')),
