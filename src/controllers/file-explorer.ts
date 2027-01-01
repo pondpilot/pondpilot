@@ -3,6 +3,7 @@ import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import { LocalEntryId } from '@models/file-system';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { useAppStore } from '@store/app-store';
+import { isLocalDatabaseFileExt } from '@utils/file-system';
 import { findUniqueName } from '@utils/helpers';
 
 import { persistPutDataSources } from './data-source/persist';
@@ -41,7 +42,7 @@ export const renameFile = async (
   if (
     !localEntry ||
     localEntry.kind !== 'file' ||
-    localEntry.ext === 'duckdb' ||
+    isLocalDatabaseFileExt(localEntry.ext) ||
     localEntry.ext === 'sql'
   ) {
     throw new Error(

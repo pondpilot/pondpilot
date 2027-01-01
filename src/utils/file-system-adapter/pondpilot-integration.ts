@@ -2,7 +2,7 @@
  * Integration utilities for PondPilot to work with the file system adapter
  */
 
-import { SUPPORTED_DATA_SOURCE_FILE_EXTS } from '@models/file-system';
+import { SQLITE_FILE_EXT_ALIASES, SUPPORTED_DATA_SOURCE_FILE_EXTS } from '@models/file-system';
 
 import { fileSystemService } from './file-system-service';
 import { createFileHandleWrapper, createDirectoryHandleWrapper } from './handle-converter';
@@ -134,7 +134,9 @@ export async function pickFolderForPondPilot(): Promise<PickFolderResult> {
  * Pick data source files specifically for PondPilot
  */
 export async function pickDataSourceFiles(): Promise<PickFilesResult> {
-  const extensions = SUPPORTED_DATA_SOURCE_FILE_EXTS.map((ext) => `.${ext}`);
+  const extensions = [...SUPPORTED_DATA_SOURCE_FILE_EXTS, ...SQLITE_FILE_EXT_ALIASES].map(
+    (ext) => `.${ext}`,
+  );
   return pickFilesForPondPilot(extensions, 'Data Source Files', true);
 }
 

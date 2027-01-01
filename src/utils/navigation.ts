@@ -5,6 +5,7 @@ import { LocalEntry, LocalEntryId, LocalFile, LocalFolder } from '@models/file-s
 import { SQLScript, SQLScriptId } from '@models/sql-script';
 import { AnyTab } from '@models/tab';
 import { getDatabaseIdentifier } from '@utils/data-source';
+import { isLocalDatabaseFileExt } from '@utils/file-system';
 
 import { getSchemaBrowserTabTitle } from './tab-titles';
 
@@ -125,7 +126,7 @@ export function getLocalEntryIcon(entry: LocalEntry): IconType {
     ? 'folder'
     : entry.fileType === 'code-file'
       ? 'code-file'
-      : entry.ext === 'duckdb'
+      : isLocalDatabaseFileExt(entry.ext)
         ? 'db'
         : entry.ext === 'parquet'
           ? 'db-table'

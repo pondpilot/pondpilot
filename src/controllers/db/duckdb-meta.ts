@@ -2,6 +2,7 @@ import { DataBaseModel, DBColumn, DBFunctionsMetadata, DBTableOrView } from '@mo
 import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { getTableColumnId } from '@utils/db';
+import { toDuckDBIdentifier } from '@utils/duckdb/identifier';
 import { normalizeDuckDBColumnType } from '@utils/duckdb/sql-type';
 import { quote } from '@utils/helpers';
 import * as arrow from 'apache-arrow';
@@ -152,6 +153,63 @@ type ColumnsQueryReturnType = {
 };
 
 /**
+ * DuckDB's list of columns leaves out the views of SQLite files, and its list of views fails as a
+ * whole when one of them no longer works. So get the names from SQLite, and ask for each view.
+ */
+async function getSqliteViewColumns(
+  conn: AsyncDuckDBConnectionPool,
+  databaseNames?: string[],
+  schemaNames?: string[],
+  objectNames?: string[],
+): Promise<ColumnsQueryReturnType[]> {
+  // SQLite has only one schema
+  if (schemaNames?.length && !schemaNames.includes('main')) return [];
+  // No need to ask for the most common case, the views on files
+  if (databaseNames?.length && databaseNames.every((name) => name === PERSISTENT_DB_NAME))
+    return [];
+
+  const sqliteDbs = await queryOneColumn<arrow.Utf8>(
+    conn,
+    "SELECT database_name FROM duckdb_databases() WHERE type = 'sqlite'",
+    'database_name',
+  );
+
+  const ret: ColumnsQueryReturnType[] = [];
+  for (const dbName of sqliteDbs ?? []) {
+    if (databaseNames?.length && !databaseNames.includes(dbName)) continue;
+
+    const viewNames = await queryOneColumn<arrow.Utf8>(
+      conn,
+      `SELECT name FROM sqlite_query(${quote(dbName, { single: true })}, 'SELECT name FROM sqlite_master WHERE type = ''view'' ORDER BY name')`,
+      'name',
+    );
+    for (const viewName of viewNames ?? []) {
+      if (objectNames?.length && !objectNames.includes(viewName)) continue;
+      try {
+        const columns = await conn.query<{ column_name: arrow.Utf8; column_type: arrow.Utf8 }>(
+          `DESCRIBE ${toDuckDBIdentifier(dbName)}.main.${toDuckDBIdentifier(viewName)}`,
+        );
+        columns.toArray().forEach((column, index) => {
+          ret.push({
+            database_name: dbName,
+            schema_name: 'main',
+            table_name: viewName,
+            is_table: false,
+            column_name: column.column_name,
+            column_index: index + 1,
+            data_type: column.column_type,
+            is_nullable: true,
+          });
+        });
+      } catch (error) {
+        console.warn(`Could not read the SQLite view ${dbName}.${viewName}:`, error);
+      }
+    }
+  }
+  return ret;
+}
+
+/**
  * Get all user tables and views with their columns
  *
  * @param databaseNames - Optional database names to filter by
@@ -217,7 +275,7 @@ async function getTablesAndColumns(
       is_nullable,
     });
   }
-  return ret;
+  return ret.concat(await getSqliteViewColumns(conn, databaseNames, schemaNames, objectNames));
 }
 
 /**

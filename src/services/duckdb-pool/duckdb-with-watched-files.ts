@@ -1,40 +1,51 @@
 import * as duckdb from '@duckdb/duckdb-wasm';
 
 const MB = 1024 * 1024;
-/** Larger files gain little: the many small reads take the same time for each file. */
+/** Larger Excel files gain little: the many small reads take the same time for each file. */
 const MAX_FILE_BYTES = 16 * MB;
 /** All of them together, as the memory of DuckDB is limited. */
-const MAX_TOTAL_BYTES = 256 * MB;
+export const MAX_TOTAL_BYTES = 256 * MB;
 
 type WatchedFile = { handle: FileSystemFileHandle; file: File };
 
 /**
  * DuckDB that can read files from memory, and loads them again when they change.
  *
- * To open an Excel file, DuckDB makes thousands of tiny reads, and each of them
- * is slow for a file on the disk. Its own read buffer is no way out: with it, a
+ * To open an Excel file, DuckDB makes thousands of tiny reads, and SQLite files are
+ * read page by page. Each read is slow for a file on the disk. Its own read buffer is no way out: with it, a
  * query shows old data after a change, and a file cannot be registered again
  * while a query reads it.
  */
 export class DuckDBWithWatchedFiles extends duckdb.AsyncDuckDB {
   private readonly watchedFiles = new Map<string, WatchedFile>();
+  /** Sizes of the watched files, and of those that are still loading. */
+  private readonly memory = new Map<string, number>();
   private check: Promise<void> | null = null;
 
   /**
    * Registers a file from the disk, in memory if it is small enough. Queries that
    * start after a change of the file see its new content.
    */
-  async registerWatchedFile(name: string, handle: FileSystemFileHandle): Promise<File> {
+  async registerWatchedFile(
+    name: string,
+    handle: FileSystemFileHandle,
+    maxFileBytes = MAX_FILE_BYTES,
+  ): Promise<File> {
     const file = await handle.getFile();
     let total = file.size;
-    for (const [other, watched] of this.watchedFiles)
-      if (other !== name) total += watched.file.size;
-    if (file.size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) {
+    for (const [other, size] of this.memory) if (other !== name) total += size;
+    if (file.size > maxFileBytes || total > MAX_TOTAL_BYTES) {
       await this.dropFile(name);
       await this.registerFileHandle(name, file, duckdb.DuckDBDataProtocol.BROWSER_FILEREADER, true);
       return file;
     }
-    await this.load(name, { handle, file });
+    this.memory.set(name, file.size);
+    try {
+      await this.load(name, { handle, file });
+    } catch (error) {
+      await this.dropFile(name);
+      throw error;
+    }
     return file;
   }
 
@@ -46,6 +57,7 @@ export class DuckDBWithWatchedFiles extends duckdb.AsyncDuckDB {
     await super.dropFile(name);
     await this.registerFileBuffer(name, bytes);
     this.watchedFiles.set(name, watched);
+    this.memory.set(name, watched.file.size);
   }
 
   private async checkFile(name: string, watched: WatchedFile): Promise<void> {
@@ -78,14 +90,18 @@ export class DuckDBWithWatchedFiles extends duckdb.AsyncDuckDB {
     await this.check;
   }
 
-  override async dropFile(name: string): Promise<null> {
+  private forget(name: string): void {
     this.watchedFiles.delete(name);
+    this.memory.delete(name);
+  }
+
+  override async dropFile(name: string): Promise<null> {
+    this.forget(name);
     return super.dropFile(name);
   }
 
   override async dropFiles(names?: string[]): Promise<null> {
-    if (names) names.forEach((name) => this.watchedFiles.delete(name));
-    else this.watchedFiles.clear();
+    (names ?? Array.from(this.memory.keys())).forEach((name) => this.forget(name));
     return super.dropFiles(names);
   }
 

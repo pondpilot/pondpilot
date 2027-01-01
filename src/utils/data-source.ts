@@ -170,10 +170,11 @@ export function addLocalDB(localEntry: DataSourceLocalFile, reservedDbs: Set<str
 
   switch (localEntry.ext) {
     case 'duckdb':
+    case 'sqlite':
       return {
         id: dataSourceId,
         type: 'attached-db',
-        dbType: 'duckdb',
+        dbType: localEntry.ext,
         fileSourceId: localEntry.id,
         dbName,
       };

@@ -44,6 +44,10 @@ export const moduleCacheResources = Object.freeze([
       name: 'excel',
       sha256: '6a96bc7f47c4a622c7e9bc6aa8f5f17fe79611fde47be4bb30a583a2d38e958b',
     },
+    {
+      name: 'sqlite_scanner',
+      sha256: 'c189a7f10a67831ca591dbdb2112e9819b3c96530c45449a62426bc4105d3d2b',
+    },
   ].map(({ name, sha256 }) => ({
     url: `${duckDbExtensionBase}/wasm_eh/${name}.duckdb_extension.wasm`,
     sha256,

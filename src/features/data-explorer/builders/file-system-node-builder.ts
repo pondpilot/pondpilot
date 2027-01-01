@@ -590,7 +590,7 @@ export function buildFileNode(
  * Builds a database file node that appears in the file explorer but cannot be expanded
  *
  * Features:
- * - Shows database files (.duckdb) in the file explorer when part of a folder
+ * - Shows database files (DuckDB and SQLite) in the file explorer when part of a folder
  * - Non-expandable with grayed out and italic styling
  * - Tooltip indicates database is available in Local Databases section
  * - Deletion support for user-added database files

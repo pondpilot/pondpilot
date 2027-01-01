@@ -6,6 +6,7 @@ import { ComparisonSource, SchemaComparisonResult } from '@models/tab';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { useAppStore } from '@store/app-store';
 import { setComparisonSourceStats } from '@store/comparison-metadata';
+import { isLocalDatabaseFileExt } from '@utils/file-system';
 import { quote } from '@utils/helpers';
 import * as arrow from 'apache-arrow';
 import { useState, useCallback } from 'react';
@@ -115,7 +116,7 @@ const ensureLocalDuckDBCatalogAvailable = async (
   }
 
   const entry = localEntries.get(dataSource.fileSourceId);
-  if (!isDataSourceLocalFile(entry) || entry.ext !== 'duckdb') {
+  if (!isDataSourceLocalFile(entry) || !isLocalDatabaseFileExt(entry.ext)) {
     return;
   }
 

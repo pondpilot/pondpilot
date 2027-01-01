@@ -13,13 +13,22 @@ export const SUPPORTED_DATA_SOURCE_FILE_EXTS = [
   'csv',
   'xlsx',
   'duckdb',
+  'sqlite',
   'parquet',
   'json',
   ...READSTAT_VIEW_TYPES,
 ] as const;
 export type supportedDataSourceFileExt = (typeof SUPPORTED_DATA_SOURCE_FILE_EXTS)[number];
 export type supportedDataSourceFileExtArray = readonly supportedDataSourceFileExt[number][];
-export type supportedFlatFileDataSourceFileExt = Exclude<supportedDataSourceFileExt, 'duckdb'>;
+export const LOCAL_DATABASE_FILE_EXTS = ['duckdb', 'sqlite'] as const;
+export type LocalDatabaseFileExt = (typeof LOCAL_DATABASE_FILE_EXTS)[number];
+export type supportedFlatFileDataSourceFileExt = Exclude<
+  supportedDataSourceFileExt,
+  LocalDatabaseFileExt
+>;
+
+/** Other names of SQLite files. A `.db` file can also be a DuckDB database: see its content. */
+export const SQLITE_FILE_EXT_ALIASES = ['sqlite3', 'db', 'db3'] as const;
 
 export type AllDataSourceFileExt =
   | 'csv'

@@ -10,7 +10,7 @@ import { test as DbExplorer } from './db-explorer';
 import { test as fileSystemExplorer } from './file-system-explorer';
 import { test as storageTest } from './storage';
 import { test as testTmpTest } from './test-tmp';
-import { createDir, createFile, parsePath } from '../../utils';
+import { createDir, createFile, createSqliteFile, parsePath } from '../../utils';
 import { FileSystemNode, XlsxContent } from '../models';
 
 interface BaseProcessedFile {
@@ -215,6 +215,13 @@ export const test = baseTest.extend<FilePickerFixtures>({
             const dbPath = testTmp.join(file.path);
             execSync(`duckdb "${dbPath}" -c "${file.content}"`);
             await storage.uploadFile(dbPath, file.path);
+            break;
+
+          case 'sqlite':
+            // eslint-disable-next-line no-case-declarations
+            const sqlitePath = testTmp.join(file.path);
+            createSqliteFile(sqlitePath, file.content);
+            await storage.uploadFile(sqlitePath, file.path);
             break;
 
           case 'json':

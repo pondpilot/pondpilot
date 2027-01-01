@@ -110,4 +110,15 @@ describe('files that DuckDB reads from memory', () => {
     ]);
     expect(calls.at(-1)).toBe('memory 0.xlsx 0');
   });
+
+  it('counts files that are still loading, and lets a caller allow larger ones', async () => {
+    const register = (name: string) =>
+      db.registerWatchedFile(name, makeFile(100 * MB).handle, 256 * MB);
+    await Promise.all(['a.sqlite', 'b.sqlite', 'c.sqlite'].map(register));
+    expect(calls.filter((call) => call.startsWith('disk'))).toEqual(['disk c.sqlite']);
+
+    await db.dropFile('a.sqlite');
+    await register('c.sqlite');
+    expect(calls.at(-1)).toBe('memory c.sqlite 0');
+  });
 });

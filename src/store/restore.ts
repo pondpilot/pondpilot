@@ -61,6 +61,7 @@ import {
   isDatabaseDataSource,
   isFlatFileDataSource,
 } from '@utils/data-source';
+import { resolveDatabaseEntry } from '@utils/database-file';
 import {
   collectFileHandlePersmissions,
   isAvailableFileHandle,
@@ -249,6 +250,11 @@ function markDirectorySubtreeAsDiscarded(
   }
 }
 
+// A new `.db` file may be anything. Leave it out if we cannot tell.
+async function identifyEntry(entry: LocalEntry | null): Promise<LocalEntry | null> {
+  return entry && resolveDatabaseEntry(entry).catch(() => null);
+}
+
 // Helper function to process a directory and its contents
 async function processDirectory(
   directory: LocalFolder,
@@ -271,18 +277,20 @@ async function processDirectory(
     // Try to find if this entry exists in our persistent map
     const existingEntry = existingChildren.find((entry) =>
       entry.kind === 'file'
-        ? `${entry.name}.${entry.ext}`.toLowerCase() === name.toLowerCase()
+        ? (entry.handle?.name ?? `${entry.name}.${entry.ext}`).toLowerCase() === name.toLowerCase()
         : entry.name === name,
     );
 
     if (!existingEntry) {
       // If we don't have this entry in our persistent map, we need to create a new one
 
-      const localEntry = localEntryFromHandle(
-        handle,
-        directory.id,
-        false, // Not directly added by the user
-        handle.kind === 'file' ? getUniqueAlias : () => name,
+      const localEntry = await identifyEntry(
+        localEntryFromHandle(
+          handle,
+          directory.id,
+          false, // Not directly added by the user
+          handle.kind === 'file' ? getUniqueAlias : () => name,
+        ),
       );
 
       if (localEntry) {
@@ -346,11 +354,13 @@ async function processDirectory(
       });
 
       // Create a new entry based on the current handle
-      const newEntry = localEntryFromHandle(
-        handle,
-        directory.id,
-        false, // Not directly added by the user
-        handle.kind === 'file' ? getUniqueAlias : () => name,
+      const newEntry = await identifyEntry(
+        localEntryFromHandle(
+          handle,
+          directory.id,
+          false, // Not directly added by the user
+          handle.kind === 'file' ? getUniqueAlias : () => name,
+        ),
       );
 
       if (newEntry) {
@@ -915,7 +925,8 @@ export const restoreAppDataFromIDB = async (
     // Catch NotFoundError and other issues with file handles
     try {
       switch (localEntry.ext) {
-        case 'duckdb': {
+        case 'duckdb':
+        case 'sqlite': {
           // Get the existing data source for this entry
           let dataSource = dataSourceByLocalEntryId.get(localEntry.id);
 

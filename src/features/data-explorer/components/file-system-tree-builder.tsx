@@ -3,6 +3,7 @@ import { AnyFlatFileDataSource, XlsxSheetView } from '@models/data-source';
 import { DataBaseModel } from '@models/db';
 import { LocalEntry, LocalEntryId } from '@models/file-system';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { isLocalDatabaseFileExt } from '@utils/file-system';
 import { useMemo } from 'react';
 
 import {
@@ -127,7 +128,7 @@ export function useFileSystemTreeBuilder({
       const relatedSource = dataSourceByFileId.get(entry.id);
       if (!relatedSource) {
         // Check if this is a database file that's part of a folder (not directly added)
-        if (entry.kind === 'file' && entry.ext === 'duckdb' && entry.parentId !== null) {
+        if (entry.kind === 'file' && isLocalDatabaseFileExt(entry.ext) && entry.parentId !== null) {
           const dbNode = buildDatabaseFileNode(entry, {
             nodeMap,
             anyNodeIdToNodeTypeMap,

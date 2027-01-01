@@ -11,6 +11,16 @@ import { fileSystemService } from '@utils/file-system-adapter';
 import { createFileHandleWrapper } from '@utils/file-system-adapter/handle-converter';
 import { useCallback } from 'react';
 
+const warnAboutStaleDatabases = (fileNames: string[]) => {
+  fileNames.forEach((fileName) => {
+    showWarning({
+      title: 'Recent changes may be missing',
+      message: `SQLite keeps new changes to ${fileName} in a separate file, ${fileName}-wal, which PondPilot can't read. To see them, close the program that uses the database, or run PRAGMA wal_checkpoint(TRUNCATE) in it.`,
+      autoClose: false,
+    });
+  });
+};
+
 export const useAddLocalFilesOrFolders = () => {
   const pool = useDuckDBConnectionPool();
 
@@ -43,6 +53,7 @@ export const useAddLocalFilesOrFolders = () => {
       skippedUnsupportedFiles,
       skippedEmptySheets,
       skippedEmptyDatabases,
+      staleDatabases,
       errors,
     } = await addLocalFileOrFoldersCompat(pool, handles, fallbackFiles);
 
@@ -76,6 +87,7 @@ export const useAddLocalFilesOrFolders = () => {
         });
       });
     }
+    warnAboutStaleDatabases(staleDatabases);
     errors.forEach((errorMessage) => {
       showError({
         title: 'Cannot add files',
@@ -132,6 +144,7 @@ export const useAddLocalFilesOrFolders = () => {
       skippedEmptyFolders,
       skippedEmptySheets,
       skippedEmptyDatabases,
+      staleDatabases,
       errors,
     } = handle
       ? await addLocalFileOrFoldersCompat(pool, [handle], fallbackFiles)
@@ -192,6 +205,7 @@ export const useAddLocalFilesOrFolders = () => {
       });
     }
 
+    warnAboutStaleDatabases(staleDatabases);
     errors.forEach((errorMessage) => {
       showError({
         title: 'Cannot add folder',
@@ -292,8 +306,13 @@ export const useAddLocalFilesOrFolders = () => {
           return;
         }
 
-        const { skippedExistingEntries, skippedUnsupportedFiles, skippedEmptyDatabases, errors } =
-          await addLocalFileOrFoldersCompat(pool, handles, fallbackFiles);
+        const {
+          skippedExistingEntries,
+          skippedUnsupportedFiles,
+          skippedEmptyDatabases,
+          staleDatabases,
+          errors,
+        } = await addLocalFileOrFoldersCompat(pool, handles, fallbackFiles);
 
         notifications.hide(notificationId);
         if (skippedExistingEntries.length) {
@@ -317,6 +336,7 @@ export const useAddLocalFilesOrFolders = () => {
           });
         }
         if (errors.length) {
+          warnAboutStaleDatabases(staleDatabases);
           errors.forEach((errorMessage) => {
             showError({
               title: 'Cannot process items',

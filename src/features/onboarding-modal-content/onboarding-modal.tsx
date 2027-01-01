@@ -32,7 +32,7 @@ const features = [
   {
     icon: IconFileDatabase,
     title: 'Multiple Formats',
-    description: 'CSV, Parquet, JSON, XLSX, DuckDB databases and more — all supported.',
+    description: 'CSV, Parquet, JSON, XLSX, DuckDB and SQLite databases and more — all supported.',
   },
   {
     icon: IconRocket,

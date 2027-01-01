@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
 
 import { Page } from '@playwright/test';
@@ -34,6 +35,13 @@ export function createFile(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   createDir(dir);
   writeFileSync(filePath, content, { flush: true });
+}
+
+export function createSqliteFile(filePath: string, sql: string): void {
+  createDir(path.dirname(filePath));
+  const db = new DatabaseSync(filePath);
+  db.exec(sql);
+  db.close();
 }
 
 export function getClipboardContent(page: Page): Promise<string> {
