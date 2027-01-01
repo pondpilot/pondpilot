@@ -217,7 +217,7 @@ for (const [id, keyboard] of [['d1e3626b410207cd', false], ['9531e6648a31bd8b', 
   register(id, {}, [
     scriptTabs(tabs),
     keyboard ? [
-      open(), key('Down', { selected: 'Close All Tabs', focus: home }, { repeat: 8 }),
+      open(), key('Down', { selected: 'Close All Tabs', focus: home }, { repeat: 9 }),
       key('Return', empty, { ...saved, ...frame }),
     ] : choose('Close All Tabs', empty, { ...saved, ...frame }, true),
     quit({ tabs: ['Start'], closed: tabs, unrun: true, verify: preserveScripts(tabs) }),
@@ -345,8 +345,8 @@ menu('add-remote-database', [
   accept(remote, wizard, frame), restoreEditor({ ...menuFixture, hide: ['Files & URLs'] }), closeFixture(),
 ]);
 menu('add-file', [
-  accept('Add File, Ctrl D', doc('forecast', other, { ...menuFixture, verify: sameLibrary }), withPicker('cancel', 'cancel')),
-  accept('Add File, Ctrl D', { active: 'approved', kind: 'file', sources: [...originals, 'approved'],
+  accept('Add File, Ctrl F', doc('forecast', other, { ...menuFixture, verify: sameLibrary }), withPicker('cancel', 'cancel')),
+  accept('Add File, Ctrl F', { active: 'approved', kind: 'file', sources: [...originals, 'approved'],
     result: { headers: ['id'], rows: [['91']] } }, withPicker('all', 'choose', { ...grid, ...frame })),
   quit({ tabs: [...tabPair, 'approved'], scripts, sources: [...originals, 'approved'], unrun: true }),
 ], { 'pick/approved.csv': 'id\n91\n' });
@@ -394,7 +394,7 @@ for (const [id, command, url] of [
 }
 menu('keyboard-shortcuts', [
   accept('Keyboard Shortcuts', { ...menuFixture, field: ['Search keyboard shortcuts', ''],
-    show: ['KEYBOARD SHORTCUTS', newQuery, newComparison, 'Add File, Ctrl D', remote],
+    show: ['KEYBOARD SHORTCUTS', newQuery, newComparison, 'Add File, Ctrl F', remote],
     hide: ['Documentation', 'Report an Issue'] }, frame),
   key('Escape', { field: [home, ''], selected: newQuery, show: ['HOME'] }),
   restoreEditor(menuFixture), closeFixture(),
@@ -1110,7 +1110,7 @@ register('nav.spotlight-long', {}, [
   windowSize(850, 550), open(),
   key('Down', { selected: 'Data Sources', show: ['Navigate'], focus: home,
     verify: (e) => check(e.announcements.some((text) => text.startsWith('Navigate, Data Sources ')),
-      'Group change was not announced') }, { repeat: 11, frame: 'heading.png' }),
+      'Group change was not announced') }, { repeat: 12, frame: 'heading.png' }),
   search('&', lineName(0), { show: ['Queries', last + ' results'], mark: 'start',
     verify: (e) => {
       readSelection(e, lineName(0), '1 of ' + last);
@@ -1407,15 +1407,15 @@ const accessibleRun = (high) => {
         equal(e.fields[editor].selection, [0, model.length]), 'Wrong text scale, selection or editor count');
       paintedSelection(e, images, high);
     } }), { ...saved, ...reference('editor') }),
-    open(), key('Down', { selected: newComparison, field: [home, ''], hide: [editor, 'Chart', 'Search explorer'],
+    open(), key('Down', { selected: newPrql, field: [home, ''], hide: [editor, 'Chart', 'Search explorer'],
       verify: (e, marks, images) => {
         outlined(e, images, onlyFocus(e, /^Search or go to…$/, 'entry'));
-        check(e.dialogs === 1 && ctrl(e, newComparison)?.role === 'button' &&
-          e.announcements.some((message) => message.startsWith('Quick Actions, New Comparison')),
+        check(e.dialogs === 1 && ctrl(e, newPrql)?.role === 'button' &&
+          e.announcements.some((message) => message.startsWith('Quick Actions, New PRQL Query')),
           'Missing modal role or announcement');
-        textContrast(PNG.sync.read(images.get(e.command.frame)), ctrl(e, newComparison).rect);
+        textContrast(PNG.sync.read(images.get(e.command.frame)), ctrl(e, newPrql).rect);
       } }, high ? frame : reference('dialog')),
-    key('ctrl+Return', { field: [home, ''], selected: newComparison, unrun: true, hide: [editor, 'Query running'] }),
+    key('ctrl+Return', { field: [home, ''], selected: newPrql, unrun: true, hide: [editor, 'Query running'] }),
     key('Escape', doc('Model', model, { selected: 'Model', unrun: true, verify: (e, marks) => {
       check(e.dialogs === 0 && equal(e.fields[editor], marks[suffix + 'Selection'].fields[editor]),
         'Modal dismissed onto a different selection');

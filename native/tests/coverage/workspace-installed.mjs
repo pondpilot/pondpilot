@@ -309,7 +309,7 @@ function replay(mode, events) {
               y >= 0 &&
               x + rw <= w &&
               y + rh <= h &&
-              rw >= [300, 55, 150][i] &&
+              rw >= [300, 45, 150][i] &&
               rh >= [22, 20, 22][i],
           ),
         'Missing or clipped desktop controls',

@@ -585,7 +585,7 @@ function longList() {
   };
   const observations = [
     home, home, spotlight(),
-    { ...spotlight('', 'Data Sources', ['Navigate']), announcements: ['Navigate, Data Sources , 12 of 37'] },
+    { ...spotlight('', 'Data Sources', ['Navigate']), announcements: ['Navigate, Data Sources , 13 of 38'] },
     rows(ledger(0), 1, ['Queries', count + ' results']),
     rows(full, count), rows(ledger(0), 1), rows(ledger(7), 8), rows(ledger(0), 1),
     rows(ledger(11), 12), rows(ledger(0), 1),

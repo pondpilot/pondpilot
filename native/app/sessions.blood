@@ -232,12 +232,7 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
             if s.grid.headers.is_empty() { s.status = "Statement completed" }
             else if info.kind != "file" || s.status != clipboard_created(info.name) { s.status = "" }
         } else {
-            // The results show the whole error, next to what can be done about it.
-            s.status = match s.tabs[i].meta.info.kind {
-                "script" => "Query failed"
-                "file" => "Could not read the data"
-                _ => short(s.grid.error, 110)
-            }
+            s.status = failure_status(s.tabs[i].meta.info.kind, s.grid.error)
         }
     }
     check_result_inputs(mut s.grid, mut s.chart)
@@ -396,4 +391,22 @@ test "only a query that changes the catalog reads it again" {
             Duck.wait(s.db)
         }
     }
+}
+
+// The results show the whole error, next to what can be done about it. A
+// cancelled query is no failure.
+priv fn failure_status(kind: str, error: str) -> str {
+    if error.starts_with("Query cancelled") { return "Query cancelled." }
+    match kind {
+        "script" => "Query failed"
+        "file" => "Could not read the data"
+        _ => short(error, 110)
+    }
+}
+
+test "a cancelled query is not reported as a failure" {
+    assert failure_status("script", "Query cancelled. Earlier changes were committed.") == "Query cancelled."
+    assert failure_status("script", "Catalog Error: Table with name a does not exist!") == "Query failed"
+    assert failure_status("file", "IO Error: no such file") == "Could not read the data"
+    assert failure_status("comparison", "Binder Error") == "Binder Error"
 }
