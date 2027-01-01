@@ -180,6 +180,8 @@ DESKTOP = {
     "remote-ducklake": heading("DuckLake"),
     "remote-iceberg": heading("Iceberg"),
     "remote-quack": heading("Quack"),
+    "remote-postgres": heading("Postgres"),
+    "remote-mysql": heading("MySQL"),
     "remove-source": button("Remove"),
     "report": field("Description"),
     "restore": button("Restore"),

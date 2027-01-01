@@ -37,7 +37,11 @@
 #include <duckdb/main/secret/secret_manager.hpp>
 #include <duckdb/main/secret/secret_storage.hpp>
 #include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/schema_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/table_catalog_entry.hpp>
+#include <duckdb/main/appender.hpp>
+#include <duckdb/main/settings.hpp>
+#include <duckdb/parser/constraints/list.hpp>
 #include <duckdb/catalog/catalog_search_path.hpp>
 #include <algorithm>
 #include <atomic>
@@ -46,6 +50,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -505,6 +510,182 @@ bool pond_motherduck_seal(duckdb_connection conn) {
             info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
             catalog.CreatePragmaFunction(ctx, info);
         });
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool pond_add_servers(duckdb_connection conn) {
+    return duckdb_query(conn, "ATTACH ':memory:' AS " POND_SERVERS " (HIDDEN true);"
+        "CREATE TABLE " POND_SERVERS ".main.spaces(catalog VARCHAR, schema VARCHAR);"
+        "CREATE TABLE " POND_SERVERS ".main.objects(catalog VARCHAR, schema VARCHAR, name VARCHAR);"
+        "CREATE TABLE " POND_SERVERS ".main.fields(catalog VARCHAR, schema VARCHAR, name VARCHAR, position BIGINT, "
+        "label VARCHAR, type VARCHAR, pk BOOLEAN, required BOOLEAN, uq BOOLEAN);"
+        "CREATE TABLE " POND_SERVERS ".main.links(catalog VARCHAR, schema VARCHAR, name VARCHAR, label VARCHAR, "
+        "other_schema VARCHAR, other VARCHAR, other_label VARCHAR, position BIGINT)", nullptr) == DuckDBSuccess;
+}
+
+duckdb_state pond_attach_server(duckdb_connection conn, const char *sql, duckdb_result *out) {
+    try {
+        struct Allow {
+            LocalUserSettings &settings;
+            explicit Allow(LocalUserSettings &s) : settings(s) {
+                settings.SetUserSetting(EnableExternalAccessSetting::SettingIndex, Value::BOOLEAN(true));
+            }
+            ~Allow() { settings.ClearSetting(EnableExternalAccessSetting::SettingIndex); }
+        } allow(reinterpret_cast<Connection *>(conn)->context->config.user_settings);
+        return duckdb_query(conn, sql, out);
+    } catch (...) {
+        return DuckDBError;
+    }
+}
+
+namespace {
+struct ServerField { string label, type; bool pk, required, uq; };
+struct ServerObject { string schema, name; vector<ServerField> fields; };
+struct ServerLink { string schema, name, label, other_schema, other, other_label; };
+
+// DuckDB learns no foreign keys from either server, and no primary keys from
+// MySQL. Each row is a column of a key: its table, and for a foreign key the
+// column that it points to. The last value counts the columns of a unique key.
+constexpr const char *POSTGRES_KEYS = R"(SELECT n.nspname::text, c.relname::text, a.attname::text, 'f', rn.nspname::text, rc.relname::text, ra.attname::text, 1
+FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_class rc ON rc.oid = k.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+CROSS JOIN LATERAL unnest(k.conkey, k.confkey) WITH ORDINALITY AS u(col, ref, nr)
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = u.col JOIN pg_attribute ra ON ra.attrelid = rc.oid AND ra.attnum = u.ref
+WHERE k.contype = 'f' AND k.conparentid = 0 ORDER BY n.nspname, c.relname, k.conname, u.nr)";
+constexpr const char *MYSQL_KEYS = R"(SELECT k.table_schema, k.table_name, k.column_name,
+CASE WHEN k.referenced_table_name IS NOT NULL THEN 'f' WHEN k.constraint_name = 'PRIMARY' THEN 'p' ELSE 'u' END,
+coalesce(k.referenced_table_schema, ''), coalesce(k.referenced_table_name, ''), coalesce(k.referenced_column_name, ''),
+(SELECT count(*) FROM information_schema.key_column_usage o WHERE o.constraint_schema = k.constraint_schema
+ AND o.constraint_name = k.constraint_name AND o.table_schema = k.table_schema AND o.table_name = k.table_name)
+FROM information_schema.key_column_usage k WHERE k.table_schema NOT IN ('mysql', 'sys', 'performance_schema', 'information_schema')
+ORDER BY k.table_schema, k.table_name, k.constraint_name, k.ordinal_position)";
+
+// Optional. A user without access to them still gets the tables.
+vector<ServerLink> server_keys(Connection &connection, const string &catalog, bool mysql, vector<ServerObject> &objects) {
+    vector<ServerLink> links;
+    auto result = connection.Query(string("SELECT * FROM ") + (mysql ? "mysql" : "postgres") + "_query(" + Value(catalog).ToSQLString() +
+                                   ", " + Value(mysql ? MYSQL_KEYS : POSTGRES_KEYS).ToSQLString() + ")");
+    if (result->HasError() || result->ColumnCount() != 8) return links;
+    std::map<std::pair<string, string>, ServerObject *> known;
+    for (auto &object : objects) known[{object.schema, object.name}] = &object;
+    const auto &rows = result->Collection();
+    for (idx_t row = 0; row < rows.Count(); row++) {
+        string cell[8];
+        for (idx_t i = 0; i < 8; i++) cell[i] = rows.GetValue(i, row).ToString();
+        const auto object = known.find({cell[0], cell[1]});
+        if (object == known.end()) continue;
+        if (cell[3] == "f") {
+            if (known.count({cell[4], cell[5]})) links.push_back({cell[0], cell[1], cell[2], cell[4], cell[5], cell[6]});
+            continue;
+        }
+        for (auto &field : object->second->fields) {
+            if (field.label != cell[2]) continue;
+            if (cell[3] == "p") field.pk = true;
+            else if (cell[7] == "1") field.uq = true;
+        }
+    }
+    return links;
+}
+
+bool server_internal(const string &schema) {
+    static const char *const names[] = {"pg_catalog", "information_schema", "pg_toast", "performance_schema", "mysql", "sys"};
+    return std::any_of(std::begin(names), std::end(names), [&](const char *name) { return schema == name; });
+}
+
+ServerObject describe_server(const string &schema, TableCatalogEntry &table) {
+    ServerObject object{schema, table.name.GetIdentifierName(), {}};
+    for (const auto &column : table.GetColumns().Logical())
+        object.fields.push_back({column.Name().GetIdentifierName(), column.Type().ToString(), false, false, false});
+    for (const auto &constraint : table.GetConstraints()) {
+        if (constraint->type == ConstraintType::NOT_NULL) {
+            object.fields.at(constraint->Cast<NotNullConstraint>().index.index).required = true;
+        } else if (constraint->type == ConstraintType::UNIQUE) {
+            const auto &key = constraint->Cast<UniqueConstraint>();
+            const auto columns = key.GetLogicalIndexes(table.GetColumns());
+            for (const auto &column : columns) {
+                auto &field = object.fields.at(column.index);
+                if (key.IsPrimaryKey()) field.pk = true;
+                else if (columns.size() == 1) field.uq = true;
+            }
+        }
+    }
+    return object;
+}
+}
+
+static void forget_server(Connection &connection, const string &catalog) {
+    for (auto table : {"spaces", "objects", "fields", "links"}) {
+        auto result = connection.Query(string("DELETE FROM " POND_SERVERS ".main.") + table + " WHERE catalog=$1", Value(catalog));
+        if (result->HasError()) result->ThrowError();
+    }
+}
+
+bool pond_list_server(duckdb_connection conn, const char *alias, char *error, size_t size) {
+    try {
+        auto &connection = *reinterpret_cast<Connection *>(conn);
+        auto &ctx = *connection.context;
+        vector<string> spaces;
+        vector<ServerObject> objects;
+        bool mysql = false;
+        ctx.RunFunctionInTransaction([&] {
+            auto &catalog = Catalog::GetCatalog(ctx, Identifier(alias));
+            mysql = catalog.GetCatalogType() == "mysql";
+            vector<reference<SchemaCatalogEntry>> found;
+            catalog.ScanSchemas(ctx, [&](SchemaCatalogEntry &entry) { found.push_back(entry); });
+            for (auto &entry : found) {
+                const auto schema = entry.get().name.GetIdentifierName();
+                if (server_internal(schema)) continue;
+                spaces.push_back(schema);
+                entry.get().Scan(ctx, CatalogType::TABLE_ENTRY, [&](CatalogEntry &item) {
+                    if (item.type == CatalogType::TABLE_ENTRY)
+                        objects.push_back(describe_server(schema, item.Cast<TableCatalogEntry>()));
+                });
+            }
+        });
+        const auto links = server_keys(connection, alias, mysql, objects);
+        connection.BeginTransaction();
+        try {
+            forget_server(connection, alias);
+            Appender link(connection, POND_SERVERS, "main", "links");
+            int64_t order = 0;
+            for (const auto &item : links)
+                link.AppendRow(Value(alias), Value(item.schema), Value(item.name), Value(item.label), Value(item.other_schema),
+                               Value(item.other), Value(item.other_label), Value::BIGINT(order++));
+            link.Close();
+            Appender space(connection, POND_SERVERS, "main", "spaces");
+            Appender object(connection, POND_SERVERS, "main", "objects");
+            Appender field(connection, POND_SERVERS, "main", "fields");
+            for (const auto &name : spaces) space.AppendRow(Value(alias), Value(name));
+            for (const auto &item : objects) {
+                object.AppendRow(Value(alias), Value(item.schema), Value(item.name));
+                int64_t position = 0;
+                for (const auto &column : item.fields)
+                    field.AppendRow(Value(alias), Value(item.schema), Value(item.name), Value::BIGINT(position++), Value(column.label),
+                                    Value(column.type), Value::BOOLEAN(column.pk), Value::BOOLEAN(column.required), Value::BOOLEAN(column.uq));
+            }
+            space.Close();
+            object.Close();
+            field.Close();
+            connection.Commit();
+        } catch (...) {
+            connection.Rollback();
+            throw;
+        }
+        return true;
+    } catch (const std::exception &e) {
+        std::snprintf(error, size, "%s", ErrorData(e).Message().c_str());
+    } catch (...) {
+        std::snprintf(error, size, "Could not list the tables.");
+    }
+    return false;
+}
+
+bool pond_forget_server(duckdb_connection conn, const char *alias) {
+    try {
+        forget_server(*reinterpret_cast<Connection *>(conn), alias);
         return true;
     } catch (...) {
         return false;

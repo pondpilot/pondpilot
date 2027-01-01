@@ -19,7 +19,7 @@ static uint32_t settle(uint64_t h) {
 }
 
 static uint64_t account(bool test, const char *token) {
-    return pond_remote_begin(db, test, "motherduck", "MotherDuck", "", "", "", "", "", token, "", "");
+    return pond_remote_begin(db, test, "motherduck", "MotherDuck", "", "", "", "", "", token, "", "", "", 0);
 }
 
 static void expect(uint64_t tab, const char *sql, const char *value, const char *error) {

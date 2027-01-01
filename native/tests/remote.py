@@ -208,9 +208,11 @@ def run(root, runner=None):
         raise RuntimeError("Set POND_DUCKDB_CLI to a DuckDB v2.0.1 CLI matching the signed extensions.")
     if runner is None:
         binary = root / "check"
-        runtime = ["-lc++", "-liconv"] if sys.platform == "darwin" else ["-lstdc++"]
+        runtime = ["-lstdc++"]
+        if sys.platform == "darwin":
+            runtime = ["-lc++", "-liconv", "-framework", "Security", "-framework", "CoreFoundation"]
         subprocess.run([os.getenv("CC", "clang"), "-std=c23", "-DDUCKDB_API_ALLOW_DEPRECATED=0",
-                        "-Wall", "-Wextra", "-Werror", "tests/remote.c", "app/remote.c", "app/duck.c", "app/export.c",
+                        "-Wall", "-Wextra", "-Werror", "tests/remote.c", "app/remote.c", "app/vault.c", "app/duck.c", "app/export.c",
                         "-pthread", "-L.blood", "-lpondduck", *runtime, "-lduckdb", "-larchive",
                         "-lexpat", "-lz", "-lm", "-o", binary], check=True)
         runner = [binary]

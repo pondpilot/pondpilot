@@ -182,7 +182,9 @@ priv const GRID_JUMP: f32 = 54.0
 priv fn grid_pager(s: State, w: f32, mut v: ui.View<Msg>) -> GridPager {
     let g = s.grid
     let pages = !g.stale && g.total > GRID_PAGE
-    let pager = GridPager { rows: grid_count(g), pages, jump: pages && g.total > 500 && w >= 640.0 && (!g.busy || grid_held(g)) }
+    let count = grid_count(g)
+    if server_capped(s, s.active, g) { count = count.replace("out of ", "out of the first ") }
+    let pager = GridPager { rows: move count, pages, jump: pages && g.total > 500 && w >= 640.0 && (!g.busy || grid_held(g)) }
     if w >= if g.selection.kind.is_empty() { 560.0 } else { 1000.0 } {
         let unit = if g.headers.len() == 1 { "column" } else { "columns" }
         pager.columns = "${g.headers.len()} $unit"

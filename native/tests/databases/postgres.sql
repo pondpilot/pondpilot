@@ -1,0 +1,17 @@
+CREATE ROLE reader LOGIN PASSWORD 'pa''ss w\ord;"1';
+CREATE SCHEMA sales;
+CREATE SCHEMA "Odd Schema";
+CREATE TYPE mood AS ENUM ('happy', 'sad');
+CREATE TABLE sales.customers(id int PRIMARY KEY, name text NOT NULL, email text UNIQUE);
+INSERT INTO sales.customers SELECT g, 'customer ' || g, g || '@example.com' FROM generate_series(1, 100) g;
+CREATE TABLE sales.orders(id bigint PRIMARY KEY, customer int REFERENCES sales.customers(id), amount numeric(12,2), placed timestamptz);
+INSERT INTO sales.orders SELECT g, 1 + g % 100, g % 10, timestamptz '2026-01-01' + g * interval '1 minute' FROM generate_series(1, 20000) g;
+CREATE TABLE public.kinds(id uuid, j jsonb, a int[], m mood, b bytea, t time, d date);
+INSERT INTO public.kinds VALUES ('00000000-0000-0000-0000-000000000001', '{"a": [1, 2]}', '{1,2,3}', 'sad', '\xdeadbeef', '12:34:56', '2026-12-31');
+CREATE VIEW sales.large AS SELECT * FROM sales.orders WHERE amount > 8;
+CREATE TABLE "Odd Schema"."Mixed ""Case"" Tbl"("Select" int, "ünï" text);
+INSERT INTO "Odd Schema"."Mixed ""Case"" Tbl" VALUES (1, 'ä');
+CREATE TABLE sales.untouched(i int);
+GRANT USAGE ON SCHEMA sales, "Odd Schema" TO reader;
+GRANT ALL ON ALL TABLES IN SCHEMA sales, public, "Odd Schema" TO reader;
+ALTER DEFAULT PRIVILEGES IN SCHEMA sales GRANT SELECT ON TABLES TO reader;

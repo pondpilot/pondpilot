@@ -71,7 +71,7 @@ test "the add data cards fit the smallest window and lead to a connection dialog
         scene_test_click(mut scene, mut s, explorer.child("data").child("head").child("tools").child("add"))
         assert s.dialog.kind == "wizard"
         let panel = dialog_panel("dialog")
-        for path in [("local", "file"), ("local", "sample"), ("remote", "remote"), ("remote", "quack"), ("more", "link")] {
+        for path in [("local", "file"), ("local", "sample"), ("remote", "remote"), ("servers", "quack"), ("servers", "postgres"), ("more", "link")] {
             let (row, key) = path
             let .Some(r) = scene.rect_of(panel.child(row).child(key)) else { assert false; return }
             assert r.x >= 0.0 && r.x + r.w <= 850.0 && r.y >= 0.0 && r.y + r.h <= 550.0
@@ -85,7 +85,7 @@ test "the add data cards fit the smallest window and lead to a connection dialog
         assert connect.y + connect.h <= 550.0
         scene_test_click(mut scene, mut s, remote.child("header").child("back"))
         assert s.dialog.kind == "wizard" && !s.remote.open
-        scene_test_click(mut scene, mut s, panel.child("remote").child("quack"))
+        scene_test_click(mut scene, mut s, panel.child("servers").child("quack"))
         assert s.remote.open && s.remote.draft.kind == "quack"
         dialog_press(mut scene, mut s, 8.0, 300.0)
         assert !s.remote.open && s.dialog.kind.is_empty()

@@ -99,6 +99,10 @@ unzip -q "$cache/wgpu.zip" 'include/*' -d "$stage"
             blood test app/ --timeout 120
         blood lint app/
     fi
+    if [[ -n ${POND_SERVICE_CHECKS:-} ]]; then
+        bash tests/vault.sh
+        bash tests/databases.sh
+    fi
     POND_CC="$PWD/packaging/cc.sh" BLOOD_CC="$PWD/cc.sh" blood build pond.main --release -o pondpilot
     cmp "$stage/package.lock" package.lock
 )

@@ -96,7 +96,7 @@ priv fn preview_if_needed(mut s: State) needs { Duck, std.sys.Clock } {
     let object = s.tabs[i].meta.info.object.clone()
     if !object.is_empty() && s.tabs[i].meta.info.kind == "file" {
         let .Some(n) = table_index(s, object) else { s.status = "Table unavailable. Refresh or reconnect the source."; return }
-        let sql = "SELECT *\nFROM ${s.tables[n].qualified}"
+        let sql = object_sql(s, s.tables[n].qualified)
         if acquire(mut s) { reload_grid(mut s.grid, "", sql) }
         return
     }

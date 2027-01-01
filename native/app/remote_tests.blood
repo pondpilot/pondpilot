@@ -459,13 +459,13 @@ test "remote Azure form shows the account only when needed and protects the acce
 }
 
 test "remote workspace restores Azure locations and reads older remote metadata" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, RemoteDriver } {
         let s = restore("cloud", "")
         assert remote_statement(mut s, "ATTACH 'azure://reports/orders.duckdb' AS orders")
         remote_field(mut s.remote, "azure_account", "sampleacct")
         remote_field(mut s.remote, "auth", "bearer")
         remote_set_private(mut s.remote, "secret", "synthetic-private-token")
-        remote_store(mut s)
+        remote_store(mut s, false)
         assert save(s)
         let raw = std.sys.Fs.read_text("cloud/workspace.json")?
         assert !raw.contains("synthetic-private-token")

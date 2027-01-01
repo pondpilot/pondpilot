@@ -18,8 +18,8 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["pond_*"]
-        macos: Link { c_sources: ["duck.c", "export.c", "remote.c"], libs: ["pondduck", "c++", "duckdb", "archive", "expat", "z", "iconv"], ld_flags: ["-Wl,-rpath,@executable_path/../Frameworks"] }
+        macos: Link { c_sources: ["duck.c", "export.c", "remote.c", "vault.c"], libs: ["pondduck", "c++", "duckdb", "archive", "expat", "z", "iconv"], frameworks: ["Security", "CoreFoundation"], ld_flags: ["-Wl,-rpath,@executable_path/../Frameworks"] }
         windows: Link { libs: ["pondwin"] }
-        linux: Link { c_sources: ["duck.c", "export.c", "remote.c"], libs: ["pondduck", "stdc++", "duckdb", "archive", "expat", "z", "m"], ld_flags: ["-pthread"] }
+        linux: Link { c_sources: ["duck.c", "export.c", "remote.c", "vault.c"], libs: ["pondduck", "stdc++", "duckdb", "archive", "expat", "z", "m"], ld_flags: ["-pthread"] }
     }
 }

@@ -65,9 +65,14 @@ jobs:
             echo "POND_ARCHIVE=$root/dist/pondpilot-linux-x86_64.tar.gz"
           } >> "$GITHUB_ENV"
 
+      - name: Install a password store for its test
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends dbus gnome-keyring libsecret-1-0
+
       - name: Test the app and build the package
         env:
           POND_BUILD_CHECKS: 1
+          # Also connect to Postgres and MySQL, which run in Docker.
+          POND_SERVICE_CHECKS: 1
         run: bash packaging/build.sh "$POND_ARCHIVE"
 
       - name: Upload the package

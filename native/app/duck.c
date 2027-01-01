@@ -118,6 +118,7 @@ typedef struct {
     Source *sources;
     Attachment *attachments;
     Grant *remote;
+    struct Server *servers;
     char *db_path, *scratch, *ca;
     PondFileId ca_id;
     // SQL commits invalidate snapshots without waiting on metadata readers.
@@ -167,6 +168,7 @@ typedef struct {
     pthread_t thread;
     _Atomic QueryPhase phase;
     atomic_bool cancelled;
+    uint64_t cut_at; // when a cancelled query stops waiting for its server
     bool running;
     Operation op;
     char *path, *alias, *sheet, *old_alias, *sql, *filter, *order;
@@ -390,6 +392,7 @@ static void write_catalog(Workspace *w) {
 #include "duck_sources.h"
 #include "duck_attachments.h"
 #include "duck_sql.h"
+#include "duck_servers.h"
 
 static int extension_access(const char *path) {
 #ifdef _WIN32
@@ -431,7 +434,8 @@ static char *extension_folder(void) {
 }
 
 static const char *const extensions[] = {
-    "httpfs", "avro", "iceberg", "ducklake", "quack", "motherduck", "sqlite_scanner"
+    "httpfs", "avro", "iceberg", "ducklake", "quack", "motherduck", "sqlite_scanner",
+    "postgres_scanner", "mysql_scanner"
 };
 #define EXTENSION_COUNT (sizeof(extensions) / sizeof(*extensions))
 #define EXTENSION_PATH "/v2.0.1/" POND_PLATFORM "/%s.duckdb_extension"
@@ -629,6 +633,12 @@ int pond_motherduck_load(uint64_t id, bool (*stopped)(const void *), const void 
     return ok;
 }
 
+// The certificate authorities of this system, for servers that are verified.
+const char *pond_authorities(uint64_t id) {
+    Query *q = (Query *)(uintptr_t)id;
+    return q && q->workspace->ca ? q->workspace->ca : "";
+}
+
 static void cache_used(Workspace *w);
 
 // Every worker holds the workspace while it reads, so that connectors wait for
@@ -786,6 +796,7 @@ static void release_workspace(Workspace *w) {
     pthread_rwlock_destroy(&w->catalog);
     free_sources(w->sources);
     free_attachments(w->attachments);
+    free_servers(w);
     while (w->remote) {
         Grant *next = w->remote->next;
         free(w->remote->url);
@@ -895,6 +906,7 @@ uint64_t pond_workspace(const char *db_path) {
     if (!pond_add_readstat(w->db, q->conn)) return open_failed(q, "Could not load the ReadStat reader.");
     if (!pond_add_snapshot_scan(q->conn)) return open_failed(q, "Could not register the result reader.");
     if (!pond_add_secrets(q->conn)) return open_failed(q, "Could not prepare session credentials.");
+    if (!pond_add_servers(q->conn)) return open_failed(q, "Could not prepare the list of servers.");
     bool persistent = db_path && *db_path;
     if (!persistent && !(w->scratch = transient_directory()))
         return open_failed(q, "Cannot create a private directory for temporary query data.");
@@ -952,7 +964,9 @@ static bool ensure_defaults(Query *q) {
         Rows schema = {0};
         duckdb_error_type error = DUCKDB_ERROR_INVALID;
         bool ok = read_rows(q, "SELECT 1 FROM duckdb_schemas() WHERE lower(database_name)=lower(current_database()) "
-                               "AND lower(schema_name)=lower(current_schema()) LIMIT 1", &schema, &error);
+                               "AND lower(schema_name)=lower(current_schema()) "
+                               "UNION ALL SELECT 1 FROM " POND_SERVERS ".main.spaces WHERE lower(catalog)=lower(current_database()) "
+                               "AND lower(schema)=lower(current_schema()) LIMIT 1", &schema, &error);
         if (interrupted(q)) { release(&schema); return false; }
         bool missing = ok ? !schema.rows : error == DUCKDB_ERROR_BINDER || error == DUCKDB_ERROR_CATALOG;
         release(&schema);
@@ -1220,7 +1234,7 @@ void pond_cancel(uint64_t id) {
     Query *q = (Query *)(uintptr_t)id;
     QueryPhase expected = Q_WORKING;
     if (q && q->running && atomic_compare_exchange_strong(&q->phase, &expected, Q_INTERRUPTING)) {
-        atomic_store(&q->cancelled, true);
+        if (!atomic_exchange(&q->cancelled, true)) q->cut_at = milliseconds() + POND_CUT_AFTER;
         duckdb_interrupt(q->conn);
         pond_preview_resume(q->partial, false);
         atomic_store(&q->phase, Q_WORKING);
@@ -1232,7 +1246,7 @@ bool pond_ready(uint64_t id) {
     if (!q || !q->running) return true;
     if (atomic_load(&q->phase) != Q_DONE) {
         // An interrupt can arrive during the transition from bind to execute.
-        if (atomic_load(&q->cancelled)) pond_cancel(id);
+        if (atomic_load(&q->cancelled)) { pond_cancel(id); cut_when_due(q); }
         return false;
     }
     pthread_join(q->thread, NULL);
@@ -1268,6 +1282,7 @@ void pond_close(uint64_t id) {
     Query *q = (Query *)(uintptr_t)id;
     if (!q) return;
     pond_cancel(id);
+    q->cut_at = milliseconds() + POND_CUT_ON_CLOSE;
     pond_wait(id);
     pond_clear_attachments(id);
     pond_clear_batch(id);

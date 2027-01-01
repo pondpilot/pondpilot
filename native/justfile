@@ -59,6 +59,14 @@ test-remote: duck
 test-motherduck token database: duck
     bash tests/motherduck.sh {{quote(token)}} {{quote(database)}}
 
+# Starts Postgres and MySQL in Docker. See tests/databases.sh for using others.
+test-databases: duck
+    bash tests/databases.sh
+
+# The store for passwords. Linux only, or CI, as it replaces a Mac's keychain.
+test-vault:
+    bash tests/vault.sh
+
 test-scripts: build
     bash tests/scripts-ui.sh
 

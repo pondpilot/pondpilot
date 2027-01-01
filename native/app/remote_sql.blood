@@ -15,6 +15,8 @@ priv fn remote_sensitive_sql(sql: str) -> bool {
         !lower.contains("bearer ") && !lower.contains("access_key") && !lower.contains("api_key") &&
         !lower.contains("api-key") && !lower.contains("account_key") && !lower.contains("connection_string") { return false }
     if lower.contains("bearer ") { return true }
+    // Connection strings such as 'host=db password=...' are one token.
+    for word in lower.split("'") { if word.contains("host=") && (word.contains("password=") || word.contains("passwd=")) { return true } }
     let tokens = flowscope.lex(sql, "duckdb")
     for i in 0..tokens.len() {
         let token = tokens[i]
@@ -100,6 +102,9 @@ priv fn remote_sql_source(tokens: [flowscope.Token], index: u64) -> Option<Remot
         d.auth = "token"
         d.url = ""
         if d.alias.is_empty() { d.alias = "MotherDuck" }
+    } else if remote_server(typ) || server_url(d.url).is_some() {
+        let kind = if remote_server(typ) { typ.clone() } else if flowscope.lower(d.url).starts_with("postgres") { "postgres" } else { "mysql" }
+        return .Some(server_sql_source(d.url, d.alias, kind))
     } else {
         if d.url.starts_with("ducklake:") {
             d.kind = "ducklake"
@@ -152,6 +157,7 @@ priv fn remote_review(mut s: State, sql: str, tokens: [flowscope.Token], multi: 
     if remote_sensitive_sql(sql) {
         s.remote.draft.kind = d.kind.clone()
         if d.kind == "quack" || d.kind == "motherduck" { s.remote.draft.auth = "token" }
+        if remote_server(d.kind) { s.remote.draft.auth = "password" }
         remote_alert(mut s.remote, "Remove credentials from SQL. Enter them here for this session.", true)
         return true
     }
@@ -163,6 +169,7 @@ priv fn remote_review(mut s: State, sql: str, tokens: [flowscope.Token], multi: 
         }
     }
     s.remote.draft = move d
+    s.remote.draft.remember = s.remote.vault
     remote_default_route(mut s.remote.draft, s.proxy_manual, s.proxy_url)
     remote_alert(mut s.remote, "Review the connection settings. No SQL has run.", false)
     true

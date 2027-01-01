@@ -34,7 +34,7 @@ Finder offers an alternate viewer for supported local data files, SQL scripts an
 
 ## Extensions on demand
 
-Iceberg, DuckLake, Quack, SQLite and MotherDuck support is not part of the app. PondPilot offers each one as a single download from extensions.duckdb.org when it is first needed, or under Extensions in Settings. It accepts only the pinned archive and checks DuckDB's signature again before loading it. Downloads are kept in ~/Library/Application Support/PondPilot/extensions and stay there when the app is updated or uninstalled. MotherDuck is distributed under [its own terms](https://motherduck.com/terms-of-service/), and its extension fetches a further component from MotherDuck.
+Postgres, MySQL, Iceberg, DuckLake, Quack, SQLite and MotherDuck support is not part of the app. PondPilot offers each one as a single download from extensions.duckdb.org when it is first needed, or under Extensions in Settings. It accepts only the pinned archive and checks DuckDB's signature again before loading it. Downloads are kept in ~/Library/Application Support/PondPilot/extensions and stay there when the app is updated or uninstalled. MotherDuck is distributed under [its own terms](https://motherduck.com/terms-of-service/), and its extension fetches a further component from MotherDuck.
 
 ## Build and qualify
 

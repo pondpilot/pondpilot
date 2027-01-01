@@ -7,7 +7,7 @@ token=$(realpath "$1")
 extensions=$PWD/.blood/extensions
 dir=$(mktemp -d "${TMPDIR:?}/pondpilot-motherduck.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
-clang -std=c23 -DDUCKDB_API_ALLOW_DEPRECATED=0 -Wall -Wextra -Werror tests/motherduck.c app/remote.c app/duck.c app/export.c \
+clang -std=c23 -DDUCKDB_API_ALLOW_DEPRECATED=0 -Wall -Wextra -Werror tests/motherduck.c app/remote.c app/vault.c app/duck.c app/export.c \
     -pthread -L.blood -lpondduck -lstdc++ -lduckdb -larchive -lexpat -lz -lm -o "$dir/check"
 mkdir "$dir/home"
 cd "$dir/home"

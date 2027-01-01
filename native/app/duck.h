@@ -16,6 +16,11 @@ uint64_t pond_workspace(const char *db_path);  // "" for a transient workspace
 int64_t pond_workspace_error(char *dst, size_t cap);
 // Load an installed extension into the workspace. Safe from any worker.
 bool pond_remote_load(uint64_t id, const char *name);
+const char *pond_authorities(uint64_t id);
+// The addresses of an attached server. Cutting ends every wait for it.
+bool pond_server_add(uint64_t id, const char *alias, const char *target);
+void pond_server_remove(uint64_t id, const char *alias);
+void pond_server_cut(uint64_t id, const char *alias);
 // Extensions that don't ship with the app. Download the archive at the URL
 // (kind 0) to the partial file (kind 1), then install it.
 // MotherDuck's extension downloads and loads another one. Wait up to 20

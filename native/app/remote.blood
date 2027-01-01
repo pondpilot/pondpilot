@@ -4,7 +4,11 @@ priv extern service RemoteDriver {
     fn begin(anchor: u64, test_only: bool, kind: std.ffi.CStr, alias: std.ffi.CStr,
         target: std.ffi.CStr, storage: std.ffi.CStr, oauth: std.ffi.CStr,
         create_sql: std.ffi.CStr, attach_sql: std.ffi.CStr,
-        first: std.ffi.CStr, second: std.ffi.CStr, third: std.ffi.CStr) -> u64 = "pond_remote_begin"
+        first: std.ffi.CStr, second: std.ffi.CStr, third: std.ffi.CStr,
+        account: std.ffi.CStr, vault: u32) -> u64 = "pond_remote_begin"
+    fn kept(handle: u64) -> bool = "pond_remote_kept"
+    fn vault() -> bool = "pond_vault_available"
+    fn forget(account: std.ffi.CStr) = "pond_vault_forget"
     fn again(handle: u64, disconnect: bool) -> bool = "pond_remote_again"
     fn poll(handle: u64) -> u32 = "pond_remote_poll"
     fn cancel(handle: u64) = "pond_remote_cancel"
@@ -43,6 +47,11 @@ priv struct RemoteState {
     timed_out: bool = false
     via_proxy: bool = false
     typed: bool = false
+    // Whether this system can keep passwords, and the account of the ones it
+    // has for the connection in the form.
+    vault: bool = false
+    saved: str = ""
+    unlocking: bool = false
     // Bytes to download before this connector works, or 0.
     download: u64 = 0
 }
@@ -54,6 +63,7 @@ priv enum RemoteAction {
     Field { name: str, value: str }
     Private { name: str, event: ui.InputEvent }
     Clear { name: str }
+    PasteUrl
     Search { value: str }
     CopyName { value: str }
     CopyEndpoint
@@ -77,7 +87,27 @@ priv fn remote_catalog_connected(r: RemoteState, catalog: str) -> bool {
 
 priv fn remote_reset(mut r: RemoteState, open: bool) {
     let links = std.mem.take(mut r.live)
-    r = RemoteState { open, live: move links }
+    r = RemoteState { open, live: move links, vault: r.vault }
+}
+
+// What the system calls its password store.
+priv fn vault_title() -> str {
+    match std.os.target_os() { 1 => "Keychain", 2 => "Credential Manager", _ => "keyring" }
+}
+
+// Whether the system has the credentials for what the form says now.
+priv fn remote_has_saved(r: RemoteState) -> bool {
+    !r.saved.is_empty() && r.draft.remember && r.saved == remote_account(remote_clean(r.draft))
+}
+
+priv fn remote_typed(input: RemoteInput) -> bool { !input.id.is_empty() || !input.secret.is_empty() || !input.session.is_empty() }
+
+// Another connection can use the same login.
+priv fn remote_release(s: State, account: str) needs { RemoteDriver } {
+    if account.is_empty() || (s.remotes.any { d => d.remember && remote_account(d) == account }) { return }
+    provide { std.mem.Arena } {
+        RemoteDriver.forget(std.ffi.CStr.from_str(account) catch { std.Malformed {} => return })
+    }
 }
 
 priv fn remote_alert(mut r: RemoteState, text: str, failed: bool) {
@@ -94,7 +124,9 @@ priv fn remote_error(code: u32, kind: str) -> str {
         4 => "Connection timed out. Check the server and try again."
         5 => "That name or database is already attached."
         6 | 13 => "${remote_title(kind)} support could not load. Remove it under Extensions in Settings, then connect again to download it."
-        7 => "TLS verification failed. Check the certificate and host name."
+        7 => if remote_server(kind) {
+            "The certificate of the server could not be verified. Many services have their own authority: download its certificate file and enter it here."
+        } else { "TLS verification failed. Check the certificate and host name." }
         8 => "File missing or unreadable. Check the path and format."
         9 => "Operation cancelled."
         10 => "Cleanup incomplete. Retry disconnect before reconnecting."
@@ -104,7 +136,13 @@ priv fn remote_error(code: u32, kind: str) -> str {
         15 => "A signed DuckDB extension for HTTPFS is unavailable. Reinstall PondPilot."
         17 => "This workspace already uses another MotherDuck token. Reopen it to switch."
         16 => "A signed DuckDB extension for Avro is unavailable. Reinstall PondPilot."
-        _ => "Connection failed. Check the endpoint, format and credentials."
+        19 => "Your ${vault_title()} has no credentials for this connection. Enter them again."
+        21 => "The server has no database with this name."
+        22 => "The server does not support encryption. Turn it off only for a network that you trust."
+        23 => "The server requires an encrypted connection."
+        24 => "This does not seem to be a ${remote_title(kind)} server. Check the host and port."
+        _ => if remote_server(kind) { "Connection failed. Check the server, database and user." }
+            else { "Connection failed. Check the endpoint, format and credentials." }
     }
 }
 
@@ -113,6 +151,8 @@ priv fn remote_begin(db: u64, r: RemoteState) -> u64 needs { RemoteDriver } fail
     let pair = d.auth == "oauth2" || d.auth == "sigv4"
     let aws = d.auth == "sigv4"
     let plan = remote_plan(d, aws && !r.input.session.is_empty(), r.via_proxy)
+    let typed = remote_typed(r.input)
+    let vault: u32 = if !typed && remote_has_saved(r) { 1 } else if typed && d.remember { 2 } else { 0 }
     provide { std.mem.Arena } {
         RemoteDriver.begin(db, r.operation == "test", std.ffi.CStr.from_str(plan.kind)?,
             std.ffi.CStr.from_str(d.alias)?, std.ffi.CStr.from_str(plan.target)?,
@@ -120,7 +160,8 @@ priv fn remote_begin(db: u64, r: RemoteState) -> u64 needs { RemoteDriver } fail
             std.ffi.CStr.from_str(plan.create)?, std.ffi.CStr.from_str(plan.attach)?,
             std.ffi.CStr.from_str(if pair { r.input.id } else { r.input.secret })?,
             std.ffi.CStr.from_str(if pair { r.input.secret } else { "" })?,
-            std.ffi.CStr.from_str(if aws { r.input.session } else { "" })?)
+            std.ffi.CStr.from_str(if aws { r.input.session } else { "" })?,
+            std.ffi.CStr.from_str(if vault == 0 { "" } else { remote_account(d) })?, vault)
     }
 }
 
@@ -140,7 +181,7 @@ priv fn remote_catalogs(handle: u64) -> Vec<str> needs { RemoteDriver } {
 }
 
 priv fn remote_problem(s: State, d: RemoteSource) -> str {
-    let error = remote_validate(d, s.remote.input)
+    let error = remote_validate(d, s.remote.input, !remote_typed(s.remote.input) && remote_has_saved(s.remote))
     if !error.is_empty() { return move error }
     for i in 0..s.remotes.len() {
         if i == s.remote.selected { continue }
@@ -149,7 +190,7 @@ priv fn remote_problem(s: State, d: RemoteSource) -> str {
         if d.kind == "motherduck" && saved.kind == "motherduck" { return "Reconnect the saved MotherDuck account." }
         if remote_connected(s.remote, saved.alias) && saved.kind == d.kind &&
             remote_target(saved, false) == remote_target(d, false) &&
-            (d.kind != "iceberg" || d.warehouse == saved.warehouse) { return "That source is connected already." }
+            (d.kind != "iceberg" || d.warehouse == saved.warehouse) && d.user == saved.user { return "That source is connected already." }
     }
     for table in s.tables {
         if same_name(d.alias, table.catalog) || (table.schema == "main" && same_name(d.alias, table.name)) {
@@ -178,7 +219,7 @@ priv fn remote_start(mut s: State, op: str) needs { RemoteDriver, std.sys.Clock 
         if !error.is_empty() { remote_alert(mut s.remote, error, true); return }
         s.remote.draft = move d
         if s.remote.download > 0 {
-            let kind = s.remote.draft.kind.clone()
+            let kind = remote_plugin(s.remote.draft.kind)
             let total = s.remote.download
             plugin_queue(mut s, kind, total, .Remote { op: op.clone() })
             remote_alert(mut s.remote, "", false)
@@ -200,16 +241,22 @@ priv fn remote_start(mut s: State, op: str) needs { RemoteDriver, std.sys.Clock 
     remote_alert(mut s.remote, "", false)
 }
 
-priv fn remote_forget(mut s: State) {
+priv fn remote_forget(mut s: State) needs { RemoteDriver } {
     let index = s.remote.selected
     if index >= s.remotes.len() { return }
-    let _ = s.remotes.remove(index) catch { NotFound {} => return }
+    let gone = s.remotes.remove(index) catch { NotFound {} => return }
+    if gone.remember { remote_release(s, remote_account(gone)) }
     s.dirty = true
     remote_reset(mut s.remote, false)
     s.status = "Connection removed"
 }
 
-priv fn remote_store(mut s: State) {
+priv fn remote_store(mut s: State, kept: bool) needs { RemoteDriver } {
+    let old = s.remote.selected
+    let before = if old < s.remotes.len() && s.remotes[old].remember { remote_account(s.remotes[old]) } else { "" }
+    s.remote.saved = ""
+    s.remote.draft.remember = s.remote.draft.remember && kept
+    if s.remote.draft.remember { s.remote.saved = remote_account(s.remote.draft) }
     let index = s.remote.selected
     if index < s.remotes.len() {
         s.remotes[index] = s.remote.draft.clone()
@@ -220,6 +267,7 @@ priv fn remote_store(mut s: State) {
     s.dirty = true
     s.remote.input = RemoteInput {}
     s.remote.search = ""
+    if before != s.remote.saved { remote_release(s, before) }
 }
 
 // Only one request at a time can modify the wizard. A live handle remains
@@ -229,8 +277,11 @@ priv fn remote_poll(mut s: State) needs { RemoteDriver, std.sys.Clock } {
     let h = s.remote.handle
     let op = s.remote.operation
     let code = RemoteDriver.poll(h)
+    s.remote.unlocking = code == 20
+    // Somebody types the password of the store. That doesn't count as waiting.
+    if s.remote.unlocking { s.remote.started = std.sys.Clock.now(); return }
     if code == 0 {
-        let limit: u64 = if op == "test" { 10000000000 } else { 30000000000 }
+        let limit: u64 = if op == "test" && !remote_server(s.remote.draft.kind) { 10000000000 } else { 30000000000 }
         if !s.remote.cancelled && op != "disconnect" && op != "forget" &&
             std.sys.Clock.now() - s.remote.started > limit {
             s.remote.timed_out = true
@@ -253,12 +304,13 @@ priv fn remote_poll(mut s: State) needs { RemoteDriver, std.sys.Clock } {
     }
     s.remote.busy = false
     s.remote.handle = 0
+    let wanted = s.remote.draft.remember
     if live {
         let catalogs = remote_catalogs(h)
         if fresh {
             s.remote.live.push(RemoteLink { alias: s.remote.draft.alias.clone(), handle: h,
                 catalogs: move catalogs, via_proxy: s.remote.via_proxy, cleanup: code == 10 })
-            remote_store(mut s)
+            remote_store(mut s, RemoteDriver.kept(h))
         } else {
             let i = remote_selected(s)
             if i < s.remote.live.len() {
@@ -275,16 +327,19 @@ priv fn remote_poll(mut s: State) needs { RemoteDriver, std.sys.Clock } {
     }
     if !fresh || live { s.refresh_catalog = true }
     if code == 2 { s.remote.input = RemoteInput {} }
+    // Ask for them. What is saved stays until something else has worked.
+    if code == 2 || code == 19 { s.remote.saved = "" }
     if code == 1 && op == "forget" { remote_forget(mut s); return }
     let text = if code != 1 {
         remote_error(if s.remote.timed_out { 4 } else { code }, s.remote.draft.kind)
     } else if op == "test" {
         if s.remote.via_proxy { "Connection test passed through the proxy." } else { "Connection test passed." }
     } else if op == "disconnect" {
-        if s.remote.draft.auth == "none" { "Disconnected. Settings are saved for reconnecting." }
+        if s.remote.draft.auth == "none" || remote_has_saved(s.remote) { "Disconnected. Settings are saved for reconnecting." }
         else { "Disconnected. Re-enter credentials to reconnect." }
     }
     else if op == "refresh" { "Catalog refreshed." }
+    else if wanted && !s.remote.draft.remember { "Connected. Your ${vault_title()} did not save the password, so PondPilot will ask again." }
     else { "Connected. Tables are available in the explorer." }
     s.status = text.clone()
     remote_alert(mut s.remote, text, code != 1)
@@ -314,6 +369,7 @@ priv fn remote_manage(mut s: State, index: u64) {
     s.remote.selected = index
     s.remote.details = true
     s.remote.draft = s.remotes[index].clone()
+    if s.remote.draft.remember { s.remote.saved = remote_account(s.remote.draft) }
     if s.remote.draft.proxy_url.is_empty() && remote_proxy_valid(s.proxy_url) {
         s.remote.draft.proxy_url = s.proxy_url.clone()
     }
@@ -324,7 +380,7 @@ priv fn remote_field(mut r: RemoteState, name: str, value: str) {
     // Managed regions change the destination host. The warehouse, data
     // directory and signing service also determine where authority applies.
     if remote_one(name, ["url", "endpoint", "oauth", "azure_account", "region",
-        "warehouse", "storage", "service", "ssl"]) {
+        "warehouse", "storage", "service", "ssl", "host", "port", "user"]) {
         r.input = RemoteInput {}
     }
     match name {
@@ -360,7 +416,14 @@ priv fn remote_field(mut r: RemoteState, name: str, value: str) {
         "region" => r.draft.aws_region = value.clone()
         "service" => r.draft.aws_service = value.clone()
         "storage" => r.draft.storage = value.clone()
-        "ssl" => r.draft.disable_ssl = value == "off"
+        "ssl" => if remote_server(r.draft.kind) { r.draft.ssl = value.clone() } else { r.draft.disable_ssl = value == "off" }
+        // Plain text to one server says nothing about the next one.
+        "host" => { r.draft.host = value.clone(); r.draft.ssl = "" }
+        "port" => r.draft.port = value.clone()
+        "user" => r.draft.user = value.clone()
+        "database" => r.draft.database = value.clone()
+        "ca" => r.draft.ca = value.clone()
+        "remember" => r.draft.remember = value == "on"
         "note" => r.draft.note = value.clone()
         _ => ()
     }
@@ -424,6 +487,7 @@ priv fn remote_private(mut r: RemoteState, name: str, move event: ui.InputEvent,
 
 priv fn remote_update(mut s: State, move action: RemoteAction)
     needs { RemoteDriver, std.sys.Clock, ui.WindowHost } {
+    s.remote.vault = RemoteDriver.vault()
     if plugin_running(s) && s.plugin.next is .Remote { .. } {
         match action {
             .Close | .Cancel => {
@@ -456,6 +520,8 @@ priv fn remote_update(mut s: State, move action: RemoteAction)
             s.remote.details = true
             if kind == "quack" || kind == "motherduck" { s.remote.draft.auth = "token" }
             if kind == "motherduck" { s.remote.draft.alias = "MotherDuck" }
+            if remote_server(kind) { s.remote.draft.auth = "password" }
+            s.remote.draft.remember = s.remote.vault
             s.remote.draft.kind = move kind
             remote_default_route(mut s.remote.draft, s.proxy_manual, s.proxy_url)
         }
@@ -463,6 +529,7 @@ priv fn remote_update(mut s: State, move action: RemoteAction)
         .Field { name, value } => { remote_field(mut s.remote, name, value); s.remote.typed = true }
         .Private { name, event } => remote_private(mut s.remote, name, move event, s.host)
         .Clear { name } => remote_set_private(mut s.remote, name, "")
+        .PasteUrl => server_paste(mut s.remote, ui.engine.host_clipboard_read(s.host) ?? "")
         .Search { value } => s.remote.search = move value
         .CopyName { value } => {
             let ok = ui.engine.host_clipboard_write(s.host, value)
