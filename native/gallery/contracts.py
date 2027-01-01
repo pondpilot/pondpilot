@@ -82,7 +82,7 @@ SHARED = {
     "add-data": dict(title=heading("Add data source"), close=CLOSE),
     "chart": dict(title=group("Bar chart, 36 points.*"), close=button("‹ Table")),
     "schema": dict(title=SCHEMA),
-    "comparison": dict(title=heading("Schema Comparison")),
+    "comparison": dict(title=heading("Configure comparison")),
     "sql-import": dict(query=button(r"sales\.sql", selected=True)),
     "script-menu": dict(
         share=button("Share link"),

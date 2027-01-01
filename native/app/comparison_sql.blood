@@ -1,5 +1,7 @@
 namespace pond
 
+priv const CMP_NO_SOURCES: str = "Choose both sources."
+
 priv fn cmp_ident(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }
 
 priv fn cmp_literal(value: str) -> str { "'${value.replace("'", "''")}'" }
@@ -61,7 +63,7 @@ priv fn cmp_sql_problem(sql: str, query: bool) -> str {
 }
 
 priv fn cmp_source_problem(c: ComparisonConfig, tables: Vec<CatalogTable>, filters: bool) -> str {
-    if c.left.trim().is_empty() || c.right.trim().is_empty() { return "Choose both sources." }
+    if c.left.trim().is_empty() || c.right.trim().is_empty() { return CMP_NO_SOURCES }
     if sensitive_comparison(c) { return "Use registered sources without embedding connection credentials." }
     if c.query_a == c.query_b && ((c.query_a && c.left == c.right && c.alias_a == c.alias_b && c.data_a == c.data_b) ||
         (!c.query_a && std.text.eq_ignore_ascii_case(c.left, c.right))) {

@@ -58,9 +58,9 @@ priv fn plugin_about(name: str) -> str {
     match name {
         "postgres_scanner" => "Postgres servers"
         "mysql_scanner" => "MySQL and MariaDB servers"
-        "snowflake" => "Snowflake accounts, from the DuckDB community"
-        "snowflake_driver" => "Also needed for Snowflake, from the ADBC project"
-        "databricks" => "Databricks SQL warehouses, from the DuckDB community"
+        "snowflake" => "Snowflake accounts, by the DuckDB community"
+        "snowflake_driver" => "Also needed for Snowflake, by the ADBC project"
+        "databricks" => "SQL warehouses, by the DuckDB community"
         "iceberg" => "Apache Iceberg catalogs and tables"
         "ducklake" => "DuckLake catalogs"
         "motherduck" => "Cloud DuckDB, under MotherDuck's own terms"

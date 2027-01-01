@@ -45,7 +45,7 @@ test "spotlight home, search modes and pages keep their own actions and fallback
         assert home[6].msg is .Files { action: .Open }
         assert home[7].msg is .Files { action: .Folder }
         assert home[8].msg is .Remote { action: .Open }
-        assert home[6].hint == shortcut_label("Ctrl D")
+        assert home[6].hint == shortcut_label("Ctrl F")
         assert home[8].hint == shortcut_label("Ctrl Alt D")
         assert home[9].msg is .Tab { action: .CloseAll }
         assert home[10].msg is .Tab { action: .CloseOthers }

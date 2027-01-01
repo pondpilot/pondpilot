@@ -24,14 +24,15 @@ priv fn export_option(mut v: ui.View<Msg>, p: Palette, field: ExportField, label
 }
 
 priv fn export_options(e: ExportState, p: Palette, mut v: ui.View<Msg>) {
-    v.row("formats", ui.Box { gap: 3.0, align: .Center, pad: ui.Insets.all(4.0),
+    v.row("formats", ui.Box { gap: 1.0, align: .Center, justify: .SpaceBetween, pad: ui.Insets.all(4.0),
         style: v.style(ui.Style { bg: .Some(p.panel), radius: 8.0 }) }) { mut v =>
         let formats = ["csv", "tsv", "xlsx", "parquet", "json", "ndjson", "sql", "xml", "md"]
         let labels = ["CSV", "TSV", "Excel", "Parquet", "JSON", "NDJSON", "SQL", "XML", "Markdown"]
         for i in 0..formats.len() {
             let selected = formats[i] == e.format
-            let style = v.style(ui.Style { pad: ui.Insets.xy(4.0, 8.0), text_align: .Some(.Center), ..button(p, selected) })
-            v.button_box(formats[i], labels[i], .Fill, .Hug, style, .Export { action: .Format { format: formats[i].clone() } })
+            // As wide as its name needs, because the names differ that much.
+            let style = v.style(ui.Style { pad: ui.Insets.xy(7.0, 8.0), text_align: .Some(.Center), ..button(p, selected) })
+            v.button_box(formats[i], labels[i], .Hug, .Hug, style, .Export { action: .Format { format: formats[i].clone() } })
             if selected { v.describe(ui.SELECTED, labels[i]) }
         }
     }

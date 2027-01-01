@@ -22,7 +22,7 @@ priv fn grid_layout(s: State, viewport: f32, height: f32) -> GridLayout {
     let width = grid_workspace_width(s, viewport)
     let above = match grid_kind(s) {
         "script" => editor_height(s, height) + GRID_SCRIPT_BAR
-        "comparison" => comparison_height(s) + cmp_grid_band_height(s)
+        "comparison" => comparison_height(s, width) + cmp_grid_band_height(s)
         _ => 0.0
     }
     let room = height - GRID_FRAME - above

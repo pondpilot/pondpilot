@@ -457,7 +457,7 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, se
     let (catalogs, matched, views, comparisons) = data
     let found = false
     for name in catalogs {
-        if catalog_section(s, name) != section { continue }
+        if catalog_section(s, name) != section || (section == "remote" && catalog_connection(s, name).is_some()) { continue }
         if !found && section == "local" { tree_heading(mut v, p, "databases", "Local Databases", mut w) }
         found = true
         catalog_tree(s, p, mut v, search, name, matched, views, comparisons, mut w)
@@ -465,9 +465,19 @@ priv fn database_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, se
     found
 }
 
+// The saved connection that has this database, and no other, under its own
+// name. Both are one row then.
+priv fn catalog_connection(s: State, name: str) -> Option<u64> {
+    let at = remote_link(s.remote, name)
+    if at >= s.remote.live.len() || s.remote.live[at].catalogs.len() != 1 || !same_name(s.remote.live[at].catalogs[0], name) { return .None }
+    for i in 0..s.remotes.len() { if same_name(s.remotes[i].alias, name) { return .Some(i) } }
+    .None
+}
+
 priv fn catalog_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, name: str, matched: Vec<u64>, views: Vec<u64>,
     comparisons: Vec<ScriptItem>, mut w: TreeWindow) {
     let key = "catalog:$name"
+    let connection = catalog_connection(s, name)
     let expand = s.tree.expanded.contains(key) || !search.is_empty()
     let arrow = if expand { "⌄" } else { "›" }
     let own = source_index(s, name) is .Some(i) && is_database(s.sources[i].path)
@@ -478,7 +488,7 @@ priv fn catalog_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, nam
             if own && tree_renaming(s, name, 0) { tree_rename(s, p, mut v, name); return }
             let focus = v.scope_id().child("rename")
             let title = IconLabel { name: "$arrow  ${short(label, 26)}", text: if name == "pondpilot" { "PondPilot" } else { short(label, 26) },
-                arrow: tree_arrow(expand), icon: .Some(.Database), duck: name == "pondpilot", gap: TREE_GAP }
+                arrow: tree_arrow(expand), icon: .Some(if connection is .Some(i) { remote_icon(s.remotes[i].kind) } else { .Database }), duck: name == "pondpilot", gap: TREE_GAP }
             icon_label(mut v, p, "title", title, .Fill, 28.0, tree_face(s, p, label, false), file_msg(.Expand { key: key.clone() })) { mut v =>
                 v.describe(if expand { ui.EXPANDED } else { 0 }, "Database $label")
                 tree_keys(mut v)
@@ -487,6 +497,12 @@ priv fn catalog_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, nam
                     .Down { button: .Left, clicks } if clicks >= 2 && own => .Send(pane(.Rename { key: name.clone(), script: 0, focus }))
                     _ => .Pass
                 } }
+            }
+            if connection is .Some(i) {
+                v.row("link", ui.Box { w: .Fixed { pt: 17.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center,
+                    style: v.style(ui.Style { hover_bg: .Some(p.active), pressed_bg: .Some(p.border), radius: 5.0 }) }) { mut v => remote_dot(p, true, mut v) }
+                v.on_click(.Remote { action: .Manage { index: i } })
+                v.describe(0, "●   ${s.remotes[i].alias}")
             }
             tree_menu(s, mut v, p, "menu", false, .Source { key: name.clone() })
             v.describe(0, "Database actions for $name")
@@ -532,6 +548,13 @@ priv fn catalog_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, nam
     }
 }
 
+priv fn remote_dot(p: Palette, online: bool, mut v: ui.View<Msg>) {
+    v.rect("state", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 },
+        style: v.style(ui.Style { bg: .Some(if online { p.green } else { ui.Color.clear() }), radius: 3.5,
+            border: .Some(if online { p.green } else { p.muted }), border_w: 1.0 }) })
+    v.decorative()
+}
+
 // Saved connections, each with the state of its link, then what they contain.
 priv fn remote_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, data: (Vec<str>, Vec<u64>, Vec<u64>, Vec<ScriptItem>),
     mut w: TreeWindow) -> bool {
@@ -541,6 +564,11 @@ priv fn remote_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, data
     tree_heading(mut v, p, "remotes", "Remote Data Sources", mut w)
     for i in 0..s.remotes.len() {
         let item = s.remotes[i]
+        if (data.0.any { name => same_name(name, item.alias) && catalog_connection(s, name) == .Some(i) }) {
+            let (catalogs, matched, views, comparisons) = data
+            for name in catalogs { if same_name(name, item.alias) { catalog_tree(s, p, mut v, search, name, matched, views, comparisons, mut w) } }
+            continue
+        }
         if !explorer_match(item.alias, search) { continue }
         let online = remote_connected(s.remote, item.alias)
         let mark = if online { "●" } else { "○" }
@@ -548,10 +576,7 @@ priv fn remote_tree(s: State, p: Palette, mut v: ui.View<Msg>, search: str, data
         v.row("remoteRow$i", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets { right: 9.0 }, style: tree_row(p, mut v, "remoteRow$i") }) { mut v =>
             let label = IconLabel { name: "$mark   ${item.alias}", text: item.alias.clone(), icon: .Some(remote_icon(item.kind)), gap: TREE_GAP }
             icon_label(mut v, p, "open", label, .Fill, 28.0, tree_face(s, p, item.alias, false), .Remote { action: .Manage { index: i } }) { mut _v => () }
-            v.rect("state", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 },
-                style: v.style(ui.Style { bg: .Some(if online { p.green } else { ui.Color.clear() }), radius: 3.5,
-                    border: .Some(if online { p.green } else { p.muted }), border_w: 1.0 }) })
-            v.decorative()
+            remote_dot(p, online, mut v)
         }
     }
     let _ = database_tree(s, p, mut v, search, "remote", data, mut w)
@@ -562,7 +587,7 @@ priv fn script_tree(s: State, p: Palette, mut v: ui.View<Msg>) {
     let scripts = script_items(s, s.tree.query_filter)
     if scripts.is_empty() {
         inset(mut v, "gap", 9.0)
-        v.text_box("empty", if s.tree.query_filter.is_empty() { "No data to display" } else { "No matching queries" },
+        v.text_box("empty", if s.tree.query_filter.is_empty() { "No queries yet" } else { "No matching queries" },
             .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Center), ..ink(p.muted, 13.0, ui.FACE_REGULAR) }))
         return
     }

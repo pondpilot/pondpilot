@@ -38,15 +38,13 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
     v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, pad: ui.Insets { left: 15.0 + lights, right: 15.0 }, align: .Center,
         gap: 7.0, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, ..background(p.surface) }) }) { mut v =>
         if blocked { stretch(mut v); return }
-        let simple = v.style(button(p, false))
         // A narrow window hides the sidebar together with its own toggle.
         if !s.settings.open && s.sidebar == 0.0 { explorer_icon(mut v, p, "explorer", .SidebarOpen, "Show explorer", .Tab { action: .Sidebar }) }
         // The two sides have different natural widths. Reserve the trailing
         // side so the search control stays at the window midpoint.
         v.spacer("left", .Fill, .Fixed { pt: 1.0 })
         if v.width() < 700.0 {
-            if s.settings.open { v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close }) }
-            else { explorer_icon(mut v, p, "spotlight", .Search, "Go to anything", .Search) }
+            if !s.settings.open { explorer_icon(mut v, p, "spotlight", .Search, "Go to anything", .Search) }
             return
         }
         v.row("spotlight", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 36.0 }, align: .Center,
@@ -59,9 +57,7 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
         }
         v.on_click(.Search)
         v.describe(0, "Go to anything")
-        v.row("actions", ui.Box { w: .Fixed { pt: side }, justify: .End, align: .Center }) { mut v =>
-            if s.settings.open { v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close }) }
-        }
+        v.spacer("right", .Fixed { pt: side }, .Fixed { pt: 1.0 })
     }
 }
 
@@ -69,7 +65,7 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
 // parts that belong to the app, as x, y, width and height of each. Whatever
 // covers the header takes all of it.
 priv fn titlebar_controls(s: State, scene: ui.Scene<Msg>) -> Vec<f32> {
-    if !s.dialog.kind.is_empty() || !s.picker.kind.is_empty() || s.exporting.open || s.remote.open || s.chart.fullscreen || s.file_drag {
+    if !s.dialog.kind.is_empty() || !s.picker.kind.is_empty() || s.exporting.open || s.remote.open || s.chart.fullscreen || s.file_drag || !comparison_confirm(s).is_empty() {
         return [0.0, 0.0, 100000.0, 100000.0]
     }
     let header = ui.key("root").child("header")
@@ -249,6 +245,7 @@ priv fn start_guide(s: State, p: Palette, mut v: ui.View<Msg>) {
                 v.row("shortcuts", ui.Box { gap: 32.0 }) { mut v =>
                     v.col("actions", ui.Box { max_w: 340.0, gap: if small { 3.0 } else { 7.0 } }) { mut v =>
                         guide_action(p, mut v, "query", "New Query", .Plus, "Ctrl Alt N", .New)
+                        guide_action(p, mut v, "prql", "New PRQL Query", .Plus, "", .NewPrql)
                         guide_action(p, mut v, "compare", "New Comparison", .Compare, "Ctrl Alt C", .NewComparison)
                         guide_action(p, mut v, "import", "Import Queries", .FileImport, "Ctrl I", .Library { action: .Import })
                         guide_action(p, mut v, "files", "Add File", .FilePlus, "Ctrl F", .Files { action: .Open })
@@ -402,6 +399,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     }
     if s.exporting.open || s.exporting.job != 0 { v.key(.Escape, none, .Export { action: .Close }); return }
     if s.remote.open { v.key(.Escape, none, .Remote { action: .Close }); return }
+    if !comparison_confirm(s).is_empty() { v.key(.Escape, none, .Compare { action: .Dismiss }); return }
     if s.tab_drag_id != 0 { v.key(.Escape, none, .CancelTabDrag); return }
     if s.chart.busy { v.key(.Char { ch: 'q' }, ui.Mods { opt: true }, .Chart { action: .Cancel }) }
     else if s.grid.busy { v.key(.Char { ch: 'q' }, ui.Mods { opt: true }, .Cancel) }
@@ -525,6 +523,10 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
             if !s.dialog.kind.is_empty() { dialog_view(s, p, mut v) }
             else if s.exporting.open { export_view(s, p, mut v) }
             else if s.remote.open { remote_view(s, p, mut v) }
+            else {
+                let confirm = comparison_confirm(s)
+                if !confirm.is_empty() { cmp_confirmation(s, p, confirm, mut v) }
+            }
         }
         if !s.picker.kind.is_empty() && !picker_shown(s.picker) { picker_shield(s, mut v) }
         if fullscreen { chart_view(s, p, mut v); return }

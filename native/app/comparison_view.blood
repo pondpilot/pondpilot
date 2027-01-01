@@ -407,13 +407,18 @@ priv fn cmp_setup(s: State, c: ComparisonConfig, p: Palette, st: ComparisonState
             v.button_styled("sql", "Open SQL", v.style(button(p, false)), .ComparisonSQL)
             if !valid { v.describe(ui.DISABLED, "") }
         }
-        cmp_button(mut v, p, "run", "Run Comparison", valid, .Run)
-        if !valid { v.describe(ui.DISABLED, "") }
+        if valid { v.button_styled("run", "Run Comparison", v.style(primary(p)), .Compare { action: .Run }) }
+        else { disabled_button(mut v, p, "run", "Run Comparison", primary(p), .Compare { action: .Run }) }
     }
     rule(mut v, "setupLine", p)
     v.scroll("form", ui.Box { h: .Fill }) { mut v =>
         v.col("settings", ui.Box { gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
             cmp_sources(mut v, p, c, width)
+            // Nothing else can be chosen yet, and nothing is wrong.
+            if issue == CMP_NO_SOURCES {
+                cmp_hint(mut v, p, "start", "Choose two files, tables or queries. Their columns and the options come next.")
+                return
+            }
             if !issue.is_empty() { v.text("issue", issue, v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM))) }
             rule(mut v, "schemaLine", p)
             v.row("schema", ui.Box.row(8.0)) { mut v =>
@@ -434,7 +439,15 @@ priv fn cmp_setup(s: State, c: ComparisonConfig, p: Palette, st: ComparisonState
     }
 }
 
-priv fn cmp_confirmation(mut v: ui.View<Msg>, p: Palette, kind: str) {
+// The confirmation is a dialog over the comparison, so that the settings or
+// the results that it is about stay in view.
+priv fn comparison_confirm(s: State) -> str {
+    if s.active >= s.tabs.len() || s.settings.open || s.history.open || !s.dialog.kind.is_empty() || !s.picker.kind.is_empty() ||
+        s.exporting.open || s.remote.open || s.tabs[s.active].meta.info.kind != "comparison" { return "" }
+    s.tabs[s.active].meta.compare.confirm.clone()
+}
+
+priv fn cmp_confirmation(s: State, p: Palette, kind: str, mut v: ui.View<Msg>) {
     let question = match kind {
         "refresh" => "Refresh comparison?"
         "clear" => "Clear results?"
@@ -453,15 +466,18 @@ priv fn cmp_confirmation(mut v: ui.View<Msg>, p: Palette, kind: str) {
         "refresh" => "Refresh"
         "clear" => "Clear results"
         "finish" => "Finish early"
+        "stop" => "Cancel comparison"
         _ => "Run comparison"
     }
-    v.col("confirm", ui.Box { gap: 14.0, pad: ui.Insets.all(24.0), max_w: 620.0 }) { mut v =>
-        cmp_heading(mut v, p, "question", question)
-        v.text("detail", detail, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
-        v.row("actions", ui.Box.row(8.0)) { mut v =>
+    let dismiss: Msg = .Compare { action: .Dismiss }
+    let frame = DialogFrame { key: "confirm", width: DIALOG_SMALL, top: dialog_top(v.height(), 240.0), outside: .Some(dismiss) }
+    modal(s, p, mut v, frame) { mut v =>
+        dialog_title(mut v, p, question)
+        v.text_box("detail", detail, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+        v.row("actions", ui.Box { h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center }) { mut v =>
+            stretch(mut v)
             cmp_button(mut v, p, "dismiss", if kind == "stop" || kind == "finish" { "Keep running" } else { "Cancel" }, false, .Dismiss)
-            if kind == "stop" { cmp_button(mut v, p, "stop", "Cancel comparison", true, .Confirm) }
-            else { cmp_button(mut v, p, "confirm", label, true, .Confirm) }
+            v.button_styled("confirm", label, v.style(if kind is "stop" | "clear" { destructive(p) } else { primary(p) }), .Compare { action: .Confirm })
         }
     }
 }
@@ -578,12 +594,16 @@ priv fn cmp_has_flag(c: ComparisonConfig, st: ComparisonState, g: Grid) -> bool 
     c.summary.partial || c.summary.algorithm == "sampling" || st.live == 0 || g.stale
 }
 
-priv fn comparison_height(s: State) -> f32 {
+// Room for the actions on the result beside the heading. Without it they get
+// a row of their own.
+priv const CMP_WIDE: f32 = 800.0
+
+priv fn comparison_height(s: State, width: f32) -> f32 {
     if s.active >= s.tabs.len() { return 0.0 }
     let t = s.tabs[s.active]
     let st = t.meta.compare
-    // Title, sources, timing, status switches, result actions and divider.
-    let height: f32 = 42.0 + 34.0 + 26.0 + 34.0 + 36.0 + 1.0
+    // Title, sources, timing, status switches, divider and result actions.
+    let height: f32 = 42.0 + 34.0 + 26.0 + 34.0 + 1.0 + if width >= CMP_WIDE { 0.0 } else { 36.0 }
     if cmp_has_flag(t.meta.info.comparison, st, s.grid) { height += 28.0 }
     if !st.error.is_empty() { height += 34.0 }
     height
@@ -663,6 +683,27 @@ priv fn cmp_status_controls(c: ComparisonConfig, p: Palette, enabled: bool, widt
     }
 }
 
+priv fn cmp_result_actions(s: State, c: ComparisonConfig, p: Palette, st: ComparisonState, live: bool, compact: bool, mut v: ui.View<Msg>) {
+    if !live { return }
+    if st.filtering {
+        cmp_button(mut v, p, "apply", "Apply filters", true, .Apply)
+        cmp_button(mut v, p, "discard", "Cancel", false, .DiscardFilters)
+        return
+    }
+    if !c.summary.display.raw {
+        let active = for value in c.summary.display.filters { if !value.trim().is_empty() { break true } } else { false }
+        cmp_button(mut v, p, "columns", if compact { "Columns" } else { "Columns & filters" }, active, .Columns)
+        cmp_button(mut v, p, "reset", "Reset", false, .Reset)
+    }
+    let view = if compact { "Table" } else { "Table view" }
+    cmp_button(mut v, p, "table", if c.summary.display.raw { "Comparison view" } else { view }, false, .Table)
+}
+
+priv fn cmp_report(s: State, p: Palette, label: str, mut v: ui.View<Msg>) {
+    v.button_styled("report", label, v.style(button(p, true)), .ComparisonReport)
+    if s.grid.busy { v.describe(ui.DISABLED, "") }
+}
+
 priv fn cmp_summary(s: State, c: ComparisonConfig, p: Palette, st: ComparisonState, width: f32, mut v: ui.View<Msg>) {
     let summary = c.summary
     let f = comparison_fields(c)
@@ -672,13 +713,18 @@ priv fn cmp_summary(s: State, c: ComparisonConfig, p: Palette, st: ComparisonSta
     let no_diff = summary.modified == 0 && summary.removed == 0 && summary.added == 0
     let result = if no_diff { "No differences found" } else { "Showing ${s.grid.total} of $total rows" }
     let method = comparison_method(summary.algorithm)
+    let wide = width >= CMP_WIDE
+    let filtered = wide && live && !st.filtering && !summary.display.raw &&
+        for value in summary.display.filters { if !value.trim().is_empty() { break true } } else { false }
     v.row("summary", ui.Box { h: .Fixed { pt: 42.0 }, pad: ui.Insets.xy(12.0, 0.0), gap: 4.0, align: .Center }) { mut v =>
         if width >= 540.0 { cmp_ring(summary, p, mut v) }
         if width >= 380.0 { cmp_heading(mut v, p, "title", if width >= 460.0 { "Comparison Summary" } else { "Summary" }) }
         stretch(mut v)
+        if wide { cmp_result_actions(s, c, p, st, live, false, mut v) }
         cmp_button(mut v, p, "edit", if width < 380.0 { "Edit" } else { "Configure" }, false, .Configure)
-        cmp_button(mut v, p, "refresh", "Refresh", true, .Refresh)
+        cmp_button(mut v, p, "refresh", "Refresh", false, .Refresh)
         cmp_button(mut v, p, "clear", "Clear", false, .Clear)
+        if wide { cmp_report(s, p, "Export Report", mut v) }
     }
     cmp_summary_sources(c, p, width, mut v)
     v.row("summaryDetail", ui.Box { h: .Fixed { pt: 26.0 }, pad: ui.Insets.xy(14.0, 0.0), align: .Center }) { mut v =>
@@ -694,9 +740,15 @@ priv fn cmp_summary(s: State, c: ComparisonConfig, p: Palette, st: ComparisonSta
         let slot = v.measure_text(label, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 20.0
         let available = width - slot - 28.0
         let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
-        let caption = if v.measure_text(detail, font) <= available { detail.clone() } else { base.clone() }
-        grid_label(mut v, "timing", caption, available, 18.0, p.muted, font, false)
+        let caption = if filtered { result.clone() } else if v.measure_text(detail, font) <= available { detail.clone() } else { base.clone() }
+        let taken = if filtered { v.measure_text(caption, font) + 12.0 } else { available }
+        grid_label(mut v, "timing", caption, taken, 18.0, p.muted, font, false)
         v.describe(0, detail)
+        if filtered {
+            v.row("filters", ui.Box { w: .Fixed { pt: available - taken }, gap: 4.0, align: .Center }) { mut v =>
+                cmp_filter_chips(c, f, p, available - taken, mut v)
+            }
+        }
         v.button_styled("schema", label, v.style(compact(p, differences > 0)), .Compare { action: .SchemaDetails })
         v.describe(0, "Schema comparison. $columns compared, ${f.only_a.len()} only in A, ${f.only_b.len()} only in B, ${f.mismatched} type mismatches.")
     }
@@ -717,24 +769,14 @@ priv fn cmp_summary(s: State, c: ComparisonConfig, p: Palette, st: ComparisonSta
         }
     }
     cmp_status_controls(c, p, live && !s.grid.busy, width, mut v)
-    v.row("resultActions", ui.Box { h: .Fixed { pt: 36.0 }, pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 4.0 }) { mut v =>
-        if live && st.filtering {
-            cmp_button(mut v, p, "apply", "Apply filters", true, .Apply)
-            cmp_button(mut v, p, "discard", "Cancel", false, .DiscardFilters)
-        } else if live {
-            let compact = width < 460.0
-            if !c.summary.display.raw {
-                let active = for value in c.summary.display.filters { if !value.trim().is_empty() { break true } } else { false }
-                cmp_button(mut v, p, "columns", if compact { "Columns" } else { "Columns & filters" }, active, .Columns)
-                cmp_button(mut v, p, "reset", "Reset", false, .Reset)
-            }
-            let view = if compact { "Table" } else { "Table view" }
-            cmp_button(mut v, p, "table", if c.summary.display.raw { "Comparison view" } else { view }, false, .Table)
-            if !compact && !c.summary.display.raw { cmp_filter_chips(c, f, p, width - 404.0, mut v) }
+    if !wide {
+        let compact = width < 460.0
+        v.row("resultActions", ui.Box { h: .Fixed { pt: 36.0 }, pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 4.0 }) { mut v =>
+            cmp_result_actions(s, c, p, st, live, compact, mut v)
+            if live && !st.filtering && !compact && !summary.display.raw { cmp_filter_chips(c, f, p, width - 404.0, mut v) }
+            stretch(mut v)
+            cmp_report(s, p, if compact { "Report" } else { "Export Report" }, mut v)
         }
-        stretch(mut v)
-        v.button_styled("report", if width < 460.0 { "Report" } else { "Export Report" }, v.style(button(p, true)), .ComparisonReport)
-        if s.grid.busy { v.describe(ui.DISABLED, "") }
     }
     rule(mut v, "resultLine", p)
     if comparison_shows_results(s) {
@@ -749,7 +791,7 @@ priv fn cmp_summary(s: State, c: ComparisonConfig, p: Palette, st: ComparisonSta
 // The summary with its table, and not one of the panels over them.
 priv fn comparison_summarized(s: State) -> bool {
     let st = s.tabs[s.active].meta.compare
-    !st.details && st.confirm.is_empty() && st.phase is .Idle && !(st.pane is "pick_a" | "pick_b" | "mapping" | "schema" | "columns" | "config") &&
+    !st.details && st.phase is .Idle && !(st.pane is "pick_a" | "pick_b" | "mapping" | "schema" | "columns" | "config") &&
         s.tabs[s.active].meta.info.comparison.summary.available
 }
 
@@ -760,12 +802,11 @@ priv fn comparison_shows_results(s: State) -> bool {
 
 priv fn comparison_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     if s.active >= s.tabs.len() { return }
-    let width = std.num.max(320.0, v.width() - s.sidebar - 4.0)
+    let width = std.num.max(320.0, grid_workspace_width(s, v.width()))
     let st = s.tabs[s.active].meta.compare
     let c = s.tabs[s.active].meta.info.comparison
     v.col("comparison", ui.Box { h: .Fill, style: v.style(background(p.surface)) }) { mut v =>
         if st.details { cmp_error_details(mut v, p, st) }
-        else if !st.confirm.is_empty() { cmp_confirmation(mut v, p, st.confirm) }
         else if !(st.phase is .Idle) { cmp_progress(s, p, st, width, mut v) }
         else if st.pane == "pick_a" || st.pane == "pick_b" { cmp_picker(s, p, st, width, mut v) }
         else if st.pane == "mapping" { cmp_mapping(c, p, st, width, mut v) }

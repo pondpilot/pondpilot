@@ -542,6 +542,9 @@ priv fn source_menu(s: State) -> Vec<MenuItem> {
     } else if local.is_none() || database {
         items.push(menu_command("copy", "Copy name", file_msg(.Copy { text: sql_name(key) }), "", true))
         items.push(menu_command("schema", "Show schema", .NewSchema { scope: key.clone(), objects: [] }))
+        if catalog_connection(s, key) is .Some(i) {
+            items.push(menu_command("connection", "Connection settings…", .Remote { action: .Manage { index: i } }, "", true))
+        }
     }
     if local is .Some(i) {
         items.push(menu_command("rename", "Rename", file_msg(.Rename { key: key.clone() }), "", true))

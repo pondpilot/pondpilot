@@ -74,7 +74,7 @@ test "comparison registers both reference CSV inputs, runs all methods, restores
             assert f.only_a == ["legacy"] && f.only_b == ["current"]
             cmp_test_click(mut s, root.child("actions").child("run"))
             assert !s.grid.busy && s.tabs[0].meta.compare.confirm == "run"
-            cmp_test_click(mut s, root.child("confirm").child("actions").child("confirm"))
+            cmp_test_click(mut s, cmp_test_confirm("confirm"))
             cmp_test_drain(mut s)
             assert s.tabs[0].meta.compare.error.is_empty()
             let summary = s.tabs[0].meta.info.comparison.summary
@@ -127,9 +127,9 @@ test "comparison registers both reference CSV inputs, runs all methods, restores
         assert s.grid.total == 5 && s.grid.rows[0][0] == .Some("Unchanged") && s.grid.rows[0][2] == .Some("Alice")
         cmp_test_click(mut s, root.child("summary").child("refresh"))
         assert s.tabs[0].meta.compare.confirm == "refresh"
-        cmp_test_click(mut s, root.child("confirm").child("actions").child("dismiss"))
+        cmp_test_click(mut s, cmp_test_confirm("dismiss"))
         cmp_test_click(mut s, root.child("summary").child("clear"))
-        cmp_test_click(mut s, root.child("confirm").child("actions").child("confirm"))
+        cmp_test_click(mut s, cmp_test_confirm("confirm"))
         cmp_test_drain(mut s)
         assert !s.tabs[0].meta.info.comparison.summary.available
         execute_sql(mut s, "SELECT count(*) FROM duckdb_tables() WHERE starts_with(table_name, '__pondpilot_comparison_')")

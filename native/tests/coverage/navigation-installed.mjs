@@ -563,9 +563,9 @@ const preservedResult = (e, marks) => {
 };
 menu('settings', [
   populated, edit('forecast', unsaved, { mark: 'edited' }),
-  accept('Settings, Ctrl ,', { focus: 'Search settings', show: ['Back to workspace'], hide: [editor], verify: preservedResult },
+  accept('Settings, Ctrl ,', { focus: 'Search settings', show: ['Close   Esc'], hide: [editor], verify: preservedResult },
     { frame: 'settings.png' }),
-  click('Back to workspace', doc('forecast', unsaved, { tabs: tabPair, result: forecastResult, verify: preservedResult }),
+  click('Close   Esc', doc('forecast', unsaved, { tabs: tabPair, result: forecastResult, verify: preservedResult }),
     { ...frame, ...saved }),
   quit({ tabs: tabPair, active: 'forecast', scripts: { ...scripts, forecast: unsaved }, verify: preservedResult }),
 ]);

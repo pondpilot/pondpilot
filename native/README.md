@@ -70,7 +70,7 @@ The app has to be open. An agent can query the databases that you have connected
 | Add the next matching selection in the editor | Ctrl+D |
 | Save a version, quit | Ctrl+S, Ctrl+Q |
 
-Shortcuts depend on focus. Outside the editor, Ctrl+D opens Add File. The arrow next to Run has both ways to run, and sets which of them the button does. The command palette also includes script history, SQL and ZIP import, sharing, comparison and schema actions.
+Shortcuts depend on focus. Outside the editor, Ctrl+F opens Add File. The arrow next to Run has both ways to run, and sets which of them the button does. The command palette also includes script history, SQL and ZIP import, sharing, comparison and schema actions.
 
 ## Workspace and recovery
 

@@ -231,7 +231,14 @@ priv fn poll_tabs(mut s: State) needs { Duck, std.sys.Clock } {
             let info = s.tabs[i].meta.info
             if s.grid.headers.is_empty() { s.status = "Statement completed" }
             else if info.kind != "file" || s.status != clipboard_created(info.name) { s.status = "" }
-        } else { s.status = short(s.grid.error, 110) }
+        } else {
+            // The results show the whole error, next to what can be done about it.
+            s.status = match s.tabs[i].meta.info.kind {
+                "script" => "Query failed"
+                "file" => "Could not read the data"
+                _ => short(s.grid.error, 110)
+            }
+        }
     }
     check_result_inputs(mut s.grid, mut s.chart)
     chart_after_query(mut s.chart, s.tabs[s.active].meta.info, s.grid)

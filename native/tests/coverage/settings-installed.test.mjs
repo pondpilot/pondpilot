@@ -604,7 +604,7 @@ function appearance() {
 
 test('keyboard navigation requires matching live announcements and hands focus back to the SQL editor', () => {
   rejected(appearance, [
-    (events) => (events[3].headings = ['Theme']),
+    (events) => (events[3].headings = ['SQL Editor Font']),
     (events) => (events[4].selected = ['SQL Linting']),
     (events) => (events[4].focus = ['SQL Editor']),
     (events) => (events[4].announcements[0].source = ':1.44'),

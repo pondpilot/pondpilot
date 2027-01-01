@@ -147,7 +147,8 @@ priv fn settings_editor(s: State, p: Palette, mut v: ui.View<Msg>) {
             }
         }
         v.end(move controls)
-        settings_title("format", "SQL Formatting", 16.0, p, mut v)
+        rule(mut v, "formatLine", p)
+        settings_title("format", "Formatting and running", 17.0, p, mut v)
         v.row("run", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             settings_switch("format", "Format on run", prefs.format_on_run, .Format, p, mut v)
             settings_switch("current", "Run current statement by default", prefs.run_current, .RunCurrent, p, mut v)
@@ -275,10 +276,6 @@ priv fn settings_content(s: State, p: Palette, mut v: ui.View<Msg>) {
     match s.settings.section {
         .Appearance => {
             settings_themes(s, p, mut v)
-            rule(mut v, "editorLine", p)
-            settings_editor(s, p, mut v)
-            rule(mut v, "lintLine", p)
-            settings_lint(s, p, mut v)
         }
         .Editor => settings_editor(s, p, mut v)
         .Lint => settings_lint(s, p, mut v)

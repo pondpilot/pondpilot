@@ -562,11 +562,12 @@ test "settings font preview tracks point size dragging and exact font weights" {
     provide { std.sys.Host, ui.WindowHost, Duck } {
         let s = State {}
         settings_test_action(mut s, .Open)
+        settings_test_action(mut s, .Section { section: .Editor })
         let scene = ui.Scene.open<Msg>(512, 850.0, 550.0)
         scene.prefer(.Instant)
         let sh = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, settings_test_draw)
-        let controls = ui.key("root").child("settings").child("panes").child("Appearance").child("controls")
+        let controls = ui.key("root").child("settings").child("panes").child("SQL Editor").child("controls")
         let font = controls.child("editor").child("controls").child("font")
         let .Some(track) = scene.rect_of(font.child("scale")) else { assert false; return }
         let y = track.y + track.h / 2.0

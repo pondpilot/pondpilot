@@ -235,7 +235,7 @@ const navigation = {
   ]),
   'settings.appearance': managed([
     focus(editor), keys('ctrl+comma', { wait: search, focus: search }),
-    paste(search, 'Appearance', { selected: ['Appearance'], heading: ['Theme', 'SQL Editor Font', 'SQL Linting'], ...shot }),
+    paste(search, 'Appearance', { selected: ['Appearance'], heading: ['Theme'], ...shot }),
     keys('Down', { selected: ['SQL Editor'], heading: ['SQL Editor Font'], focus: search, announce: ['SQL Editor'] }),
     keys('Down', { selected: ['SQL Linting'], heading: ['SQL Linting'], focus: search, announce: ['SQL Linting'] }),
     keys('Up Up', { selected: ['Appearance'], announce: ['SQL Editor', 'Appearance'] }),
@@ -262,7 +262,7 @@ const both = (name) => [
 ];
 const checking = (enabled, opts) => click(lint, { checked: { [lint]: enabled }, ...opts });
 const noIssues = 'No problems';
-const appearance = ['Theme', 'SQL Editor Font', 'SQL Linting'];
+const appearance = ['Theme'];
 const savedSections = ['Export queries', 'Database Storage', 'Clear app data'];
 const changePrefs = select('Bold', { save: true, prefs: { font_weight: 700 } });
 const cancelDatabase = [
