@@ -109,6 +109,20 @@ static void rich_text(NSPasteboard *board) {
 - (void)performMiniaturize:(id)sender { (void)sender; self.minimized++; }
 @end
 
+static void shown(void) {
+    // Transparent, so that a run on a desktop shows nothing.
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 200)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskMiniaturizable
+        backing:NSBackingStoreBuffered defer:YES];
+    window.releasedWhenClosed = NO;
+    window.alphaValue = 0;
+    pond_show(window);
+    assert(window.visible);
+    [window close];
+    pond_desktop_let_show(0);
+    pond_desktop_let_show(1);
+}
+
 static NSEvent *press(NSInteger clicks) {
     return [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0
                           windowNumber:0 context:nil eventNumber:0 clickCount:clicks pressure:1];
@@ -204,6 +218,7 @@ int main(int argc, char **argv) {
         paths(first, second, board);
         panels(first, second);
         titlebar();
+        shown();
         held_press();
         input();
         NSData *png = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];

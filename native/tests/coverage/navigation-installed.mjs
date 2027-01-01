@@ -217,7 +217,7 @@ for (const [id, keyboard] of [['d1e3626b410207cd', false], ['9531e6648a31bd8b', 
   register(id, {}, [
     scriptTabs(tabs),
     keyboard ? [
-      open(), key('Down', { selected: 'Close All Tabs', focus: home }, { repeat: 8 }),
+      open(), key('Down', { selected: 'Close All Tabs', focus: home }, { repeat: 9 }),
       key('Return', empty, { ...saved, ...frame }),
     ] : choose('Close All Tabs', empty, { ...saved, ...frame }, true),
     quit({ tabs: ['Start'], closed: tabs, unrun: true, verify: preserveScripts(tabs) }),
@@ -345,8 +345,8 @@ menu('add-remote-database', [
   accept(remote, wizard, frame), restoreEditor({ ...menuFixture, hide: ['Files & URLs'] }), closeFixture(),
 ]);
 menu('add-file', [
-  accept('Add File, Ctrl D', doc('forecast', other, { ...menuFixture, verify: sameLibrary }), withPicker('cancel', 'cancel')),
-  accept('Add File, Ctrl D', { active: 'approved', kind: 'file', sources: [...originals, 'approved'],
+  accept('Add File, Ctrl F', doc('forecast', other, { ...menuFixture, verify: sameLibrary }), withPicker('cancel', 'cancel')),
+  accept('Add File, Ctrl F', { active: 'approved', kind: 'file', sources: [...originals, 'approved'],
     result: { headers: ['id'], rows: [['91']] } }, withPicker('all', 'choose', { ...grid, ...frame })),
   quit({ tabs: [...tabPair, 'approved'], scripts, sources: [...originals, 'approved'], unrun: true }),
 ], { 'pick/approved.csv': 'id\n91\n' });
@@ -394,7 +394,7 @@ for (const [id, command, url] of [
 }
 menu('keyboard-shortcuts', [
   accept('Keyboard Shortcuts', { ...menuFixture, field: ['Search keyboard shortcuts', ''],
-    show: ['KEYBOARD SHORTCUTS', newQuery, newComparison, 'Add File, Ctrl D', remote],
+    show: ['KEYBOARD SHORTCUTS', newQuery, newComparison, 'Add File, Ctrl F', remote],
     hide: ['Documentation', 'Report an Issue'] }, frame),
   key('Escape', { field: [home, ''], selected: newQuery, show: ['HOME'] }),
   restoreEditor(menuFixture), closeFixture(),
@@ -563,9 +563,9 @@ const preservedResult = (e, marks) => {
 };
 menu('settings', [
   populated, edit('forecast', unsaved, { mark: 'edited' }),
-  accept('Settings, Ctrl ,', { focus: 'Search settings', show: ['Back to workspace'], hide: [editor], verify: preservedResult },
+  accept('Settings, Ctrl ,', { focus: 'Search settings', show: ['Close   Esc'], hide: [editor], verify: preservedResult },
     { frame: 'settings.png' }),
-  click('Back to workspace', doc('forecast', unsaved, { tabs: tabPair, result: forecastResult, verify: preservedResult }),
+  click('Close   Esc', doc('forecast', unsaved, { tabs: tabPair, result: forecastResult, verify: preservedResult }),
     { ...frame, ...saved }),
   quit({ tabs: tabPair, active: 'forecast', scripts: { ...scripts, forecast: unsaved }, verify: preservedResult }),
 ]);
@@ -965,13 +965,10 @@ register('nav.close', { ...data, 'A.sql': abc['A.sql'], 'B.sql': abc['B.sql'] },
     scripts: { A: editedA, B: abc['B.sql'] }, verify: savedA }),
 ]);
 
-// Fail the exclusive workspace acquisition before the main view mounts.
-// Keep a valid, saved script on disk. A second attempt can then exercise
-// the actual recovery button after the transient lock is released.
+// Hold the workspace lock from outside, like an app that hangs. Keep a valid,
+// saved script on disk. Once the lock is free, the same process must open it.
 const healthy = 'select 42 as recovered';
-const recovery = 'PondPilot is already open';
-const recoveryActions = ['Close this window', 'Take over'];
-const refused = 'Cannot request a handoff. Close the first window or check permissions.';
+const recovery = 'PondPilot is not responding';
 const blocked = (e, marks) => {
   check(e.workspace === marks.original.workspace && equal(e.state, marks.original.state),
     'A failed startup modified the original workspace');
@@ -982,21 +979,15 @@ register('5b96cabb40419db1', {
   launch(['Recovery.sql'], {}, { wait: editor }),
   observe({ active: 'Recovery', editor: healthy }, saved), quit({ mark: 'original', unrun: true }),
   launch([], {
-    mark: 'blocked', show: [recovery, 'Taking over saves the other window’s work and pauses it here.'],
-    buttons: recoveryActions, hide: [guide, editor, 'Send report'], verify: blocked,
-  }, { blocked: true, wait: recovery, measure: recoveryActions, frame: 'fallback.png' }),
-  click('Take over', { show: [recovery, refused, ...recoveryActions], hide: [editor, guide],
-    verify: (e, marks) => { blocked(e, marks); check(e.lock, 'Startup failure was not reproduced'); } },
-    { wait: refused, ...frame }),
-  step({ op: 'unlock' }, { show: [refused, 'Take over'], verify: (e, marks) => {
-    blocked(e, marks);
-    check(e.lock === false, 'Workspace contention persisted');
-  } }),
-  click('Take over', { tabs: ['Recovery'], active: 'Recovery', editor: healthy, hide: [recovery, refused], unrun: true,
+    mark: 'blocked', show: [recovery, 'It is already running, but does not answer. Once it quits, this window continues.'],
+    buttons: ['Close'], hide: [guide, editor, 'Send report'], verify: blocked,
+  }, { blocked: true, wait: recovery, measure: ['Close'], frame: 'fallback.png' }),
+  step({ op: 'unlock', recover: true, wait: editor, frame: 'frame.png' }, {
+    tabs: ['Recovery'], active: 'Recovery', editor: healthy, hide: [recovery], unrun: true,
     verify: (e, marks) => {
       check(e.lock && e.pid === marks.blocked.pid, 'A different process recovered the workspace');
       sameDocument('original', 'Recovery', healthy)(e, marks);
-    } }, { recover: true, wait: editor, frame: 'recovered.png' }),
+    } }),
   quit({ tabs: ['Recovery'], closed: [], scripts: { Recovery: healthy }, unrun: true,
     verify: sameDocument('original', 'Recovery', healthy) }),
 ]);
@@ -1110,7 +1101,7 @@ register('nav.spotlight-long', {}, [
   windowSize(850, 550), open(),
   key('Down', { selected: 'Data Sources', show: ['Navigate'], focus: home,
     verify: (e) => check(e.announcements.some((text) => text.startsWith('Navigate, Data Sources ')),
-      'Group change was not announced') }, { repeat: 11, frame: 'heading.png' }),
+      'Group change was not announced') }, { repeat: 12, frame: 'heading.png' }),
   search('&', lineName(0), { show: ['Queries', last + ' results'], mark: 'start',
     verify: (e) => {
       readSelection(e, lineName(0), '1 of ' + last);
@@ -1407,15 +1398,15 @@ const accessibleRun = (high) => {
         equal(e.fields[editor].selection, [0, model.length]), 'Wrong text scale, selection or editor count');
       paintedSelection(e, images, high);
     } }), { ...saved, ...reference('editor') }),
-    open(), key('Down', { selected: newComparison, field: [home, ''], hide: [editor, 'Chart', 'Search explorer'],
+    open(), key('Down', { selected: newPrql, field: [home, ''], hide: [editor, 'Chart', 'Search explorer'],
       verify: (e, marks, images) => {
         outlined(e, images, onlyFocus(e, /^Search or go to…$/, 'entry'));
-        check(e.dialogs === 1 && ctrl(e, newComparison)?.role === 'button' &&
-          e.announcements.some((message) => message.startsWith('Quick Actions, New Comparison')),
+        check(e.dialogs === 1 && ctrl(e, newPrql)?.role === 'button' &&
+          e.announcements.some((message) => message.startsWith('Quick Actions, New PRQL Query')),
           'Missing modal role or announcement');
-        textContrast(PNG.sync.read(images.get(e.command.frame)), ctrl(e, newComparison).rect);
+        textContrast(PNG.sync.read(images.get(e.command.frame)), ctrl(e, newPrql).rect);
       } }, high ? frame : reference('dialog')),
-    key('ctrl+Return', { field: [home, ''], selected: newComparison, unrun: true, hide: [editor, 'Query running'] }),
+    key('ctrl+Return', { field: [home, ''], selected: newPrql, unrun: true, hide: [editor, 'Query running'] }),
     key('Escape', doc('Model', model, { selected: 'Model', unrun: true, verify: (e, marks) => {
       check(e.dialogs === 0 && equal(e.fields[editor], marks[suffix + 'Selection'].fields[editor]),
         'Modal dismissed onto a different selection');

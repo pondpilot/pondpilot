@@ -1,63 +1,25 @@
 namespace pond
 
-// The flock, not the presence of either marker, establishes ownership.
-// Requests are tied to the current run so a crash cannot evict the next owner.
+// The flock, not the presence of a marker, establishes ownership. The marker
+// names the current run, so requests cannot reach the next owner after a crash.
 priv fn workspace_available(folder: str) -> bool needs { std.sys.Fs } {
     if folder.is_empty() { return false }
     std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> bool { true }) ?? false
 }
 
-priv fn take_over(mut s: State) needs { std.sys.Fs } {
-    if !s.block { return }
-    if workspace_available(s.folder) { s.restart = true; return }
-    let owner = std.sys.Fs.read_text("${s.folder}/workspace.owner") ?? ""
-    if owner.is_empty() || !publish_marker("${s.folder}/workspace.takeover", owner) {
-        s.status = "Cannot request a handoff. Close the first window or check permissions."
-        return
-    }
-    s.handoff = move owner
-    s.status = "Waiting for the first window to finish saving…"
-}
-
-priv fn ownership_tick(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
-    if s.block {
-        if s.handoff.is_empty() { return }
-        if workspace_available(s.folder) { s.restart = true; return }
-        // The previous owner removes its marker just before releasing the lock.
-        let marker = std.sys.Fs.read_text("${s.folder}/workspace.owner") ?? ""
-        if !marker.is_empty() && marker != s.handoff {
-            s.handoff = ""
-            s.status = "A different window acquired this workspace."
-        }
-        return
-    }
-    if s.owner.is_empty() || s.folder.is_empty() { return }
-    let request = "${s.folder}/workspace.takeover"
-    if !(std.sys.Fs.exists(request) ?? false) { return }
-    let target = std.sys.Fs.read_text(request) ?? ""
-    if target != s.owner { return }
-    if s.dialog.kind == "discard" { return }
-    if s.saving || !s.picker.kind.is_empty() || has_jobs(s) || catalog_busy(s) || s.exporting.job != 0 || s.remote.busy || s.chart.busy || settings_pending(s) {
-        s.status = "Waiting for running work to finish before handing off the workspace…"
-        return
-    }
-    if !flush(mut s) { return }
-    std.sys.Fs.remove(request) catch { std.sys.IoError { .. } => s.status = "Could not remove the handoff request." }
-    s.quit_requested = true
-}
-
 priv fn claim_workspace(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     if s.folder.is_empty() { return }
-    s.owner = "${std.time.wall_ns()}-${std.sys.Clock.now()}"
+    let (pid, _) = std.sys.Fs.temp_seed("workspace.owner")
+    s.owner = "${std.time.wall_ns()}-${std.sys.Clock.now()}-${pid}"
     if !publish_marker("${s.folder}/workspace.owner", s.owner) {
         s.owner = ""
-        s.status = "Cannot enable handoff. Check workspace permissions."
+        s.status = "Another launch cannot reach this window. Check workspace permissions."
     }
 }
 
 // A killed writer can leave its uncommitted bytes beside the target.
 // Match the complete std.os.temp_name format, including both number ranges.
-// workspace.takeover belongs to another window and can still be in flight.
+// workspace.show belongs to another launch and can still be in flight.
 priv fn atomic_leaf(file: str) -> str {
     if !file.starts_with(".") { return "" }
     let parts = file[1..].clone().split(".blood-tmp-")
@@ -187,29 +149,6 @@ priv fn clear_workspace(folder: str, all: bool) -> bool needs { std.sys.Fs } {
     recover_workspace(folder) && cleanup_imports(folder)
 }
 
-test "a takeover targets one generation and waits for durable state" {
-    provide { std.sys.Host } {
-        let root = std.sys.Env.var("TMPDIR") ?? "."
-        let folder = "$root/pondpilot-owner-${std.time.wall_ns()}"
-        std.sys.Fs.create_dir_mode(folder, 448)?
-        defer { let _ = try std.sys.Fs.remove_tree(folder) }
-        let held = std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> bool {
-            let owner = restore(folder, "")
-            claim_workspace(mut owner)
-            let other = State { folder: folder.clone(), block: true }
-            take_over(mut other)
-            if other.restart || other.handoff != owner.owner { return false }
-            claim_workspace(mut owner)
-            ownership_tick(mut owner)
-            if owner.quit_requested { return false }
-            take_over(mut other)
-            ownership_tick(mut owner)
-            owner.quit_requested && (std.sys.Fs.exists("$folder/workspace.json") ?? false)
-        })?
-        assert held && workspace_available(folder)
-    }
-}
-
 test "database and app resets preserve imports and unrelated files" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("private/clipboard")?
@@ -284,7 +223,7 @@ test "orphan cleanup removes only private regular writer files and exact clipboa
             ".workspace.json.blood-tmp--9", ".workspace.json.blood-tmp-1-0.txt",
             ".workspace.json.blood-tmp-01-9", ".workspace.json.blood-tmp-0-0",
             ".workspace.json.blood-tmp-2-00", ".workspace.json.blood-tmp-42-18446744073709551616",
-            ".workspace.json.blood-tmp-2147483648-90", ".workspace.takeover.blood-tmp-11-23",
+            ".workspace.json.blood-tmp-2147483648-90", ".workspace.show.blood-tmp-11-23",
             "clipboard/clipboard_6.data.csv", "clipboard/.clipboard_07.csv.blood-tmp-12-1"
         ]
         std.sys.Fs.make_dir_all("$dir/.workspace.owner.blood-tmp-1-2")?

@@ -44,11 +44,11 @@ tests/unit/store/pending-convert.test.ts	export.convert
 tests/unit/store/restore-migration.test.ts	storage.kill-migration release.prototype
 tests/unit/store/script-session.test.ts	session.same-name e74b6f37515e4c6d 4d2d36bc735654db
 tests/unit/store/tab-actions.test.ts	nav.preview nav.close nav.reorder
-tests/unit/utils/attach-cors-rewriter.test.ts	remote.proxy-auto remote.proxy-manual remote.proxy-denied
+tests/unit/utils/attach-cors-rewriter.test.ts	remote.proxy-prefix
 tests/unit/utils/attach-detach-handler.test.ts	remote.sql remote.sql-restore remote.auth-scope
 tests/unit/utils/attach-parser.test.ts	remote.sql access.attach
 tests/unit/utils/bug-report-context.test.ts	nav.report-consent access.redaction
-tests/unit/utils/cors-proxy-config.test.ts	remote.proxy-auto remote.proxy-manual remote.proxy-denied
+tests/unit/utils/cors-proxy-config.test.ts	remote.proxy-prefix
 tests/unit/utils/create-secret-parser.test.ts	remote.auth-scope access.redaction
 tests/unit/utils/data-adapter-chart.test.ts	chart.group chart.limit chart.multiples
 tests/unit/utils/data-adapter.test.ts	grid.summary grid.partial duck.count
@@ -56,7 +56,7 @@ tests/unit/utils/data-source.test.ts	source.copy-name source.alias-failure
 tests/unit/utils/duckdb/identifier.test.ts	source.copy-name schema.scope sql.readback
 tests/unit/utils/editor/spans.test.ts	sql.error-span editor.stale
 tests/unit/utils/editor/sql-use.test.ts	sql.pre-use sql.readback
-tests/unit/utils/error-classification.test.ts	remote.proxy-auto source.no-access
+tests/unit/utils/error-classification.test.ts	remote.proxy-prefix source.no-access
 tests/unit/utils/export-data.test.ts	export.sql-options export.xml-options export.markdown export.reopen
 tests/unit/utils/helpers.test.ts	export.quick grid.unbounded-copy
 tests/unit/utils/iceberg-catalog.test.ts	remote.alias remote.auth-scope

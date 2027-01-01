@@ -714,3 +714,30 @@ test "a long tree scrolls as far as its rows go and draws the ones on screen" {
         assert ends[1] - ends[0] == 31000.0
     }
 }
+
+test "a connection and its only database share one row with the state and the settings" {
+    provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
+        let s = restore("", "")
+        s.onboarded = true
+        new_script(mut s, "query", "select 1")
+        s.remotes.push(RemoteSource { kind: "postgres", alias: "office" })
+        s.remotes.push(RemoteSource { kind: "motherduck", alias: "cloud" })
+        s.remote.live.push(RemoteLink { alias: "office", handle: 0, catalogs: ["office"] })
+        s.remote.live.push(RemoteLink { alias: "cloud", handle: 0, catalogs: ["north", "south"] })
+        for name in ["office", "north", "south"] {
+            s.tables.push(CatalogTable { qualified: "\"$name\".\"main\".\"orders\"", catalog: name.clone(), schema: "main", name: "orders", kind: "BASE TABLE" })
+        }
+        assert catalog_connection(s, "OFFICE") == .Some(0) && catalog_connection(s, "north").is_none()
+        let scene = dialog_scene(mut s, 1260.0, 820.0)
+        let tree = source_nodes()
+        assert scene.rect_of(tree.child("remoteRow0")).is_none() && scene.rect_of(tree.child("remoteRow1")).is_some()
+        for name in ["office", "north", "south"] { assert scene.rect_of(tree.child("catalog:$name")).is_some() }
+        assert scene.rect_of(tree.child("catalog:north").child("db").child("link")).is_none()
+        scene_test_click(mut scene, mut s, tree.child("catalog:office").child("db").child("link"))
+        assert s.remote.open && s.remote.selected == 0
+        remote_update(mut s, .Close)
+        s.remote.live.clear()
+        scene = dialog_scene(mut s, 1260.0, 820.0)
+        assert scene.rect_of(tree.child("remoteRow0")).is_some()
+    }
+}

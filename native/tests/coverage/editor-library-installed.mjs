@@ -162,7 +162,7 @@ export function scriptInputs({
       openFile(
         'bad/note.sql',
         [83, 69, 76, 69, 67, 84, 32, 255],
-        'SQL files must contain valid UTF-8',
+        'Queries must contain valid UTF-8',
         { frame: 'encoding.png' },
       ),
       openFile('good/note.sql', validSql, 'Imported note.sql', { flush: 'sql' }),

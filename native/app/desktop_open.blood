@@ -34,7 +34,7 @@ priv fn read_open_request(file: str) -> Option<OpenRequest> needs { std.sys.Fs }
 
 // The owner holds workspace.lock for its lifetime. This independent lock
 // serializes short mailbox operations. Never wait on the UI thread. The
-// launcher withdraws its own unaccepted request before showing takeover.
+// launcher withdraws its own unaccepted request before it gives up.
 priv fn publish_open(folder: str, request: OpenRequest) -> bool needs { std.sys.Fs } {
     std.sys.Fs.with_lock("$folder/workspace.open.lock", .ExclusiveNonBlocking, || -> bool {
         let file = "$folder/workspace.open"
@@ -71,31 +71,74 @@ priv fn withdraw_open(folder: str, request: OpenRequest) -> bool needs { std.sys
     }) ?? false
 }
 
-priv fn forward_open(folder: str, args: [str]) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let paths = launch_paths(args)
-    if paths.is_empty() { return false }
+// Any launch can replace the request of another. One answer serves both. The
+// token lets the desktop hand the focus over, and is empty where it gave none.
+priv fn receive_show(folder: str, owner: str) -> Option<str> needs { std.sys.Fs } {
+    if owner.is_empty() || folder.is_empty() { return .None }
+    let file = "$folder/workspace.show"
+    if !(std.sys.Fs.exists(file) ?? false) || !plain_file(file) { return .None }
+    let text = std.sys.Fs.read_text(file) ?? ""
+    std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => return .None }
+    let line = "$owner\n"
+    if text.starts_with(line) { .Some(text[line.len()..].clone()) } else { .None }
+}
+
+// Zero for an owner that does not say. Its marker ends in the process ID.
+priv fn owner_pid(owner: str) -> u32 {
+    let parts = owner.split("-")
+    if parts.len() != 3 { return 0u32 }
+    (std.num.parse_u64(parts[2]) ?? 0).to_u32()
+}
+
+// The running app shows its window and opens the files. This process has then
+// nothing left to do. Returns false if nobody answers or the workspace is free.
+priv fn hand_over(folder: str, args: [str], opening: bool) -> bool needs { Duck, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let paths: Vec<str> = if opening { launch_paths(args) } else { [] }
+    let files = !paths.is_empty()
     let (_, nonce) = std.sys.Fs.temp_seed("workspace.open")
     let request = OpenRequest { owner: "", nonce, paths: move paths }
+    let token = std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? std.sys.Env.var("DESKTOP_STARTUP_ID") ?? ""
+    let show = "$folder/workspace.show"
     let sent = false
-    // A second cold launch can arrive before the owner has even initialized
-    // its window. Bound the wait for that first event loop by elapsed time.
+    let shown = false
+    // The owner can still be initializing its window. Bound the wait for a
+    // first sign of life. After that the files can wait behind a dialog.
     let deadline = std.sys.Clock.now() + 10000000000
-    while std.sys.Clock.now() < deadline {
-        if sent {
-            if !(std.sys.Fs.exists("$folder/workspace.open") ?? true) {
-                return (std.sys.Fs.read_text("$folder/workspace.owner") ?? "") == request.owner
+    let check = std.sys.Clock.now() + 1000000000
+    loop {
+        let owner = std.sys.Fs.read_text("$folder/workspace.owner") ?? ""
+        if !request.owner.is_empty() && owner != request.owner { break }
+        if !owner.is_empty() {
+            if request.owner.is_empty() {
+                let pid = owner_pid(owner)
+                if std.os.target() is .MacOs { Duck.let_show(pid) }
+                if std.os.target() is .Windows { Duck.win_let_show(pid) }
+                if !publish_marker(show, "$owner\n$token") { break }
+                request.owner = move owner
+            } else if !shown {
+                shown = !(std.sys.Fs.exists(show) ?? true)
             }
-            if (std.sys.Fs.read_text("$folder/workspace.owner") ?? "") != request.owner { break }
-        } else {
-            request.owner = std.sys.Fs.read_text("$folder/workspace.owner") ?? ""
-            if !request.owner.is_empty() { sent = publish_open(folder, request) }
+            if files && !sent { sent = publish_open(folder, request) }
+            else if files {
+                if !(std.sys.Fs.exists("$folder/workspace.open") ?? true) { return true }
+            } else if shown { return true }
+        }
+        let now = std.sys.Clock.now()
+        if !shown && now >= deadline { break }
+        // A crash leaves the marker of the owner behind.
+        if now >= check {
+            if workspace_available(folder) { break }
+            check = now + 1000000000
         }
         std.time.sleep(std.time.millis(25))
     }
+    if !shown { let _ = remove_staging_file(folder, "workspace.show") }
+    // Files that are gone from the mailbox were accepted at the last moment.
     sent && !withdraw_open(folder, request) && (std.sys.Fs.read_text("$folder/workspace.owner") ?? "") == request.owner
 }
 
 priv fn cleanup_launch(folder: str) -> bool needs { std.sys.Fs } {
+    if !remove_staging_file(folder, "workspace.show") && (std.sys.Fs.exists("$folder/workspace.show") ?? true) { return false }
     let file = "$folder/workspace.open"
     if !(std.sys.Fs.exists(file) ?? true) { return true }
     std.sys.Fs.with_lock("$folder/workspace.open.lock", .Exclusive, || -> bool {
@@ -121,10 +164,20 @@ test "desktop open targets one owner and cannot overwrite another pending launch
         let sql = "$dir/Résumé 東京.sql"
         std.sys.write_text(sql, "DELETE FROM events")?
         std.sys.write_text("$dir/workspace.owner", "owner")?
+        let s = State { folder: dir.clone() }
+        claim_workspace(mut s)
+        let (pid, _) = std.sys.Fs.temp_seed("workspace.owner")
+        assert owner_pid(s.owner).to_u64() == pid.to_u64() && owner_pid("17-3") == 0u32
+        std.sys.write_text("$dir/workspace.owner", "owner")?
         let paths = launch_paths([sql.clone()])
         assert paths.len() == 1
         assert launch_paths(["https://example.test/shared-script/anything"]).is_empty()
-        assert !forward_open(dir, [])
+        std.sys.write_text("$dir/workspace.show", "old\ntoken")?
+        assert receive_show(dir, "owner").is_none() && !std.sys.Fs.exists("$dir/workspace.show")?
+        std.sys.write_text("$dir/workspace.show", "owner\ntoken-7")?
+        assert (receive_show(dir, "owner") ?? "") == "token-7" && receive_show(dir, "owner").is_none()
+        std.sys.write_text("$dir/workspace.show", "owner\n")?
+        assert (receive_show(dir, "owner") ?? "none") == ""
         let a = OpenRequest { owner: "owner", nonce: 1, paths: paths.clone() }
         let b = OpenRequest { owner: "owner", nonce: 2, paths: paths.clone() }
         assert publish_open(dir, a)
@@ -137,9 +190,10 @@ test "desktop open targets one owner and cannot overwrite another pending launch
         assert receive_open(dir, "owner").is_empty()
         assert publish_open(dir, a)
         std.sys.write_text("$dir/.workspace.open.blood-tmp-1-7", "partial")?
+        std.sys.write_text("$dir/workspace.show", "owner\n")?
         assert recover_workspace(dir)
         assert !std.sys.Fs.exists("$dir/.workspace.open.blood-tmp-1-7")?
-        assert !std.sys.Fs.exists("$dir/workspace.open")?
+        assert !std.sys.Fs.exists("$dir/workspace.open")? && !std.sys.Fs.exists("$dir/workspace.show")?
         std.sys.write_text("$dir/workspace.owner", "next")?
         assert !publish_open(dir, b)
         assert std.sys.Fs.read_text(sql)? == "DELETE FROM events"

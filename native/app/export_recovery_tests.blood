@@ -14,7 +14,7 @@ test "managed export receipts survive a complete write and preserve the publishe
         run_query(mut s.grid, "", sql)
         Duck.wait(s.grid.id)
         poll(mut s.grid)
-        for format in ["csv", "tsv", "xlsx", "sql", "xml", "md", "parquet"] {
+        for format in ["csv", "tsv", "xlsx", "sql", "xml", "md", "parquet", "json", "ndjson"] {
             let path = dir.join("data.$format")?
             export_update(mut s, .Convert { format: format.clone() })
             export_update(mut s, .Change { field: .Path, text: path.clone() })

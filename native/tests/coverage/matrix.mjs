@@ -129,6 +129,8 @@ function exportsAndConversions(web) {
     xml: 'Parse XML, verify root, row names and escaped text and count all records.',
     md: 'Compare Markdown headers, alignment, pipe escape and body against a reference rendering.',
     parquet: 'Inspect the Parquet footer and read each row group and logical type independently.',
+    json: 'Use a JSON parser and check the key order, numbers, NULL values and escaped text of every row object.',
+    ndjson: 'Parse each line as JSON and check the key order, numbers, NULL values and escaped text.',
   };
   sameSet(
     new Set(web.formats.map((f) => f.key)),

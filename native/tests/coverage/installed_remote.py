@@ -27,7 +27,7 @@ import time
 import urllib.parse
 
 HOSTS = [
-    "localhost", "files.test", "mismatch.test", "catalog.test", "second.test", "data.test", "proxy.test",
+    "localhost", "files.test", "mismatch.test", "catalog.test", "second.test", "data.test",
     "quack.test", "s3.test", "test-bucket.s3.amazonaws.com", "s3.amazonaws.com",
     "test-bucket.s3.us-east-1.amazonaws.com", "test-bucket.s3.us-west-2.amazonaws.com",
     "s3.us-west-2.amazonaws.com", "s3.us-east-1.amazonaws.com", "storage.googleapis.com",
@@ -185,7 +185,7 @@ NAMES = {
     "directory": "Defaults to the catalog URL plus .files/", "warehouse": "Warehouse name or location",
     "rest": "https://catalog.example.com", "storage": "s3://bucket/warehouse/",
     "glue": "AWS account ID or catalog name", "arn": "arn:aws:s3tables:us-east-1:…",
-    "quack": "quack:localhost:9494", "proxy": "https://proxy.example.com", "search": SEARCH,
+    "quack": "quack:localhost:9494", "search": SEARCH,
 }
 CONNECTION_ERRORS = (
     "Access denied.", "Cannot reach the server.", "Connection timed out.", "That name or database",
@@ -198,11 +198,11 @@ NOTICES = (
     "Use ", "Choose a different alias.", "That source is connected", "This alias is already saved.",
     "This name is already in use", "Check the Azure", "Connection cancelled.", "Remove credentials",
     "Review the connection settings.", "This alias is saved.", "Qualified name copied.", "Endpoint copied.",
-    "Authenticated requests go directly", "Session only", "Private edits omitted", "Remove connection secrets",
+    "Session only", "Private edits omitted", "Remove connection secrets",
 )
 CONTROLS = (
     TEST, "Connect", "Download and connect", "Reconnect", "Disconnect", "Refresh", "Cancel", "Close", "←  Back",
-    "Direct", "Automatic", "Proxy", "Bearer", "Anonymous", "OAuth2", "AWS SigV4",
+    "Bearer", "Anonymous", "OAuth2", "AWS SigV4",
     "Server default", "No TLS (local)", "REST", "AWS Glue", "S3 Tables",
 )
 CENSORED = ("Bearer token", "Google Cloud access token", "Azure Storage access token",
@@ -228,7 +228,7 @@ class Service:
         for bucket in ("test-bucket", "my-container"):
             for visibility in ("public", "private"):
                 self.files[f"/{bucket}/reports/{visibility}.duckdb"] = FIXTURES / "sales.duckdb"
-        for name in ("sales", "private", "public", "fallback"):
+        for name in ("sales", "private", "public"):
             self.files[f"/{name}.duckdb"] = FIXTURES / "sales.duckdb"
         self.policy = "online"
         self.gate = threading.Event()
@@ -330,7 +330,7 @@ class Service:
         return "unexpected"
 
     def authorized(self, host, path, identity):
-        if host == "data.test" or host == "proxy.test":
+        if host == "data.test":
             return identity == "anonymous"
         if host == "second.test":
             return identity == "secondary"
@@ -383,10 +383,6 @@ class Request(http.server.BaseHTTPRequestHandler):
         path = raw.path
         azure = host.endswith(".blob.core.windows.net")
         version = self.headers.get("x-ms-version")
-        if host == "proxy.test":
-            if not path.startswith("/proxy-path/https/files.test/") or raw.query:
-                s.issues += 1
-            path = path.removeprefix("/proxy-path/https/files.test")
         if host == "s3.test":
             path = path.replace("/test-bucket/lake.ducklake", "/lake.ducklake", 1)
         if host in ("glue.us-east-1.amazonaws.com", "s3tables.us-east-1.amazonaws.com"):
@@ -419,8 +415,6 @@ class Request(http.server.BaseHTTPRequestHandler):
         elif policy in ("denied", "offline", "pending", "expired") or (
                 policy == "refuse-renewal" and path == "/v1/oauth/tokens"):
             code = 403
-        elif host == "files.test" and path.startswith("/fallback.duckdb"):
-            code = 502
         elif host == "unknown" or (azure and version != "2023-11-03"):
             code = 403
         elif path == "/quack" and s.backend:
@@ -968,16 +962,6 @@ def control_operation(app, service, cmd, device):
         target = click(app, "Disconnect")
         app.find("Reconnect")
         return dict(confirm=confirm, target=target, **controls(app))
-    if op == "preferences":
-        keys("ctrl+comma")
-        section = click(app, "Remote Databases")
-        app.edit(cmd["url"], "Trusted proxy URL")
-        save = click(app, "Save proxy")
-        mode = click(app, "Manual mode")
-        saved = persisted("manual route", lambda s: s["proxy_url"] and s["proxy_manual"])
-        click(app, "Back to workspace")
-        app.find(EDITOR)
-        return dict(section=section, save=save, mode=mode, manual=saved["proxy_manual"], url=saved["proxy_url"])
     if op == "preview":
         before = active(workspace())["info"]["id"]
         database = click(app, "›  " + cmd["alias"])

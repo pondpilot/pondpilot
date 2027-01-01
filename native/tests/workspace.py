@@ -21,7 +21,7 @@ X11 = os.environ["XDG_SESSION_TYPE"] == "x11"
 FOLDER = Path.cwd() / "state" / "pondpilot"
 STATE = FOLDER / "workspace.json"
 OWNER = FOLDER / "workspace.owner"
-REQUEST = FOLDER / "workspace.takeover"
+REQUEST = FOLDER / "workspace.show"
 SAMPLE = (Path("../share/pondpilot/sample-data") / "regional_sales_metrics_2024.csv").resolve()
 REGIONS = Path.cwd() / "regions.csv"
 WELCOME = "Welcome to PondPilot"
@@ -54,7 +54,7 @@ def until(label, predicate, timeout=12):
                 return result
         except GLib.Error as exc:
             # The compositor can replace the window (and AT-SPI root) while
-            # inspecting it, particularly during a reset or handoff.
+            # inspecting it, particularly during a reset.
             last_error = exc
         time.sleep(0.05)
     raise AssertionError(f"Timed out waiting for {label}") from last_error
@@ -177,7 +177,7 @@ class App:
         assert node.do_action(0), f"Action failed on {name!r}"
 
     def focus(self):
-        # Focus the correct process explicitly during two-window takeovers.
+        # Focus the correct process explicitly.
         pid = str(self.process.pid)
         if X11:
             windows = until("X11 window", lambda: run(
@@ -363,58 +363,44 @@ def query_sessions(app):
     print("  per-tab variables and temporary tables, concurrent query, error and cancel rollback passed")
 
 
-def handoff(source, target, text, busy=False, saving=False):
+def launch_again(label):
+    """Another launch leaves the work to the window that is open."""
     before = OWNER.read_bytes()
     assert locked() and before and not REQUEST.exists()
-    target.find("PondPilot is already open")
-    target.click("Take over")
-    if busy or saving:
-        # Sway tiles both windows. The status bar ellipsizes long messages
-        # at half width, whereas the modal has room for the full text.
-        source.find(lambda name: name.startswith("Waiting for running work to finish"))
-        target.find("Waiting for the first window to finish saving…")
-        assert locked() and OWNER.read_bytes() == before and REQUEST.read_bytes() == before
-        if busy:
-            source.find("Query running")
-            source.click("Cancel")
-        if saving:
-            source.text(text)
-            Path("paused").unlink()
-    source.find("Take over")
-    target.text(text)
-    target.find("●   DuckDB", lambda n: n.get_description() == "3 objects")
-    assert locked() and OWNER.read_bytes() != before and not REQUEST.exists()
-    assert active(workspace())["sql"] == text
+    App(label).closed()
+    assert locked() and OWNER.read_bytes() == before and not REQUEST.exists()
 
 
-def takeover_and_recovery(app):
-    before = OWNER.read_bytes()
-    other = Interrupted("takeover", STATE)
-    other.find("Take over")
-    assert OWNER.read_bytes() == before
+def second_launch_and_recovery(app):
     app.edit(LONG_QUERY)
     keys("ctrl+Return")
     app.find("Query running")
-    handoff(app, other, LONG_QUERY, busy=True)
-    other.query(EVIDENCE, ["n", "total"], [["1", "7"]])
-    # Pause just before autosave publishes the first edit. The owner must
-    # still accept a second edit, hold the lock and hand off only the latest.
-    other.find("Saved locally")
+    launch_again("again-query")
+    app.find("Query running")
+    app.click("Cancel")
+    app.find("Query cancelled.")
+    app.query(EVIDENCE, ["n", "total"], [["1", "7"]])
+    app.quit()
+    # Pause just before autosave publishes the first edit. The app must
+    # still answer another launch, accept a second edit and save the latest.
+    app = Interrupted("paused", STATE)
+    app.text(EVIDENCE)
+    app.find("●   DuckDB")
+    app.find("Saved locally")
     before_save = STATE.read_bytes()
     Path("pause").touch(exist_ok=False)
     older = "INSERT INTO evidence VALUES(555)"
-    other.edit(older)
+    app.edit(older)
     until("autosave awaiting rename", Path("paused").is_file)
     staged, = FOLDER.glob(".workspace.json.blood-tmp-*")
     assert active(json.loads(staged.read_bytes()))["sql"] == older
+    launch_again("again-save")
     pending = "INSERT INTO evidence VALUES(666)"
-    other.edit(pending)
+    app.edit(pending)
     assert STATE.read_bytes() == before_save
-    handoff(other, app, pending, saving=True)
+    Path("paused").unlink()
+    saved_tab(pending)
     assert not staged.exists()
-    other.click("Close this window")
-    other.closed()
-    assert locked()
 
     # Kill only after the UI acknowledged the autosave. The unexecuted
     # mutation must remain editable without running during recovery.
@@ -437,7 +423,7 @@ def takeover_and_recovery(app):
     app.find("●   DuckDB", lambda n: n.get_description() == "3 objects")
     app.query(EVIDENCE, ["n", "total"], [["1", "7"]])
     app.query(JOIN, ["leader", "count", "revenue"], [["Sam", "12", "799080"]])
-    print("  takeover during query and blocked autosave, crash after autosave and no SQL replay passed")
+    print("  second launch during query and blocked autosave, crash after autosave and no SQL replay passed")
     return app
 
 
@@ -602,11 +588,11 @@ def crash_recovery():
     clip.mkdir(mode=0o700, exist_ok=True)
     staged.append(clip / ".clipboard_5.csv.blood-tmp-19-523")
     staged[-1].write_bytes(b"incomplete")
-    # Another process can be preparing a takeover even under this lock.
+    # Another launch can be preparing its request even under this lock.
     near = [FOLDER / name for name in [
         ".workspace.json.blood-tmp-19-523.keep", ".workspace.json.blood-tmp-19-",
         ".workspace.json.blood-tmp-x-523", ".separate.duckdb.blood-tmp-19-523",
-        ".workspace.takeover.blood-tmp-19-523", "clipboard/.clipboard_05.csv.blood-tmp-19-523",
+        ".workspace.show.blood-tmp-19-523", "clipboard/.clipboard_05.csv.blood-tmp-19-523",
     ]]
     for path in near:
         path.write_bytes(b"unrelated")
@@ -791,7 +777,7 @@ def main():
     try:
         app = setup_workspace()
         query_sessions(app)
-        app = takeover_and_recovery(app)
+        app = second_launch_and_recovery(app)
         save_failure(app)
         reset(app)
         unreadable("malformed", b'{"tabs":[')

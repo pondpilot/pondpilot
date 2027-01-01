@@ -41,6 +41,9 @@ int64_t pond_desktop_drop(char *dst, size_t cap);
 bool pond_desktop_file_drag(uint64_t host);
 bool pond_desktop_clipboard_unreadable(uint64_t host);
 
+// Bring the window to the front. The token comes from the launch that asked.
+void pond_desktop_show(uint64_t host, const char *token);
+
 // Queue the last press and release of the secondary button once more.
 void pond_desktop_press_again(uint64_t host);
 

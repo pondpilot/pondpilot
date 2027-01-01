@@ -280,7 +280,10 @@ priv fn grid_message(s: State, p: Palette, mut v: ui.View<Msg>) {
                 v.text("loading", grid_progress(g), v.style(ink(p.accent, 14.0, ui.FACE_MEDIUM)))
             } else {
                 let prompt = if grid_kind(s) == "comparison" { "Run the comparison to see its results." } else { "Run a query to see its results." }
-                v.text("start", prompt, v.style(ink(p.muted, 14.0, ui.FACE_REGULAR)))
+                v.col("empty", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, std.num.clamp((grid_layout(s, v.width(), v.height()).body - 110.0) * 0.45, 4.0, 150.0)) }) { mut v =>
+                    sized_icon(mut v, "table", .Table, p.muted.with_alpha(0.7), 30.0, 1.6)
+                    v.text("start", prompt, v.style(ink(p.muted, 14.0, ui.FACE_REGULAR)))
+                }
             }
         }
     }

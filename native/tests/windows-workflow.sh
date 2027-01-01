@@ -61,7 +61,7 @@ second_path=$(winepath -w "$PWD/Two 2.sql")
 wait_for_snapshot '[.tabs[].sql] == ["CREATE TABLE never_a AS SELECT 4", "CREATE TABLE never_b AS SELECT 9"] and
     all(.tabs[]; .cache.rows == [] and .info.versions == [])'
 cmp "$state/workspace.owner" "$WORK/slow-owner"
-[[ ! -e $state/workspace.open && ! -e $state/workspace.takeover ]]
+[[ ! -e $state/workspace.open && ! -e $state/workspace.show ]]
 [[ $(xdotool search --onlyvisible --name '^PondPilot$') == "$window" ]]
 query "select count(*) from duckdb_tables() where table_name in ('never_a','never_b')"
 wait_for_snapshot '.tabs[.active].cache.rows == [["0"]]'
@@ -85,24 +85,14 @@ cp "$state/workspace.owner" "$WORK/first-owner"
 for input in warm.csv rates.duckdb 'Script archive.zip' 'Ångström 2 🦆.sql'; do
     timeout -k 5 15 wine "$checks/windows.exe" shell "$(winepath -w "$PWD/$input")"
     cmp "$state/workspace.owner" "$WORK/first-owner"
-    [[ ! -e $state/workspace.open && ! -e $state/workspace.takeover ]]
+    [[ ! -e $state/workspace.open && ! -e $state/workspace.show ]]
     [[ $(xdotool search --onlyvisible --name '^PondPilot$') == "$window" ]]
 done
 
-wine "$PACKAGE/bin/pondpilot.exe" > "$WORK/takeover.log" 2>&1 &
-second=$!
-for _ in {1..80}; do
-    other=$(xdotool search --onlyvisible --name '^PondPilot$' | grep -vx "$window" || :)
-    [[ $other ]] && break
-    kill -0 "$second"
-    sleep .25
-done
-[[ $other ]]
-xdotool windowactivate --sync "$other"
-sleep 1.2
-timeout -k 5 30 wine "$checks/uia-client.exe" takeover
-key Escape
-wait "$second"
+# A bare second launch shows the minimized window and leaves.
+xdotool windowminimize "$window"
+timeout -k 5 15 wine "$PACKAGE/bin/pondpilot.exe" > "$WORK/second.log" 2>&1
+[[ ! -e $state/workspace.show && $(xdotool search --onlyvisible --name '^PondPilot$') == "$window" ]]
 cmp "$state/workspace.owner" "$WORK/first-owner"
 xdotool windowactivate --sync "$window"
 key ctrl+s

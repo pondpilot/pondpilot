@@ -134,7 +134,16 @@ def selector(name):
     return re.fullmatch(r"(?:Session database and schema \w+\.\w+|\w+\.\w+  ▾)", name) is not None
 
 
+def show_run(app, name):
+    # The button stands for one way to run. The other is in its menu.
+    if isinstance(name, str) and name.startswith("Run ") and name != "Run options":
+        names = labels(app)
+        if name not in names and "Run options" in names:
+            click(app, "Run options")
+
+
 def click(app, name):
+    show_run(app, name)
     # A disabled control accepts the action and ignores it. The query buttons
     # stay disabled until the database opens, which can follow the first frame.
     node = app.find(name, lambda n: n.get_action_iface() and n.get_n_actions()
@@ -179,6 +188,10 @@ def observation(app, names=None):
                 sources=[[source["alias"], Path(source["path"]).name] for source in saved["sources"]])
 
 
+def selected(name):
+    return re.fullmatch(r"\d+ selected", name) is not None
+
+
 def select_text(app, editor, command):
     keys("ctrl+End")
     if command.get("middle"):
@@ -194,7 +207,7 @@ def select_text(app, editor, command):
         else:
             extra = ["-k", "Up"] if command.get("multiline") else []
             run("wtype", "-M", "shift", "-k", "Home", "-k", "Home", *extra, "-m", "shift")
-        app.find("Run selection")
+        app.find(selected)
         editor = app.find(EDITOR)
     return editor_observation(editor, command["button"] == "Run selection")
 

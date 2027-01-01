@@ -173,7 +173,7 @@ static bool workspace_path(const char *path, const char *db, const char *clipboa
     static const char *const files[] = {
         "workspace.json", "workspace.before-v1.json", "workspace.lock",
         "workspace.export", "workspace.open", "workspace.open.lock",
-        "workspace.owner", "workspace.takeover", "workspace.reset",
+        "workspace.owner", "workspace.show", "workspace.reset",
         "workspace.json.reset", "workspace.before-v1.json.reset",
         "pondpilot.db", "pondpilot.db.tmp", "pondpilot.db.wal",
         "pondpilot.db.wal.checkpoint", "pondpilot.db.wal.recovery",

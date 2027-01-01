@@ -88,15 +88,15 @@ const inputs = {
   ),
   'editor.run-mode': edit(
     { 'Probe.sql': batch },
-    focus('ctrl+Home shift+End', { wait: 'Run selection' }),
-    click('More'),
+    focus('ctrl+Home shift+End', { wait: `${first.length + 1} selected` }),
+    click('Run options'),
     click('Run current by default', { flush: 'preferences' }),
     stop,
     start,
-    focus('ctrl+Home shift+End', { wait: 'Run selection' }),
+    focus('ctrl+Home shift+End', { wait: `${first.length + 1} selected` }),
     { op: 'run', target: 'Run selection', ...frame },
     { op: 'run', target: 'Run all', frame: 'all.png' },
-    click('More', { wait: 'Run current by default' }),
+    click('Run options', { wait: 'Run current by default' }),
   ),
   'editor.find': edit(
     { 'Probe.sql': search },
@@ -213,7 +213,7 @@ const inputs = {
   ),
   [rich]: script(
     paste('-- preface\n' + fragment + '\n-- outside'),
-    focus('ctrl+Home Down shift+End', { wait: 'Run selection' }),
+    focus('ctrl+Home Down shift+End', { wait: `Ln 2, Col ${Array.from(fragment).length + 1}` }),
     key('F1'),
     paste('syntax highlighting', 'Search editor commands'),
     { op: 'copy', key: 'Return', rich: true, ...frame },
@@ -353,7 +353,7 @@ function runMode(events) {
     [all, '2'],
   ]) {
     const primary = event.buttons['Run selection'];
-    const secondary = event.buttons['Run all'];
+    const secondary = event.buttons['Run options'];
     check(
       primary[0] + primary[2] <= secondary[0] &&
         primary[2] > 0 &&

@@ -15,7 +15,8 @@ from installed_format_evidence import Readers, Trace, digest
 
 ROOT = Path.cwd()
 READERS = Readers()
-FORMATS = dict(csv="CSV", tsv="TSV", xlsx="Excel", sql="SQL", xml="XML", md="Markdown", parquet="Parquet")
+FORMATS = dict(csv="CSV", tsv="TSV", xlsx="Excel", sql="SQL", xml="XML", md="Markdown", parquet="Parquet",
+               json="JSON", ndjson="NDJSON")
 CODECS = dict(snappy="Snappy", gzip="Gzip", zstd="Zstd", uncompressed="None")
 HEADER = "Include header row"
 CREATE = "Include DROP and CREATE TABLE"
@@ -637,6 +638,15 @@ def parquet(path, headers, expected, codec="snappy", schema=None):
                        groups=data.num_row_groups, headers=data.schema_arrow.names)
 
 
+def json_rows(path, headers, expected):
+    text = path.read_text()
+    values = json.loads(text) if path.suffix == ".json" else [json.loads(line) for line in text.splitlines()]
+    assert all(tuple(row) == tuple(headers) for row in values), path
+    rows = [tuple(row.values()) for row in values]
+    assert rows == expected, path
+    READERS.record(path, "json", rows, headers=list(headers))
+
+
 def xml_table(path, root_name, row_name, headers, expected):
     root = XML.parse(path).getroot()
     assert root.tag == root_name
@@ -700,6 +710,8 @@ def verify_options(root, cli):
     markdown(root / "exported.md", NAMES, strings)
     markdown(root / "exported.github.md", NAMES, strings)
     markdown(root / "exported.standard.md", NAMES, strings, standard=True, align=False)
+    json_rows(root / "exported.json", NAMES, expected)
+    json_rows(root / "exported.ndjson", NAMES, expected)
     sql = root / "exported.sql"
     assert sql.read_text().count('INSERT INTO "exported_table"') == 3
     types = ["BIGINT", "BIGINT", "VARCHAR"]
@@ -843,6 +855,8 @@ def verify_matrix(root, cli):
                 assert not path.exists()
             elif ext == "parquet":
                 parquet(path, headers, expected, schema=schema)
+            elif ext in ("json", "ndjson"):
+                json_rows(path, headers, expected)
             elif ext == "xml":
                 xml_table(path, "data", "row", headers, strings)
             elif ext == "md":
@@ -869,7 +883,7 @@ def verify(work, cli):
         READERS.finish(work, mode)
         print(f"Verified {len(hashes[mode])} {mode} outputs with independent readers")
     assert hashes["x11"] == hashes["wayland"], "Different files or bytes on the two displays"
-    print("All seven formats, four Parquet codecs, 91 conversion cases, failures and restart verified")
+    print("All nine formats, four Parquet codecs, 117 conversion cases, failures and restart verified")
 
 
 if __name__ == "__main__":

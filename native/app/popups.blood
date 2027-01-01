@@ -3,14 +3,10 @@ namespace pond
 priv fn blocked_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     v.col("blocked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: v.style(background(p.panel)) }) { mut v =>
         duck_logo(mut v, p, 1.2)
-        v.text("title", "PondPilot is already open", v.style(ink(p.ink, 23.0, ui.FACE_SEMIBOLD)))
+        v.text("title", "PondPilot is not responding", v.style(ink(p.ink, 23.0, ui.FACE_SEMIBOLD)))
         v.describe_heading()
-        help_line(mut v, p, "details", "Taking over saves the other window’s work and pauses it here.")
-        if !s.status.is_empty() { help_line(mut v, p, "progress", s.status) }
-        v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-            v.button_styled("quit", "Close this window", v.style(button(p, false)), .Quit)
-            v.button_styled("take", "Take over", v.style(primary(p)), .Takeover)
-        }
+        help_line(mut v, p, "details", "It is already running, but does not answer. Once it quits, this window continues.")
+        v.button_styled("quit", "Close", v.style(button(p, false)), .Quit)
     }
 }
 
@@ -132,17 +128,18 @@ priv fn dialog_content(s: State, p: Palette, mut v: ui.View<Msg>) {
             duck_logo(mut v, p, 1.2)
             v.text("title", "Welcome to PondPilot", v.style(ink(p.ink, 27.0, ui.FACE_SEMIBOLD)))
             v.describe_heading()
-            help_line(mut v, p, "intro", "Explore data and run SQL locally with DuckDB.")
+            help_line(mut v, p, "intro", "Analyze files and databases on your computer with DuckDB.")
             inset(mut v, "space", 4.0)
-            for item in ["Open local files, drop a folder or connect a remote database.",
-                "Join sources in a query. Each tab has its own session.",
-                "Use ${shortcut_label("Ctrl K")} to find commands, queries and data."] {
-                v.text(item, item, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
+            for item in ["Open files and folders. PondPilot reads them where they are.",
+                "Connect Postgres, MySQL, Snowflake, Databricks and more, and join them with your files.",
+                "Write SQL or PRQL, compare two tables, and make charts from any result.",
+                "Press ${shortcut_label("Ctrl K")} to find commands, queries and data."] {
+                v.text_box(item, item, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
             }
             inset(mut v, "gap", 4.0)
             rule(mut v, "line", p)
-            help_line(mut v, p, "storage", "Queries and previews are saved locally. Original files stay read-only.")
-            help_line(mut v, p, "auth", "Remote connections require sign-in again after restart.")
+            help_line(mut v, p, "storage", "Your work stays on this computer, and your original files stay read-only.")
+            help_line(mut v, p, "auth", "Passwords are kept in your ${vault_title()}, if you choose to save them.")
             v.row("actions", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 10.0 }) { mut v =>
                 v.button_styled("guide", "Documentation ↗", v.style(button(p, false)), .Settings { action: .Docs })
                 stretch(mut v)

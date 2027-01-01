@@ -713,8 +713,9 @@ def act(app, command, peers):
         details["markers"] = diagnostics(app)
     elif op == "run":
         previous = active(workspace())["info"]["recent"]
-        secondary = "Run selection" if "Run selection" in labels(app) else "Run current"
-        details["buttons"] = {name: bounds(app.find(name)) for name in ("Run all", secondary)}
+        names = labels(app)
+        primary = next(n for n in ("Run all", "Run selection", "Run current") if n in names)
+        details["buttons"] = {name: bounds(app.find(name)) for name in (primary, "Run options")}
         details["begin"] = time.monotonic_ns()
         details["target"] = click(app, command["target"])
         persisted(

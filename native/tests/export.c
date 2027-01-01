@@ -137,6 +137,26 @@ static void text_formats(void) {
     output(tab, "xml", "invalid.xml", "xmlBad", "record", true, false, false, false, false);
     pond_close(tab);
 
+    // The same files as the web app: Base64 for binary data at any depth, null
+    // for numbers that are not finite, and nothing changed inside a string.
+    tab = result_for("SELECT 7 AS id, 1.50::DECIMAL(5,2) AS \"a \"\"b\"\"\", 'NaN \"x\"' || chr(10) || chr(0) AS txt, NULL AS nil, "
+        "'nan'::DOUBLE AS bad, [1.5e300, '-inf'::DOUBLE, NULL] AS list, '\\x00\\xFF'::BLOB AS raw, "
+        "{'k': '\\x01'::BLOB, 'n': [{'b': '\\x02'::BLOB}], 'ok': true} AS nested, row('\\x03'::BLOB, 4) AS pair, "
+        "MAP {'m': '\\x04'::BLOB} AS map, NULL::STRUCT(b BLOB) AS none, DATE '2024-02-29' AS dt, "
+        "'{\"z\": [NaN, \"NaN\", -1e5]}'::JSON AS doc, 8 AS id, 170141183460469231731687303715884105727 AS big", "", 0);
+    const char *json = "{\"id\":7,\"a \\\"b\\\"\":1.5,\"txt\":\"NaN \\\"x\\\"\\n\\u0000\",\"nil\":null,\"bad\":null,"
+        "\"list\":[1.5e300,null,null],\"raw\":\"AP8=\",\"nested\":{\"k\":\"AQ==\",\"n\":[{\"b\":\"Ag==\"}],\"ok\":true},"
+        "\"pair\":[\"Aw==\",4],\"map\":{\"m\":\"BA==\"},\"none\":null,\"dt\":\"2024-02-29\","
+        "\"doc\":{\"z\":[null,\"NaN\",-100000.0]},\"id_1\":8,\"big\":170141183460469231731687303715884105727}";
+    char expected[1024];
+    output(tab, "ndjson", "test.ndjson", "", "", true, false, false, false, true);
+    snprintf(expected, sizeof(expected), "%s\n", json);
+    compare("test.ndjson", expected);
+    output(tab, "json", "test.json", "", "", true, false, false, false, true);
+    snprintf(expected, sizeof(expected), "[\n\t%s\n]\n", json);
+    compare("test.json", expected);
+    pond_close(tab);
+
     // A result may be filtered and paged. Exports must see the entire view,
     // preserve the sort order and never re-execute the script's side effects.
     tab = result_for("CREATE TABLE ran_once AS SELECT 1; SELECT i, "
@@ -150,6 +170,10 @@ static void text_formats(void) {
     assert(pond_count(tab, 0) == 0 && pond_count(tab, 1) == 2);
     output(tab, "csv", "empty.csv", ",", "", true, false, false, false, true);
     compare("empty.csv", "i,place");
+    output(tab, "json", "empty.json", "", "", true, false, false, false, true);
+    compare("empty.json", "[]\n");
+    output(tab, "ndjson", "empty.ndjson", "", "", true, false, false, false, true);
+    compare("empty.ndjson", "");
     output(tab, "md", "empty.md", "", "", false, true, true, false, true);
     compare("empty.md", "");
     output(tab, "parquet", "empty.parquet", "zstd", "", true, false, false, false, true);
@@ -182,6 +206,10 @@ static void typed_formats(void) {
         check_sql(check);
     }
     output(tab, "parquet", "no.parquet", "bad", "", true, false, false, false, false);
+    output(tab, "json", "roundtrip.json", "", "", true, false, false, false, true);
+    check_sql("SELECT IF(count(*)=18000 AND sum(i)=161991000 AND count(value_col)=17999 AND any_value(items)=['a,b','c',NULL] "
+              "AND any_value(raw)='AUGA' AND any_value(dt)='2024-02-29' AND first(i)=17999, 1, error('JSON roundtrip failed')) "
+              "FROM read_json('roundtrip.json')");
     output(tab, "sql", "roundtrip.sql", "observed", "", true, true, true, false, true);
     char *script = read_text("roundtrip.sql");
     check_sql(script);

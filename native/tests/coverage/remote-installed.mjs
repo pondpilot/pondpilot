@@ -29,9 +29,7 @@ const wizard = {
 const controls = [
   'remote.empty',
   'remote.alias',
-  'remote.proxy-auto',
-  'remote.proxy-manual',
-  'remote.proxy-denied',
+  'remote.proxy-prefix',
   'remote.sql',
   'remote.reconnect',
   'remote.actions',
@@ -81,6 +79,12 @@ export const remoteBlocked = Object.fromEntries(
 export const outOfScope = {
   [wizard.legacy]:
     'Quack protocol 1 servers (DuckDB 1.5.x) are unsupported by decision of 2026-12-28. The client names protocol 3 in its error.',
+  dfdcdc51acf1ecef:
+    'Browser tabs can hand the workspace over. A second launch of the desktop app shows the open window instead.',
+  '98644bfe914f69d1':
+    'Browser tabs can hand the workspace back. The desktop app has one window.',
+  'settings.cors-proxy':
+    'Only a browser needs a proxy for servers without CORS headers. The desktop client connects directly.',
 };
 export const remoteIds = ids.filter(
   (id) => !Object.hasOwn(remoteBlocked, id) && !Object.hasOwn(outOfScope, id),
@@ -89,7 +93,6 @@ export const remoteIds = ids.filter(
 const host = 'https://files.test';
 const local = 'http://127.0.0.1:18080';
 const catalog = 'https://catalog.test';
-const proxy = 'https://proxy.test';
 const bucket = 's3://test-bucket/';
 const shortAzure = 'azure://my-container/reports/';
 const fqAzure = 'azure://sampleacct.blob.core.windows.net/my-container/reports/';
@@ -485,7 +488,7 @@ const disabled = { enabled: false };
 const malformed = { enabled: false, visible: 'Use HTTPS, S3, GCS or Azure' };
 const missingAlias = { enabled: false, visible: 'Enter a database alias.' };
 const click = (name, wait) => step('click', { name, wait });
-const review = (sql, name, route = 'direct') => step('review', { sql }, { name, route });
+const review = (sql, name) => step('review', { sql }, { name });
 const localAttach = (name, url = local + '/sales.duckdb') =>
   "ATTACH '" + url + '\' AS "' + name + '" (READ_ONLY)';
 const https = profile('https');
@@ -494,7 +497,6 @@ const account = profile('https-private');
 const preflight = [pick(), field('alias', 'test_db')];
 const probeInactive = step('blocked');
 const denied = submit(test, 'denied');
-const manual = step('preferences', { mode: 'manual', url: proxy });
 const quack = profile('quack');
 const quackName = 'quack_remote';
 const quackRead = query(
@@ -655,56 +657,13 @@ function controlPlan(id) {
         shot(select('OAuth2', disabled)),
         close,
       );
-    case 'remote.proxy-auto':
+    case 'remote.proxy-prefix':
       return run(
         'https',
-        open,
-        ...preflight,
-        field('url', https.url),
-        select('Automatic'),
-        field('proxy', proxy),
-        testPass,
-        field('url', host + '/fallback.duckdb'),
-        shot(submit(test, 'proxied')),
-        field('url', host + '/private.duckdb'),
-        select('Bearer'),
-        ...bearer,
-        testPass,
-        policy('denied'),
-        denied,
-        close,
-      );
-    case 'remote.proxy-manual':
-      return run(
-        'https',
-        manual,
-        review(localAttach('direct_db', https.url), 'direct_db'),
-        ...attach(https, 'direct_db'),
-        disconnect,
-        close,
-        review(localAttach('public_db', 'proxy:' + https.url), 'public_db', 'manual'),
-        submit('Connect', 'proxy'),
+        review(localAttach('public_db', 'proxy:' + https.url), 'public_db'),
+        submit('Connect'),
         shot(connected(sales, 'public_db')),
         disconnect,
-        close,
-      );
-    case 'remote.proxy-denied':
-      return run(
-        'https-private',
-        open,
-        ...preflight,
-        field('url', account.url),
-        select('Proxy'),
-        field('proxy', proxy),
-        select('Bearer'),
-        ...bearer,
-        policy('denied'),
-        denied,
-        select('Anonymous'),
-        select('Automatic'),
-        select('Bearer'),
-        ...bearer,
-        shot(denied),
         close,
       );
     case 'remote.sql':
@@ -1008,7 +967,6 @@ const fields = {
   glue: 'AWS account ID or catalog name',
   arn: 'arn:aws:s3tables:us-east-1:…',
   quack: 'quack:localhost:9494',
-  proxy: 'https://proxy.example.com',
   search: 'Search databases, schemas and tables',
 };
 const types = {
@@ -1037,9 +995,7 @@ const messages = {
   unloadable:
     'Quack support could not load. Remove it under Extensions in Settings, then connect again to download it.',
   tested: 'Connection test passed.',
-  proxied: 'Connection test passed through the proxy.',
   connected: 'Connected. Tables are available in the explorer.',
-  proxy: 'Connected. Tables are available in the explorer.',
   refreshed: 'Catalog refreshed.',
   denied: 'Access denied. Check your credentials and permissions.',
   certificate: 'TLS verification failed. Check the certificate and host name.',
@@ -1065,8 +1021,6 @@ function draft(kind) {
     alias: '',
     url: '',
     auth: ['quack', 'motherduck'].includes(kind) ? 'token' : 'none',
-    proxy: 'direct',
-    proxy_url: '',
     s3_endpoint: '',
     azure_account: '',
     warehouse: '',
@@ -1089,7 +1043,6 @@ function updateField(d, name, value) {
       arn: 'warehouse',
       directory: 'storage',
       account: 'azure_account',
-      proxy: 'proxy_url',
       endpoint: 's3_endpoint',
       region: 'aws_region',
     }[name] ?? name;
@@ -1101,18 +1054,15 @@ function updateSelection(d, name) {
   ];
   if (auth) {
     d.auth = auth;
-    if (auth !== 'none') d.proxy = 'direct';
   } else if (name === 'AWS Glue' || name === 'S3 Tables') {
     d.endpoint_type = name === 'AWS Glue' ? 'GLUE' : 'S3_TABLES';
     d.auth = 'sigv4';
   } else if (name === 'No TLS (local)') d.disable_ssl = true;
-  else d.proxy = { Direct: 'direct', Automatic: 'auto', Proxy: 'manual' }[name];
 }
 function persisted(d) {
   const source = { ...d };
   if (!/^azure:\/\/[^/]+\/(?!$)/.test(d.url) || d.url.includes('.blob.core.windows.net/'))
     source.azure_account = '';
-  if (d.proxy === 'direct') source.proxy_url = '';
   return source;
 }
 function endpoint(d) {
@@ -1139,7 +1089,7 @@ function endpoint(d) {
   return d.url;
 }
 function credentials(d, url, path) {
-  if (url === 'data.test' || url === 'proxy.test') return ['anonymous'];
+  if (url === 'data.test') return ['anonymous'];
   if (url === 'second.test')
     return d.alias === 'second' && d.auth === 'bearer' ? ['secondary'] : [];
   if (d.kind === 'quack') return ['anonymous']; // The Quack server checks its own handshake.
@@ -1164,26 +1114,18 @@ function requestMatches(request, d) {
   const target = new URL(endpoint(d));
   if (!['GET', 'HEAD', 'POST'].includes(method) || !Number.isInteger(code)) return false;
   if (transport !== (hostname === '127.0.0.1' ? 'http' : 'https')) return false;
-  const fromProxy = hostname === 'proxy.test';
   const storage = hostname === 'data.test';
-  if (fromProxy) {
-    if (d.auth !== 'none' || d.proxy === 'direct' || d.proxy_url !== proxy) return false;
-  } else if (storage) {
+  if (storage) {
     if (
       d.kind !== 'iceberg' ||
       d.storage !== 'https://data.test/data/' ||
       !['/data/manifest.avro', '/data/snapshot.avro', '/data/orders.parquet'].includes(path)
     )
       return false;
-  } else if (hostname !== target.hostname || d.proxy === 'manual') return false;
+  } else if (hostname !== target.hostname) return false;
   if (!credentials(d, hostname, path).includes(identity)) return false;
-  if (path === 'unknown' || ![200, 206, 403, 404, 502].includes(code)) return false;
+  if (path === 'unknown' || ![200, 206, 403, 404].includes(code)) return false;
   if (code === 404 && !path.endsWith('.wal')) return false;
-  if (
-    code === 502 &&
-    (hostname !== 'files.test' || path !== '/fallback.duckdb' || d.proxy !== 'auto')
-  )
-    return false;
   if (code === 206 && method !== 'GET') return false;
   if (storage) return method !== 'POST';
   if (d.kind === 'iceberg') {
@@ -1551,10 +1493,6 @@ function verifyControls(run, e, command, expected) {
     case 'secret':
       require(e.field === command.name &&
         e.private?.[e.field] === 'Hidden', 'missing masked input');
-      if (run.draft?.kind !== 'quack')
-        require(!buttons.Proxy && !buttons.Automatic, 'private connection allows proxy routing');
-      if (run.id === 'remote.proxy-denied')
-        require(present('Authenticated requests go directly'), 'private routing warning missing');
       break;
     case 'select':
       require(e.target === command.name &&
@@ -1615,17 +1553,8 @@ function verifyControls(run, e, command, expected) {
         require(e.requests.some(
           (r) => r[5] === 200 || r[5] === 206,
         ), 'no successful protocol response');
-        if (outcome === 'tested' || outcome === 'proxied')
-          require(enabled(test) && !enabled('Disconnect'), 'test left a live handle');
-        if (outcome === 'proxy' || outcome === 'proxied')
-          require(e.requests.some(
-            (r) => r[1] === 'proxy.test' && r[5] === 206,
-          ), 'no approved proxy');
-        if (outcome === 'proxied')
-          require(e.requests[0][1] === 'files.test' &&
-            e.requests[0][5] === 502, 'no direct failure before fallback');
         if (outcome === 'tested')
-          require(!e.requests.some((r) => r[1] === 'proxy.test'), 'direct test used proxy');
+          require(enabled(test) && !enabled('Disconnect'), 'test left a live handle');
       }
       break;
     }
@@ -1917,8 +1846,7 @@ function specific(run, e, cmd, expected, artifact) {
       require(e.notice === 'Review the connection settings. No SQL has run.' &&
         e.alias === expected.name &&
         e.url === cmd.sql.split("'")[1].replace(/^proxy:/, '') &&
-        e.buttons[expected.route === 'manual' ? 'Proxy' : 'Direct']?.[1] &&
-        !e.requests.length, 'wrong alias, routing or early connection');
+        !e.requests.length, 'wrong alias or early connection');
       break;
     case 'detach':
       require(e.target === 'Disconnect' &&
@@ -1927,13 +1855,6 @@ function specific(run, e, cmd, expected, artifact) {
         !e.buttons.Disconnect &&
         !e.visible.includes('●   ' + cmd.alias), 'statement did not release the reviewed source');
       run.sidebar = '○   ' + cmd.alias;
-      break;
-    case 'preferences':
-      require(e.section === 'Remote Databases' &&
-        e.save === 'Save proxy' &&
-        e.mode === 'Manual mode' &&
-        e.manual === true &&
-        e.url === proxy, 'proxy preference not saved');
       break;
     case 'preview':
       require(e.database === '›  probe' &&
@@ -2162,8 +2083,6 @@ function apply(run, cmd, expect, event) {
         ...draft('file'),
         alias: expect.name,
         url: cmd.sql.split("'")[1].replace(/^proxy:/, ''),
-        proxy: expect.route,
-        proxy_url: expect.route === 'manual' ? proxy : '',
       };
       break;
     case 'tree':
@@ -2355,11 +2274,6 @@ function checkProtocol(run) {
       requests.some((r) => r[4] === 'renewed') &&
       requests.filter((r) => r[3] === '/v1/oauth/tokens' && r[5] === 403).length ===
         1, 'OAuth renewal, rejection or reauthorization missing');
-  if (id === 'remote.proxy-denied')
-    require(requests.length >= 2 &&
-      requests.every(
-        (r) => r[1] === 'files.test' && r[4] === 'bearer' && r[5] === 403,
-      ), 'Authenticated proxy attempt did not remain direct');
   if (id === 'access.tls' || id === 'access.redaction') {
     require(requests.length > 0 &&
       requests.every((r) => r[0] === 'https' && r[1] === 'files.test' && r[4] === 'bearer') &&
@@ -2436,7 +2350,6 @@ const fieldsFor = {
   'private-review': 'notice manual withheld content headers versions clean',
   review: 'notice alias url',
   detach: 'confirm target',
-  preferences: 'section save mode manual url',
   preview: 'database parent target tab headers rows grid',
   unavailable: 'target catalog position sql tab name recent',
   expire: 'elapsed issued',
@@ -2532,7 +2445,6 @@ function describe(run, events, host, seen) {
       observations.push(e.notice + ' with ' + e.versions.length + ' safe versions');
     if (e.event === 'review') observations.push('Reviewed ' + e.alias + ' before execution');
     if (e.event === 'clipboard') observations.push(e.target + ' copied ' + e.size + ' bytes');
-    if (e.event === 'preferences') observations.push(e.mode);
     if (e.event === 'expire') observations.push('Expired grant ' + e.issued);
     if (e.event === 'schema')
       observations.push(e.columns.length + ' columns in the selected diagram table');

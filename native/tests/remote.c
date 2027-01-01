@@ -233,10 +233,10 @@ static void files(const char *endpoint, const char *tls) {
 }
 
 static void flat(const char *endpoint) {
-    puts("Direct CSV and JSON, path proxy and signed S3-compatible Parquet");
-    const char *paths[] = {"/data/numbers.csv", "/proxy-path/https/files.example.com/data.csv", "/data/numbers.json"};
-    for (int i = 0; i < 3; i++) {
-        const char *reader = i == 2 ? "read_json_auto" : "read_csv_auto";
+    puts("Direct CSV and JSON and signed S3-compatible Parquet");
+    const char *paths[] = {"/data/numbers.csv", "/data/numbers.json"};
+    for (int i = 0; i < 2; i++) {
+        const char *reader = i == 1 ? "read_json_auto" : "read_csv_auto";
         char url[256], sql[400];
         snprintf(url, sizeof(url), "%s%s", endpoint, paths[i]);
         snprintf(sql, sizeof(sql), "CREATE VIEW probe.main.data AS SELECT * FROM %s('%s')", reader, url);

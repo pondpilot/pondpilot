@@ -256,7 +256,6 @@ def run(root, runner=None):
         server.heads = {}
         server.shared = []
         files["/lake.ducklake"] = root / "lake.ducklake"
-        files["/proxy-path/https/files.example.com/data.csv"] = root / "data/numbers.csv"
         server.files = tls.files = files
         server.seen = tls.seen = set()
         proxy.hit = threading.Event()
@@ -339,16 +338,14 @@ def run(root, runner=None):
             assert first and set(sent[:first]) == {"Bearer"} and set(sent[first:]) == {""}, (path, sent)
         assert server.heads["/changed.duckdb"] >= 2
         assert server.heads["/expires.duckdb"] >= 2 and ("/expires.duckdb", "Bearer") in server.seen
-        assert ("/proxy-path/https/files.example.com/data.csv", "") in server.seen
         assert ("/slow.duckdb", "") in server.seen
         assert any(p.startswith("/lake.ducklake.files/") for p, _ in server.seen)
-        assert not any(a and p.startswith("/proxy-path/") for p, a in server.seen)
         workspace = (root / "workspace.duckdb").read_bytes()
         assert not any(marker in workspace for marker in [
             b"localfixture", b"session-key", b"fakekey", b"ambient-", b"current-grant",
         ])
         assert not (root / ".duckdb/stored_secrets").exists()
-        print("Verified loopback HTTP(S), path proxy, S3, GCS and Azure REST, Iceberg REST, DuckLake and Quack")
+        print("Verified loopback HTTP(S), S3, GCS and Azure REST, Iceberg REST, DuckLake and Quack")
 
 
 if __name__ == "__main__":

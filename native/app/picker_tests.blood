@@ -260,35 +260,21 @@ test "picker routes focus between pending, manual save and the editor in both th
     }
 }
 
-test "workspace handoff waits for a chart save including manual path entry" {
+test "a chart save falls back to manual path entry" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter } {
-        let dir = std.r#test.TempDir.with_prefix("pond-picker-handoff")?
+        let dir = std.r#test.TempDir.with_prefix("pond-picker-manual")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let folder = dir.join("private")?
         let path = dir.join("chart.png")?
-        std.sys.Fs.create_dir_mode(folder, 448)?
-        let complete = std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> bool {
-            let owner = restore(folder, "")
-            claim_workspace(mut owner)
-            owner.chart = ChartState { open: true, data: chart_fixture(9, 2) }
-            owner.tabs[0].meta.info.chart = ChartConfig { x: "X", y: "Y", title: "Orders", kind: .Bar }
-            chart_update(mut owner, .Export { width: 500.0, height: 320.0, clipboard: false })
-            assert owner.picker.name == "chart.png" && owner.picker.content.len() > 2000
-            let png = owner.picker.content.clone()
-            let other = State { folder: folder.clone(), block: true }
-            take_over(mut other)
-            assert other.handoff == owner.owner && !owner.owner.is_empty()
-            ownership_tick(mut owner)
-            assert !owner.quit_requested
-            picker_finish(mut owner, .Unavailable)
-            ownership_tick(mut owner)
-            assert !owner.quit_requested && owner.picker.manual
-            assert picker_message(mut owner, .DialogText { text: path.clone(), detail: false })
-            assert picker_message(mut owner, .Confirm) && owner.chart.notice == "PNG saved"
-            assert (std.sys.Fs.read(path) ?? []) == png
-            ownership_tick(mut owner)
-            owner.quit_requested
-        })?
-        assert complete && workspace_available(folder)
+        let s = restore("", "")
+        s.chart = ChartState { open: true, data: chart_fixture(9, 2) }
+        s.tabs[0].meta.info.chart = ChartConfig { x: "X", y: "Y", title: "Orders", kind: .Bar }
+        chart_update(mut s, .Export { width: 500.0, height: 320.0, clipboard: false })
+        assert s.picker.name == "chart.png" && s.picker.content.len() > 2000
+        let png = s.picker.content.clone()
+        picker_finish(mut s, .Unavailable)
+        assert s.picker.manual
+        assert picker_message(mut s, .DialogText { text: path.clone(), detail: false })
+        assert picker_message(mut s, .Confirm) && s.chart.notice == "PNG saved"
+        assert std.sys.Fs.read(path)? == png
     }
 }

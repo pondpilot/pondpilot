@@ -45,12 +45,11 @@ const script = { 'Original.sql': sql };
 const scripts = { 'Résumé.sql': "SELECT 'été' AS label;\r\n", '東京.sql': "SELECT '東京' AS city;\n" };
 const csv = { 'input.csv': 'id,region\n1,West\n2,East\n' };
 const fileGrid = '^Result grid\\.';
-const proxy = 'Trusted proxy URL';
-const testProxy = 'Test Proxy Connection';
+const sqlite = 'SQLite database files';
 const archive = 'queries.zip';
 const defaultPrefs = {
   font_size: 14, font_weight: 400, wrap: true, minimap: false, high_contrast: false, format_on_run: false,
-  run_current: false, lint: true, severity: 2, disabled: ['LINT_AM_004'], lines: 8,
+  run_current: false, lint: true, severity: 2, disabled: ['LINT_AM_004'], lines: 8, live: true,
 };
 
 // The web fixture is also checked by the inventory source pin. Read its
@@ -173,7 +172,7 @@ const reporting = {
     click('Edit report'), discard, ...restart(), report, discard,
   ]),
   'nav.report-unavailable': reportCase([
-    paste(description, feedback), click(review, { wait: reviewed, show: ['^Sending is unavailable', 'Copy report',
+    paste(description, feedback), click(review, { wait: reviewed, show: ['^Post this as an issue on GitHub', 'Copy report', 'Copy and open GitHub',
       feedback, 'Reporter\nAnonymous', '^Technical context'],
       hide: [submit, consent, success], ...shot }), click('Edit report'), discard, ...restart(), report, discard,
   ], guard),
@@ -236,7 +235,7 @@ const navigation = {
   ]),
   'settings.appearance': managed([
     focus(editor), keys('ctrl+comma', { wait: search, focus: search }),
-    paste(search, 'Appearance', { selected: ['Appearance'], heading: ['Theme', 'SQL Editor Font', 'SQL Linting'], ...shot }),
+    paste(search, 'Appearance', { selected: ['Appearance'], heading: ['Theme'], ...shot }),
     keys('Down', { selected: ['SQL Editor'], heading: ['SQL Editor Font'], focus: search, announce: ['SQL Editor'] }),
     keys('Down', { selected: ['SQL Linting'], heading: ['SQL Linting'], focus: search, announce: ['SQL Linting'] }),
     keys('Up Up', { selected: ['Appearance'], announce: ['SQL Editor', 'Appearance'] }),
@@ -245,22 +244,11 @@ const navigation = {
   ]),
   'settings.remote-databases': managed([
     openSettings, select('Saved Data'), keys('ctrl+f', { focus: search }),
-    paste(search, 'remote databases', { selected: ['Remote Databases'], heading: ['CORS Proxy'],
-      show: ['^Automatic mode retries'], checked: { 'Manual mode': false }, ...shot }),
-    keys('Tab Tab Tab', { focus: 'Remote Databases' }), keys('Return', { show: [testProxy] }),
+    paste(search, 'remote databases', { selected: ['Extensions'], heading: ['Extensions'],
+      show: [sqlite], ...shot }),
+    keys('Tab Tab Tab', { focus: 'Extensions' }), keys('Return', { show: [sqlite] }),
     closeSettings,
   ]),
-  'settings.cors-proxy': managed([
-    openSettings, select('Remote Databases'),
-    paste(proxy, 'http://invalid.example.org'), click(testProxy, { wait: '^Use a trusted HTTPS', frame: 'invalid.png' }),
-    paste(proxy, '$origin/pending'), click(testProxy, { wait: 'Testing proxy connection…', requests: 1 }),
-    paste(proxy, '$origin/new'), step('release', {}, { hide: ['Proxy is healthy'], fields: { [proxy]: '$origin/new' },
-      show: ['Discard changes'], ...shot }),
-    click(testProxy, { wait: 'Proxy is healthy', frame: 'healthy.png' }),
-    click('Save proxy', { wait: 'Proxy URL saved', save: true, proxy: '$origin/new' }),
-    paste(proxy, '$origin/unsaved'), closeSettings, ...restart(), openSettings,
-    select('Remote Databases', { fields: { [proxy]: '$origin/new' }, hide: ['Discard changes'], proxy: '$origin/new' }),
-  ], scripts, { routes: ['delay', 'accept'] }),
 };
 
 
@@ -274,7 +262,7 @@ const both = (name) => [
 ];
 const checking = (enabled, opts) => click(lint, { checked: { [lint]: enabled }, ...opts });
 const noIssues = 'No problems';
-const appearance = ['Theme', 'SQL Editor Font', 'SQL Linting'];
+const appearance = ['Theme'];
 const savedSections = ['Export queries', 'Database Storage', 'Clear app data'];
 const changePrefs = select('Bold', { save: true, prefs: { font_weight: 700 } });
 const cancelDatabase = [
@@ -348,7 +336,7 @@ const preferences = {
     click(close, { wait: editor, ...shot }), ...restart(),
   ]),
   'settings.database-storage': managed([
-    openSettings, changePrefs, select('Saved Data', { size: true, frame: 'original.png' }),
+    openSettings, select('SQL Editor'), changePrefs, select('Saved Data', { size: true, frame: 'original.png' }),
     ...cancelDatabase, closeSettings, ...restart(), ...openStorage,
     click('Clear Database', { wait: 'Clear the PondPilot database?' }),
     step('reset', { target: 'Clear database' }, { wait: editor, hide: ['Clear the PondPilot database?'], save: true }),
@@ -358,7 +346,7 @@ const preferences = {
   'settings.clear-data': scenario({ ...scripts, ...csv }, [
     launch(fileGrid, { save: true, preview: true, frame: 'preview.png' }),
     click('東京', { wait: editor, save: true }),
-    openSettings, changePrefs, select('Saved Data', { size: true }), ...exportQueries,
+    openSettings, select('SQL Editor'), changePrefs, select('Saved Data', { size: true }), ...exportQueries,
     ...cancelAll, closeSettings, ...restart(), ...openStorage,
     click('Clear all', { wait: 'Clear all PondPilot data?', frame: 'confirm.png' }),
     step('reset', { target: 'Clear app data' }, { wait: welcome, save: true, ...shot }),
@@ -366,7 +354,7 @@ const preferences = {
   ], { managed: true }),
   fb7ef08e07aaca74: managed([
     openSettings, select('Appearance', { heading: appearance }), select('SQL Editor', { show: ['Text style'] }),
-    select('SQL Linting', { show: [lint, rule] }), select('Remote Databases', { show: ['CORS Proxy', testProxy] }),
+    select('SQL Linting', { show: [lint, rule] }), select('Extensions', { show: [sqlite] }),
     select('Saved Data', { heading: savedSections, size: true, ...shot }),
     ...cancelDatabase, ...cancelAll, closeSettings, ...restart(editor),
   ], { ...csv, ...scripts }),
@@ -522,7 +510,6 @@ function checkView(event, want, origin) {
     observed(event, 'Persistent');
     observed(event, 'Database size   ' + sizeLabel(event.dbBytes));
   }
-  if (want.proxy) check(event.state.proxy_url === originText(want.proxy, origin), 'Wrong applied proxy URL');
 }
 
 // The explorer footer, at the bottom of the window.
@@ -563,8 +550,7 @@ function checkNetwork(procedure, events) {
       'Report success appeared without acceptance or over a different draft');
     }
     const isSubmit = target === submit;
-    const isProxy = target === testProxy && prior.fields[proxy]?.startsWith(origin);
-    if (isSubmit || isProxy || target === load) {
+    if (isSubmit || target === load) {
       const request = event.requests[count];
       const headers = isSubmit ? ['accept', 'content-length', 'content-type', 'host', 'user-agent']
         : ['accept', 'host', 'user-agent'];
@@ -587,13 +573,11 @@ function checkNetwork(procedure, events) {
         if (route !== 'reject') approval = undefined;
         data = { success: route !== 'reject' };
       } else {
-        const path = isProxy
-          ? (count === 0 ? '/pending/health' : '/new/health')
-          : '/repos/pondpilot/pondpilot/releases?per_page=50';
+        const path = '/repos/pondpilot/pondpilot/releases?per_page=50';
         check(request.method === 'GET' && request.path === path && !request.body && !request.contentType &&
-          (isProxy || prior.view.some((name) => name.endsWith('Online source: ' + origin))),
-        'Non-public release or proxy request');
-        data = isProxy ? { status: 'ok' } : route === 'offline' ? { message: 'Offline' } : served;
+          prior.view.some((name) => name.endsWith('Online source: ' + origin)),
+        'Non-public release request');
+        data = route === 'offline' ? { message: 'Offline' } : served;
       }
       previous.push({ request, data, status: route === 'offline' ? 503 : 200 });
       pending = route === 'delay';
@@ -793,7 +777,7 @@ const emptyRows = { tables: 0, prices: 0, total: null };
 const filePreview = (t) => t.kind === 'file' && t.name === 'input' &&
   equal(t.headers, ['id', 'region']) && equal(t.rows, [['1', 'West'], ['2', 'East']]);
 const resetPref = (state) => equal(state.prefs, defaultPrefs) &&
-  !state.system_theme && !state.light && !state.proxy_url && !state.proxy_manual;
+  !state.system_theme && !state.light;
 const hashesOf = (files) => Object.fromEntries(Object.entries(files).map(([name, source]) => [name, sha256(source)]));
 const key = (e) => e.command.target ?? e.command.keys?.join(' ') ?? e.command.op;
 
@@ -815,7 +799,6 @@ function evaluate(id, events, files) {
   let previous;
   let previousMode;
   let lastReport;
-  let approvedProxy = '';
   let mode = 'dark';
   let changes = {};
   let schemeName = 'default';
@@ -862,7 +845,6 @@ function evaluate(id, events, files) {
         }
         if (want.payload) lastReport = want.payload[0];
         if (want.feed !== undefined) outcomes.add(feed[want.feed].tag_name);
-        if (target === 'Save proxy') approvedProxy = first.origin + '/new';
         if (target === 'Enable SQL linting') changes.lint = !prior.switches[lint];
         if (target === 'Errors only') changes.severity = 0;
         if (target === 'All') changes.severity = 2;
@@ -931,8 +913,6 @@ function evaluate(id, events, files) {
       }
       if (op === 'launch' || op === 'quit' || command.save) {
         check(equal(state.prefs, { ...defaultPrefs, ...changes }), 'Wrong editor preferences after save');
-        check(state.proxy_url === approvedProxy && !state.proxy_manual,
-          'An unapproved endpoint or connection mode persisted');
       }
       if (cleared === 'app') {
         check(!state.onboarded && resetPref(state) && state.tabs.length === 1 &&

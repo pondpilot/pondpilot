@@ -8,8 +8,6 @@ priv struct RemoteSource {
     alias: str = ""
     url: str = ""
     auth: str = "none"
-    proxy: str = "direct"
-    proxy_url: str = ""
     s3_endpoint: str = ""
     azure_account: str = ""
     warehouse: str = ""
@@ -217,8 +215,6 @@ priv fn remote_clean_source(source: RemoteSource) -> RemoteSource {
         return move d
     }
     if remote_needs_account(d.url) { d.azure_account = source.azure_account.trim() }
-    if !remote_cloud(d.url) { d.proxy = source.proxy.clone() }
-    if d.proxy != "direct" { d.proxy_url = remote_without_slash(source.proxy_url.trim()) }
     if d.kind == "iceberg" {
         d.endpoint_type = source.endpoint_type.clone()
         d.warehouse = source.warehouse.trim()
@@ -226,8 +222,6 @@ priv fn remote_clean_source(source: RemoteSource) -> RemoteSource {
         if d.endpoint_type != "rest" {
             d.auth = "sigv4"
             d.url = ""
-            d.proxy = "direct"
-            d.proxy_url = ""
         }
         if d.auth == "oauth2" { d.oauth_uri = source.oauth_uri.trim() }
         if d.auth == "sigv4" && d.endpoint_type == "rest" { d.aws_service = source.aws_service.trim() }
@@ -242,7 +236,7 @@ priv fn remote_secure(url: str) -> bool {
     !url.starts_with("http://") || remote_local(remote_authority(url))
 }
 
-priv fn remote_proxy_valid(url: str) -> bool {
+priv fn remote_base_valid(url: str) -> bool {
     url.is_empty() || (remote_url_valid(url, false, false) && remote_secure(url))
 }
 
@@ -303,12 +297,6 @@ priv fn remote_validate(d: RemoteSource, input: RemoteInput, saved: bool = false
     if d.url.starts_with("s3://") || d.auth == "sigv4" {
         if !remote_word(d.aws_region, false) { return "Enter an AWS region such as us-east-1." }
     }
-    if d.proxy != "direct" {
-        if d.auth != "none" { return "Use a direct connection for authentication. Proxies receive public requests only." }
-        if !remote_one(d.proxy, ["auto", "manual"]) || d.proxy_url.is_empty() || !remote_proxy_valid(d.proxy_url) {
-            return "Use a trusted HTTPS proxy. HTTP is limited to loopback."
-        }
-    }
     if !remote_secure(d.url) || !remote_secure(remote_endpoint(d.s3_endpoint)) || !remote_secure(d.storage) {
         return "Use HTTPS. Only loopback may use HTTP."
     }
@@ -324,16 +312,7 @@ priv fn remote_validate(d: RemoteSource, input: RemoteInput, saved: bool = false
     ""
 }
 
-priv fn remote_object_url(d: RemoteSource) -> str {
-    if !d.url.starts_with("s3://") { return d.url.clone() }
-    let bucket = remote_authority(d.url)
-    let path = d.url[5 + bucket.len()..]
-    if !d.s3_endpoint.is_empty() { return "${remote_endpoint(d.s3_endpoint)}/$bucket$path" }
-    if bucket.contains(".") { "https://s3.amazonaws.com/$bucket$path" }
-    else { "https://$bucket.s3.amazonaws.com$path" }
-}
-
-priv fn remote_target(d: RemoteSource, via_proxy: bool) -> str {
+priv fn remote_target(d: RemoteSource) -> str {
     if remote_warehouse(d.kind) { return warehouse_target(d) }
     if remote_server(d.kind) { return server_target(d) }
     if remote_cloud(d.url) { return remote_cloud_target(d) }
@@ -347,10 +326,7 @@ priv fn remote_target(d: RemoteSource, via_proxy: bool) -> str {
         let name = if d.endpoint_type == "GLUE" { "glue" } else { "s3tables" }
         return "https://$name.${d.aws_region}.amazonaws.com/iceberg"
     }
-    if !via_proxy || d.auth != "none" { return d.url.clone() }
-    let raw = remote_object_url(d)
-    let cut = raw.find("://") ?? 0
-    "${d.proxy_url}/proxy-path/${raw[..cut]}/${raw[cut + 3..]}"
+    d.url.clone()
 }
 
 priv fn remote_aws(d: RemoteSource, session: bool) -> str {
@@ -367,8 +343,8 @@ priv fn remote_aws(d: RemoteSource, session: bool) -> str {
     move args
 }
 
-// Copy only the public source identity. The transport URL may include
-// proxy routing, and a restored workspace is untrusted until revalidated.
+// Copy only the public source identity. A restored workspace is untrusted
+// until revalidated.
 priv fn remote_public_url(d: RemoteSource) -> str {
     if d.kind == "motherduck" { return "" }
     if remote_warehouse(d.kind) { return if warehouse_validate(d, RemoteInput {}, true).is_empty() { warehouse_target(d) } else { "" } }
@@ -378,7 +354,7 @@ priv fn remote_public_url(d: RemoteSource) -> str {
         if !remote_host_valid(host) || (d.disable_ssl && !remote_local(host)) { return "" }
         return "quack:$host"
     }
-    let target = remote_target(d, false)
+    let target = remote_target(d)
     if !remote_url_valid(target, true, d.kind != "iceberg") || !remote_secure(target) { return "" }
     move target
 }
@@ -394,12 +370,12 @@ priv fn remote_reader(url: str) -> str {
 
 // Build only from a validated, normalized source. Sensitive values never
 // participate in SQL interpolation. The slot order matches remote_begin.
-priv fn remote_plan(d: RemoteSource, session: bool, via_proxy: bool) -> RemotePlan {
+priv fn remote_plan(d: RemoteSource, session: bool) -> RemotePlan {
     if remote_warehouse(d.kind) { return warehouse_plan(d) }
     if remote_server(d.kind) { return server_plan(d) }
     let name = "pond_remote_${d.alias}"
     let alias = sql_name(d.alias)
-    let target = remote_target(d, via_proxy)
+    let target = remote_target(d)
     let url = remote_literal(target)
     let plan = RemotePlan { kind: d.kind.clone(), target: target.clone() }
     let secret = ""
@@ -473,6 +449,6 @@ priv fn remote_account(d: RemoteSource) -> str {
     if d.auth == "none" { return "" }
     if remote_warehouse(d.kind) { return "${warehouse_target(d)}?user=${d.user}&sign-in=${d.auth}${d.key_file}" }
     if remote_server(d.kind) { return "${d.kind}://${d.user}@${server_target(d)[d.kind.len() + 3..]}?encryption=${d.ssl}" }
-    std.text.join([d.kind.clone(), d.auth.clone(), remote_target(d, false), d.warehouse.clone(), d.s3_endpoint.clone()
+    std.text.join([d.kind.clone(), d.auth.clone(), remote_target(d), d.warehouse.clone(), d.s3_endpoint.clone()
         d.storage.clone(), d.oauth_uri.clone()], "|")
 }

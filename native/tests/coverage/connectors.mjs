@@ -266,7 +266,7 @@ export function connectors(web) {
         'The preview contains 7 and 8 once each, the query returns 15 and fresh reads fail after disconnect',
       effects:
         'The temporary view and access grant disappear together and neither source bytes nor unrelated tab settings change',
-      regression: 'remote proxy accepts only configured public routes or loopback HTTP',
+      regression: 'remote scripts from the web app connect directly without its proxy',
     });
   }
   for (const [id, source, mode, relation, factor, regression] of connections) {
@@ -326,7 +326,7 @@ export function connectors(web) {
       'denied',
       'Withhold server permission for the test resource, attempt Test and Add, inspect the wizard, explorer, notifications and sanitized server trace',
       'The denial is visible and retryable, no success or connected badge appears, the existing tab still reads its own source',
-      'No partial catalog, unexpected request to a proxy, retained authorization, SQL history or log disclosure',
+      'No partial catalog, unexpected request, retained authorization, SQL history or log disclosure',
       prompt,
     );
     probe(

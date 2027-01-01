@@ -382,7 +382,7 @@ def exercise(mode, stack):
         open_menu("Settings")
         find("button", "Settings, Ctrl ,", selected=True)
         key("Return")
-        find("button", "Back to workspace")
+        find("button", "Close   Esc")
         key("Escape")
         entry("SQL editor", "select 7")
         action("Report a bug")

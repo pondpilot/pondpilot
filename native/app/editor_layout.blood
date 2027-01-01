@@ -1,6 +1,5 @@
 namespace pond
 
-priv const EDITOR_BAR: f32 = 44.0
 priv const EDITOR_STATUS: f32 = 25.0
 priv const EDITOR_GRIP: f32 = 7.0
 priv const EDITOR_FIND: f32 = 38.0
@@ -20,12 +19,12 @@ priv fn editor_panel_height(t: Tab) -> f32 {
 // to open a find panel without hiding a previously focused editor.
 priv fn chart_with_editor(s: State, height: f32) -> bool {
     s.chart.open && !s.chart.fullscreen && grid_kind(s) == "script" &&
-        height >= GRID_FRAME + GRID_SCRIPT_BAR + EDITOR_BAR + EDITOR_STATUS + EDITOR_GRIP +
+        height >= GRID_FRAME + GRID_SCRIPT_BAR + EDITOR_STATUS + EDITOR_GRIP +
             editor_line_height(s.prefs) + 3.0 * EDITOR_FIND + 302.0
 }
 
 priv fn editor_rows(s: State, height: f32) -> u64 {
-    let reserved = editor_panel_height(s.tabs[s.active]) + EDITOR_BAR + EDITOR_STATUS + EDITOR_GRIP
+    let reserved = editor_panel_height(s.tabs[s.active]) + EDITOR_STATUS + EDITOR_GRIP
     let width = grid_workspace_width(s, s.live_width)
     let line = editor_line_height(s.prefs)
     let available = std.num.max(0.0, height - GRID_FRAME - GRID_SCRIPT_BAR - reserved)
@@ -48,7 +47,7 @@ priv fn editor_rows(s: State, height: f32) -> u64 {
 
 priv fn editor_height(s: State, height: f32) -> f32 {
     editor_line_height(s.prefs) * editor_rows(s, height).to_f32() +
-        editor_panel_height(s.tabs[s.active]) + EDITOR_BAR + EDITOR_STATUS + EDITOR_GRIP
+        editor_panel_height(s.tabs[s.active]) + EDITOR_STATUS + EDITOR_GRIP
 }
 
 @derive(Copy)

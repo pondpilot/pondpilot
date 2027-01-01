@@ -32,7 +32,7 @@ ORDER BY revenue DESC
 
 Each script has its own DuckDB connection. You can use temporary tables, change the current schema or run a transaction in one tab while working in another. A script can contain multiple statements. Run the whole script, the selection or the statement at the caret. Review attachment requests before accepting them. Cancel long queries from the running tab.
 
-Filter, sort and copy typed results in the grid. Use **Export** for CSV, TSV, Excel, SQL, XML, Markdown or Parquet. Charts use the filtered result and support image export. If a chart exceeds 10,000 points, filter the rows or group by fewer categories. Open **Schema** to explore columns and relationships.
+Filter, sort and copy typed results in the grid. Use **Export** for CSV, TSV, Excel, Parquet, JSON, NDJSON, SQL, XML or Markdown. Charts use the filtered result and support image export. If a chart exceeds 10,000 points, filter the rows or group by fewer categories. Open **Schema** to explore columns and relationships.
 
 **Comparison** accepts tables or SQL queries. Choose keys, map columns and inspect added, removed and modified rows. **Auto** runs one **Full outer join** at every size. DuckDB moves a large join to disk. **Hash diff** compares one bucket at a time, so you can finish a long comparison early and see partial results. **Random sampling** samples keys from source A, so additions only present in B are omitted. The comparison controls have no left, right or inner join selector. Write those joins in the SQL editor.
 
@@ -70,7 +70,7 @@ The app has to be open. An agent can query the databases that you have connected
 | Add the next matching selection in the editor | Ctrl+D |
 | Save a version, quit | Ctrl+S, Ctrl+Q |
 
-Shortcuts depend on focus. Outside the editor, Ctrl+D opens Add File. Settings can swap the two run shortcuts. The command palette also includes script history, SQL and ZIP import, sharing, comparison and schema actions.
+Shortcuts depend on focus. Outside the editor, Ctrl+F opens Add File. The arrow next to Run has both ways to run, and sets which of them the button does. The command palette also includes script history, SQL and ZIP import, sharing, comparison and schema actions.
 
 ## Workspace and recovery
 

@@ -3,7 +3,7 @@ namespace pond
 priv enum Msg {
     PrqlStep { step: PrqlStep }
     Open, New, Close, Quit, Save, Theme, Run, RunCurrent, ErrorSource, Cancel, Poll, Tick, Flush, Complete
-    Takeover, Checkpoint, RetryDatabase, ClearDatabase, ClearApp, RefreshCatalog, ComparisonSQL, ComparisonReport
+    Checkpoint, RetryDatabase, ClearDatabase, ClearApp, RefreshCatalog, ComparisonSQL, ComparisonReport
     Tip { id: ui.Id }
     ShowTip
     Dismiss, Confirm, PickerReplace, Toggle, Fullscreen, Welcome, Search, NewComparison, NewPrql, PrqlSql, PrqlLive, FilterFocus
@@ -199,6 +199,11 @@ priv fn desktop_tick(mut s: State) needs { Duck, std.sys.Fs, std.sys.Clock } {
         let mode = Duck.theme()
         if mode > 0 { s.light = mode == 2 }
     }
+    if s.host != 0 && receive_show(s.folder, s.owner) is .Some(token) {
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(token)) is .Ok(text) { Duck.show(s.host, text) }
+        }
+    }
     s.file_drag = false
     if s.block || !s.picker.kind.is_empty() || !(s.dialog.kind is "" | "onboarding") || s.exporting.open || s.exporting.job != 0 || s.chart.fullscreen || s.settings.open || s.remote.open { return }
     if std.os.target() is .Linux { s.file_drag = Duck.file_drag(s.host) }
@@ -225,8 +230,9 @@ priv fn heartbeat(mut s: State, mut cmds: ui.Cmds<Msg>) needs { Duck, std.sys.Fs
     }
     if now >= s.heartbeat {
         s.heartbeat = now + 1000000000
-        ownership_tick(mut s)
-        if s.quit_requested || s.restart { cmds.quit(); return }
+        // The screen of a launch that got no answer goes away by itself.
+        if s.block && workspace_available(s.folder) { s.restart = true }
+        if s.restart { cmds.quit(); return }
         checkpoint_if_due(mut s, now)
         if !s.block && s.picker.kind.is_empty() && !s.remote.busy && !s.exporting.open && s.exporting.job == 0 && !s.chart.busy { refresh_watched(mut s) }
     }
@@ -297,7 +303,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         }
     }
     if picker_message(mut s, msg) { return }
-    if s.block && !(msg is .Quit | .Takeover | .Tick | .Size { .. }) { return }
+    if s.block && !(msg is .Quit | .Tick | .Size { .. }) { return }
     if msg is .Tip { id } { s.tip = id; s.tip_shown = false; s.tip_at = if id.is_none() { 0 } else { std.sys.Clock.now() + TIP_DELAY }; return }
     if msg is .ShowTip { s.tip_at = 0; s.tip_shown = !s.tip.is_none(); return }
     if !passing(msg) {
@@ -339,9 +345,8 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Quit => quit_window(mut s, mut cmds)
         .Tick => {
             heartbeat(mut s, mut cmds)
-            if !s.quit_requested && !s.restart { picker_tick(mut s); if !s.block { agent_tick(mut s) } }
+            if !s.restart { picker_tick(mut s); if !s.block { agent_tick(mut s) } }
         }
-        .Takeover => { take_over(mut s); if s.restart { cmds.quit() } }
         .Poll => poll_app(mut s)
         .Flush => () // Handled at the window boundary with the save channel.
         .Size { width, height } => window_resized(mut s, width, height)
@@ -547,6 +552,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     let leaving = (s.tree.searching || s.tree.rename.is_some()) &&
         msg is .Dismiss | .Explorer { action: .RenameDone } | .Files { action: .ResetFilter }
     let exporting = s.exporting.open
+    let confirming = comparison_confirm(s)
     let reading = s.history.open
     let picking = !s.picker.kind.is_empty()
     let manual = s.picker.manual
@@ -554,7 +560,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     // The menu of the editor opens at the pointer, or at its button.
     let at = match msg {
         .Edit { action: .Input { event, .. } } if event.kind is .Down { button: .Right, .. } => menu_point(event)
-        _ => MenuAnchor { id: editor_id().child("actions").child("more").child("button") }
+        _ => MenuAnchor { id: script_bar_id().child("more") }
     }
     let panel = s.tabs[s.active].panel
     let opening = msg is .Edit { action: .Open { .. } }
@@ -577,6 +583,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
     // The export dialog belongs to the table, or to a source of the sidebar.
     if exporting && !s.exporting.open && s.dialog.kind.is_empty() && s.picker.kind.is_empty() {
         if grid_on_screen(s) { cmds.focus(grid_id(s)) } else { focus_script(mut s, mut cmds) }
+    }
+    let confirm = comparison_confirm(s)
+    if confirm != confirming {
+        // Keep what is running unless the user chooses otherwise.
+        if !confirm.is_empty() { cmds.focus(dialog_panel("confirm").child("actions").child(if confirm is "stop" | "finish" { "dismiss" } else { "confirm" })) }
+        else if grid_on_screen(s) { cmds.focus(grid_id(s)) }
     }
     if !manual && s.picker.manual { cmds.focus(dialog_panel("picker").child("value")) }
     if picking && s.picker.kind.is_empty() {
@@ -640,7 +652,8 @@ priv fn desktop_news(s: State, now: u64) -> bool needs { Duck, std.sys.Fs } {
     if std.os.target() is .Linux && Duck.file_drag(s.host) != s.file_drag { return true }
     let empty: Vec<u8> = []
     if Duck.drop(mut empty.items.slice_mut(0, 0)) > 0 { return true }
-    !s.owner.is_empty() && (std.sys.Fs.exists("${s.folder}/workspace.open") ?? false)
+    !s.owner.is_empty() && ((std.sys.Fs.exists("${s.folder}/workspace.show") ?? false) ||
+        (std.sys.Fs.exists("${s.folder}/workspace.open") ?? false))
 }
 
 // Scrolling repaints the last frame. Draw the tree again before it runs out of
@@ -833,7 +846,7 @@ priv fn run_window(mut s: State) -> u8
             runner.set_idle_wait_ms(look_for_work(mut s, std.sys.Clock.now()))
         }
         pending_save(mut s, receipts, true)
-        // An early quit, takeover or renderer failure still owns the reply.
+        // An early quit or renderer failure still owns the reply.
         // Release its handle before the workspace lock or reset journal.
         if s.catalog.opening {
             let result = database.replies.recv() catch { std.sync.ChannelClosed {} => DatabaseResult { db: 0 } }
@@ -909,12 +922,12 @@ priv fn run_workspace(folder: str, exe: str, args: [str], opening: bool) -> u8
         std.sys.Stdio.eprintln("Reset failed. Check the workspace permissions and any .reset files.")
         return 3
     }
-    if s.quit_requested { HANDED_OFF } else if s.restart { REOPEN } else { code }
+    if s.restart { REOPEN } else { code }
 }
 
 priv const REOPEN: u8 = 4u8
-priv const HANDED_OFF: u8 = 5u8
 
+// Another PondPilot holds the workspace and does not answer.
 priv fn wait_for_workspace(folder: str) -> u8
     needs { std.sys.Threads, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
     let blocked = restore("", "")
@@ -948,22 +961,14 @@ priv fn start() -> u8
         }) catch {
             std.sys.IoError { kind, .. } => {
                 if !(kind is .WouldBlock) { return run_workspace("", exe, args, opening) }
-                if opening && !args.is_empty() {
-                    if forward_open(folder, args) { return 0 }
-                    if workspace_available(folder) { continue }
-                }
+                if hand_over(folder, args, opening) { return 0 }
+                if workspace_available(folder) { continue }
                 let result = wait_for_workspace(folder)
                 if result != REOPEN { return result }
                 continue
             }
         }
-        // The previous owner relinquishes its lock before showing the
-        // takeover screen. It can ask for control back without importing
-        // command-line files a second time or racing the new owner.
-        if code == HANDED_OFF {
-            let result = wait_for_workspace(folder)
-            if result != REOPEN { return result }
-        } else if code != REOPEN { return code }
+        if code != REOPEN { return code }
         opening = false
     }
 }

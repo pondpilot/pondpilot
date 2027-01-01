@@ -13,9 +13,7 @@ const plans = {
   ce4f5aeb2ec0dbc7: 'resize',
   '818d174e198a2aaf': 'unsupported',
   '036cbc4140923918': 'startup',
-  f7a509c31ae5acb4: 'blocked',
-  dfdcdc51acf1ecef: 'takeover',
-  '98644bfe914f69d1': 'return',
+  f7a509c31ae5acb4: 'again',
   'storage.stale-lock': 'stale',
   'storage.corrupt': 'corrupt',
   'storage.future': 'future',
@@ -188,10 +186,10 @@ function replay(mode, events) {
     );
     return row.pid;
   }
-  function doc(name, pid, sql, request = false) {
+  function doc(name, pid, sql) {
     const e = next(name, pid);
     check(
-      hash(e.owner) && e.locked && e.request === request,
+      hash(e.owner) && e.locked && !e.request,
       'Wrong workspace lock or request during ' + name,
     );
     state(e, sql);
@@ -309,7 +307,7 @@ function replay(mode, events) {
               y >= 0 &&
               x + rw <= w &&
               y + rh <= h &&
-              rw >= [300, 55, 150][i] &&
+              rw >= [300, 45, 150][i] &&
               rh >= [22, 20, 22][i],
           ),
         'Missing or clipped desktop controls',
@@ -342,7 +340,7 @@ function replay(mode, events) {
       const e = next(enabled ? 'ready' : 'waiting');
       check(e.paused === !enabled && e.buttons.length === 2, 'Missing real database pause');
       control(e.buttons[0], 'Run all', enabled);
-      control(e.buttons[1], 'Run current', enabled);
+      control(e.buttons[1], 'Run options', enabled);
       if (!enabled) frame(a, 'opening.png');
     }
     const hydrated = doc('hydrated', a, draft);
@@ -367,60 +365,28 @@ function replay(mode, events) {
       'Both Run controls were disabled at the first database sync and enabled after it. The explicit query returned 275.';
     effects =
       'The two original script IDs and the early edit survived hydration and restart without a result or run entry.';
-  } else if (['blocked', 'takeover', 'return'].includes(mode)) {
-    let a = launch(original);
+  } else if (mode === 'again') {
+    const a = launch(original);
     const initial = doc('original', a, first);
     const id = unexecuted(initial, first);
-    let b = launch();
-    const blocked = next('blocked', b);
-    control(blocked.button, 'Take over');
-    check(
-      blocked.owner === initial.owner && blocked.locked && !blocked.request,
-      'Second instance acquired the writer',
-    );
-    let writer = doc('writer', a, second);
+    const again = next('again');
+    check(again.second > 0 && again.second !== a && again.code === 0 && again.locked, 'Another launch did not end');
+    const writer = doc('writer', a, second);
     check(
       writer.owner === initial.owner && unexecuted(writer, second) === id,
-      'Original editor lost ownership',
+      'The open window lost the workspace to another launch',
     );
-    frame(b);
-    const transfers = ['blocked', 'takeover', 'return'].indexOf(mode);
-    const owners = new Set([initial.owner]);
-    for (let i = 0; i < transfers; ++i) {
-      if (i === 1) {
-        const edited = doc('second-writer', a, last);
-        check(
-          edited.owner === writer.owner && unexecuted(edited, last) === id,
-          'Second workspace edit reached the wrong document',
-        );
-        writer = edited;
-      }
-      const handoff = next('handoff');
-      check(handoff.source === a && handoff.destination === b, 'Wrong takeover direction');
-      control(handoff.button, 'Take over');
-      const received = doc('received', b, i ? last : second);
-      check(
-        !owners.has(received.owner) && equal(received.state, writer.state),
-        'Stale owner or lost edit after handoff',
-      );
-      owners.add(received.owner);
-      writer = received;
-      frame(b, 'transfer' + i + '.png');
-      [a, b] = [b, a];
-    }
-    exit(b, 0, true);
+    frame(a);
     exit(a);
     const reader = launch();
-    const restored = doc('reopened', reader, transfers === 2 ? last : second);
+    const restored = doc('reopened', reader, second);
     check(
-      !owners.has(restored.owner) && equal(restored.state, writer.state),
-      'Closing a blocked window replaced saved changes',
+      restored.owner !== initial.owner && equal(restored.state, writer.state),
+      'Another launch replaced saved changes',
     );
     exit(reader);
-    observed =
-      'Two installed processes held one writer lock through ' + transfers + ' ownership transfers.';
-    effects =
-      'The blocked window stayed open and closing it left the active writer intact. Restart restored the last acknowledged edit.';
+    observed = 'The second process left at once and the first kept the only writer lock.';
+    effects = 'An edit after the second launch was saved by the same window and survived a restart.';
   } else if (mode === 'stale') {
     const a = launch(original);
     const prior = doc('writer', a, second);
@@ -432,18 +398,18 @@ function replay(mode, events) {
       'Stale claim or lost edit after SIGKILL',
     );
     const request = next('request');
-    check(request.target === prior.owner, 'Missing obsolete handoff');
-    const retained = doc('retained', b, last, true);
+    check(request.target === prior.owner && request.gone, 'The obsolete request was not withdrawn');
+    const retained = doc('retained', b, last);
     check(
       retained.owner === recovered.owner &&
         unexecuted(retained, last) === unexecuted(prior, second) &&
         BigInt(retained.ns) - BigInt(request.ns) >= 2000000000n,
-      'Obsolete handoff did not span two ownership checks',
+      'The obsolete request did not span two seconds',
     );
     frame(b);
     exit(b);
     observed =
-      'SIGKILL released the lock. A fresh writer rejected an obsolete handoff for more than two seconds.';
+      'SIGKILL released the lock. A fresh writer dropped the request for the old one and kept the workspace.';
     effects =
       'The recovered script kept its original identity and accepted another edit without replay.';
   } else if (mode === 'corrupt' || mode === 'future') {

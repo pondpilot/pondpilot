@@ -22,7 +22,6 @@ priv struct RemoteLink {
     alias: str
     handle: u64
     catalogs: Vec<str> = []
-    via_proxy: bool = false
     cleanup: bool = false
 }
 
@@ -45,7 +44,6 @@ priv struct RemoteState {
     started: u64 = 0
     cancelled: bool = false
     timed_out: bool = false
-    via_proxy: bool = false
     typed: bool = false
     // Whether this system can keep passwords, and the account of the ones it
     // has for the connection in the form.
@@ -159,7 +157,7 @@ priv fn remote_begin(db: u64, r: RemoteState) -> u64 needs { RemoteDriver } fail
     let d = r.draft
     let pair = d.auth is "oauth2" | "sigv4" | "service"
     let aws = d.auth == "sigv4"
-    let plan = remote_plan(d, aws && !r.input.session.is_empty(), r.via_proxy)
+    let plan = remote_plan(d, aws && !r.input.session.is_empty())
     let typed = remote_typed(r.input)
     let vault: u32 = if !typed && remote_has_saved(r) { 1 } else if typed && d.remember { 2 } else { 0 }
     provide { std.mem.Arena } {
@@ -198,7 +196,7 @@ priv fn remote_problem(s: State, d: RemoteSource) -> str {
         if same_name(saved.alias, d.alias) { return "This alias is already saved." }
         if d.kind == "motherduck" && saved.kind == "motherduck" { return "Reconnect the saved MotherDuck account." }
         if remote_connected(s.remote, saved.alias) && saved.kind == d.kind &&
-            remote_target(saved, false) == remote_target(d, false) &&
+            remote_target(saved) == remote_target(d) &&
             (d.kind != "iceberg" || d.warehouse == saved.warehouse) && d.user == saved.user { return "That source is connected already." }
     }
     for table in s.tables {
@@ -234,7 +232,6 @@ priv fn remote_start(mut s: State, op: str) needs { RemoteDriver, std.sys.Clock 
             remote_alert(mut s.remote, "", false)
             return
         }
-        s.remote.via_proxy = s.remote.draft.proxy == "manual"
         handle = remote_begin(s.db, s.remote) ?? 0
     } else {
         let i = remote_selected(s)
@@ -301,16 +298,6 @@ priv fn remote_poll(mut s: State) needs { RemoteDriver, std.sys.Clock } {
     }
     let fresh = op == "test" || op == "connect"
     let live = RemoteDriver.live(h)
-    if fresh && !live && (code == 3 || code == 4) && !s.remote.cancelled && !s.remote.via_proxy &&
-        s.remote.draft.auth == "none" && s.remote.draft.proxy == "auto" {
-        RemoteDriver.close(h)
-        s.remote.via_proxy = true
-        s.remote.handle = remote_begin(s.db, s.remote) ?? 0
-        if s.remote.handle != 0 { s.remote.started = std.sys.Clock.now(); return }
-        s.remote.busy = false
-        remote_alert(mut s.remote, "Could not start proxy retry.", true)
-        return
-    }
     s.remote.busy = false
     s.remote.handle = 0
     let wanted = s.remote.draft.remember
@@ -318,7 +305,7 @@ priv fn remote_poll(mut s: State) needs { RemoteDriver, std.sys.Clock } {
         let catalogs = remote_catalogs(h)
         if fresh {
             s.remote.live.push(RemoteLink { alias: s.remote.draft.alias.clone(), handle: h,
-                catalogs: move catalogs, via_proxy: s.remote.via_proxy, cleanup: code == 10 })
+                catalogs: move catalogs, cleanup: code == 10 })
             remote_store(mut s, RemoteDriver.kept(h))
         } else {
             let i = remote_selected(s)
@@ -342,7 +329,7 @@ priv fn remote_poll(mut s: State) needs { RemoteDriver, std.sys.Clock } {
     let text = if code != 1 {
         remote_error(if s.remote.timed_out { 4 } else { code }, s.remote.draft.kind)
     } else if op == "test" {
-        if s.remote.via_proxy { "Connection test passed through the proxy." } else { "Connection test passed." }
+        "Connection test passed."
     } else if op == "disconnect" {
         if s.remote.draft.auth == "none" || remote_has_saved(s.remote) { "Disconnected. Settings are saved for reconnecting." }
         else { "Disconnected. Re-enter credentials to reconnect." }
@@ -363,15 +350,6 @@ priv fn remote_finish(mut state: RemoteState) needs { RemoteDriver } {
     state = RemoteState {}
 }
 
-priv fn remote_default_route(mut d: RemoteSource, manual: bool, base: str) {
-    if remote_cloud(d.url) { d.proxy = "direct"; return }
-    if !remote_one(d.kind, ["file", "iceberg", "ducklake"]) || d.auth != "none" { return }
-    if !base.is_empty() && remote_proxy_valid(base) {
-        d.proxy_url = base.clone()
-        if !manual && d.proxy != "manual" { d.proxy = "auto" }
-    }
-}
-
 priv fn remote_manage(mut s: State, index: u64) {
     if index >= s.remotes.len() || s.remote.busy { return }
     remote_reset(mut s.remote, true)
@@ -379,9 +357,6 @@ priv fn remote_manage(mut s: State, index: u64) {
     s.remote.details = true
     s.remote.draft = s.remotes[index].clone()
     if s.remote.draft.remember { s.remote.saved = remote_account(s.remote.draft) }
-    if s.remote.draft.proxy_url.is_empty() && remote_proxy_valid(s.proxy_url) {
-        s.remote.draft.proxy_url = s.proxy_url.clone()
-    }
 }
 
 priv fn remote_field(mut r: RemoteState, name: str, value: str) {
@@ -398,27 +373,19 @@ priv fn remote_field(mut r: RemoteState, name: str, value: str) {
             if r.draft.kind == "file" || r.draft.kind == "ducklake" {
                 let url = remote_location(value)
                 if r.draft.url.starts_with("s3://") != url.starts_with("s3://") { r.draft.auth = "none" }
-                if url.starts_with("proxy:") {
-                    r.draft.auth = "none"
-                    r.draft.proxy = "manual"
-                    r.draft.url = remote_location(url[6..])
-                } else { r.draft.url = move url }
+                r.draft.url = if url.starts_with("proxy:") { remote_location(url[6..]) } else { move url }
             } else { r.draft.url = value.clone() }
         }
         "auth" => {
             r.input = RemoteInput {}
             r.draft.auth = value.clone()
-            if value != "none" { r.draft.proxy = "direct" }
         }
-        "proxy" => r.draft.proxy = value.clone()
-        "proxy_url" => r.draft.proxy_url = value.clone()
         "endpoint" => r.draft.s3_endpoint = value.clone()
         "azure_account" => r.draft.azure_account = value.clone()
         "warehouse" => r.draft.warehouse = value.clone()
         "endpoint_type" => {
             r.draft.endpoint_type = value.clone()
             r.draft.auth = if value == "rest" { "none" } else { "sigv4" }
-            r.draft.proxy = "direct"
             r.input = RemoteInput {}
         }
         "oauth" => r.draft.oauth_uri = value.clone()
@@ -534,7 +501,6 @@ priv fn remote_update(mut s: State, move action: RemoteAction)
             if remote_server(kind) { s.remote.draft.auth = if kind == "databricks" { "token" } else { "password" } }
             s.remote.draft.remember = s.remote.vault
             s.remote.draft.kind = move kind
-            remote_default_route(mut s.remote.draft, s.proxy_manual, s.proxy_url)
         }
         .Manage { index } => remote_manage(mut s, index)
         .Field { name, value } => { remote_field(mut s.remote, name, value); s.remote.typed = true }

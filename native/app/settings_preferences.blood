@@ -147,7 +147,8 @@ priv fn settings_editor(s: State, p: Palette, mut v: ui.View<Msg>) {
             }
         }
         v.end(move controls)
-        settings_title("format", "SQL Formatting", 16.0, p, mut v)
+        rule(mut v, "formatLine", p)
+        settings_title("format", "Formatting and running", 17.0, p, mut v)
         v.row("run", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             settings_switch("format", "Format on run", prefs.format_on_run, .Format, p, mut v)
             settings_switch("current", "Run current statement by default", prefs.run_current, .RunCurrent, p, mut v)
@@ -196,39 +197,6 @@ priv fn settings_lint(s: State, p: Palette, mut v: ui.View<Msg>) {
                 v.describe(0, "Re-enable $code")
             }
         }
-    }
-}
-
-priv fn settings_remote(s: State, p: Palette, mut v: ui.View<Msg>) {
-    v.col("remote", ui.Box { gap: 13.0 }) { mut v =>
-        settings_title("title", "CORS Proxy", 17.0, p, mut v)
-        settings_hint("explain", "Leave the URL empty for direct connections. A proxy can see the public URL and data it retrieves. Authenticated connections always go directly to the source.", p, mut v)
-        v.field("url", "Trusted proxy URL", s.settings.proxy, settings_field(p, .Fill, mut v)) { move text =>
-            settings_message(.Proxy { text: move text })
-        }
-        v.on_key(.Enter, ui.Mods {}, settings_message(.SaveProxy))
-        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            settings_primary("save", "Save proxy", .SaveProxy, p, mut v)
-            if settings_pending(s) {
-                settings_disabled("test", "Test Proxy Connection", settings_message(.TestProxy), p, mut v)
-            } else { settings_action("test", "Test Proxy Connection", false, .TestProxy, p, mut v) }
-            if s.settings.proxy != s.proxy_url {
-                settings_action("reset", "Discard changes", false, .Proxy { text: s.proxy_url.clone() }, p, mut v)
-            }
-        }
-        if !s.settings.proxy_status.is_empty() {
-            v.text_box("result", s.settings.proxy_status, .Fill, .Hug,
-                v.style(ink(if s.settings.proxy_ok { p.green } else { p.red }, 13.0, ui.FACE_MEDIUM)))
-        }
-        settings_switch("manual", "Manual mode", s.proxy_manual, .ProxyManual, p, mut v)
-        if s.proxy_manual {
-            settings_hint("manualHint", "Select the proxy for a specific connection or use the proxy: prefix.", p, mut v)
-            v.text("example", "proxy:https://example.org/db.duckdb", v.style(ink(p.accent, 13.0, ui.FACE_MONO)))
-        } else {
-            settings_hint("autoHint", "Automatic mode retries eligible anonymous requests through the configured proxy after a network failure.", p, mut v)
-        }
-        rule(mut v, "line", p)
-        plugin_settings(s, p, mut v)
     }
 }
 
@@ -300,7 +268,7 @@ priv fn settings_help(p: Palette, mut v: ui.View<Msg>) {
         rule(mut v, "privacyLine", p)
         settings_title("privacy", "Privacy", 17.0, p, mut v)
         settings_hint("local", "PondPilot keeps scripts, preferences and previews in your local workspace. Review SQL for sensitive values before sharing links or exporting queries.", p, mut v)
-        settings_hint("online", "Remote sources, proxy tests and external links use the network. Release highlights are bundled for offline reading. Report drafts stay in memory until you close them.", p, mut v)
+        settings_hint("online", "Remote sources, downloads and external links use the network. Release highlights are bundled for offline reading. Report drafts stay in memory until you close them.", p, mut v)
     }
 }
 
@@ -308,14 +276,10 @@ priv fn settings_content(s: State, p: Palette, mut v: ui.View<Msg>) {
     match s.settings.section {
         .Appearance => {
             settings_themes(s, p, mut v)
-            rule(mut v, "editorLine", p)
-            settings_editor(s, p, mut v)
-            rule(mut v, "lintLine", p)
-            settings_lint(s, p, mut v)
         }
         .Editor => settings_editor(s, p, mut v)
         .Lint => settings_lint(s, p, mut v)
-        .Remote => settings_remote(s, p, mut v)
+        .Extensions => plugin_settings(s, p, mut v)
         .Storage => settings_data(s, p, mut v)
         .Help => settings_help(p, mut v)
     }

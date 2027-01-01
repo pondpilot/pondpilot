@@ -51,7 +51,6 @@ static int find_result(IUIAutomationElement *root, IUIAutomationCondition *any,
 }
 
 int main(int argc, char **argv) {
-    bool takeover = argc == 2 && !strcmp(argv[1], "takeover");
     bool batch = argc == 2 && !strcmp(argv[1], "batch");
     bool attach = argc == 2 && !strcmp(argv[1], "attach");
     const wchar_t *button = attach ? L"Attach read-only" : NULL;
@@ -61,9 +60,9 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "chart")) button = L"Chart";
     if (argc == 2 && !strcmp(argv[1], "copy-png")) button = L"Copy PNG";
     if (argc == 2 && !strcmp(argv[1], "save-png")) button = L"Export PNG";
-    if (argc != 1 && !takeover && !batch && !button) return 2;
+    if (argc != 1 && !batch && !button) return 2;
     TRY(CoInitializeEx(NULL, COINIT_MULTITHREADED));
-    HWND window = takeover ? GetForegroundWindow() : FindWindowW(NULL, L"PondPilot");
+    HWND window = FindWindowW(NULL, L"PondPilot");
     if (!window) {
         fputs("PondPilot window missing\n", stderr);
         return 1;
@@ -78,7 +77,6 @@ int main(int argc, char **argv) {
     TRY(IUIAutomation_CreateTrueCondition(client, &any));
     int count = 0;
     bool settings = false, filter = false, map = false, lock = false, child = false;
-    bool close = false, take = false;
     bool review = false, notice = false;
     RECT bounds = {0};
     // Both the access review and format picker are modal trees.
@@ -104,8 +102,6 @@ int main(int argc, char **argv) {
                 TRY(IUIAutomationElement_get_CurrentBoundingRectangle(node, &bounds));
             review |= role == UIA_TextControlTypeId && !wcscmp(name, L"Review database access");
             notice |= role == UIA_TextControlTypeId && wcsstr(name, L"Nothing has run yet.");
-            close |= role == UIA_ButtonControlTypeId && !wcscmp(name, L"Close this window");
-            take |= role == UIA_ButtonControlTypeId && !wcscmp(name, L"Take over");
             settings |= role == UIA_ButtonControlTypeId && !wcscmp(name, L"Settings");
             filter |= role == UIA_EditControlTypeId && !wcscmp(name, L"Filter by name");
             map |= role == UIA_CheckBoxControlTypeId && !wcscmp(name, L"Map");
@@ -142,14 +138,6 @@ int main(int argc, char **argv) {
             return 1;
         }
         puts("Live UI Automation exposed the relation and correct line and statement for a failed batch");
-        return 0;
-    }
-    if (takeover) {
-        if (!take || !close) {
-            fputs("Expected takeover and dismissal controls on bare second launch\n", stderr);
-            return 1;
-        }
-        puts("Bare second launch exposes takeover and dismissal controls");
         return 0;
     }
     if (!settings || !filter || !map || !lock || !child) {

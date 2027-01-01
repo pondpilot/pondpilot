@@ -1358,7 +1358,7 @@ function compareControls(id, events, marks, artifacts, expect) {
       c = state.config;
     expect(
       has(tag, 'Configure comparison') &&
-        has(tag, 'Schema Comparison') &&
+        has(tag, 'Schema Comparison') === pair.every(Boolean) &&
         !has(tag, 'Comparison Summary') &&
         enabled(get(tag), 'Run Comparison') === ready &&
         !c.summary.available &&

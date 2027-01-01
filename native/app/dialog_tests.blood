@@ -139,8 +139,7 @@ test "the Mac title bar leaves the header's controls to the app and the rest to 
         assert titlebar_controls(s, scene) == [search.x, search.y, search.w, search.h]
         settings_update(mut s, .Open)
         scene = dialog_scene(mut s, 1260.0, 820.0)
-        let .Some(back) = scene.rect_of(header.child("actions").child("close")) else { assert false; return }
-        assert titlebar_controls(s, scene) == [search.x, search.y, search.w, search.h, back.x, back.y, back.w, back.h]
+        assert titlebar_controls(s, scene) == [search.x, search.y, search.w, search.h]
         settings_update(mut s, .Close)
         for kind in ["dialog", "picker"] {
             if kind == "dialog" { show_dialog(mut s, "wizard") } else { s.dialog = Dialog {}; choose_input(mut s, "data") }

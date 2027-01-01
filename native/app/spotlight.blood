@@ -102,7 +102,7 @@ priv fn spotlight_query_actions(mut items: Vec<Command>) {
 }
 
 priv fn spotlight_source_actions(mut items: Vec<Command>) {
-    command(mut items, "Add File", "Ctrl D", .FilePlus, spotlight_quick(.File))
+    command(mut items, "Add File", "Ctrl F", .FilePlus, spotlight_quick(.File))
     command(mut items, "Add Folder", "Ctrl Alt F", .FolderPlus, spotlight_quick(.Folder))
     command(mut items, "Add Remote Database", "Ctrl Alt D", .DatabasePlus, spotlight_quick(.Remote))
 }

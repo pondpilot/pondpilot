@@ -155,9 +155,6 @@ priv fn remote_auth_fields(mut v: ui.View<Msg>, r: RemoteState, p: Palette) {
     }
     if d.auth != "none" {
         remote_remember(mut v, r, p)
-        if d.kind != "quack" && d.kind != "motherduck" {
-            remote_hint(mut v, "no-proxy", "Authenticated requests go directly to the server. Proxy routing is disabled.", p.muted)
-        }
     }
 }
 
@@ -211,26 +208,6 @@ priv fn server_form(r: RemoteState, p: Palette, mut v: ui.View<Msg>) {
     remote_field_view(mut v, p, RemoteLabel { key: "alias", title: "Name for SQL queries" }, server_suggest_alias(d), d.alias)
     remote_field_view(mut v, p, RemoteLabel { key: "note", title: "Description (optional)" }, "Saved with the connection", d.note)
     remote_hint(mut v, "read-only", "PondPilot only reads from this server.", p.muted)
-}
-
-priv fn remote_proxy_view(mut v: ui.View<Msg>, d: RemoteSource, p: Palette) {
-    v.col("routing", ui.Box { gap: 6.0 }) { mut v =>
-        remote_caption(mut v, "label", "Connection route", p)
-        v.row("proxy", ui.Box { gap: 5.0 }) { mut v =>
-            remote_option(mut v, p, "proxy", d.proxy, RemoteLabel { key: "direct", title: "Direct" })
-            remote_option(mut v, p, "proxy", d.proxy, RemoteLabel { key: "auto", title: "Automatic" })
-            remote_option(mut v, p, "proxy", d.proxy, RemoteLabel { key: "manual", title: "Proxy" })
-        }
-    }
-    if d.proxy != "direct" {
-        remote_field_view(mut v, p, RemoteLabel { key: "proxy_url", title: "PondPilot proxy URL" }, "https://proxy.example.com", d.proxy_url)
-        let hint = if d.proxy == "auto" { "Try direct first. Retry network failures through this proxy." }
-            else { "The proxy can see this URL and all data it returns." }
-        remote_hint(mut v, "proxy-privacy", "$hint Use public sources only.", p.gold)
-        if d.kind == "iceberg" || (d.kind == "ducklake" && !d.storage.is_empty()) {
-            remote_hint(mut v, "data-privacy", "The data directory uses a direct connection.", p.muted)
-        }
-    }
 }
 
 priv fn remote_form(r: RemoteState, p: Palette, width: f32, mut v: ui.View<Msg>) {
@@ -298,7 +275,6 @@ priv fn remote_form(r: RemoteState, p: Palette, width: f32, mut v: ui.View<Msg>)
         if d.auth == "sigv4" || d.url.starts_with("s3://") {
             remote_field_view(mut v, p, RemoteLabel { key: "region", title: "AWS region" }, "us-east-1", d.aws_region)
         }
-        if d.auth == "none" && !remote_cloud(d.url) { remote_proxy_view(mut v, d, p) }
     }
     remote_auth_fields(mut v, r, p)
     remote_field_view(mut v, p, RemoteLabel { key: "note", title: "Description (optional)" }, "Saved with the connection", d.note)
@@ -311,12 +287,11 @@ priv fn remote_objects(s: State, p: Palette, width: f32, mut v: ui.View<Msg>) {
         remote_hint(mut v, "cleanup", remote_error(10, r.draft.kind), p.red)
         return
     }
-    let route = if link.via_proxy { "Proxy" } else { "Direct" }
     let n = link.catalogs.len()
     let count = if n == 1 { "1 database" } else { "$n databases" }
-    remote_hint(mut v, "connected", "●  Connected    ·    $route    ·    $count", p.green)
+    remote_hint(mut v, "connected", "●  Connected    ·    $count", p.green)
     let d = r.draft
-    let server = if d.kind == "quack" { remote_quack_host(d.url) } else { remote_authority(remote_target(d, false)) }
+    let server = if d.kind == "quack" { remote_quack_host(d.url) } else { remote_authority(remote_target(d)) }
     if !server.is_empty() {
         v.row("origin", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             remote_hint(mut v, "host", "${remote_title(d.kind)}    ·    $server", p.muted)
@@ -368,10 +343,10 @@ priv fn remote_busy_text(r: RemoteState) -> str {
     if r.draft.auth == "browser" { return "Sign in to Snowflake in your browser…" }
     if r.draft.kind == "databricks" { return "Connecting… A stopped warehouse takes a few minutes to start." }
     match r.operation {
-        "test" => if r.via_proxy { "Testing through your proxy…" } else { "Testing connection…" }
+        "test" => "Testing connection…"
         "refresh" => "Refreshing catalog…"
         "disconnect" | "forget" => "Disconnecting…"
-        _ => if r.via_proxy { "Connecting through your proxy…" } else { "Connecting…" }
+        _ => "Connecting…"
     }
 }
 

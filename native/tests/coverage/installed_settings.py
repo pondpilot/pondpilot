@@ -30,7 +30,7 @@ LINKS = ROOT / "links"
 RELEASES = "/repos/pondpilot/pondpilot/releases?per_page=50"
 SCHEME = ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"]
 FIELDS = (EDITOR, "Search settings", "Search or go to…", "Description", "Email for follow-up",
-          "Trusted proxy URL", "Destination")
+          "Destination")
 APP = (Path.home() / ".local/bin/pondpilot").resolve()
 MESSAGES = []
 
@@ -174,7 +174,7 @@ def saved_state():
                 sources=[[s["alias"], Path(s["path"]).name] for s in saved["sources"]],
                 remotes=len(saved["remotes"]), folders=len(saved["folders"]),
                 **{key: saved[key] for key in ("prefs", "active", "light", "system_theme", "onboarded",
-                                              "seen_release", "proxy_url", "proxy_manual")})
+                                              "seen_release")})
 
 
 def scheme():

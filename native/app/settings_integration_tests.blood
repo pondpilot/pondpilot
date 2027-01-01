@@ -43,7 +43,7 @@ test "settings window returns keyboard focus to the editor and keeps text out of
     }
 }
 
-test "settings window validates and saves a proxy on Enter and routes clearing through confirmation" {
+test "settings window lists the extensions and routes clearing through confirmation" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
         let s = State { folder: "saved" }
         let t = document_tab(mut s, "", "SELECT 1", "query")
@@ -61,16 +61,9 @@ test "settings window validates and saves a proxy on Enter and routes clearing t
         assert s.system_theme
         scene_test_click(mut scene, mut s, themes.child("Dark"))
         assert !s.system_theme && !s.light
-        scene_test_click(mut scene, mut s, nav.child("Remote Databases"))
-        let remote = panes.child("Remote Databases").child("controls").child("remote")
-        scene_test_click(mut scene, mut s, remote.child("url"))
-        scene_test_input(mut scene, mut s, .Commit { text: "http://proxy.example.org" })
-        scene_test_input(mut scene, mut s, .Key { key: .Enter })
-        assert !s.settings.proxy_ok && s.proxy_url.is_empty() && !s.settings.proxy_status.is_empty()
-        scene_test_input(mut scene, mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
-        scene_test_input(mut scene, mut s, .Commit { text: "https://proxy.example.org/" })
-        scene_test_input(mut scene, mut s, .Key { key: .Enter })
-        assert s.proxy_url == "https://proxy.example.org" && s.settings.proxy_ok
+        scene_test_click(mut scene, mut s, nav.child("Extensions"))
+        let extensions = panes.child("Extensions").child("controls").child("extensions")
+        for name in PLUGINS { assert scene.rect_of(extensions.child("plugin_$name")).is_some() }
         assert !settings_pending(s)
         scene_test_click(mut scene, mut s, nav.child("Saved Data"))
         let saved = panes.child("Saved Data").child("controls").child("saved")
@@ -85,7 +78,7 @@ test "settings window validates and saves a proxy on Enter and routes clearing t
 
 test "settings report cancel returns to the sidebar button and reset restores only editor defaults" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
-        let s = State { proxy_manual: true, light: true, system_theme: false }
+        let s = State { light: true, system_theme: false }
         let t = document_tab(mut s, "", "SELECT 17", "query")
         s.tabs.push(move t)
         let scene = ui.Scene.open<Msg>(2048, 1260.0, 820.0)
@@ -107,7 +100,7 @@ test "settings report cancel returns to the sidebar button and reset restores on
         scene_test_click(mut scene, mut s, settings_controls_id(.Editor).child("editor").child("reset"))
         assert std.json.encode(s.prefs) == std.json.encode(EditorPrefs {})
         assert s.tabs[0].dirty && s.dirty && s.tabs[0].doc.text() == "SELECT 17"
-        assert s.light && !s.system_theme && s.proxy_manual
+        assert s.light && !s.system_theme
     }
 }
 

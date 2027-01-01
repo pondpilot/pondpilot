@@ -8,23 +8,23 @@ test "server plans bind the password and pin what the connection may do" {
     let d = server_sample("postgres")
     let input = RemoteInput { secret: "pa'ss $1" }
     assert remote_validate(d, input).is_empty() && d.alias == "shop" && d.ssl == "require"
-    let plan = remote_plan(d, false, false)
+    let plan = remote_plan(d, false)
     assert plan.kind == "postgres" && plan.target == "postgres://db.example.com:5432/sales"
     assert plan.create.starts_with("CREATE TEMPORARY SECRET \"pond_remote_shop\" IN pondpilot (TYPE postgres, HOST 'db.example.com', PORT '5432', USER 'reader', PASSWORD $1, DATABASE 'sales', SSLMODE 'require'")
     assert plan.attach == "ATTACH '' AS \"shop\" (TYPE postgres, SECRET 'pond_remote_shop', READ_ONLY, HIDDEN true)"
     assert !plan.create.contains("pa'ss") && !std.json.encode(d).contains("pa'ss")
     d.ssl = "verify"
     d.ca = "/etc/aws/rds.pem"
-    let verified = remote_plan(remote_clean(d), false, false)
+    let verified = remote_plan(remote_clean(d), false)
     assert verified.create.contains("SSLMODE 'verify-full'") && verified.create.contains("SSLROOTCERT $2") && verified.storage == "/etc/aws/rds.pem"
 
     let my = server_sample("mysql")
     assert my.ssl == "verify"
-    let other = remote_plan(my, false, false)
+    let other = remote_plan(my, false)
     assert other.create.contains(" IN memory (TYPE mysql, ") && other.create.contains("SSL_MODE 'verify_identity', SSL_CA $2")
     assert other.attach == "ATTACH 'connect_timeout=8' AS \"shop\" (TYPE mysql, SECRET 'pond_remote_shop', READ_ONLY, HIDDEN true, SCHEMA 'sales')"
     my.database = ""
-    assert remote_validate(my, input).is_empty() && !remote_plan(my, false, false).attach.contains("SCHEMA")
+    assert remote_validate(my, input).is_empty() && !remote_plan(my, false).attach.contains("SCHEMA")
     d.host = "x', PASSWORD 'y"
     assert !remote_validate(remote_clean(d), input).is_empty()
 }

@@ -38,15 +38,13 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
     v.row("header", ui.Box { h: .Fixed { pt: 54.0 }, pad: ui.Insets { left: 15.0 + lights, right: 15.0 }, align: .Center,
         gap: 7.0, style: v.style(ui.Style { border: .Some(p.border), border_w: 1.0, ..background(p.surface) }) }) { mut v =>
         if blocked { stretch(mut v); return }
-        let simple = v.style(button(p, false))
         // A narrow window hides the sidebar together with its own toggle.
         if !s.settings.open && s.sidebar == 0.0 { explorer_icon(mut v, p, "explorer", .SidebarOpen, "Show explorer", .Tab { action: .Sidebar }) }
         // The two sides have different natural widths. Reserve the trailing
         // side so the search control stays at the window midpoint.
         v.spacer("left", .Fill, .Fixed { pt: 1.0 })
         if v.width() < 700.0 {
-            if s.settings.open { v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close }) }
-            else { explorer_icon(mut v, p, "spotlight", .Search, "Go to anything", .Search) }
+            if !s.settings.open { explorer_icon(mut v, p, "spotlight", .Search, "Go to anything", .Search) }
             return
         }
         v.row("spotlight", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 36.0 }, align: .Center,
@@ -59,9 +57,7 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
         }
         v.on_click(.Search)
         v.describe(0, "Go to anything")
-        v.row("actions", ui.Box { w: .Fixed { pt: side }, justify: .End, align: .Center }) { mut v =>
-            if s.settings.open { v.button_styled("close", "Back to workspace", simple, .Settings { action: .Close }) }
-        }
+        v.spacer("right", .Fixed { pt: side }, .Fixed { pt: 1.0 })
     }
 }
 
@@ -69,7 +65,7 @@ priv fn header(s: State, p: Palette, mut v: ui.View<Msg>) {
 // parts that belong to the app, as x, y, width and height of each. Whatever
 // covers the header takes all of it.
 priv fn titlebar_controls(s: State, scene: ui.Scene<Msg>) -> Vec<f32> {
-    if !s.dialog.kind.is_empty() || !s.picker.kind.is_empty() || s.exporting.open || s.remote.open || s.chart.fullscreen || s.file_drag {
+    if !s.dialog.kind.is_empty() || !s.picker.kind.is_empty() || s.exporting.open || s.remote.open || s.chart.fullscreen || s.file_drag || !comparison_confirm(s).is_empty() {
         return [0.0, 0.0, 100000.0, 100000.0]
     }
     let header = ui.key("root").child("header")
@@ -168,12 +164,14 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
     let area = v.width() - s.sidebar
     let narrow = area < 770.0
     let small = v.style(compact(p, false))
-    v.row("session", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0),
+    v.row("session", ui.Box { h: .Fixed { pt: GRID_SCRIPT_BAR }, align: .Center, pad: ui.Insets { left: 9.0, right: 12.0 },
         gap: 5.0 }) { mut v =>
         v.button_styled("database", "${short(db, if area < 450.0 { 12 } else if narrow { 18 } else { 33 })}  ▾", small, .Show { kind: "defaults" })
         v.describe(0, "Session database and schema $db")
-        v.button_styled("binding", "${short(binding, if area < 450.0 { 8 } else if narrow { 15 } else { 33 })}  ▾", small, .Show { kind: "bind" })
-        v.describe(0, "Source for the data alias")
+        if area >= 500.0 || !t.meta.info.binding.is_empty() {
+            v.button_styled("binding", "${short(binding, if area < 450.0 { 8 } else if narrow { 15 } else { 33 })}  ▾", small, .Show { kind: "bind" })
+            v.describe(0, "Source for the data alias")
+        }
         if t.meta.local_only {
             v.text("private", "Session only", v.style(ink(p.gold, 12.0, ui.FACE_MEDIUM)))
         }
@@ -184,13 +182,22 @@ priv fn script_bar(s: State, p: Palette, mut v: ui.View<Msg>) {
             v.button_styled("transient", "Session reset", v.style(ui.Style { color: .Some(p.gold), ..compact(p, false) }), .Show { kind: "defaults" })
         }
         stretch(mut v)
-        if area >= 450.0 { side_icon(s, p, mut v, "share", .Share, "Share", .Library { action: .Share }, false, false, false, true) }
+        if is_prql(t) {
+            let live = prql_follows(s, s.active)
+            side_icon(s, p, mut v, "live", .Bolt, if live { "Live: the results follow the cursor" } else { "Turn on Live: the results follow the cursor" }, .PrqlLive, live, false, false, true)
+        }
+        if area >= 560.0 {
+            side_icon(s, p, mut v, "find", .Search, "Find", .Edit { action: .Panel { panel: .Find, owner: editor_id() } }, editor_searching(t), false, false, true)
+            side_icon(s, p, mut v, "format", .Wand, "Format", .Edit { action: .Format }, false, false, false, true)
+        }
+        if area >= 620.0 { side_icon(s, p, mut v, "share", .Share, "Share", .Library { action: .Share }, false, false, false, true) }
         side_icon(s, p, mut v, "save", .Save, "Save", .Save, false, false, false, true)
         if !t.meta.info.versions.is_empty() {
             side_icon(s, p, mut v, "history", .History, "History", .Library { action: .History }, s.history.open, false, false, true)
         }
         dots_menu(mut v, p, "more", .Query)
         v.describe(0, "Query actions")
+        run_button(s, p, mut v)
     }
 }
 
@@ -201,9 +208,8 @@ priv fn guide_action(p: Palette, mut v: ui.View<Msg>, key: str, label: str, icon
         pad: ui.Insets.xy(10.0, 0.0), gap: 13.0, align: .Center, style }) { mut v =>
         app_icon(mut v, icon, if hover { p.accent } else { p.ink })
         v.text_box("name", label, .Fill, .Hug, v.style(ink(p.ink, 14.0, ui.FACE_REGULAR)))
-        if keys.is_empty() {
-            v.text("hint", "36 rows", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR)))
-        } else { shortcut_hint(mut v, p, keys, false) }
+        if key == "sample" { v.text("hint", "36 rows", v.style(ink(p.muted, 12.0, ui.FACE_REGULAR))) }
+        else if !keys.is_empty() { shortcut_hint(mut v, p, keys, false) }
     }
     v.on_click(move msg)
     v.describe(0, label)
@@ -222,7 +228,7 @@ priv fn guide_release_id(s: State) -> ui.Id {
 priv fn start_guide(s: State, p: Palette, mut v: ui.View<Msg>) {
     let wide = guide_wide(s, v.width())
     let small = v.height() < 650.0
-    let top = std.num.clamp((v.height() - if wide { 550.0 } else { 668.0 }) * 0.5, 22.0, 220.0)
+    let top = std.num.clamp((v.height() - if wide { 591.0 } else { 709.0 }) * 0.5, 22.0, 220.0)
     v.scroll("start", ui.Box { h: .Fill, style: v.style(background(p.panel)) }) { mut v =>
         let margin = std.num.clamp((v.width() - s.sidebar - 350.0) * 0.5, 20.0, 56.0)
         v.row("center", ui.Box { pad: ui.Insets.xy(margin, top), justify: .Center }) { mut v =>
@@ -238,6 +244,7 @@ priv fn start_guide(s: State, p: Palette, mut v: ui.View<Msg>) {
                 v.row("shortcuts", ui.Box { gap: 32.0 }) { mut v =>
                     v.col("actions", ui.Box { max_w: 340.0, gap: if small { 3.0 } else { 7.0 } }) { mut v =>
                         guide_action(p, mut v, "query", "New Query", .Plus, "Ctrl Alt N", .New)
+                        guide_action(p, mut v, "prql", "New PRQL Query", .Plus, "", .NewPrql)
                         guide_action(p, mut v, "compare", "New Comparison", .Compare, "Ctrl Alt C", .NewComparison)
                         guide_action(p, mut v, "import", "Import Queries", .FileImport, "Ctrl I", .Library { action: .Import })
                         guide_action(p, mut v, "files", "Add File", .FilePlus, "Ctrl F", .Files { action: .Open })
@@ -382,7 +389,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     v.key(.Char { ch: 'q' }, ctrl, .Quit)
     if !s.picker.kind.is_empty() { v.key(.Escape, none, .Dismiss); return }
-    if s.block { v.key(.Escape, none, .Quit); v.key(.Enter, none, .Takeover); return }
+    if s.block { v.key(.Escape, none, .Quit); return }
     if !s.dialog.kind.is_empty() {
         if s.dialog.kind == "spotlight" { spotlight_keys(s, mut v); return }
         v.key(.Escape, none, .Dismiss)
@@ -391,6 +398,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     }
     if s.exporting.open || s.exporting.job != 0 { v.key(.Escape, none, .Export { action: .Close }); return }
     if s.remote.open { v.key(.Escape, none, .Remote { action: .Close }); return }
+    if !comparison_confirm(s).is_empty() { v.key(.Escape, none, .Compare { action: .Dismiss }); return }
     if s.tab_drag_id != 0 { v.key(.Escape, none, .CancelTabDrag); return }
     if s.chart.busy { v.key(.Char { ch: 'q' }, ui.Mods { opt: true }, .Chart { action: .Cancel }) }
     else if s.grid.busy { v.key(.Char { ch: 'q' }, ui.Mods { opt: true }, .Cancel) }
@@ -514,6 +522,10 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
             if !s.dialog.kind.is_empty() { dialog_view(s, p, mut v) }
             else if s.exporting.open { export_view(s, p, mut v) }
             else if s.remote.open { remote_view(s, p, mut v) }
+            else {
+                let confirm = comparison_confirm(s)
+                if !confirm.is_empty() { cmp_confirmation(s, p, confirm, mut v) }
+            }
         }
         if !s.picker.kind.is_empty() && !picker_shown(s.picker) { picker_shield(s, mut v) }
         if fullscreen { chart_view(s, p, mut v); return }

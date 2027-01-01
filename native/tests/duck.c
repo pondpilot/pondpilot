@@ -762,7 +762,7 @@ static void test_private_files(const char *base) {
     const char *files[] = {"pondpilot.db", "pondpilot.db.tmp", "pondpilot.db.wal", "pondpilot.db.wal.checkpoint",
                            "pondpilot.db.wal.recovery", "workspace.json", "workspace.before-v1.json",
                            "workspace.export", "workspace.open", "workspace.open.lock",
-                           "workspace.lock", "workspace.owner", "workspace.takeover", "workspace.reset",
+                           "workspace.lock", "workspace.owner", "workspace.show", "workspace.reset",
                            "workspace.json.reset", "workspace.before-v1.json.reset", "pondpilot.db.reset",
                            "pondpilot.db.wal.reset", "pondpilot.db.wal.checkpoint.reset", "pondpilot.db.wal.recovery.reset"};
     for (size_t i = 0; i < sizeof(files) / sizeof(*files); ++i) {
@@ -775,7 +775,7 @@ static void test_private_files(const char *base) {
     }
     char *state = format("%s/workspace.json", dir), *alias = format("%s/alias.json", dir);
     char *clip = format("%s/clipboard", dir), *staged = format("%s/clipboard_1.csv", clip);
-    char *relative = format("%s/../workspace.takeover", clip);
+    char *relative = format("%s/../workspace.show", clip);
     assert(!mkdir(clip, 0700) && pond_protected_path(id, relative));
     write_text(staged, "id,word\n1,staged\n");
     assert(!pond_protected_path(id, staged) && pond_register(id, staged, "clip", "csv:header"));

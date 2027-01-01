@@ -267,8 +267,12 @@ test "comparison report describes samples and escapes untrusted source, header a
 }
 
 priv fn cmp_test_draw(s: State, mut v: ui.View<Msg>) {
+    let confirm = comparison_confirm(s)
+    if !confirm.is_empty() { cmp_confirmation(s, palette(s.light), confirm, mut v) }
     comparison_view(s, palette(s.light), mut v)
 }
+
+priv fn cmp_test_confirm(name: str) -> ui.Id { ui.key("confirm").child("center").child("page").child("panel").child("actions").child(name) }
 
 test "comparison UI exposes configuration, confirmations and restored summary without starting SQL" {
     let s = State { tabs: [tab("", "")], sidebar: 0.0 }
@@ -277,6 +281,7 @@ test "comparison UI exposes configuration, confirmations and restored summary wi
         CatalogTable { qualified: c.left.clone(), catalog: "memory", schema: "main", name: "source_a", kind: "VIEW", columns: c.columns_a.clone() }
         CatalogTable { qualified: c.right.clone(), catalog: "memory", schema: "main", name: "source_b", kind: "VIEW", columns: c.columns_b.clone() }
     ]
+    s.tabs[0].meta.info.kind = "comparison"
     let root = ui.key("comparison")
     let run = root.child("actions").child("run")
     let form = root.child("form").child("settings")
@@ -295,7 +300,7 @@ test "comparison UI exposes configuration, confirmations and restored summary wi
         s.tabs[0].meta.compare.confirm = "run"
         let confirm = ui.Scene.open<Msg>(128, width, 730.0)
         let _ = confirm.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
-        assert confirm.control(root.child("confirm").child("actions").child("confirm")).is_some()
+        assert confirm.control(cmp_test_confirm("confirm")).is_some()
         s.tabs[0].meta.compare = ComparisonState {}
         s.tabs[0].meta.info.comparison.summary = ComparisonSummary { available: true, algorithm: "join", modified: 2 }
         let restored = ui.Scene.open<Msg>(128, width, 730.0)
@@ -303,7 +308,7 @@ test "comparison UI exposes configuration, confirmations and restored summary wi
         assert restored.rect_of(root.child("summary").child("title")).is_some()
         assert restored.rect_of(form).is_none()
         assert restored.control(root.child("summary").child("refresh")).is_some()
-        assert !s.grid.busy && s.grid.id == 0 && comparison_height(s) == 201.0
+        assert !s.grid.busy && s.grid.id == 0 && comparison_height(s, width) == if width >= CMP_WIDE { 165.0 } else { 201.0 }
     }
 }
 
@@ -327,9 +332,9 @@ test "comparison controls keep the grid height, result filters and progress acti
             let scene = ui.Scene.open<Msg>(1024, width, 730.0)
             let _ = scene.step_with(s, mut shell, ui.OutlineText {}, cmp_test_draw)
             let .Some(grid_rect) = scene.rect_of(root.child("grid")) else { assert false; return }
-            assert grid_rect.y == comparison_height(s) && grid_rect.h == 730.0 - comparison_height(s)
+            assert grid_rect.y == comparison_height(s, width) && grid_rect.h == 730.0 - comparison_height(s, width)
             for id in [root.child("summary").child("clear"), root.child("summarySources").child("sourceB"),
-                root.child("statuses").child("status3"), root.child("resultActions").child("report")] {
+                root.child("statuses").child("status3"), root.child(if width >= CMP_WIDE { "summary" } else { "resultActions" }).child("report")] {
                 let .Some(bounds) = scene.rect_of(id) else { assert false; return }
                 assert bounds.x >= 0.0 && bounds.w > 0.0 && bounds.x + bounds.w <= width + 1.0
                 assert scene.control(id).is_some()

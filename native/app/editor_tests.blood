@@ -177,7 +177,7 @@ test "editor height keeps a grid row visible at minimum window size" {
     provide { std.sys.Host, ui.WindowHost, Duck, Exporter, RemoteDriver } {
         let sql = std.text.repeat("SELECT 1;\n", 32)
         let s = State { tabs: [tab("", sql)], live_width: 850.0, live_height: 550.0, sidebar: 246.0 }
-        assert editor_rows(s, 550.0) == 5
+        assert editor_rows(s, 550.0) == 6
         assert editor_rows(s, 820.0) == 8
         s.prefs.lines = 50
         assert editor_rows(s, 240.0) == 1
@@ -194,6 +194,7 @@ test "editor height keeps a grid row visible at minimum window size" {
         for sidebar in [265.0f32, 246.0, 206.0] {
             s.sidebar = sidebar
             s.prefs.font_size = 14
+            let heights: u64 = 0
             for panel in panels {
                 s.tabs[0].panel = panel
                 let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
@@ -202,15 +203,15 @@ test "editor height keeps a grid row visible at minimum window size" {
                 let rows = editor_rows(s, s.live_height)
                 let layout = grid_layout(s, s.live_width, s.live_height)
                 let .Some(code) = scene.rect_of(editor) else { assert false; return }
-                let .Some(run) = scene.rect_of(editor_id().child("actions").child("run")) else { assert false; return }
+                let .Some(run) = scene.rect_of(script_bar_id()) else { assert false; return }
                 let .Some(tools) = scene.rect_of(workspace.child("resultTools")) else { assert false; return }
                 let .Some(table) = scene.rect_of(grid) else { assert false; return }
                 let .Some(head) = scene.rect_of(data.child("head")) else { assert false; return }
                 let .Some(first) = scene.rect_of(data.index(0)) else { assert false; return }
                 let .Some(footer) = scene.rect_of(workspace.child("status")) else { assert false; return }
-                assert rows == if panel is .Commands | .References | .Outline { 3 } else { 5 }
-                assert code.h == rows.to_f32() * editor_line_height(s.prefs) && code.y + code.h <= run.y
-                assert run.y + run.h <= tools.y && tools.y + tools.h <= table.y
+                heights = heights * 10 + rows
+                assert code.h == rows.to_f32() * editor_line_height(s.prefs) && run.y + run.h <= code.y
+                assert code.y + code.h <= tools.y && tools.y + tools.h <= table.y
                 assert table.h == layout.body
                 assert head.y == table.y && head.h == GRID_HEADER
                 assert first.y == head.y + head.h && first.h == GRID_ROW
@@ -234,15 +235,16 @@ test "editor height keeps a grid row visible at minimum window size" {
                 s.grid.top = 0
                 place(mut s.tabs[0], 0, false)
             }
+            assert heights == 655555555
             s.prefs.font_size = 40
             let layout = grid_layout(s, s.live_width, s.live_height)
             assert layout.body >= GRID_HEADER + GRID_BAR + GRID_ROW
-            assert editor_rows(s, s.live_height) == 1
+            assert editor_rows(s, s.live_height) == 2
         }
         s.live_width = 1260.0
         s.tabs[0].panel = .None
         s.prefs.font_size = 14
-        assert editor_rows(s, 820.0) == 17 && s.prefs.lines == 50
+        assert editor_rows(s, 820.0) == 18 && s.prefs.lines == 50
     }
 }
 
@@ -403,15 +405,15 @@ test "editor grip starts at the visible row count and restores the saved prefere
         let cmds = ui.Cmds.new<Msg>()
         let e = ui.DragEvent { kind: .Start, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 0.0,
             rect: ui.Rect.new(250.0, 309.0, 600.0, EDITOR_GRIP) }
-        assert s.prefs.lines == 8 && editor_rows(s, s.live_height) == 5
+        assert s.prefs.lines == 8 && editor_rows(s, s.live_height) == 6
         editor_command(mut s, .Resize { event: e }, mut cmds)
         e.kind = .Move
         e.dy = -22.0
         editor_command(mut s, .Resize { event: e }, mut cmds)
-        assert editor_rows(s, s.live_height) == 4
+        assert editor_rows(s, s.live_height) == 5
         e.dy = -44.0
         editor_command(mut s, .Resize { event: e }, mut cmds)
-        assert editor_rows(s, s.live_height) == 3
+        assert editor_rows(s, s.live_height) == 4
         e.kind = .Cancel
         editor_command(mut s, .Resize { event: e }, mut cmds)
         assert s.prefs.lines == 8 && s.tabs[0].resize.is_none()
@@ -737,7 +739,7 @@ test "keyboard and wheel scrolling in a definition preview preserves the SQL sel
         assert !s.tabs[0].hint_open && !s.tabs[0].preview && s.tabs[0].hover.is_none()
         scene_test_input(mut scene, mut s, .Key { key: .F { n: 10 }, mods: ui.Mods { cmd: true, shift: true } })
         assert s.tabs[0].hint_open
-        scene_test_click(mut scene, mut s, editor_id().child("actions").child("more"))
+        scene_test_click(mut scene, mut s, script_bar_id().child("more"))
         assert !s.tabs[0].hint_open && !s.tabs[0].preview && s.tabs[0].hover.is_none()
     }
 }
@@ -754,7 +756,7 @@ test "editor Escape and Cancel interrupt chart work without discarding the chart
         let scene = ui.Scene.open<Msg>(4096, s.live_width, s.live_height)
         scene.prefer(.Instant)
         let sh = ui.Window.headless(.Dark)
-        let cancel = editor_id().child("actions").child("cancel")
+        let cancel = script_bar_id().child("cancel")
         for keyboard in [true, false] {
             chart_update(mut s, .Open)
             assert s.chart.busy

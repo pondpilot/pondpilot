@@ -123,6 +123,10 @@ priv fn tab_update(mut s: State, move action: TabAction) needs { Duck, std.sys.C
     ensure_visible(mut s)
 }
 
+// The bar above the editor, with what acts on the whole query.
+priv fn script_bar_id() -> ui.Id { ui.key("root").child("body").child("workspace").child("session") }
+priv fn run_id() -> ui.Id { script_bar_id().child("execute").child("run") }
+
 priv fn editor_id() -> ui.Id {
     ui.Id.root().child("root").child("body").child("workspace").child("sql-editor")
 }

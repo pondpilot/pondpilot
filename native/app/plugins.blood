@@ -58,9 +58,9 @@ priv fn plugin_about(name: str) -> str {
     match name {
         "postgres_scanner" => "Postgres servers"
         "mysql_scanner" => "MySQL and MariaDB servers"
-        "snowflake" => "Snowflake accounts, from the DuckDB community"
-        "snowflake_driver" => "Also needed for Snowflake, from the ADBC project"
-        "databricks" => "Databricks SQL warehouses, from the DuckDB community"
+        "snowflake" => "Snowflake accounts, by the DuckDB community"
+        "snowflake_driver" => "Also needed for Snowflake, by the ADBC project"
+        "databricks" => "SQL warehouses, by the DuckDB community"
         "iceberg" => "Apache Iceberg catalogs and tables"
         "ducklake" => "DuckLake catalogs"
         "motherduck" => "Cloud DuckDB, under MotherDuck's own terms"
@@ -260,8 +260,12 @@ priv fn plugin_dialog(s: State, p: Palette, mut v: ui.View<Msg>) {
 }
 
 priv fn plugin_settings(s: State, p: Palette, mut v: ui.View<Msg>) {
-    settings_title("extensions", "Extensions", 17.0, p, mut v)
-    settings_hint("extensionsHint", "PondPilot downloads these the first time you need them.", p, mut v)
+    v.col("extensions", ui.Box { gap: 13.0 }) { mut v => plugin_rows(s, p, mut v) }
+}
+
+priv fn plugin_rows(s: State, p: Palette, mut v: ui.View<Msg>) {
+    settings_title("title", "Extensions", 17.0, p, mut v)
+    settings_hint("hint", "PondPilot downloads these the first time you need them.", p, mut v)
     for i in 0..PLUGINS.len() {
         let name = PLUGINS[i]
         let missing = s.settings.plugins.get_cloned(i) ?? 0

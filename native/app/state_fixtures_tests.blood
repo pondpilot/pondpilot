@@ -102,7 +102,7 @@ priv fn gallery_export(mut g: Gallery, mut s: State)
     gallery_action(mut s, .Export { action: .Open })
     assert s.exporting.open
     capture(mut g, s, "export")
-    for format in ["tsv", "xlsx", "sql", "xml", "md", "parquet"] {
+    for format in ["tsv", "xlsx", "sql", "xml", "md", "parquet", "json", "ndjson"] {
         gallery_action(mut s, .Export { action: .Format { format: format.clone() } })
         assert s.exporting.format == format
         capture(mut g, s, "export-$format")
@@ -115,8 +115,8 @@ priv fn gallery_preferences(mut g: Gallery, mut s: State)
     gallery_action(mut s, .Settings { action: .Open })
     assert s.settings.open
     capture(mut g, s, "settings")
-    let labels = ["editor", "lint", "remote", "storage", "help"]
-    let pages: Vec<SettingsSection> = [.Editor, .Lint, .Remote, .Storage, .Help]
+    let labels = ["editor", "lint", "extensions", "storage", "help"]
+    let pages: Vec<SettingsSection> = [.Editor, .Lint, .Extensions, .Storage, .Help]
     for i in 0..labels.len() {
         gallery_action(mut s, .Settings { action: .Section { section: pages[i] } })
         capture(mut g, s, "settings-${labels[i]}")
@@ -289,7 +289,7 @@ priv fn gallery_editor(mut g: Gallery, mut s: State)
         capture(mut g, s, "editor-${labels[j]}")
     }
     s.tabs[s.active].panel = .None
-    gallery_menu(mut s, editor_id().child("actions").child("more").child("button"))
+    gallery_action(mut s, .Popup { target: .Run, at: MenuAnchor { id: script_bar_id().child("execute").child("options") } })
     capture(mut g, s, "editor-actions")
     close_dialog(mut s)
     new_script(mut s, "都市 🌱", "SELECT '東京' AS 都市, '안녕' AS 例, '👩🏽‍💻' AS emoji,\n       'Καλημέρα' AS greeting, 'مرحبا' AS message")
