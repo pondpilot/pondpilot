@@ -87,3 +87,9 @@ test('Open release notes from Start Guide', async ({
   // Verify the modal is no longer visible
   await expect(whatsNewModal).toBeHidden();
 });
+
+test('Open the download page of the desktop app', async ({ page, context }) => {
+  const opened = context.waitForEvent('page');
+  await page.getByTestId('start-guide-action-desktop-app').click();
+  expect((await opened).url()).toBe('https://pondpilot.io/download/');
+});
