@@ -103,11 +103,13 @@ def launch(app, work, env, state, metal):
         loads(contents / "MacOS/pondpilot", work, env, sample, extensions)
         if os.environ.get("GITHUB_ACTIONS"):
             # Opens windows and takes the focus, so not on somebody's desktop.
-            second_launch(contents / "MacOS/pondpilot", work, env, state)
+            second_launch(contents / "MacOS/pondpilot", work, env)
 
 
-def second_launch(binary, work, env, state):
+def second_launch(binary, work, env):
     """Another launch brings the open window to the front and ends."""
+    state = Path(env["XDG_STATE_HOME"]) / "pondpilot"
+
     def front():
         name = subprocess.check_output(["lsappinfo", "front"], text=True).strip()
         info = subprocess.check_output(["lsappinfo", "info", "-only", "pid", name], text=True)
