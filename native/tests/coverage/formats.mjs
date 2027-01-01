@@ -15,6 +15,8 @@ const readers = {
   md: 'markdown-it-py',
   xlsx: 'openpyxl',
   parquet: 'pyarrow',
+  json: 'json',
+  ndjson: 'json',
 };
 const codecs = ['snappy', 'gzip', 'zstd', 'uncompressed'];
 const sources = [
@@ -128,7 +130,7 @@ function checkRows(id, kind, ext, read, bytes) {
     : Array.from({ length: 205 }, (_, i) =>
         paired ? [i, i * 2] : [i, i * 2, i % 2 ? 'O\'Brien, "東京" & <2> | \tnext\n' + i : null],
       );
-  const typed = ['xlsx', 'parquet', 'sql'].includes(ext);
+  const typed = ['xlsx', 'parquet', 'sql', 'json', 'ndjson'].includes(ext);
   const rows = data.map((row) => {
     if (ext === 'sql') return Object.fromEntries(headers.map((key, i) => [key, row[i]]));
     return typed ? row : row.map((value) => String(value ?? ''));
@@ -267,6 +269,8 @@ function procedure(id, events) {
       sql: ['Include DROP and CREATE TABLE', 'Preserve column types', 'Include header comments'],
       xml: ['Include empty elements for NULL values'],
       parquet: [],
+      json: [],
+      ndjson: [],
     }[opt.format] ?? ['Include header row'];
     for (const [i, name] of switches.entries()) {
       const initial = events[index + i + 1];

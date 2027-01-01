@@ -26,8 +26,8 @@ priv fn export_option(mut v: ui.View<Msg>, p: Palette, field: ExportField, label
 priv fn export_options(e: ExportState, p: Palette, mut v: ui.View<Msg>) {
     v.row("formats", ui.Box { gap: 3.0, align: .Center, pad: ui.Insets.all(4.0),
         style: v.style(ui.Style { bg: .Some(p.panel), radius: 8.0 }) }) { mut v =>
-        let formats = ["csv", "tsv", "xlsx", "sql", "xml", "md", "parquet"]
-        let labels = ["CSV", "TSV", "Excel", "SQL", "XML", "Markdown", "Parquet"]
+        let formats = ["csv", "tsv", "xlsx", "parquet", "json", "ndjson", "sql", "xml", "md"]
+        let labels = ["CSV", "TSV", "Excel", "Parquet", "JSON", "NDJSON", "SQL", "XML", "Markdown"]
         for i in 0..formats.len() {
             let selected = formats[i] == e.format
             let style = v.style(ui.Style { pad: ui.Insets.xy(4.0, 8.0), text_align: .Some(.Center), ..button(p, selected) })
@@ -71,9 +71,15 @@ priv fn export_options(e: ExportState, p: Palette, mut v: ui.View<Msg>) {
                 }
             }
         }
+        "json" | "ndjson" => {
+            let about = if e.format == "json" { "One array of row objects, which most tools can read." }
+                else { "One object per line, better for large files and streaming tools." }
+            v.text_box("about", "$about Binary values are written as Base64, NaN and Infinity as null.", .Fill, .Hug,
+                v.style(ink(p.muted, 13.0, ui.FACE_REGULAR)))
+        }
         _ => ()
     }
-    if e.format != "parquet" {
+    if !(e.format is "parquet" | "json" | "ndjson") {
         let label = match e.format {
             "xml" => "Include empty elements for NULL values"
             "sql" => "Include header comments"

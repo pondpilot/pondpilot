@@ -102,7 +102,7 @@ priv fn gallery_export(mut g: Gallery, mut s: State)
     gallery_action(mut s, .Export { action: .Open })
     assert s.exporting.open
     capture(mut g, s, "export")
-    for format in ["tsv", "xlsx", "sql", "xml", "md", "parquet"] {
+    for format in ["tsv", "xlsx", "sql", "xml", "md", "parquet", "json", "ndjson"] {
         gallery_action(mut s, .Export { action: .Format { format: format.clone() } })
         assert s.exporting.format == format
         capture(mut g, s, "export-$format")

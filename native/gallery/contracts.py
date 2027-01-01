@@ -153,6 +153,8 @@ DESKTOP = {
     "clear-database": button("Clear database"),
     "comparison-raw": button("Comparison view"),
     "database-opening": EDITOR,
+    "export-json": button("JSON", selected=True),
+    "export-ndjson": button("NDJSON", selected=True),
     "database-unavailable": button("Retry opening"),
     "database-damaged": button("Recover last checkpoint"),
     "database-recovery": button("Recover checkpoint"),

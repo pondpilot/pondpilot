@@ -27,13 +27,14 @@
 #include <windows.h>
 #endif
 
-typedef enum { CSV, TSV, XLSX, SQL, XML, MARKDOWN, PARQUET, CLIPBOARD, INVALID } Format;
+typedef enum { CSV, TSV, XLSX, SQL, XML, MARKDOWN, PARQUET, JSON, NDJSON, CLIPBOARD, INVALID } Format;
 typedef enum { RUNNING, SUCCESS, FAILED, CANCELLED, CANCELLING, COMMITTING } Stage;
 
 typedef struct {
     const char *name;
     const char *type;
     char *key;
+    char *value; // Of a JSON export, the SQL for the text of this column.
     duckdb_type kind;
     size_t width;
     // Of the current chunk.
@@ -397,6 +398,143 @@ static char *xml_name(const char *s) {
     return name;
 }
 
+static bool is_json(const Export *e) {
+    return e->format == JSON || e->format == NDJSON;
+}
+
+// A quoted SQL name.
+static char *name_sql(const char *s) {
+    char *name = malloc(strlen(s) * 2 + 3), *p = name;
+    if (!name) return NULL;
+    for (*p++ = '"'; *s; s++) {
+        if (*s == '"') *p++ = '"';
+        *p++ = *s;
+    }
+    *p++ = '"';
+    *p = '\0';
+    return name;
+}
+
+static char *json_key(const char *s) {
+    char *key = malloc(strlen(s) * 6 + 3), *p = key;
+    if (!key) return NULL;
+    *p++ = '"';
+    for (; *s; s++) {
+        if ((unsigned char)*s < 32) p += sprintf(p, "\\u%04x", *s);
+        else {
+            if (*s == '"' || *s == '\\') *p++ = '\\';
+            *p++ = *s;
+        }
+    }
+    *p++ = '"';
+    *p = '\0';
+    return key;
+}
+
+// JSON has no literal for the numbers that are not finite. DuckDB writes them
+// as bare words, at any depth. Only true, false and null are words in JSON.
+static bool json_value(Export *e, const char *s, size_t n) {
+    size_t start = 0, i = 0;
+    while (i < n) {
+        if (s[i] == '"') {
+            for (i++; i < n && s[i] != '"'; i++) if (s[i] == '\\') i++;
+            i++;
+            continue;
+        }
+        if (isdigit((unsigned char)s[i])) {
+            // The exponent of a number is not a word.
+            while (i < n && (isalnum((unsigned char)s[i]) || strchr(".+-", s[i]))) i++;
+            continue;
+        }
+        size_t word = i + (s[i] == '-' || s[i] == '+');
+        size_t end = word;
+        while (end < n && isalpha((unsigned char)s[end])) end++;
+        if (end == word) { i++; continue; }
+        size_t len = end - word;
+        bool known = word == i && ((len == 4 && (!memcmp(s + i, "true", 4) || !memcmp(s + i, "null", 4))) ||
+                                   (len == 5 && !memcmp(s + i, "false", 5)));
+        if (!known) {
+            if (!write_bytes(e, s + start, i - start) || !put(e, "null")) return false;
+            start = end;
+        }
+        i = end;
+    }
+    return write_bytes(e, s + start, n - start);
+}
+
+// The SQL for a value with Base64 in place of the binary data inside it, or
+// NULL if there is none. DuckDB itself writes binary data as escaped text.
+static char *json_binary(duckdb_logical_type type, const char *value, int depth, bool *failed) {
+    char *sql = NULL;
+    duckdb_type id = duckdb_get_type_id(type);
+    if (id == DUCKDB_TYPE_BLOB) {
+        if (asprintf(&sql, "system.main.to_base64(%s)", value) < 0) goto fail;
+    } else if (id == DUCKDB_TYPE_LIST || id == DUCKDB_TYPE_ARRAY) {
+        duckdb_logical_type child = id == DUCKDB_TYPE_LIST ? duckdb_list_type_child_type(type) : duckdb_array_type_child_type(type);
+        char name[24];
+        snprintf(name, sizeof(name), "pond_v%d", depth);
+        char *inner = json_binary(child, name, depth + 1, failed);
+        duckdb_destroy_logical_type(&child);
+        if (inner && asprintf(&sql, "system.main.list_transform(%s, lambda %s: %s)", value, name, inner) < 0) sql = NULL, *failed = true;
+        free(inner);
+    } else if (id == DUCKDB_TYPE_MAP) {
+        char name[24], key[64], item[64];
+        snprintf(name, sizeof(name), "pond_v%d", depth);
+        snprintf(key, sizeof(key), "system.main.struct_extract(%s, 'key')", name);
+        snprintf(item, sizeof(item), "system.main.struct_extract(%s, 'value')", name);
+        duckdb_logical_type k = duckdb_map_type_key_type(type), v = duckdb_map_type_value_type(type);
+        char *a = json_binary(k, key, depth + 1, failed), *b = json_binary(v, item, depth + 1, failed);
+        duckdb_destroy_logical_type(&k);
+        duckdb_destroy_logical_type(&v);
+        if ((a || b) && asprintf(&sql, "system.main.map_from_entries(system.main.list_transform(system.main.map_entries(%s), "
+                "lambda %s: system.main.struct_pack(key := %s, value := %s)))", value, name, a ? a : key, b ? b : item) < 0) sql = NULL, *failed = true;
+        free(a);
+        free(b);
+    } else if (id == DUCKDB_TYPE_STRUCT) {
+        idx_t count = duckdb_struct_type_child_count(type);
+        char *fields = strdup("");
+        bool changed = false, unnamed = false;
+        for (idx_t i = 0; fields && i < count; i++) {
+            char *name = duckdb_struct_type_child_name(type, i), *label = name ? name_sql(name) : NULL;
+            unnamed = !name || !*name;
+            duckdb_free(name);
+            char *access = NULL, *next = NULL;
+            if (!label || asprintf(&access, "system.main.struct_extract_at(%s, %" PRIu64 ")", value, i + 1) < 0) access = NULL;
+            duckdb_logical_type child = duckdb_struct_type_child_type(type, i);
+            char *inner = access ? json_binary(child, access, depth, failed) : NULL;
+            duckdb_destroy_logical_type(&child);
+            changed |= inner != NULL;
+            if (!access || asprintf(&next, "%s%s%s%s%s", fields, i ? ", " : "", unnamed ? "" : label,
+                                    unnamed ? "" : " := ", inner ? inner : access) < 0) next = NULL;
+            free(label);
+            free(access);
+            free(inner);
+            free(fields);
+            fields = next;
+        }
+        if (!fields) goto fail;
+        if (changed && asprintf(&sql, "CASE WHEN %s IS NULL THEN NULL ELSE system.main.%s(%s) END",
+                                value, unnamed ? "row" : "struct_pack", fields) < 0) sql = NULL, *failed = true;
+        free(fields);
+    }
+    return sql;
+fail:
+    *failed = true;
+    return NULL;
+}
+
+static bool json_column(Export *e, Column *c, uint64_t col) {
+    char position[24];
+    snprintf(position, sizeof(position), "#%" PRIu64, col + 1);
+    bool failed = false;
+    duckdb_logical_type type = duckdb_column_logical_type(&e->page, col);
+    char *binary = json_binary(type, position, 0, &failed);
+    duckdb_destroy_logical_type(&type);
+    if (!failed && asprintf(&c->value, "system.main.to_json(%s)::VARCHAR", binary ? binary : position) < 0) c->value = NULL;
+    free(binary);
+    return c->value || failure(e, "Out of memory");
+}
+
 static bool sql_columns(Export *e, bool definition) {
     for (size_t i = 0; i < e->count; ++i) {
         Column *c = e->fields + i;
@@ -576,6 +714,8 @@ static bool row(Export *e, idx_t at, bool header, bool measure) {
                 if (index + e->header >= 1048576) return failure(e, "Excel supports at most 1,048,576 rows per sheet");
                 if (!put(e, "<row>")) return false;
                 break;
+            case JSON: if (!put(e, index ? ",\n\t{" : "\n\t{")) return false; break;
+            case NDJSON: if (!put(e, "{")) return false; break;
             default: return failure(e, "Unknown output format");
         }
     }
@@ -592,7 +732,7 @@ static bool row(Export *e, idx_t at, bool header, bool measure) {
                 len = duckdb_string_t_length(c->data[at]);
             }
         }
-        if (s && e->format != SQL && (header || !is_number(c->kind)) && memchr(s, 0, len))
+        if (s && e->format != SQL && !is_json(e) && (header || !is_number(c->kind)) && memchr(s, 0, len))
             return failure(e, "This value contains a NUL byte. Export as Parquet or SQL.");
         duckdb_type kind = header ? DUCKDB_TYPE_VARCHAR : c->kind;
         switch (e->format) {
@@ -608,6 +748,10 @@ static bool row(Export *e, idx_t at, bool header, bool measure) {
                 if ((i && !put(e, ", ")) || !sql_value(e, c, s, len)) return false;
                 break;
             case XML: if (!xml_column(e, c, s, len)) return false; break;
+            case JSON: case NDJSON:
+                if ((i && !put(e, ",")) || !put(e, c->key) || !put(e, ":") ||
+                    !(s ? json_value(e, s, len) : put(e, "null"))) return false;
+                break;
             case XLSX: if (!excel_cell(e, kind, s, len)) return false; break;
             case MARKDOWN:
                 if (i && !measure && !put(e, " | ")) return false;
@@ -625,6 +769,8 @@ static bool row(Export *e, idx_t at, bool header, bool measure) {
         case XLSX: return put(e, "</row>");
         case XML: return put(e, "  </") && put(e, e->second) && put(e, ">\n");
         case MARKDOWN: return put(e, " |\n");
+        case JSON: return put(e, "}");
+        case NDJSON: return put(e, "}\n");
         default: return true;
     }
 }
@@ -633,6 +779,7 @@ static bool begin_text(Export *e) {
     if (e->format == XML)
         return put(e, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<") && put(e, e->option) && put(e, ">\n");
     if (e->format == SQL) return sql_header(e);
+    if (is_json(e)) return e->format == NDJSON || put(e, "[");
     if (e->format == XLSX && !excel_begin(e)) return false;
     if (!e->header) return true;
     if (!row(e, 0, true, false)) return false;
@@ -651,6 +798,7 @@ static bool end_text(Export *e) {
         case XLSX: ok = put(e, "</sheetData></worksheet>"); break;
         case XML: ok = put(e, "</") && put(e, e->option) && put(e, ">"); break;
         case SQL: ok = !atomic_load(&e->written) || put(e, ";\n\n"); break;
+        case JSON: ok = put(e, atomic_load(&e->written) ? "\n]\n" : "]\n"); break;
         default: break;
     }
     return ok;
@@ -672,14 +820,19 @@ static bool describe(Export *e) {
         c->kind = duckdb_column_type(&e->page, col);
         c->width = 3;
         if (!c->name || !c->type) return failure(e, "Missing column metadata");
-        c->key = e->format == XML ? xml_name(c->name) : strdup(duckdb_column_name(&e->page, col));
+        const char *key = duckdb_column_name(&e->page, col);
+        c->key = e->format == XML ? xml_name(c->name) : is_json(e) ? json_key(key) : strdup(key);
         if (!c->key) return failure(e, "Out of memory");
+        if (is_json(e) && !json_column(e, c, col)) return false;
     }
     return true;
 }
 
 static void free_fields(Export *e) {
-    if (e->fields) for (size_t i = 0; i < e->count; ++i) free(e->fields[i].key);
+    if (e->fields) for (size_t i = 0; i < e->count; ++i) {
+        free(e->fields[i].key);
+        free(e->fields[i].value);
+    }
     free(e->fields);
     e->fields = NULL;
 }
@@ -724,13 +877,18 @@ static bool stream_result(Export *e) {
         for (size_t i = 0; i < e->count && !projected; ++i)
             if (pond_nested_type(e->fields[i].type)) projected = e->count;
     }
+    size_t written = 0;
+    if (is_json(e)) {
+        projected = e->count;
+        for (size_t i = 0; i < e->count; ++i) written += strlen(e->fields[i].value) + 1;
+    }
     const size_t each = POND_CELL_SQL_BYTES;
     const size_t size = strlen(source);
-    if (size > SIZE_MAX - 128 || projected > (SIZE_MAX - size - 128) / each) {
+    if (size > SIZE_MAX - 128 - written || projected > (SIZE_MAX - size - 128 - written) / each) {
         free(source);
         return failure(e, "Export projection is too large");
     }
-    const size_t cap = size + 128 + projected * each;
+    const size_t cap = size + 128 + written + projected * each;
     char *sql = malloc(cap);
     if (!sql) {
         free(source);
@@ -743,8 +901,10 @@ static bool stream_result(Export *e) {
         for (size_t i = 0; i < projected; ++i) {
             unsigned long long col = (e->column_count ? e->columns[i] : i) + 1;
             bool json = e->format == CLIPBOARD && pond_nested_type(e->fields[i].type);
-            int len = snprintf(sql + at, each, json ? "%s" POND_JSON_CELL : "%s#%llu::VARCHAR", i ? "," : "", col);
-            if (len < 0 || (size_t)len >= each) {
+            const char *value = e->fields[i].value;
+            int len = value ? snprintf(sql + at, cap - at, "%s%s", i ? "," : "", value)
+                : snprintf(sql + at, each, json ? "%s" POND_JSON_CELL : "%s#%llu::VARCHAR", i ? "," : "", col);
+            if (len < 0 || (size_t)len >= (value ? cap - at : each)) {
                 free(sql);
                 free(source);
                 return failure(e, "Invalid export column");
@@ -959,7 +1119,7 @@ static bool validate(Export *e) {
             if (e->row_count && e->rows[e->row_count - 1] >= INT64_MAX)
                 return failure(e, "Invalid row selection");
             break;
-        case TSV: case MARKDOWN: break;
+        case TSV: case MARKDOWN: case JSON: case NDJSON: break;
         default: return failure(e, "Unsupported export format");
     }
     return true;
@@ -1046,7 +1206,7 @@ uint64_t pond_export_prepare(uint64_t grid, const char *format, const char *path
     if (!e) return 0;
     e->grid = grid;
     e->source = pond_result_conn(grid);
-    static const char *formats[] = {"csv", "tsv", "xlsx", "sql", "xml", "md", "parquet", "clipboard"};
+    static const char *formats[] = {"csv", "tsv", "xlsx", "sql", "xml", "md", "parquet", "json", "ndjson", "clipboard"};
     for (e->format = CSV; e->format < INVALID; ++e->format)
         if (!strcmp(format, formats[e->format])) break;
     e->path = strdup(path);

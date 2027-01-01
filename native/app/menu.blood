@@ -534,7 +534,7 @@ priv fn source_menu(s: State) -> Vec<MenuItem> {
         ] } else { [menu_command("compare", "Add to Comparison", file_msg(.AddComparison { key: key.clone() }))] }
         items.push(MenuItem { key: "comparison", label: "Comparison", items: move compare })
         let formats: Vec<MenuItem> = []
-        for kind in ["csv", "tsv", "xlsx", "parquet", "md", "xml", "sql"] {
+        for kind in ["csv", "tsv", "xlsx", "parquet", "json", "ndjson", "sql", "xml", "md"] {
             if kind == format { continue }
             formats.push(menu_command(kind, std.text.upper(kind), .Convert { qualified: table.clone(), format: kind.clone() }))
         }

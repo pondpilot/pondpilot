@@ -128,7 +128,7 @@ The suite registry in [procedures.mjs](procedures.mjs) owns the case IDs, input 
 | --- | --- |
 | `linux` | Ledger import, joins, rollback, chart, comparison, versions, manual reconnect and restart. Cancelled overwrite and process death have independent recovery runs. |
 | `sql` | Classifiers, statement and selection boundaries, neighboring writes, transaction rollback, errors, permissions and the resulting catalogs and files. |
-| `formats` | Seven export formats, four Parquet codecs, all 91 conversion choices, retries, options and saved previews. Independent readers open the output. |
+| `formats` | Nine export formats, four Parquet codecs, all 117 conversion choices, retries, options and saved previews. Independent readers open the output. |
 | `grid` | Typed cells, duplicate columns, range transitions, sorting, filtering, paging, copy and result lifetimes. |
 | `sources` | File, folder, workbook and database selection, registration, conflict resolution and refresh. |
 | `readers` | Signed and bundled library provenance, missing libraries, recovery and actual reads. |
