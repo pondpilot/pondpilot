@@ -5,14 +5,14 @@ namespace pond
 @derive(Copy, Eq)
 priv enum AppIcon {
     AlertCircle, AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowsDiff, ArrowsMaximize,
-    ArrowsMinimize, ArrowsSort, Bolt, Books, Brackets, BrandDatabricks, BrandMysql, BrandSnowflake, Bug, Calendar,
-    ChartArea, ChartBar, ChartDots, ChartLine, ChartPie, ChartStacked, Check, ChevronDown, ChevronLeft,
-    ChevronRight, Clipboard, Clock, Close, Cloud, Code, Compare, Copy, Database, DatabasePlus, Digits, Dots,
-    Download, Enter, External, File, FileCsv, FileImport, FilePlus, FileXls, Filter, Folder, FolderPlus, Function,
-    GitCompare, GitHub, History, Horizontal, Json, Jump, Key, Keyboard, Layers, Letters, Link, List, ListCheck, Map,
-    MapOff, Minus, Moon, Number, Pencil, Play, Plus, Question, Refresh, RemoveTabs, Restore, Rows, Save, Schema,
-    Search, Selector, Server, Settings, Share, SidebarClose, SidebarOpen, Snowflake, Stack, Table, TableAlias, Tag,
-    Trash, Upload, Vertical, Wand
+    ArrowsMinimize, ArrowsSort, Bolt, Books, Brackets, BrandBigquery, BrandDatabricks, BrandMysql, BrandSnowflake,
+    Bug, Calendar, ChartArea, ChartBar, ChartDots, ChartLine, ChartPie, ChartStacked, Check, ChevronDown,
+    ChevronLeft, ChevronRight, Clipboard, Clock, Close, Cloud, Code, Compare, Copy, Database, DatabasePlus, Digits,
+    Dots, Download, Enter, External, File, FileCsv, FileImport, FilePlus, FileXls, Filter, Folder, FolderPlus,
+    Function, GitCompare, GitHub, History, Horizontal, Json, Jump, Key, Keyboard, Layers, Letters, Link, List,
+    ListCheck, Map, MapOff, Minus, Moon, Number, Pencil, Play, Plus, Question, Refresh, RemoveTabs, Restore, Rows,
+    Save, Schema, Search, Selector, Server, Settings, Share, SidebarClose, SidebarOpen, Snowflake, Stack, Table,
+    TableAlias, Tag, Trash, Upload, Vertical, Wand
 }
 
 priv fn icon_strokes(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: IconPlace, icon: AppIcon) {
@@ -128,6 +128,24 @@ priv fn icon_strokes(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: Icon
         .Brackets => {
             icon_path(mut ctx, pen, k, [(8.0, 4.0), (5.0, 4.0), (5.0, 20.0), (8.0, 20.0)])
             icon_path(mut ctx, pen, k, [(16.0, 4.0), (19.0, 4.0), (19.0, 20.0), (16.0, 20.0)])
+        }
+        .BrandBigquery => {
+            icon_path(mut ctx, pen, k, [(15.78, 21.0), (8.5, 21.0)])
+            icon_path(mut ctx, pen, k, [(6.55, 19.84), (2.28, 13.09)])
+            icon_path(mut ctx, pen, k, [(2.28, 10.91), (6.55, 4.16)])
+            icon_path(mut ctx, pen, k, [(8.5, 3.0), (15.78, 3.0)])
+            icon_path(mut ctx, pen, k, [(17.73, 4.16), (21.71, 10.91)])
+            icon_path(mut ctx, pen, k, [(21.71, 13.16), (17.73, 19.91), (17.73, 19.87)])
+            icon_path(mut ctx, pen, k, [(14.0, 14.0), (16.0, 16.0)])
+            icon_curves(mut ctx, pen, k, [(17.73, 19.88, 17.43, 20.4, 16.91, 20.7), (16.91, 20.7, 16.39, 21.0, 15.78, 21.0),
+                (8.5, 21.0, 7.89, 21.0, 7.37, 20.69), (7.37, 20.69, 6.84, 20.38, 6.55, 19.84),
+                (2.28, 13.09, 2.0, 12.58, 2.0, 12.0), (2.0, 12.0, 2.0, 11.42, 2.28, 10.91),
+                (6.55, 4.16, 6.84, 3.62, 7.37, 3.31), (7.37, 3.31, 7.89, 3.0, 8.5, 3.0), (15.78, 3.0, 16.4, 3.01, 16.91, 3.31),
+                (16.91, 3.31, 17.43, 3.62, 17.73, 4.16), (21.71, 10.91, 22.0, 11.43, 22.0, 12.03),
+                (22.0, 12.03, 22.0, 12.63, 21.71, 13.16), (8.0, 11.5, 8.0, 12.95, 9.03, 13.97),
+                (9.03, 13.97, 10.05, 15.0, 11.5, 15.0), (11.5, 15.0, 12.95, 15.0, 13.97, 13.97),
+                (13.97, 13.97, 15.0, 12.95, 15.0, 11.5), (15.0, 11.5, 15.0, 10.05, 13.97, 9.03),
+                (13.97, 9.03, 12.95, 8.0, 11.5, 8.0), (11.5, 8.0, 10.05, 8.0, 9.03, 9.03), (9.03, 9.03, 8.0, 10.05, 8.0, 11.5)])
         }
         .BrandDatabricks => {
             icon_path(mut ctx, pen, k, [(3.0, 17.0), (12.0, 22.0), (21.0, 17.0), (21.0, 14.0), (12.0, 19.0), (3.0, 14.0),

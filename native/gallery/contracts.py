@@ -187,6 +187,7 @@ DESKTOP = {
     "remote-mssql": heading("SQL Server"),
     "remote-snowflake": heading("Snowflake"),
     "remote-databricks": heading("Databricks"),
+    "remote-bigquery": heading("BigQuery"),
     "remove-source": button("Remove"),
     "report": field("Description"),
     "restore": button("Restore"),

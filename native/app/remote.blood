@@ -118,7 +118,7 @@ priv fn remote_alert(mut r: RemoteState, text: str, failed: bool) {
 
 priv fn remote_error(code: u32, kind: str) -> str {
     match code {
-        2 => "Access denied. Check your credentials and permissions."
+        2 => if kind == "bigquery" { "Google refused this login. Sign in again, or check the permissions for the project." } else { "Access denied. Check your credentials and permissions." }
         3 => if kind == "quack" {
             "Quack request failed. Check the address and confirm the server supports Quack protocol 3."
         } else { "Cannot reach the server. Check the endpoint and network." }
@@ -142,6 +142,7 @@ priv fn remote_error(code: u32, kind: str) -> str {
         19 => "Your ${vault_title()} has no credentials for this connection. Enter them again."
         21 => if kind == "databricks" { "There is no catalog with this name, or you may not use it." }
             else if kind == "snowflake" { "There is no database with this name, or your role may not use it." }
+            else if kind == "bigquery" { "There is no project or dataset with this name, or you may not use it." }
             else { "The server has no database with this name." }
         22 => "The server does not support encryption. Turn it off only for a network that you trust."
         23 => "The server requires an encrypted connection."
@@ -150,7 +151,8 @@ priv fn remote_error(code: u32, kind: str) -> str {
         26 => "Snowflake asks for a second factor. Use a programmatic access token instead of the password."
         27 => "This warehouse does not exist, or you may not use it."
         29 => "No SQL Server of this name answers on the host. Its Browser service may be off. Then enter the port."
-        28 => "The private key could not be read. It has to be in PKCS #8 format, with the right passphrase."
+        30 => "There is no Google login on this computer. Run gcloud auth application-default login in a terminal, or use a service account."
+        28 => if kind == "bigquery" { "This is not a key file of a service account. Google Cloud offers it as JSON." } else { "The private key could not be read. It has to be in PKCS #8 format, with the right passphrase." }
         _ => if remote_server(kind) { "Connection failed. Check the server, database and user." }
             else { "Connection failed. Check the endpoint, format and credentials." }
     }
@@ -386,6 +388,8 @@ priv fn remote_field(mut r: RemoteState, name: str, value: str) {
         "endpoint" => r.draft.s3_endpoint = value.clone()
         "azure_account" => r.draft.azure_account = value.clone()
         "warehouse" => r.draft.warehouse = value.clone()
+        "dataset" => r.draft.dataset = value.clone()
+        "billing" => r.draft.billing = value.clone()
         "endpoint_type" => {
             r.draft.endpoint_type = value.clone()
             r.draft.auth = if value == "rest" { "none" } else { "sigv4" }
@@ -501,7 +505,7 @@ priv fn remote_update(mut s: State, move action: RemoteAction)
             s.remote.details = true
             if kind == "quack" || kind == "motherduck" { s.remote.draft.auth = "token" }
             if kind == "motherduck" { s.remote.draft.alias = "MotherDuck" }
-            if remote_server(kind) { s.remote.draft.auth = if kind == "databricks" { "token" } else { "password" } }
+            if remote_server(kind) { s.remote.draft.auth = match kind { "databricks" => "token", "bigquery" => "gcloud", _ => "password" } }
             s.remote.draft.remember = s.remote.vault
             s.remote.draft.kind = move kind
         }

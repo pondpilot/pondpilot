@@ -26,6 +26,8 @@ priv struct RemoteSource {
     ca: str = ""
     role: str = ""
     key_file: str = ""
+    dataset: str = ""
+    billing: str = ""
     // The system keeps the credentials of this connection.
     remember: bool = false
 }
@@ -61,6 +63,7 @@ priv fn remote_title(kind: str) -> str {
         "mssql" => "SQL Server"
         "snowflake" => "Snowflake"
         "databricks" => "Databricks"
+        "bigquery" => "BigQuery"
         _ => "Files & URLs"
     }
 }
@@ -448,6 +451,7 @@ priv fn remote_plan(d: RemoteSource, session: bool) -> RemotePlan {
 // user or the encryption there is nothing under the new name.
 priv fn remote_account(d: RemoteSource) -> str {
     if d.auth == "none" { return "" }
+    if d.kind == "bigquery" { return "" }
     if remote_warehouse(d.kind) { return "${warehouse_target(d)}?user=${d.user}&sign-in=${d.auth}${d.key_file}" }
     if remote_server(d.kind) { return "${d.kind}://${d.user}@${server_target(d)[d.kind.len() + 3..]}?encryption=${d.ssl}" }
     std.text.join([d.kind.clone(), d.auth.clone(), remote_target(d), d.warehouse.clone(), d.s3_endpoint.clone()

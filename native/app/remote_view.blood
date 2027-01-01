@@ -378,7 +378,7 @@ priv fn remote_footer(s: State, p: Palette, online: bool, width: f32, mut v: ui.
             "MotherDuck needs a one-time $size download, under its own terms. It then fetches its own component from MotherDuck."
         } else if r.draft.kind == "snowflake" {
             "Snowflake needs a one-time download of $size: an extension of the DuckDB community and a driver of the ADBC project."
-        } else if r.draft.kind is "databricks" | "mssql" { "${remote_title(r.draft.kind)} needs a one-time $size download, an extension of the DuckDB community." }
+        } else if r.draft.kind is "databricks" | "mssql" | "bigquery" { "${remote_title(r.draft.kind)} needs a one-time $size download, an extension of the DuckDB community." }
         else { "${remote_title(r.draft.kind)} needs a one-time $size download from DuckDB." }, p.muted)
     }
     v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>

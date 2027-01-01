@@ -24,6 +24,7 @@ const icons = {
   Bolt: '',
   Books: '',
   Brackets: '',
+  BrandBigquery: 'BrandGoogleBigQuery',
   BrandDatabricks: '',
   BrandMysql: '',
   BrandSnowflake: '',

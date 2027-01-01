@@ -125,6 +125,7 @@ priv fn remote_icon(kind: str) -> AppIcon {
         "mysql" => .BrandMysql
         "snowflake" => .BrandSnowflake
         "databricks" => .BrandDatabricks
+        "bigquery" => .BrandBigquery
         "motherduck" => .Cloud
         "quack" => .Server
         _ => .Database

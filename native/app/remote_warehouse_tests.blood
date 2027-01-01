@@ -116,3 +116,52 @@ test "warehouse forms never show a secret" {
         assert !names.contains("never-") && names.contains("SQL warehouse") && names.contains("Databricks")
     }
 }
+
+test "BigQuery plans name the project and leave the login to the driver" {
+    let d = remote_clean(RemoteSource { kind: "bigquery", auth: "gcloud", database: " my-project-1.Web_Shop ", remember: true })
+    assert d.database == "my-project-1" && d.dataset == "Web_Shop" && d.alias == "web_shop" && !d.remember
+    assert remote_validate(d, RemoteInput {}).is_empty() && remote_account(d).is_empty()
+    let plan = remote_plan(d, false)
+    assert plan.target == "bigquery://bigquery.googleapis.com:443/my-project-1" && plan.storage.is_empty()
+    assert plan.create == "CREATE TEMPORARY SECRET \"pond_remote_web_shop\" IN pondpilot (TYPE bigquery, REFRESH_TOKEN $1, CLIENT_ID $2, CLIENT_SECRET $3)"
+    assert plan.attach == "ATTACH 'project=my-project-1 dataset=Web_Shop' AS \"web_shop\" (TYPE bigquery, SECRET 'pond_remote_web_shop', READ_ONLY, HIDDEN true)"
+    d.auth = "key"
+    d.key_file = "/keys/it's.json"
+    d.billing = "payer-9"
+    let key = remote_plan(remote_clean(d), false)
+    assert key.create.contains("(TYPE bigquery, SERVICE_ACCOUNT_JSON $1)") && key.storage == "/keys/it's.json" && key.attach.contains("billing_project=payer-9'")
+    d.auth = "gcloud"
+    d.billing = "my-project-1"
+    let same = remote_clean(d)
+    assert same.key_file.is_empty() && !remote_plan(same, false).attach.contains("billing")
+    // Every server kind before this one typed its credentials.
+    let fresh = State {}
+    assert remote_clean(RemoteSource { kind: "bigquery", auth: "password", database: "a-b" }).auth == "gcloud" && fresh.remotes.is_empty()
+}
+
+test "BigQuery settings cannot carry another option into the connection" {
+    let good = RemoteSource { kind: "bigquery", auth: "gcloud", database: "my-project", alias: "shop" }
+    assert remote_validate(remote_clean(good), RemoteInput {}).is_empty()
+    assert remote_validate(remote_clean(RemoteSource { database: "example.com:legacy", ..good.clone() }), RemoteInput {}).is_empty()
+    for text in ["", "my project", "a api_endpoint=http://evil", "a'b", "-a", "a:b", "a.b:c d", "a=b"] {
+        assert !remote_validate(remote_clean(RemoteSource { database: text.clone(), ..good.clone() }), RemoteInput {}).is_empty()
+        if text.is_empty() { continue }
+        assert !remote_validate(remote_clean(RemoteSource { dataset: text.clone(), ..good.clone() }), RemoteInput {}).is_empty() || text == "-a"
+        assert !remote_validate(remote_clean(RemoteSource { billing: text.clone(), ..good.clone() }), RemoteInput {}).is_empty()
+    }
+    assert remote_validate(remote_clean(RemoteSource { auth: "key", key_file: "key.json", ..good.clone() }), RemoteInput {}).contains("full path")
+    assert remote_error(30, "bigquery").contains("gcloud auth application-default login") && remote_error(28, "bigquery").contains("JSON")
+}
+
+test "the BigQuery form says where the login comes from and what reading costs" {
+    let scene = ui.Scene.new<Msg>(900.0, 1000.0)
+    let shell = ui.FakeShell {}
+    for auth in ["gcloud", "key"] {
+        let s = State { remote: RemoteState { open: true, details: true, vault: true, draft: RemoteSource { kind: "bigquery", auth: auth.clone(), database: "my-project" } } }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v => remote_view(state, palette(false), mut v) })
+        let names = std.text.from_utf8_slice(scene.a11y.curr.name_bytes())?
+        assert names.contains("Dataset (optional)") && names.contains("Google charges") && !names.contains("Save in your")
+        assert names.contains("Key file") == (auth == "key") && names.contains("gcloud auth") == (auth == "gcloud")
+    }
+}
