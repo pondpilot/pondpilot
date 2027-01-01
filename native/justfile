@@ -59,7 +59,7 @@ test-remote: duck
 test-motherduck token database: duck
     bash tests/motherduck.sh {{quote(token)}} {{quote(database)}}
 
-# Starts Postgres and MySQL in Docker. See tests/databases.sh for using others.
+# Starts Postgres, MySQL and SQL Server in Docker. See tests/databases.sh for using others.
 test-databases: duck
     bash tests/databases.sh
 

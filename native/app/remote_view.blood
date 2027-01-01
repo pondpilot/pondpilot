@@ -169,25 +169,27 @@ priv fn remote_remember(mut v: ui.View<Msg>, r: RemoteState, p: Palette) {
 priv fn server_form(r: RemoteState, p: Palette, mut v: ui.View<Msg>) {
     let d = r.draft
     let postgres = d.kind == "postgres"
+    let mssql = d.kind == "mssql"
     v.row("paste", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        remote_button(mut v, "url", "Paste connection URL", p, .PasteUrl)
+        remote_button(mut v, "url", if mssql { "Paste connection string" } else { "Paste connection URL" }, p, .PasteUrl)
         remote_hint(mut v, "about", "Fills in everything, also the password.", p.muted)
     }
     v.row("address", ui.Box { gap: 10.0 }) { mut v =>
-        remote_field_view(mut v, p, RemoteLabel { key: "host", title: "Host" }, "db.example.com", d.host)
+        remote_field_view(mut v, p, RemoteLabel { key: "host", title: "Host" }, if mssql { "db.example.com or HOST\\INSTANCE" } else { "db.example.com" }, d.host)
         v.col("narrow", ui.Box { w: .Fixed { pt: 92.0 } }) { mut v =>
-            remote_field_view(mut v, p, RemoteLabel { key: "port", title: "Port" }, server_port(RemoteSource { kind: d.kind.clone() }), d.port)
+            remote_field_view(mut v, p, RemoteLabel { key: "port", title: "Port" },
+                if server_instance(d).is_empty() { server_port(RemoteSource { kind: d.kind.clone() }) } else { "Automatic" }, d.port)
         }
     }
-    remote_field_view(mut v, p, RemoteLabel { key: "database", title: if postgres { "Database" } else { "Database (optional)" } },
-        if postgres { "Name of the database" } else { "Leave empty for all databases" }, d.database)
+    remote_field_view(mut v, p, RemoteLabel { key: "database", title: if postgres || mssql { "Database" } else { "Database (optional)" } },
+        if postgres || mssql { "Name of the database" } else { "Leave empty for all databases" }, d.database)
     remote_field_view(mut v, p, RemoteLabel { key: "user", title: "User" }, "Name of the user", d.user)
     v.col("encryption", ui.Box { gap: 5.0 }) { mut v =>
         remote_caption(mut v, "label", "Encryption", p)
         let chosen = server_ssl(d)
         v.row("ssl", ui.Box { gap: 5.0 }) { mut v =>
             remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "off", title: "Off" })
-            if postgres { remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "require", title: "Required" }) }
+            if postgres || mssql { remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "require", title: "Required" }) }
             else { remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "prefer", title: "If available" }) }
             remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "verify", title: "Required and verified" })
         }
@@ -200,7 +202,7 @@ priv fn server_form(r: RemoteState, p: Palette, mut v: ui.View<Msg>) {
             _ => "Encrypted, and the certificate has to match the host."
         }, if risky { p.gold } else { p.muted })
     }
-    if server_ssl(d) == "verify" {
+    if server_ssl(d) == "verify" && !mssql {
         remote_field_view(mut v, p, RemoteLabel { key: "ca", title: "Certificate file of the authority (optional)" }, "Defaults to the ones of your system", d.ca)
     }
     remote_secret_view(mut v, r, p, "secret", "Password", r.input.secret)
@@ -376,7 +378,7 @@ priv fn remote_footer(s: State, p: Palette, online: bool, width: f32, mut v: ui.
             "MotherDuck needs a one-time $size download, under its own terms. It then fetches its own component from MotherDuck."
         } else if r.draft.kind == "snowflake" {
             "Snowflake needs a one-time download of $size: an extension of the DuckDB community and a driver of the ADBC project."
-        } else if r.draft.kind == "databricks" { "Databricks needs a one-time $size download, an extension of the DuckDB community." }
+        } else if r.draft.kind is "databricks" | "mssql" { "${remote_title(r.draft.kind)} needs a one-time $size download, an extension of the DuckDB community." }
         else { "${remote_title(r.draft.kind)} needs a one-time $size download from DuckDB." }, p.muted)
     }
     v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>

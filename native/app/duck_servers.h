@@ -81,15 +81,16 @@ bool pond_server_add(uint64_t id, const char *alias, const char *target) {
     return true;
 }
 
+// Port 0 stands for any. The client looks up that of a named SQL Server.
 static bool same_peer(const struct sockaddr_storage *peer, const struct Server *s) {
     for (const struct addrinfo *a = s->addresses; a; a = a->ai_next) {
         if (a->ai_family != peer->ss_family) continue;
         if (a->ai_family == AF_INET) {
             const struct sockaddr_in *x = (const void *)a->ai_addr, *y = (const void *)peer;
-            if (x->sin_port == y->sin_port && x->sin_addr.s_addr == y->sin_addr.s_addr) return true;
+            if ((!x->sin_port || x->sin_port == y->sin_port) && x->sin_addr.s_addr == y->sin_addr.s_addr) return true;
         } else if (a->ai_family == AF_INET6) {
             const struct sockaddr_in6 *x = (const void *)a->ai_addr, *y = (const void *)peer;
-            if (x->sin6_port == y->sin6_port && !memcmp(&x->sin6_addr, &y->sin6_addr, sizeof(x->sin6_addr))) return true;
+            if ((!x->sin6_port || x->sin6_port == y->sin6_port) && !memcmp(&x->sin6_addr, &y->sin6_addr, sizeof(x->sin6_addr))) return true;
         }
     }
     return false;

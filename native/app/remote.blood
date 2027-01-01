@@ -125,7 +125,9 @@ priv fn remote_error(code: u32, kind: str) -> str {
         4 => "Connection timed out. Check the server and try again."
         5 => "That name or database is already attached."
         6 | 13 => "${remote_title(kind)} support could not load. Remove it under Extensions in Settings, then connect again to download it."
-        7 => if kind is "postgres" | "mysql" {
+        7 => if kind == "mssql" {
+            "The certificate of the server could not be verified. Many servers have one of their own. Choose Required to go on without the check."
+        } else if kind is "postgres" | "mysql" {
             "The certificate of the server could not be verified. Many services have their own authority: download its certificate file and enter it here."
         } else { "TLS verification failed. Check the certificate and host name." }
         8 => "File missing or unreadable. Check the path and format."
@@ -147,6 +149,7 @@ priv fn remote_error(code: u32, kind: str) -> str {
         25 => "Snowflake has no account with this name."
         26 => "Snowflake asks for a second factor. Use a programmatic access token instead of the password."
         27 => "This warehouse does not exist, or you may not use it."
+        29 => "No SQL Server of this name answers on the host. Its Browser service may be off. Then enter the port."
         28 => "The private key could not be read. It has to be in PKCS #8 format, with the right passphrase."
         _ => if remote_server(kind) { "Connection failed. Check the server, database and user." }
             else { "Connection failed. Check the endpoint, format and credentials." }
@@ -392,7 +395,7 @@ priv fn remote_field(mut r: RemoteState, name: str, value: str) {
         "region" => r.draft.aws_region = value.clone()
         "service" => r.draft.aws_service = value.clone()
         "storage" => r.draft.storage = value.clone()
-        "ssl" => if r.draft.kind is "postgres" | "mysql" { r.draft.ssl = value.clone() } else { r.draft.disable_ssl = value == "off" }
+        "ssl" => if r.draft.kind is "postgres" | "mysql" | "mssql" { r.draft.ssl = value.clone() } else { r.draft.disable_ssl = value == "off" }
         // Plain text to one server says nothing about the next one.
         "host" => { r.draft.host = value.clone(); r.draft.ssl = "" }
         "port" => r.draft.port = value.clone()
