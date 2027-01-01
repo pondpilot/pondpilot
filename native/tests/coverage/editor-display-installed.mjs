@@ -33,6 +33,7 @@ const initial = {
   severity: 2,
   disabled: ['LINT_AM_004'],
   lines: 8,
+  live: true,
 };
 const changed = {
   ...initial,

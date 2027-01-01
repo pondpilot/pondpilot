@@ -740,7 +740,9 @@ priv fn cmp_summary(s: State, c: ComparisonConfig, p: Palette, st: ComparisonSta
         let slot = v.measure_text(label, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 20.0
         let available = width - slot - 28.0
         let font = ui.Font.sized(12.0, ui.FACE_REGULAR)
-        let caption = if filtered { result.clone() } else if v.measure_text(detail, font) <= available { detail.clone() } else { base.clone() }
+        // Leave room for a filter beside the text.
+        let caption = if filtered && v.measure_text(base, font) + 200.0 > available { result.clone() }
+            else if !filtered && v.measure_text(detail, font) <= available { detail.clone() } else { base.clone() }
         let taken = if filtered { v.measure_text(caption, font) + 12.0 } else { available }
         grid_label(mut v, "timing", caption, taken, 18.0, p.muted, font, false)
         v.describe(0, detail)

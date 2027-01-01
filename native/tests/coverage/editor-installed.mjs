@@ -213,7 +213,7 @@ const inputs = {
   ),
   [rich]: script(
     paste('-- preface\n' + fragment + '\n-- outside'),
-    focus('ctrl+Home Down shift+End', { wait: `${Array.from(fragment).length} selected` }),
+    focus('ctrl+Home Down shift+End', { wait: `Ln 2, Col ${Array.from(fragment).length + 1}` }),
     key('F1'),
     paste('syntax highlighting', 'Search editor commands'),
     { op: 'copy', key: 'Return', rich: true, ...frame },

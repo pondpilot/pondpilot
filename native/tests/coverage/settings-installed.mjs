@@ -49,7 +49,7 @@ const sqlite = '^(Download|Remove) SQLite support$';
 const archive = 'queries.zip';
 const defaultPrefs = {
   font_size: 14, font_weight: 400, wrap: true, minimap: false, high_contrast: false, format_on_run: false,
-  run_current: false, lint: true, severity: 2, disabled: ['LINT_AM_004'], lines: 8,
+  run_current: false, lint: true, severity: 2, disabled: ['LINT_AM_004'], lines: 8, live: true,
 };
 
 // The web fixture is also checked by the inventory source pin. Read its

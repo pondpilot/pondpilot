@@ -42,6 +42,7 @@ const prefs = {
   severity: 2,
   disabled: ['LINT_AM_004'],
   lines: 8,
+  live: true,
 };
 
 function trace(id) {

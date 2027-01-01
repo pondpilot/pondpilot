@@ -186,7 +186,10 @@ class CompareApp(GridApp):
         until("visible " + panel, ready, timeout=60 if panel == "result" else 12)
         # Debounced persistence follows the first painted frame. Wait for its
         # own workspace image, not a copy assembled from accessible labels.
-        if panel != "menu":
+        # A dialog covers the label, so wait for the file itself.
+        if panel == "confirm":
+            until("saved comparison", lambda: time.time() - (FOLDER / "workspace.json").stat().st_mtime > 0.8)
+        elif panel != "menu":
             self.find("Saved locally")
         ui = self.observe()
         if panel == "editor":
