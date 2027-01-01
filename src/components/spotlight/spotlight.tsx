@@ -21,7 +21,7 @@ import { useOsModifierIcon } from '@hooks/use-os-modifier-icon';
 import { Group, Text } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { Spotlight } from '@mantine/spotlight';
-import { APP_DOCS_URL, APP_OPEN_ISSUES_URL } from '@models/app-urls';
+import { APP_DESKTOP_DOWNLOAD_URL, APP_DOCS_URL, APP_OPEN_ISSUES_URL } from '@models/app-urls';
 import { SYSTEM_DATABASE_NAME } from '@models/data-source';
 import { useAppStore, useProtectedViews } from '@store/app-store';
 import {
@@ -32,6 +32,7 @@ import {
   IconFilePlus,
   IconFolderPlus,
   IconDatabasePlus,
+  IconDeviceDesktopDown,
   IconSettings,
   IconFileSad,
   IconBooks,
@@ -593,6 +594,14 @@ export const SpotlightMenu = () => {
       icon: <IconBooks size={20} className={ICON_CLASSES} />,
       handler: () => {
         window.open(APP_DOCS_URL, '_blank', 'noopener,noreferrer');
+      },
+    },
+    {
+      id: 'desktop-app',
+      label: 'Get the Desktop App',
+      icon: <IconDeviceDesktopDown size={20} className={ICON_CLASSES} />,
+      handler: () => {
+        window.open(APP_DESKTOP_DOWNLOAD_URL, '_blank', 'noopener,noreferrer');
       },
     },
     {

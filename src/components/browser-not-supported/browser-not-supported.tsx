@@ -1,4 +1,5 @@
 import { BackgroundImage, Box, Center, Image, Stack, Text, Title } from '@mantine/core';
+import { APP_DESKTOP_DOWNLOAD_URL } from '@models/app-urls';
 import { setAppLoadState } from '@store/app-store';
 import { setDataTestId } from '@utils/test-id';
 import { useEffect } from 'react';
@@ -38,7 +39,11 @@ export const BrowserNotSupported = () => {
               Unsupported Browser
             </Title>
             <Text size="md" ta="center">
-              We’re sorry, but you have to use Chrome or Edge to use PondPilot.
+              We’re sorry, but you have to use Chrome or Edge to use PondPilot. Or get{' '}
+              <a href={APP_DESKTOP_DOWNLOAD_URL} className="text-blue-500">
+                the desktop app
+              </a>{' '}
+              for macOS and Linux.
             </Text>
           </Stack>
           <Stack align="center" className="mt-8" gap={16}>

@@ -73,6 +73,10 @@ PondPilot is a blazing-fast, lightweight, 100% client-side AI-enabled data explo
 
 ## 🚀 Getting Started
 
+### Using the Desktop App
+
+There is a native app for macOS (Apple Silicon) and Linux (x86-64), currently a preview. It uses all processor cores and connects to Postgres, MySQL, SQL Server, Snowflake, Databricks and BigQuery. Get it at [pondpilot.io/download](https://pondpilot.io/download/), or read more about it in [native/README.md](native/README.md).
+
 ### Using the Web App
 
 The easiest way to use PondPilot is through the hosted web app:

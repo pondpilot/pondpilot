@@ -16,6 +16,7 @@ import { useOsModifierIcon } from '@hooks/use-os-modifier-icon';
 import { Button, Group, Stack, Text, Title } from '@mantine/core';
 import { modals } from '@mantine/modals';
 import { spotlight } from '@mantine/spotlight';
+import { APP_DESKTOP_DOWNLOAD_URL } from '@models/app-urls';
 import {
   IconChevronRight,
   IconDatabasePlus,
@@ -127,6 +128,13 @@ export const StartGuide = () => {
           ...WHATS_NEW_MODAL_OPTIONS,
           children: <WhatsNewModal onClose={() => modals.close(modalId)} />,
         });
+      },
+    },
+    {
+      key: 'desktop-app',
+      label: 'Get the Desktop App',
+      onClick: () => {
+        window.open(APP_DESKTOP_DOWNLOAD_URL, '_blank', 'noopener,noreferrer');
       },
     },
   ];
