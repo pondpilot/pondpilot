@@ -126,7 +126,7 @@ priv fn agent_tools() -> Vec<AgentTool> {
 
         AgentTool { name: "add_data", about: "Links files and folders. Also imports .sql, .prql and .zip files as scripts.", fields: [agent_field("paths", "strings", "Absolute paths.", true)] }
         AgentTool { name: "install_support", about: "Downloads what PondPilot needs for PRQL scripts, SQLite files or a kind of connection. Tools say so when it is missing.", fields: [
-            agent_field("name", "string", "What to support.", true, "prql sqlite postgres mysql iceberg ducklake motherduck quack"), wait.clone() ] }
+            agent_field("name", "string", "What to support.", true, "prql sqlite postgres mysql snowflake snowflake_driver databricks iceberg ducklake motherduck quack"), wait.clone() ] }
         AgentTool { name: "rename_data", about: "Gives a linked file another name for queries.", fields: [
             agent_field("name", "string", "The current name, from get_workspace.", true), agent_field("new_name", "string", "The new name.", true) ] }
         AgentTool { name: "remove_data", about: "Removes linked files or folders from PondPilot. The files on the disk stay.", fields: [agent_field("names", "strings", "Names of files, or paths of folders, from get_workspace.", true)] }

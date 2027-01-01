@@ -21,6 +21,14 @@ const char *pond_authorities(uint64_t id);
 bool pond_server_add(uint64_t id, const char *alias, const char *target);
 void pond_server_remove(uint64_t id, const char *alias);
 void pond_server_cut(uint64_t id, const char *alias);
+int pond_server_reach(uint64_t id, const char *alias, bool (*stopped)(const void *), const void *data);
+// Work that ignores a cancellation finishes on its own thread. That thread has
+// to report its end. pond_leave ends the process if there still is one.
+void pond_orphan(void *(*finish)(void *), void *data);
+void pond_orphan_done(void);
+void pond_leave(uint32_t code);
+// A cancelled query that did not end. Close its handle and use another one.
+bool pond_stuck(uint64_t id);
 // Extensions that don't ship with the app. Download the archive at the URL
 // (kind 0) to the partial file (kind 1), then install it.
 // MotherDuck's extension downloads and loads another one. Wait up to 20

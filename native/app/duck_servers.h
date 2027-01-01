@@ -8,12 +8,17 @@
 bool pond_server_add(uint64_t id, const char *alias, const char *target) { (void)id; (void)alias; (void)target; return true; }
 void pond_server_remove(uint64_t id, const char *alias) { (void)id; (void)alias; }
 void pond_server_cut(uint64_t id, const char *alias) { (void)id; (void)alias; }
+int pond_server_reach(uint64_t id, const char *alias, bool (*stopped)(const void *), const void *data) {
+    (void)id; (void)alias; (void)stopped; (void)data;
+    return 1;
+}
 static void cut_servers(Query *q) { (void)q; }
 static void free_servers(Workspace *w) { (void)w; }
 #else
 #include <dirent.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 
 struct Server {
@@ -103,6 +108,47 @@ static void cut(const struct Server *s) {
     if (files) closedir(files);
 }
 
+#define POND_REACH_WITHIN 8000
+
+static int reach(const struct addrinfo *a, bool (*stopped)(const void *), const void *data) {
+    const int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    if (fd < 0) return 0;
+    int result = 0;
+    if (!fcntl(fd, F_SETFL, O_NONBLOCK) && (!connect(fd, a->ai_addr, a->ai_addrlen) || errno == EINPROGRESS)) {
+        struct pollfd wait = { .fd = fd, .events = POLLOUT };
+        for (int waited = 0; !result && waited < POND_REACH_WITHIN && !stopped(data); waited += 100) {
+            if (poll(&wait, 1, 100) < 1) continue;
+            int error = 0;
+            socklen_t size = sizeof(error);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) || error) break;
+            result = 1;
+        }
+    }
+    close(fd);
+    return result;
+}
+
+// Snowflake's driver tries an address for minutes and can't be interrupted. So
+// look first whether anything answers there. Returns 1 if so, 0 if not and -1
+// for an unknown name. Behind a proxy only the driver can tell.
+int pond_server_reach(uint64_t id, const char *alias, bool (*stopped)(const void *), const void *data) {
+    static const char *const proxies[] = {"https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"};
+    for (size_t i = 0; i < sizeof(proxies) / sizeof(*proxies); i++) {
+        const char *proxy = getenv(proxies[i]);
+        if (proxy && *proxy) return 1;
+    }
+    Workspace *w = ((Query *)(uintptr_t)id)->workspace;
+    // Only the thread that added this entry removes it.
+    pthread_mutex_lock(&w->registry);
+    struct Server *s = w->servers;
+    while (s && strcmp(s->alias, alias)) s = s->next;
+    pthread_mutex_unlock(&w->registry);
+    if (!s || !s->addresses) return -1;
+    int result = 0;
+    for (const struct addrinfo *a = s->addresses; a && !result && !stopped(data); a = a->ai_next) result = reach(a, stopped, data);
+    return result;
+}
+
 void pond_server_cut(uint64_t id, const char *alias) {
     Workspace *w = ((Query *)(uintptr_t)id)->workspace;
     pthread_mutex_lock(&w->registry);
@@ -131,6 +177,26 @@ static uint64_t milliseconds(void) {
 // A cancelled query that still runs after this long waits for a server.
 #define POND_CUT_AFTER 2000
 #define POND_CUT_ON_CLOSE 300
+
+// A client that even ignores this is left to itself. Its thread ends in the
+// background, and the app neither waits for it nor exits through it.
+#define POND_GIVE_UP_AFTER 3000
+static atomic_uint orphans;
+
+void pond_orphan(void *(*finish)(void *), void *data) {
+    pthread_t thread;
+    atomic_fetch_add(&orphans, 1);
+    // Without a thread it stays around until the process ends.
+    if (!pthread_create(&thread, NULL, finish, data)) pthread_detach(thread);
+}
+
+void pond_orphan_done(void) { atomic_fetch_sub(&orphans, 1); }
+
+void pond_leave(uint32_t code) {
+    if (!atomic_load(&orphans)) return;
+    fflush(NULL);
+    _exit((int)code);
+}
 
 static void cut_when_due(Query *q) {
     if (!q->workspace->servers || milliseconds() < q->cut_at) return;

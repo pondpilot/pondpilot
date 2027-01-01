@@ -63,6 +63,8 @@ priv extern service Duck {
     fn wait(id: u64) = "pond_wait"
     fn cancel(id: u64) = "pond_cancel"
     fn close(id: u64) = "pond_close"
+    fn stuck(id: u64) -> bool = "pond_stuck"
+    fn leave(code: u32) = "pond_leave"
     fn progress(id: u64) -> u64 = "pond_progress"
     fn count(id: u64, kind: u32) -> u64 = "pond_count"
     fn read(id: u64, kind: u32, row: u64, col: u64, mut dst: [u8]) -> i64 = "pond_read"
@@ -310,6 +312,24 @@ priv fn scroll_rows(mut g: Grid, delta: i64, visible: u64) needs { Duck, std.sys
     }
 }
 
+// A cancelled query still waits for a server that can't be interrupted. Leave
+// it to end on its own, and give the tab a new session.
+priv fn grid_abandon(mut g: Grid) needs { Duck } {
+    Duck.close(g.id)
+    g.id = 0
+    g.streaming = false
+    g.handoff = false
+    g.view.early = .None
+    g.view.own = .None
+    if g.job != "summary" { grid_arrive(mut g) }
+    g.busy = false
+    g.retry = .None
+    g.rows.clear()
+    g.headers.clear()
+    g.total = 0
+    g.error = "Query cancelled. The server did not answer, so this tab has a new session, without its temporary tables."
+}
+
 priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
     if !g.busy { return }
     // Keep the first page stable for a complete UI turn. An immediate
@@ -317,6 +337,7 @@ priv fn poll(mut g: Grid) needs { Duck, std.sys.Clock } {
     // Parked tabs are polled too, and wait/cancel/close release directly.
     if g.handoff { Duck.resume(g.id); g.handoff = false }
     if !Duck.ready(g.id) {
+        if Duck.stuck(g.id) { grid_abandon(mut g); return }
         g.progress = Duck.progress(g.id)
         if !g.view.long && std.sys.Clock.now().saturating_sub(g.started) >= GRID_PATIENCE { g.view.long = true }
         // A filter shows its first matches while DuckDB counts the others. The

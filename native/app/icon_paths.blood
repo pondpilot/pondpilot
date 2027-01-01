@@ -5,13 +5,14 @@ namespace pond
 @derive(Copy, Eq)
 priv enum AppIcon {
     AlertCircle, AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowsDiff, ArrowsMaximize,
-    ArrowsMinimize, ArrowsSort, Bolt, Books, Brackets, Bug, Calendar, ChartArea, ChartBar, ChartDots, ChartLine,
-    ChartPie, ChartStacked, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Clock, Close, Cloud, Code,
-    Compare, Copy, Database, DatabasePlus, Digits, Dots, Download, Enter, External, File, FileCsv, FileImport,
-    FilePlus, FileXls, Filter, Folder, FolderPlus, Function, GitCompare, GitHub, History, Horizontal, Json, Jump,
-    Key, Keyboard, Layers, Letters, Link, List, ListCheck, Map, MapOff, Minus, Moon, Number, Pencil, Play, Plus,
-    Question, Refresh, RemoveTabs, Restore, Rows, Save, Schema, Search, Selector, Server, Settings, Share,
-    SidebarClose, SidebarOpen, Snowflake, Stack, Table, TableAlias, Tag, Trash, Upload, Vertical, Wand
+    ArrowsMinimize, ArrowsSort, Bolt, Books, Brackets, BrandDatabricks, BrandMysql, BrandSnowflake, Bug, Calendar,
+    ChartArea, ChartBar, ChartDots, ChartLine, ChartPie, ChartStacked, Check, ChevronDown, ChevronLeft,
+    ChevronRight, Clipboard, Clock, Close, Cloud, Code, Compare, Copy, Database, DatabasePlus, Digits, Dots,
+    Download, Enter, External, File, FileCsv, FileImport, FilePlus, FileXls, Filter, Folder, FolderPlus, Function,
+    GitCompare, GitHub, History, Horizontal, Json, Jump, Key, Keyboard, Layers, Letters, Link, List, ListCheck, Map,
+    MapOff, Minus, Moon, Number, Pencil, Play, Plus, Question, Refresh, RemoveTabs, Restore, Rows, Save, Schema,
+    Search, Selector, Server, Settings, Share, SidebarClose, SidebarOpen, Snowflake, Stack, Table, TableAlias, Tag,
+    Trash, Upload, Vertical, Wand
 }
 
 priv fn icon_strokes(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: IconPlace, icon: AppIcon) {
@@ -127,6 +128,32 @@ priv fn icon_strokes(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, k: Icon
         .Brackets => {
             icon_path(mut ctx, pen, k, [(8.0, 4.0), (5.0, 4.0), (5.0, 20.0), (8.0, 20.0)])
             icon_path(mut ctx, pen, k, [(16.0, 4.0), (19.0, 4.0), (19.0, 20.0), (16.0, 20.0)])
+        }
+        .BrandDatabricks => {
+            icon_path(mut ctx, pen, k, [(3.0, 17.0), (12.0, 22.0), (21.0, 17.0), (21.0, 14.0), (12.0, 19.0), (3.0, 14.0),
+                (3.0, 11.0), (12.0, 16.0), (21.0, 11.0), (21.0, 8.0), (12.0, 13.0), (3.0, 8.0), (12.0, 3.0), (17.42, 6.01)])
+        }
+        .BrandMysql => {
+            icon_path(mut ctx, pen, k, [(7.0, 4.0), (8.0, 4.0)])
+            icon_path(mut ctx, pen, k, [(8.85, 7.0), (9.15, 7.0)])
+            icon_curves(mut ctx, pen, k, [(13.0, 21.0, 11.85, 20.15, 10.62, 18.42), (10.62, 18.42, 9.39, 16.69, 9.0, 15.0),
+                (9.0, 15.0, 8.6, 15.63, 8.0, 16.29), (8.0, 16.29, 7.41, 16.95, 7.0, 17.0),
+                (7.0, 17.0, 5.96, 16.23, 6.22, 14.43), (6.22, 14.43, 6.48, 12.62, 7.0, 11.0),
+                (7.0, 11.0, 5.8, 9.95, 5.16, 9.04), (5.16, 9.04, 4.53, 8.13, 4.5, 7.0), (4.5, 7.0, 2.18, 4.34, 3.39, 3.36),
+                (3.39, 3.36, 4.6, 2.38, 7.0, 4.0), (8.0, 4.0, 13.89, 4.73, 14.71, 8.65),
+                (14.71, 8.65, 15.54, 12.58, 17.0, 15.5), (17.0, 15.5, 18.69, 15.94, 19.86, 16.98),
+                (19.86, 16.98, 21.03, 18.01, 22.0, 19.0), (22.0, 19.0, 20.48, 18.84, 19.74, 18.8),
+                (19.74, 18.8, 18.99, 18.76, 18.5, 19.0), (18.5, 19.0, 18.9, 20.19, 19.91, 20.82),
+                (19.91, 20.82, 20.92, 21.44, 22.0, 22.0)])
+        }
+        .BrandSnowflake => {
+            icon_path(mut ctx, pen, k, [(14.0, 21.0), (14.0, 15.5), (18.5, 18.0)])
+            icon_path(mut ctx, pen, k, [(10.0, 21.0), (10.0, 15.5), (5.5, 18.0)])
+            icon_path(mut ctx, pen, k, [(3.5, 14.5), (8.0, 12.0), (3.5, 9.5)])
+            icon_path(mut ctx, pen, k, [(20.5, 9.5), (16.0, 12.0), (20.5, 14.5)])
+            icon_path(mut ctx, pen, k, [(10.0, 3.0), (10.0, 8.5), (5.5, 6.0)])
+            icon_path(mut ctx, pen, k, [(14.0, 3.0), (14.0, 8.5), (18.5, 6.0)])
+            icon_path(mut ctx, pen, k, [(12.0, 11.0), (13.0, 12.0), (12.0, 13.0), (11.0, 12.0), (12.0, 11.0)])
         }
         .Bug => {
             icon_path(mut ctx, pen, k, [(9.0, 9.0), (9.0, 8.0)])

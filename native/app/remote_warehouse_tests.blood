@@ -1,0 +1,118 @@
+namespace pond
+
+priv fn snowflake_sample() -> RemoteSource {
+    remote_clean(RemoteSource { kind: "snowflake", host: "MyOrg-Account", user: "reader", database: "Shop", auth: "password", remember: true })
+}
+
+priv fn databricks_sample() -> RemoteSource {
+    remote_clean(RemoteSource { kind: "databricks", host: "dbc-1.cloud.databricks.com", warehouse: "abc123", database: "main", auth: "token", remember: true })
+}
+
+test "warehouse addresses accept what people copy" {
+    for text in ["myorg-account", " https://myorg-account.snowflakecomputing.com/ ", "MyOrg-Account.SnowflakeComputing.com", "https://app.snowflake.com/myorg/account/#/homepage"] {
+        assert warehouse_host("snowflake", text) == "myorg-account"
+    }
+    assert warehouse_host("snowflake", "xy12345.eu-central-1") == "xy12345.eu-central-1"
+    for text in ["dbc-1.cloud.databricks.com", "https://dbc-1.cloud.databricks.com/?o=123", "https://dbc-1.cloud.databricks.com/sql/warehouses/abc"] {
+        assert warehouse_host("databricks", text) == "dbc-1.cloud.databricks.com"
+    }
+    for text in ["abc123", "/sql/1.0/warehouses/abc123", "https://dbc-1.cloud.databricks.com/sql/warehouses/abc123?o=1"] { assert warehouse_id(text) == "abc123" }
+}
+
+test "warehouse plans bind every secret" {
+    let d = snowflake_sample()
+    let input = RemoteInput { id: "client'id", secret: "pa'ss" }
+    assert remote_validate(d, input).is_empty() && d.alias == "shop"
+    let plan = remote_plan(d, false, false)
+    assert plan.target == "snowflake://myorg-account.snowflakecomputing.com:443/Shop"
+    assert plan.create == "CREATE TEMPORARY SECRET \"pond_remote_shop\" IN pondpilot (TYPE snowflake, ACCOUNT 'myorg-account', USER 'reader', DATABASE 'Shop', PASSWORD $1)"
+    assert plan.attach == "ATTACH '' AS \"shop\" (TYPE snowflake, SECRET 'pond_remote_shop', READ_ONLY, HIDDEN true, enable_pushdown true)"
+    d.auth = "key"
+    d.key_file = "/keys/it's.p8"
+    d.warehouse = "WH"
+    d.role = "READER"
+    let key = remote_plan(remote_clean(d), false, false)
+    assert key.create.contains("WAREHOUSE 'WH', ROLE 'READER', AUTH_TYPE 'key_pair', PRIVATE_KEY_FILE '/keys/it''s.p8', PRIVATE_KEY_PASSWORD $1")
+    d.auth = "browser"
+    let sso = remote_clean(d)
+    assert !sso.remember && sso.key_file.is_empty() && remote_plan(sso, false, false).create.contains("AUTH_TYPE 'ext_browser'")
+    assert remote_validate(sso, RemoteInput {}).is_empty()
+
+    let lake = databricks_sample()
+    assert remote_validate(lake, input).is_empty()
+    let token = remote_plan(lake, false, false)
+    assert token.target == "databricks://dbc-1.cloud.databricks.com:443/main"
+    assert token.create.contains("HOST 'https://dbc-1.cloud.databricks.com', WAREHOUSE_ID 'abc123', CATALOG 'main', TOKEN $1")
+    lake.auth = "service"
+    assert remote_plan(remote_clean(lake), false, false).create.contains("CLIENT_ID $1, CLIENT_SECRET $2")
+    for made in [plan, key, token] { assert !made.create.contains("pa'ss") && !made.create.contains("client'id") }
+    // Plain HTTP is only for an emulator on this computer.
+    lake.host = "localhost:8080"
+    assert remote_plan(remote_clean(lake), false, false).create.contains("HOST 'http://localhost:8080'")
+}
+
+test "warehouse settings explain what is missing" {
+    let d = RemoteSource { kind: "snowflake", auth: "password" }
+    let input = RemoteInput {}
+    assert remote_validate(remote_clean(d), input).contains("account")
+    for host in ["my account", "a'c", "x..y", ".x", "a@b"] {
+        d.host = host.clone()
+        assert remote_validate(remote_clean(d), input).contains("account")
+    }
+    d.host = "myorg-account"
+    assert remote_validate(remote_clean(d), input).contains("user")
+    d.user = "reader"
+    assert remote_validate(remote_clean(d), input).contains("database")
+    d.database = "SHOP"
+    assert remote_validate(remote_clean(d), input).contains("token") && remote_validate(remote_clean(d), input, true).is_empty()
+    d.auth = "key"
+    d.key_file = "key.p8"
+    assert remote_validate(remote_clean(d), input).contains("full path")
+    let lake = RemoteSource { kind: "databricks", host: "dbc-1.cloud.databricks.com", auth: "service" }
+    assert remote_validate(remote_clean(lake), input).contains("SQL warehouse")
+    lake.warehouse = "a'b"
+    assert remote_validate(remote_clean(lake), input).contains("SQL warehouse")
+    lake.warehouse = "abc"
+    assert remote_validate(remote_clean(lake), input).contains("catalog")
+    lake.database = "main"
+    assert remote_validate(remote_clean(lake), input).contains("client ID")
+    assert remote_validate(remote_clean(lake), RemoteInput { id: "x" }).contains("client secret")
+}
+
+test "warehouse credentials belong to one account, user and way to sign in" {
+    for d in [snowflake_sample(), databricks_sample()] {
+        let r = RemoteState { saved: remote_account(d), draft: d.clone() }
+        assert remote_has_saved(r) && !r.saved.is_empty()
+        for change in [("host", "other"), ("auth", if d.kind == "snowflake" { "key" } else { "service" }), ("database", "other")] {
+            let next = RemoteState { saved: r.saved.clone(), draft: d.clone() }
+            remote_field(mut next, change.0, change.1)
+            assert !remote_has_saved(next)
+        }
+    }
+}
+
+test "warehouse downloads come in parts and continue on their own" {
+    let r = RemoteState { draft: snowflake_sample() }
+    remote_expect(mut r, [RemotePart { name: "snowflake", bytes: 10 }, RemotePart { name: "snowflake_driver", bytes: 20 }])
+    assert r.download == 30 && r.part == "snowflake" && r.part_bytes == 10
+    remote_expect(mut r, [RemotePart { name: "snowflake_driver", bytes: 20 }])
+    assert r.download == 20 && r.part == "snowflake_driver"
+    remote_expect(mut r, [])
+    assert r.download == 0 && r.part.is_empty()
+    assert plugin_limit(PluginJob { name: "databricks", total: 100 }) == 400 && plugin_limit(PluginJob { name: "snowflake_driver", total: 100 }) == 100
+    assert remote_patience(databricks_sample(), "test") > remote_patience(snowflake_sample(), "test")
+}
+
+test "warehouse forms never show a secret" {
+    let scene = ui.Scene.new<Msg>(900.0, 1000.0)
+    let shell = ui.FakeShell {}
+    for auth in ["token", "service"] {
+        let d = databricks_sample()
+        d.auth = auth.clone()
+        let s = State { remote: RemoteState { open: true, details: true, vault: true, draft: move d, input: RemoteInput { id: "never-id", secret: "never-secret" } } }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v => remote_view(state, palette(false), mut v) })
+        let names = std.text.from_utf8_slice(scene.a11y.curr.name_bytes())?
+        assert !names.contains("never-") && names.contains("SQL warehouse") && names.contains("Databricks")
+    }
+}

@@ -1,0 +1,200 @@
+namespace pond
+
+// Snowflake and Databricks. Their extensions come from the DuckDB community.
+// Both only speak HTTPS, except to an emulator on this computer.
+priv fn remote_warehouse(kind: str) -> bool { kind is "snowflake" | "databricks" }
+
+// People copy the address bar. Keep what names the account or workspace.
+priv fn warehouse_host(kind: str, value: str) -> str {
+    let text = value.trim()
+    let scheme = text.find("://") ?? text.len()
+    if scheme < text.len() { text = text[scheme + 3..].clone() }
+    if kind == "snowflake" && flowscope.lower(text).starts_with("app.snowflake.com/") {
+        let parts = text.split("/")
+        if parts.len() > 2 && !parts[2].is_empty() { return flowscope.lower("${parts[1]}-${parts[2]}") }
+    }
+    text = text[..text.find("/") ?? text.len()].clone()
+    text = text[..text.find("?") ?? text.len()].clone()
+    if kind == "snowflake" {
+        text = flowscope.lower(text)
+        return std.text.strip_suffix(text, ".snowflakecomputing.com") ?? text
+    }
+    move text
+}
+
+// The page of a warehouse, its "HTTP path" and its plain ID all work.
+priv fn warehouse_id(value: str) -> str {
+    let text = value.trim()
+    text = text[..text.find("?") ?? text.len()].clone()
+    let parts = text.split("/")
+    for i in 0..parts.len() { if parts[i] == "warehouses" && i + 1 < parts.len() { return parts[i + 1].clone() } }
+    move text
+}
+
+priv fn warehouse_clean(source: RemoteSource) -> RemoteSource {
+    let snowflake = source.kind == "snowflake"
+    let d = RemoteSource {
+        kind: source.kind.clone(), auth: source.auth.clone(), note: source.note.trim(), host: warehouse_host(source.kind, source.host)
+        database: source.database.trim(), warehouse: if snowflake { source.warehouse.trim() } else { warehouse_id(source.warehouse) }
+    }
+    if !(if snowflake { d.auth is "password" | "key" | "browser" } else { d.auth is "token" | "service" }) {
+        d.auth = if snowflake { "password" } else { "token" }
+    }
+    if snowflake {
+        d.user = source.user.trim()
+        d.role = source.role.trim()
+        if d.auth == "key" { d.key_file = source.key_file.trim() }
+    }
+    d.remember = source.remember && d.auth != "browser"
+    d.alias = if source.alias.trim().is_empty() { server_suggest_alias(d) } else { source.alias.trim() }
+    move d
+}
+
+priv fn warehouse_account_valid(host: str) -> bool {
+    if remote_local(host) { return remote_host_valid(host) }
+    remote_word(host, true) && !host.contains("..") && !host.starts_with(".") && !host.ends_with(".")
+}
+
+priv fn warehouse_validate(d: RemoteSource, input: RemoteInput, saved: bool) -> str {
+    let snowflake = d.kind == "snowflake"
+    if d.host.is_empty() { return if snowflake { "Enter the account, such as myorg-account." } else { "Enter the host name of the workspace." } }
+    if !(if snowflake { warehouse_account_valid(d.host) } else { remote_host_valid(d.host) }) {
+        return if snowflake { "Check the account. It looks like myorg-account or xy12345.eu-central-1." } else { "Check the host name of the workspace." }
+    }
+    if snowflake && d.user.is_empty() { return "Enter the user name." }
+    if !snowflake && d.warehouse.is_empty() { return "Enter the SQL warehouse. You find it under Connection details." }
+    if !snowflake && !remote_word(d.warehouse, false) { return "Check the SQL warehouse. Use its ID or its HTTP path." }
+    if d.database.is_empty() { return if snowflake { "Enter the database name." } else { "Enter the catalog name." } }
+    if d.auth == "key" && !d.key_file.starts_with("/") { return "Enter the full path of the private key file." }
+    for value in [d.user.clone(), d.role.clone(), d.warehouse.clone(), d.database.clone(), d.key_file.clone(), input.id.clone(), input.secret.clone()] {
+        if !remote_printable(value) { return "The fields cannot contain line breaks or control characters." }
+    }
+    if saved || d.auth is "key" | "browser" { return "" }
+    if d.auth == "service" && input.id.trim().is_empty() { return "Enter the client ID." }
+    if input.secret.trim().is_empty() {
+        return if d.auth == "service" { "Enter the client secret." } else if snowflake { "Enter the password or token." } else { "Enter the access token." }
+    }
+    ""
+}
+
+// The driver resolves the host from here, to see whether anything answers.
+priv fn warehouse_target(d: RemoteSource) -> str {
+    let host = if d.kind == "snowflake" && !remote_local(d.host) { "${d.host}.snowflakecomputing.com" } else { d.host.clone() }
+    let port = if host.contains(":") { "" } else { ":443" }
+    "${d.kind}://$host$port/${d.database}"
+}
+
+priv fn warehouse_plan(d: RemoteSource) -> RemotePlan {
+    let name = "pond_remote_${d.alias}"
+    let secret = "TYPE ${d.kind}"
+    let options = "TYPE ${d.kind}, SECRET ${remote_literal(name)}, READ_ONLY, HIDDEN true"
+    if d.kind == "snowflake" {
+        if remote_local(d.host) {
+            let colon = d.host.find(":") ?? d.host.len()
+            let port = if colon < d.host.len() { d.host[colon + 1..].clone() } else { "80" }
+            secret.push(", ACCOUNT 'test', HOST ${remote_literal(d.host[..colon].clone())}, PORT $port, PROTOCOL 'http'")
+        } else { secret.push(", ACCOUNT ${remote_literal(d.host)}") }
+        secret.push(", USER ${remote_literal(d.user)}, DATABASE ${remote_literal(d.database)}")
+        if !d.warehouse.is_empty() { secret.push(", WAREHOUSE ${remote_literal(d.warehouse)}") }
+        if !d.role.is_empty() { secret.push(", ROLE ${remote_literal(d.role)}") }
+        match d.auth {
+            "browser" => secret.push(", AUTH_TYPE 'ext_browser'")
+            "key" => secret.push(", AUTH_TYPE 'key_pair', PRIVATE_KEY_FILE ${remote_literal(d.key_file)}, PRIVATE_KEY_PASSWORD $1")
+            _ => secret.push(", PASSWORD $1")
+        }
+        // Without this, every query downloads the whole table.
+        options.push(", enable_pushdown true")
+    } else {
+        let host = if remote_local(d.host) { "http://${d.host}" } else { "https://${d.host}" }
+        secret.push(", HOST ${remote_literal(host)}, WAREHOUSE_ID ${remote_literal(d.warehouse)}, CATALOG ${remote_literal(d.database)}")
+        secret.push(if d.auth == "service" { ", CLIENT_ID $1, CLIENT_SECRET $2" } else { ", TOKEN $1" })
+    }
+    RemotePlan { kind: d.kind.clone(), target: warehouse_target(d)
+        create: "CREATE TEMPORARY SECRET ${sql_name(name)} IN pondpilot ($secret)"
+        attach: "ATTACH '' AS ${sql_name(d.alias)} ($options)" }
+}
+
+// Everything that a connector has to download, in order.
+priv struct RemotePart { name: str, bytes: u64 }
+
+priv fn remote_parts(kind: str) -> Vec<RemotePart> needs { Duck } {
+    let parts: Vec<RemotePart> = []
+    if kind == "file" { return move parts }
+    let names: Vec<str> = [remote_plugin(kind)]
+    if kind == "snowflake" { names.push(SNOWFLAKE_DRIVER.clone()) }
+    for name in names {
+        let bytes = plugin_bytes(name)
+        if bytes > 0 { parts.push(RemotePart { name: name.clone(), bytes }) }
+    }
+    move parts
+}
+
+priv fn remote_expect(mut r: RemoteState, parts: [RemotePart]) {
+    r.download = 0
+    r.part = if parts.is_empty() { "" } else { parts[0].name.clone() }
+    r.part_bytes = if parts.is_empty() { 0 } else { parts[0].bytes }
+    for part in parts { r.download += part.bytes }
+}
+
+// Signing in needs the user, and a stopped warehouse first has to start.
+priv fn remote_patience(d: RemoteSource, op: str) -> u64 {
+    let seconds: u64 = match d.kind {
+        "databricks" => 600
+        "snowflake" => if d.auth == "browser" { 180 } else { 90 }
+        _ => if op == "test" && !remote_server(d.kind) { 10 } else { 30 }
+    }
+    seconds * 1000000000
+}
+
+priv fn warehouse_form(r: RemoteState, p: Palette, mut v: ui.View<Msg>) {
+    let d = r.draft
+    let snowflake = d.kind == "snowflake"
+    if snowflake {
+        remote_field_view(mut v, p, RemoteLabel { key: "host", title: "Account" }, "myorg-account, or the address of its page", d.host)
+    } else {
+        remote_field_view(mut v, p, RemoteLabel { key: "host", title: "Workspace host" }, "dbc-a1b2c3d4-e5f6.cloud.databricks.com", d.host)
+        remote_field_view(mut v, p, RemoteLabel { key: "warehouse", title: "SQL warehouse" }, "ID or HTTP path, from Connection details", d.warehouse)
+    }
+    v.col("signin", ui.Box { gap: 5.0 }) { mut v =>
+        remote_caption(mut v, "label", "Sign in with", p)
+        v.row("auth", ui.Box { gap: 5.0 }) { mut v =>
+            if snowflake {
+                remote_option(mut v, p, "auth", d.auth, RemoteLabel { key: "password", title: "Password or token" })
+                remote_option(mut v, p, "auth", d.auth, RemoteLabel { key: "key", title: "Key file" })
+                remote_option(mut v, p, "auth", d.auth, RemoteLabel { key: "browser", title: "Browser (SSO)" })
+            } else {
+                remote_option(mut v, p, "auth", d.auth, RemoteLabel { key: "token", title: "Access token" })
+                remote_option(mut v, p, "auth", d.auth, RemoteLabel { key: "service", title: "Service principal" })
+            }
+        }
+        if snowflake {
+            remote_hint(mut v, "about", match d.auth {
+                "browser" => "Opens your browser. The account needs single sign-on for this."
+                "key" => "A private key in PKCS #8 format, whose public key is set for the user."
+                _ => "Accounts that ask for a second factor need a programmatic access token here."
+            }, p.muted)
+        }
+    }
+    if snowflake { remote_field_view(mut v, p, RemoteLabel { key: "user", title: "User" }, "Name of the user", d.user) }
+    if d.auth == "key" {
+        remote_field_view(mut v, p, RemoteLabel { key: "key_file", title: "Private key file" }, "/home/me/.ssh/snowflake.p8", d.key_file)
+        remote_secret_view(mut v, r, p, "secret", "Passphrase of the key (optional)", r.input.secret)
+    } else if d.auth == "service" {
+        remote_secret_view(mut v, r, p, "id", "Client ID", r.input.id)
+        remote_secret_view(mut v, r, p, "secret", "Client secret", r.input.secret)
+    } else if d.auth != "browser" {
+        remote_secret_view(mut v, r, p, "secret", if snowflake { "Password or token" } else { "Access token" }, r.input.secret)
+    }
+    if d.auth != "browser" { remote_remember(mut v, r, p) }
+    remote_field_view(mut v, p, RemoteLabel { key: "database", title: if snowflake { "Database" } else { "Catalog" } },
+        if snowflake { "Name of the database" } else { "For example main" }, d.database)
+    if snowflake {
+        v.row("compute", ui.Box { gap: 10.0 }) { mut v =>
+            remote_field_view(mut v, p, RemoteLabel { key: "warehouse", title: "Warehouse (optional)" }, "Default of the user", d.warehouse)
+            remote_field_view(mut v, p, RemoteLabel { key: "role", title: "Role (optional)" }, "Default of the user", d.role)
+        }
+    }
+    remote_field_view(mut v, p, RemoteLabel { key: "alias", title: "Name for SQL queries" }, server_suggest_alias(d), d.alias)
+    remote_field_view(mut v, p, RemoteLabel { key: "note", title: "Description (optional)" }, "Saved with the connection", d.note)
+    remote_hint(mut v, "read-only", "PondPilot only reads. Queries run on your ${if snowflake { "warehouse" } else { "SQL warehouse" }}, which ${remote_title(d.kind)} charges for.", p.muted)
+}

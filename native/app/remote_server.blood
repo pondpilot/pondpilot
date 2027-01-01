@@ -1,11 +1,13 @@
 namespace pond
 
-// Database servers: Postgres and MySQL, which also covers MariaDB.
-priv fn remote_server(kind: str) -> bool { kind is "postgres" | "mysql" }
+// Everything that is attached as a server: read-only, hidden from DuckDB's own
+// lists, and with an own list of its tables. Postgres, MySQL (also MariaDB) and
+// the two warehouses.
+priv fn remote_server(kind: str) -> bool { kind is "postgres" | "mysql" || remote_warehouse(kind) }
 
 // The file of DuckDB's extension for a connector.
 priv fn remote_plugin(kind: str) -> str {
-    if remote_server(kind) { "${kind}_scanner" } else { kind.clone() }
+    if kind is "postgres" | "mysql" { "${kind}_scanner" } else { kind.clone() }
 }
 
 priv fn server_port(d: RemoteSource) -> str {

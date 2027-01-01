@@ -168,7 +168,7 @@ typedef struct {
     pthread_t thread;
     _Atomic QueryPhase phase;
     atomic_bool cancelled;
-    uint64_t cut_at; // when a cancelled query stops waiting for its server
+    uint64_t cancelled_at, cut_at; // the second is when it stops waiting for a server
     bool running;
     Operation op;
     char *path, *alias, *sheet, *old_alias, *sql, *filter, *order;
@@ -435,7 +435,7 @@ static char *extension_folder(void) {
 
 static const char *const extensions[] = {
     "httpfs", "avro", "iceberg", "ducklake", "quack", "motherduck", "sqlite_scanner",
-    "postgres_scanner", "mysql_scanner"
+    "postgres_scanner", "mysql_scanner", "snowflake", "databricks"
 };
 #define EXTENSION_COUNT (sizeof(extensions) / sizeof(*extensions))
 #define EXTENSION_PATH "/v2.0.1/" POND_PLATFORM "/%s.duckdb_extension"
@@ -466,8 +466,18 @@ static char *plugin_folder(void) {
 #define PRQL_PATH "/prqlc-0.13.14/prqlc"
 #endif
 
+#if defined(_WIN32)
+#define DRIVER_FILE "libadbc_driver_snowflake.dll"
+#elif defined(__APPLE__)
+#define DRIVER_FILE "libadbc_driver_snowflake.dylib"
+#else
+#define DRIVER_FILE "libadbc_driver_snowflake.so"
+#endif
+
 static char *plugin_path(const char *dir, const char *name) {
     if (!strcmp(name, "prql")) return format("%s" PRQL_PATH, dir);
+    // The extension for Snowflake looks for its driver in its own folder.
+    if (!strcmp(name, "snowflake_driver")) return format("%s/v2.0.1/" POND_PLATFORM "/" DRIVER_FILE, dir);
     return format("%s" EXTENSION_PATH, dir, name);
 }
 
@@ -563,7 +573,7 @@ int64_t pond_plugin_location(const char *name, uint32_t kind, char *dst, size_t 
         if (file && make_folders(file)) text = format("%s.part", file);
         free(file);
     } else if (url) text = format("%s", url);
-    else text = format("https://extensions.duckdb.org" EXTENSION_PATH ".gz", name);
+    else text = format("https://%s.duckdb.org" EXTENSION_PATH ".gz", pond_plugin_community(name) ? "community-extensions" : "extensions", name);
     size_t n = text ? strlen(text) : 0;
     if (text && n <= cap) memcpy(dst, text, n);
     free(text);
@@ -1234,7 +1244,10 @@ void pond_cancel(uint64_t id) {
     Query *q = (Query *)(uintptr_t)id;
     QueryPhase expected = Q_WORKING;
     if (q && q->running && atomic_compare_exchange_strong(&q->phase, &expected, Q_INTERRUPTING)) {
-        if (!atomic_exchange(&q->cancelled, true)) q->cut_at = milliseconds() + POND_CUT_AFTER;
+        if (!atomic_exchange(&q->cancelled, true)) {
+            q->cancelled_at = milliseconds();
+            q->cut_at = q->cancelled_at + POND_CUT_AFTER;
+        }
         duckdb_interrupt(q->conn);
         pond_preview_resume(q->partial, false);
         atomic_store(&q->phase, Q_WORKING);
@@ -1278,12 +1291,8 @@ void pond_wait(uint64_t id) {
     }
 }
 
-void pond_close(uint64_t id) {
-    Query *q = (Query *)(uintptr_t)id;
-    if (!q) return;
-    pond_cancel(id);
-    q->cut_at = milliseconds() + POND_CUT_ON_CLOSE;
-    pond_wait(id);
+static void free_query(Query *q) {
+    const uint64_t id = (uintptr_t)q;
     pond_clear_attachments(id);
     pond_clear_batch(id);
     free_sources(q->skipped);
@@ -1311,6 +1320,35 @@ void pond_close(uint64_t id) {
     duckdb_disconnect(&q->conn);
     release_workspace(q->workspace);
     free(q);
+}
+
+static void *finish_query(void *q) {
+    pond_wait((uintptr_t)q);
+    free_query(q);
+    pond_orphan_done();
+    return NULL;
+}
+
+bool pond_stuck(uint64_t id) {
+    Query *q = (Query *)(uintptr_t)id;
+    return q && q->running && q->cut_at && atomic_load(&q->cancelled) && q->workspace->servers &&
+           milliseconds() > q->cancelled_at + POND_CUT_AFTER + POND_GIVE_UP_AFTER;
+}
+
+void pond_close(uint64_t id) {
+    Query *q = (Query *)(uintptr_t)id;
+    if (!q) return;
+    pond_cancel(id);
+    q->cut_at = milliseconds() + POND_CUT_ON_CLOSE;
+    const uint64_t until = pond_stuck(id) ? 0 : milliseconds() + POND_GIVE_UP_AFTER;
+    if (q->running) pond_preview_resume(q->partial, false);
+    while (q->workspace->servers && !pond_ready(id)) {
+        if (milliseconds() > until) { pond_orphan(finish_query, q); return; }
+        struct timespec delay = { .tv_nsec = 1000000 };
+        nanosleep(&delay, NULL);
+    }
+    pond_wait(id);
+    free_query(q);
 }
 
 bool pond_result_revoked(uint64_t id) {

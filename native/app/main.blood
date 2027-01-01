@@ -454,7 +454,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
             }
             let chosen = action is .Choose { .. } | .Manage { .. }
             remote_update(mut s, move action)
-            if chosen { s.remote.download = if s.remote.draft.kind == "file" { 0 } else { plugin_bytes(remote_plugin(s.remote.draft.kind)) } }
+            if chosen { let parts = remote_parts(s.remote.draft.kind); remote_expect(mut s.remote, parts) }
             if was_open && !s.remote.open { focus_script(mut s, mut cmds) }
         }
         .Plugin { action } => plugin_update(mut s, move action)
@@ -661,7 +661,7 @@ priv fn working(s: State) -> bool {
 }
 
 priv fn grid_news(g: Grid) -> bool needs { Duck } {
-    g.busy && (g.handoff || Duck.ready(g.id) ||
+    g.busy && (g.handoff || Duck.ready(g.id) || Duck.stuck(g.id) ||
         (!g.streaming && g.view.early.is_none() && g.job is "query" | "sort" | "page" && Duck.count(g.id, 14) > 0))
 }
 
@@ -926,36 +926,44 @@ priv fn wait_for_workspace(folder: str) -> u8
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Threads.Live } {
-        let exe = picker_path(std.os.self_path() ?? "")
-        let args = std.os.args()
-        let root = std.sys.state_dir() ?? ""
-        let folder = if root.is_empty() { "" } else { std.path.join(root, "pondpilot") }
-        if !args.is_empty() && args[0] == "mcp" { return agent_serve(folder, args[1..]) }
-        if !private_folder(folder) { return run_workspace("", exe, args, true) }
-        let opening = true
-        loop {
-            let code = std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> u8 {
-                run_workspace(folder, exe, args, opening)
-            }) catch {
-                std.sys.IoError { kind, .. } => {
-                    if !(kind is .WouldBlock) { return run_workspace("", exe, args, opening) }
-                    if opening && !args.is_empty() {
-                        if forward_open(folder, args) { return 0 }
-                        if workspace_available(folder) { continue }
-                    }
-                    let result = wait_for_workspace(folder)
-                    if result != REOPEN { return result }
-                    continue
+        let code = start()
+        // Does not return if a connection that hangs would hold up the exit.
+        Duck.leave(code.to_u32())
+        code
+    }
+}
+
+priv fn start() -> u8
+    needs { std.sys.Threads, std.os.Libc, ui.WindowHost, Duck, DatabaseOpen, PluginInstaller, Exporter, RemoteDriver, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let exe = picker_path(std.os.self_path() ?? "")
+    let args = std.os.args()
+    let root = std.sys.state_dir() ?? ""
+    let folder = if root.is_empty() { "" } else { std.path.join(root, "pondpilot") }
+    if !args.is_empty() && args[0] == "mcp" { return agent_serve(folder, args[1..]) }
+    if !private_folder(folder) { return run_workspace("", exe, args, true) }
+    let opening = true
+    loop {
+        let code = std.sys.Fs.with_lock("$folder/workspace.lock", .ExclusiveNonBlocking, || -> u8 {
+            run_workspace(folder, exe, args, opening)
+        }) catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { return run_workspace("", exe, args, opening) }
+                if opening && !args.is_empty() {
+                    if forward_open(folder, args) { return 0 }
+                    if workspace_available(folder) { continue }
                 }
-            }
-            // The previous owner relinquishes its lock before showing the
-            // takeover screen. It can ask for control back without importing
-            // command-line files a second time or racing the new owner.
-            if code == HANDED_OFF {
                 let result = wait_for_workspace(folder)
                 if result != REOPEN { return result }
-            } else if code != REOPEN { return code }
-            opening = false
+                continue
+            }
         }
+        // The previous owner relinquishes its lock before showing the
+        // takeover screen. It can ask for control back without importing
+        // command-line files a second time or racing the new owner.
+        if code == HANDED_OFF {
+            let result = wait_for_workspace(folder)
+            if result != REOPEN { return result }
+        } else if code != REOPEN { return code }
+        opening = false
     }
 }

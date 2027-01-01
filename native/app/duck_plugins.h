@@ -10,6 +10,8 @@ extern "C" {
 uint64_t pond_plugin_download_bytes(const char *name);
 // NULL for an extension of DuckDB, which all come from one place.
 const char *pond_plugin_url(const char *name);
+// Signed by the DuckDB community instead of DuckDB, and without a fixed size.
+bool pond_plugin_community(const char *name);
 bool pond_plugin_unpack(const char *name, const char *archive, const char *staged);
 // Safe while other sessions run queries, unless nested is set. A nested
 // extension loads another one itself, which DuckDB's own access setting has to
