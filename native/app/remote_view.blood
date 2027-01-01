@@ -60,12 +60,11 @@ priv fn remote_mask(value: str, focus: bool, sel: ui.FieldSelection) -> str {
 // A raw keyboard handler is an unnamed group by default. Give assistive
 // technology a single-line field with an explicit label and a presence flag.
 // No secret or per-keystroke contents enter the declaration or access tree.
-priv fn remote_private_label(mut v: ui.View<Msg>, label: str, present: bool) {
+priv fn remote_private_label(mut v: ui.View<Msg>, label: str, value: str) {
     if v.is_probe || v.open.is_empty() { return }
     let node = v.open[v.open.len() - 1]
     let label_at = v.decl.bytes.len().to_u32()
     std.buf.push_str(mut v.decl.bytes.items, label)
-    let value = if present { "Hidden" } else { "Empty" }
     let value_at = v.decl.bytes.len().to_u32()
     std.buf.push_str(mut v.decl.bytes.items, value)
     ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark {
@@ -77,14 +76,15 @@ priv fn remote_private_label(mut v: ui.View<Msg>, label: str, present: bool) {
 
 priv fn remote_secret_view(mut v: ui.View<Msg>, r: RemoteState, p: Palette, name: str, label: str, value: str) {
     let active = r.focus == name
-    let masked = remote_mask(value, active, r.selection)
+    let kept = value.is_empty() && !active && !remote_typed(r.input) && remote_has_saved(r)
+    let masked = if kept { "Saved in your ${vault_title()}. Type to replace it." } else { remote_mask(value, active, r.selection) }
     v.col(name, ui.Box { gap: 5.0 }) { mut v =>
         remote_caption(mut v, "label", label, p)
         v.decorative()
         v.row("entry", ui.Box { gap: 4.0, align: .Center }) { mut v =>
             v.row("input", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center,
                 style: v.style(remote_input_style(p, active)) }) { mut v =>
-                remote_private_label(mut v, label, !value.is_empty())
+                remote_private_label(mut v, label, if kept { "Saved" } else if value.is_empty() { "Empty" } else { "Hidden" })
                 v.text_box("mask", masked, .Fill, .Hug, v.style(ink(if value.is_empty() { p.muted }
                     else if active && !r.selection.empty() { p.accent } else { p.ink }, 14.0, ui.FACE_REGULAR)))
                 v.decorative()
@@ -154,11 +154,63 @@ priv fn remote_auth_fields(mut v: ui.View<Msg>, r: RemoteState, p: Palette) {
         remote_secret_view(mut v, r, p, "secret", label, r.input.secret)
     }
     if d.auth != "none" {
-        remote_hint(mut v, "session-only", "Credentials stay in this session. Re-enter them after disconnecting.", p.muted)
+        remote_remember(mut v, r, p)
         if d.kind != "quack" && d.kind != "motherduck" {
             remote_hint(mut v, "no-proxy", "Authenticated requests go directly to the server. Proxy routing is disabled.", p.muted)
         }
     }
+}
+
+priv fn remote_remember(mut v: ui.View<Msg>, r: RemoteState, p: Palette) {
+    let on = r.draft.remember
+    if r.vault {
+        toggle_button(mut v, p, "remember", "Save in your ${vault_title()}", on, remote_message(.Field { name: "remember", value: if on { "off" } else { "on" } }))
+    }
+    if !r.vault || !on { remote_hint(mut v, "session-only", "Credentials stay in this session. Re-enter them after disconnecting.", p.muted) }
+}
+
+priv fn server_form(r: RemoteState, p: Palette, mut v: ui.View<Msg>) {
+    let d = r.draft
+    let postgres = d.kind == "postgres"
+    v.row("paste", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        remote_button(mut v, "url", "Paste connection URL", p, .PasteUrl)
+        remote_hint(mut v, "about", "Fills in everything, also the password.", p.muted)
+    }
+    v.row("address", ui.Box { gap: 10.0 }) { mut v =>
+        remote_field_view(mut v, p, RemoteLabel { key: "host", title: "Host" }, "db.example.com", d.host)
+        v.col("narrow", ui.Box { w: .Fixed { pt: 92.0 } }) { mut v =>
+            remote_field_view(mut v, p, RemoteLabel { key: "port", title: "Port" }, server_port(RemoteSource { kind: d.kind.clone() }), d.port)
+        }
+    }
+    remote_field_view(mut v, p, RemoteLabel { key: "database", title: if postgres { "Database" } else { "Database (optional)" } },
+        if postgres { "Name of the database" } else { "Leave empty for all databases" }, d.database)
+    remote_field_view(mut v, p, RemoteLabel { key: "user", title: "User" }, "Name of the user", d.user)
+    v.col("encryption", ui.Box { gap: 5.0 }) { mut v =>
+        remote_caption(mut v, "label", "Encryption", p)
+        let chosen = server_ssl(d)
+        v.row("ssl", ui.Box { gap: 5.0 }) { mut v =>
+            remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "off", title: "Off" })
+            if postgres { remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "require", title: "Required" }) }
+            else { remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "prefer", title: "If available" }) }
+            remote_option(mut v, p, "ssl", chosen, RemoteLabel { key: "verify", title: "Required and verified" })
+        }
+        let local = server_local(d)
+        let risky = !local && chosen is "off" | "prefer"
+        remote_hint(mut v, "about", match chosen {
+            "off" => if local { "Not needed on this computer." } else { "Others on the network can read the data." }
+            "prefer" => "PondPilot can't tell whether the connection is encrypted."
+            "require" => "Encrypted, without checking who answers."
+            _ => "Encrypted, and the certificate has to match the host."
+        }, if risky { p.gold } else { p.muted })
+    }
+    if server_ssl(d) == "verify" {
+        remote_field_view(mut v, p, RemoteLabel { key: "ca", title: "Certificate file of the authority (optional)" }, "Defaults to the ones of your system", d.ca)
+    }
+    remote_secret_view(mut v, r, p, "secret", "Password", r.input.secret)
+    remote_remember(mut v, r, p)
+    remote_field_view(mut v, p, RemoteLabel { key: "alias", title: "Name for SQL queries" }, server_suggest_alias(d), d.alias)
+    remote_field_view(mut v, p, RemoteLabel { key: "note", title: "Description (optional)" }, "Saved with the connection", d.note)
+    remote_hint(mut v, "read-only", "PondPilot only reads from this server.", p.muted)
 }
 
 priv fn remote_proxy_view(mut v: ui.View<Msg>, d: RemoteSource, p: Palette) {
@@ -183,6 +235,7 @@ priv fn remote_proxy_view(mut v: ui.View<Msg>, d: RemoteSource, p: Palette) {
 
 priv fn remote_form(r: RemoteState, p: Palette, width: f32, mut v: ui.View<Msg>) {
     let d = r.draft
+    if remote_server(d.kind) { server_form(r, p, mut v); return }
     let lake = d.kind == "ducklake"
     let ice = d.kind == "iceberg"
     if d.kind == "motherduck" {
@@ -310,6 +363,7 @@ priv fn remote_objects(s: State, p: Palette, width: f32, mut v: ui.View<Msg>) {
 
 priv fn remote_busy_text(r: RemoteState) -> str {
     if r.cancelled { return "Cancelling…" }
+    if r.unlocking { return "Waiting for your ${vault_title()}…" }
     match r.operation {
         "test" => if r.via_proxy { "Testing through your proxy…" } else { "Testing connection…" }
         "refresh" => "Refreshing catalog…"

@@ -57,7 +57,7 @@ priv fn open_object(mut s: State, qualified: str, permanent: bool) needs { Duck,
     }
     let name = s.tables[n].name.clone()
     let path = s.tables[n].path.clone()
-    let sql = "SELECT *\nFROM $qualified"
+    let sql = object_sql(s, qualified)
     let t = document_tab(mut s, path, sql, name)
     t.meta.info.kind = "file"
     t.meta.info.name = name.clone()

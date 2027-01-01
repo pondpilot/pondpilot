@@ -454,7 +454,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>)
             }
             let chosen = action is .Choose { .. } | .Manage { .. }
             remote_update(mut s, move action)
-            if chosen { s.remote.download = if s.remote.draft.kind == "file" { 0 } else { plugin_bytes(s.remote.draft.kind) } }
+            if chosen { s.remote.download = if s.remote.draft.kind == "file" { 0 } else { plugin_bytes(remote_plugin(s.remote.draft.kind)) } }
             if was_open && !s.remote.open { focus_script(mut s, mut cmds) }
         }
         .Plugin { action } => plugin_update(mut s, move action)
@@ -900,6 +900,10 @@ priv fn run_workspace(folder: str, exe: str, args: [str], opening: bool) -> u8
     if !s.folder.is_empty() {
         if !cleanup_imports(folder) { std.sys.Stdio.eprintln("PondPilot could not clean up clipboard staging files.") }
         std.sys.Fs.remove("$folder/workspace.owner") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not remove the workspace owner marker.") }
+    }
+    if s.clear == "app" {
+        let saved = std.mem.replace(mut s.remotes, [])
+        for d in saved { if d.remember { remote_release(s, remote_account(d)) } }
     }
     if !s.clear.is_empty() && !clear_workspace(s.folder, s.clear == "app") {
         std.sys.Stdio.eprintln("Reset failed. Check the workspace permissions and any .reset files.")

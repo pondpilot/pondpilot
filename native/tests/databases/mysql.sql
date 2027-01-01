@@ -1,0 +1,15 @@
+CREATE USER 'reader'@'%' IDENTIFIED BY 'pa''ss w\\ord;"1';
+CREATE DATABASE sales;
+CREATE DATABASE other;
+USE sales;
+CREATE TABLE customers(id int PRIMARY KEY, name varchar(80) NOT NULL, email varchar(80) UNIQUE);
+CREATE TABLE digits(d int);
+INSERT INTO digits VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9);
+INSERT INTO customers SELECT 1 + a.d * 10 + b.d, concat('customer ', 1 + a.d * 10 + b.d), concat(1 + a.d * 10 + b.d, '@example.com') FROM digits a, digits b;
+CREATE TABLE orders(id bigint PRIMARY KEY, customer int, amount decimal(12,2), placed datetime, FOREIGN KEY (customer) REFERENCES customers(id));
+INSERT INTO orders SELECT 1 + a.d * 1000 + b.d * 100 + c.d * 10 + e.d + f.d * 10000, 1 + c.d * 10 + e.d, e.d, '2026-01-01' FROM digits a, digits b, digits c, digits e, digits f WHERE f.d < 2;
+CREATE VIEW large AS SELECT * FROM orders WHERE amount > 8;
+CREATE TABLE untouched(i int);
+CREATE TABLE other.notes(id int PRIMARY KEY, body text);
+GRANT ALL ON sales.* TO 'reader'@'%';
+GRANT ALL ON other.* TO 'reader'@'%';

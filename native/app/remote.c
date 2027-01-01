@@ -1,12 +1,14 @@
 #include "remote.h"
 #include "duck.h"
 #include "duck_bridge.h"
+#include "vault.h"
 
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -26,9 +28,13 @@ typedef struct {
 typedef struct {
     uint64_t id;
     duckdb_connection conn;
-    char *kind, *alias, *target, *storage, *oauth, *create, *attach, *params[3];
+    char *kind, *alias, *target, *storage, *oauth, *create, *attach, *params[3], *account;
     Names catalogs, grants;
-    bool secret, attached, running;
+    bool secret, attached, running, kept;
+    PondRemoteVault vault;
+    // Unlocking the store waits for the user, not for the server.
+    PondVaultWait *wait;
+    atomic_bool unlocking;
     enum { TEST, CONNECT, REFRESH, DISCONNECT } op;
     // Once finishing starts, neither cancellation nor an interrupt can
     // invalidate a mandatory DETACH, DROP SECRET or permission update.
@@ -135,6 +141,10 @@ static bool revoke(Remote *r) {
 }
 
 static bool kind(const Remote *r, const char *name) { return !strcmp(r->kind, name); }
+static bool server(const Remote *r) { return kind(r, "postgres") || kind(r, "mysql"); }
+static const char *extension(const Remote *r) {
+    return kind(r, "postgres") ? "postgres_scanner" : kind(r, "mysql") ? "mysql_scanner" : r->kind;
+}
 
 // Only these classifications cross the FFI. DuckDB diagnostics may contain
 // SQL excerpts, Authorization headers, reflected credentials or signed URLs.
@@ -158,6 +168,25 @@ static PondRemoteStatus classify(const char *s) {
         strstr(s, "Invalid database")) return REMOTE_FORMAT;
     if (strstr(s, "HTTP Error") || strstr(s, "connect") || strstr(s, "CORS") ||
         strstr(s, "resolve host") || strstr(s, "Failed to send")) return REMOTE_NETWORK;
+    return REMOTE_FAILED;
+}
+
+// The messages of both servers name the host and user, never a password. Each
+// address that was tried adds its own line, so look for the clearest one first.
+static PondRemoteStatus classify_server(const char *s) {
+    static const struct { const char *text; PondRemoteStatus status; } known[] = {
+        {"no encryption", REMOTE_ENCRYPTED}, {"insecure transport", REMOTE_ENCRYPTED},
+        {"does not support SSL", REMOTE_PLAINTEXT}, {"server does not support it", REMOTE_PLAINTEXT},
+        {"authentication", REMOTE_AUTH}, {"Access denied", REMOTE_AUTH}, {"no pg_hba.conf entry", REMOTE_AUTH},
+        {"no password supplied", REMOTE_AUTH}, {"role \"", REMOTE_AUTH}, {"permission denied", REMOTE_AUTH},
+        {"Unknown database", REMOTE_DATABASE}, {"FATAL:  database \"", REMOTE_DATABASE},
+        {"invalid response to SSL negotiation", REMOTE_PROTOCOL}, {"initial communication packet", REMOTE_PROTOCOL},
+        {"certificate", REMOTE_CERTIFICATE}, {"SSL error", REMOTE_CERTIFICATE}, {"already exists", REMOTE_CONFLICT},
+        {"timeout expired", REMOTE_TIMEOUT}, {"timed out", REMOTE_TIMEOUT},
+        {"Interrupted", REMOTE_CANCELLED}, {"INTERRUPT", REMOTE_CANCELLED},
+        {"connect", REMOTE_NETWORK}, {"translate host name", REMOTE_NETWORK}, {"Unknown server host", REMOTE_NETWORK},
+    };
+    for (size_t i = 0; s && i < sizeof(known) / sizeof(*known); i++) if (strstr(s, known[i].text)) return known[i].status;
     return REMOTE_FAILED;
 }
 
@@ -381,6 +410,22 @@ static PondRemoteStatus storage_files(Remote *r, const char *catalog, const char
     return code;
 }
 
+static PondRemoteStatus list_server(Remote *r) {
+    char error[1024];
+    if (cancelled(r)) return REMOTE_CANCELLED;
+    return pond_list_server(r->conn, r->alias, error, sizeof(error)) ? REMOTE_OK : classify_server(error);
+}
+
+static PondRemoteStatus attach_server(Remote *r) {
+    duckdb_result result = {0};
+    PondRemoteStatus code = pond_attach_server(r->conn, r->attach, &result) == DuckDBSuccess
+        ? REMOTE_OK : classify_server(duckdb_result_error(&result));
+    duckdb_destroy_result(&result);
+    if (code != REMOTE_OK) return code;
+    r->attached = true;
+    return list_server(r);
+}
+
 static PondRemoteStatus discover(Remote *r) {
     if (kind(r, "motherduck")) return motherduck(r);
     char *catalog = quoted(r->alias, '\'');
@@ -451,6 +496,7 @@ static bool cleanup(Remote *r) {
         while (r->catalogs.count) {
             const char *name = r->catalogs.items[r->catalogs.count - 1];
             if (!cleanup_sql(r, "DETACH DATABASE IF EXISTS %s", name)) return false;
+            if (server(r) && !pond_forget_server(r->conn, name)) return false;
             free(r->catalogs.items[--r->catalogs.count]);
         }
         r->attached = false;
@@ -462,6 +508,7 @@ static bool cleanup(Remote *r) {
         if (!dropped) return false;
         r->secret = false;
     }
+    if (server(r)) pond_server_remove(r->id, r->alias);
     return revoke(r);
 }
 
@@ -499,6 +546,12 @@ static PondRemoteStatus attach_source(Remote *r) {
 static PondRemoteStatus refresh_source(Remote *r, bool *replacing) {
     if (kind(r, "motherduck")) return discover(r);
     if (cancelled(r)) return REMOTE_CANCELLED;
+    if (server(r)) {
+        // Queries in other tabs keep their connection. Only the list is old.
+        const char *sql = kind(r, "mysql") ? "CALL mysql_clear_cache()" : "CALL postgres_clear_cache()";
+        bool cleared = duckdb_query(r->conn, sql, NULL) == DuckDBSuccess;
+        return cleared ? list_server(r) : REMOTE_FAILED;
+    }
     if (!*r->oauth) {
         if (!cleanup_sql(r, "DETACH DATABASE %s", r->alias)) return REMOTE_CONFLICT;
         r->attached = false;
@@ -511,7 +564,70 @@ static PondRemoteStatus refresh_source(Remote *r, bool *replacing) {
 
 static bool stopped(const void *r) { return cancelled(r); }
 
+// One text for all three values. None of them can contain a line break.
+static char *join_params(const Remote *r) {
+    return *r->params[1] || *r->params[2] ? format("%s\n%s\n%s", r->params[0], r->params[1], r->params[2]) : strdup(r->params[0]);
+}
+
+static PondRemoteStatus fetch_params(Remote *r) {
+    char *value = NULL;
+    atomic_store(&r->unlocking, true);
+    PondVaultStatus found = pond_vault_read(r->account, &value, r->wait);
+    atomic_store(&r->unlocking, false);
+    if (cancelled(r)) { pond_vault_free(value); return REMOTE_CANCELLED; }
+    if (found != VAULT_OK) return REMOTE_PASSWORD;
+    clear_params(r);
+    char *rest = value;
+    bool ok = true;
+    for (size_t i = 0; i < 3; i++) {
+        char *end = rest ? strchr(rest, '\n') : NULL;
+        r->params[i] = rest ? strndup(rest, end ? (size_t)(end - rest) : strlen(rest)) : strdup("");
+        ok = ok && r->params[i];
+        rest = end ? end + 1 : NULL;
+    }
+    pond_vault_free(value);
+    r->kept = ok;
+    return ok ? REMOTE_OK : REMOTE_FAILED;
+}
+
+// The connection works, whether or not the system accepts its credentials.
+static void keep_params(Remote *r, char *value) {
+    if (!value) return;
+    atomic_store(&r->unlocking, true);
+    r->kept = pond_vault_write(r->account, value, r->wait) == VAULT_OK;
+    atomic_store(&r->unlocking, false);
+}
+
+// The clients of both servers read this file on their own. It is not secret, so
+// it travels as the storage of the source: one the user chose, or the system's.
+static bool add_authorities(Remote *r) {
+    free(r->params[1]);
+    r->params[1] = strdup(*r->storage ? r->storage : pond_authorities(r->id));
+    return r->params[1] != NULL;
+}
+
+static PondRemoteStatus open_source(Remote *r);
+
 static PondRemoteStatus connect_source(Remote *r) {
+    if (r->vault == REMOTE_FETCH) {
+        PondRemoteStatus code = fetch_params(r);
+        if (code != REMOTE_OK) return code;
+    }
+    char *kept = r->vault == REMOTE_KEEP && r->op == CONNECT ? join_params(r) : NULL;
+    PondRemoteStatus code = open_source(r);
+    if (code == REMOTE_OK && !cancelled(r)) keep_params(r, kept);
+    pond_vault_free(kept);
+    return code;
+}
+
+static PondRemoteStatus open_source(Remote *r) {
+    if (server(r)) {
+        if (!pond_remote_load(r->id, extension(r))) return REMOTE_EXTENSION;
+        if (!add_authorities(r) || !append(&r->catalogs, r->alias) || !pond_server_add(r->id, r->alias, r->target)) return REMOTE_FAILED;
+        PondRemoteStatus code = create_secret(r);
+        clear_params(r);
+        return code == REMOTE_OK ? attach_server(r) : code;
+    }
     if (!pond_remote_load(r->id, "httpfs")) return REMOTE_HTTPFS;
     // Iceberg data reads also decode the snapshot and manifest files. Fail
     // before sending authorization if this install cannot read the data.
@@ -603,7 +719,8 @@ static void join(Remote *r) {
 uint64_t pond_remote_begin(uint64_t anchor, bool test, const char *kind_name, const char *alias,
                            const char *target, const char *storage, const char *oauth,
                            const char *create_secret_sql, const char *attach,
-                           const char *first, const char *second, const char *third) {
+                           const char *first, const char *second, const char *third,
+                           const char *account, uint32_t vault) {
     Remote *r = calloc(1, sizeof(*r));
     if (!r) return 0;
     r->id = pond_session(anchor);
@@ -619,9 +736,12 @@ uint64_t pond_remote_begin(uint64_t anchor, bool test, const char *kind_name, co
     r->params[0] = strdup(first);
     r->params[1] = strdup(second);
     r->params[2] = strdup(third);
+    r->account = strdup(account);
+    r->vault = vault <= REMOTE_KEEP ? (PondRemoteVault)vault : REMOTE_TYPED;
+    if (r->vault != REMOTE_TYPED) r->wait = pond_vault_wait();
     uint64_t handle = (uint64_t)(uintptr_t)r;
     if (!r->conn || !r->kind || !r->alias || !r->target || !r->storage || !r->oauth || !r->create ||
-        !r->attach || !r->params[0] || !r->params[1] || !r->params[2] || !launch(r)) {
+        !r->attach || !r->params[0] || !r->params[1] || !r->params[2] || !r->account || !launch(r)) {
         pond_remote_close(handle);
         return 0;
     }
@@ -638,7 +758,8 @@ bool pond_remote_again(uint64_t handle, bool disconnect) {
 uint32_t pond_remote_poll(uint64_t handle) {
     Remote *r = remote(handle);
     if (!r) return REMOTE_FAILED;
-    if (atomic_load(&r->phase) != DONE) return REMOTE_BUSY;
+    if (server(r) && atomic_load(&r->phase) == CANCELLED) pond_server_cut(r->id, r->alias);
+    if (atomic_load(&r->phase) != DONE) return atomic_load(&r->unlocking) ? REMOTE_UNLOCKING : REMOTE_BUSY;
     join(r);
     return r->status;
 }
@@ -647,6 +768,7 @@ void pond_remote_cancel(uint64_t handle) {
     Remote *r = remote(handle);
     Phase expected = ACTIVE;
     if (r && r->running && atomic_compare_exchange_strong(&r->phase, &expected, INTERRUPTING)) {
+        pond_vault_cancel(r->wait);
         duckdb_interrupt(r->conn);
         atomic_store(&r->phase, CANCELLED);
     }
@@ -656,6 +778,12 @@ void pond_remote_close(uint64_t handle) {
     Remote *r = remote(handle);
     if (!r) return;
     pond_remote_cancel(handle);
+    // Polling also ends a wait for a server that doesn't answer.
+    while (server(r) && r->running) {
+        pond_remote_poll(handle);
+        struct timespec delay = { .tv_nsec = 1000000 };
+        nanosleep(&delay, NULL);
+    }
     join(r);
     atomic_store(&r->phase, FINISHING);
     if (r->conn) cleanup(r);
@@ -670,7 +798,14 @@ void pond_remote_close(uint64_t handle) {
     free(r->oauth);
     free(r->create);
     free(r->attach);
+    free(r->account);
+    pond_vault_done(r->wait);
     free(r);
+}
+
+bool pond_remote_kept(uint64_t handle) {
+    Remote *r = remote(handle);
+    return r && !r->running && r->kept;
 }
 
 bool pond_remote_live(uint64_t handle) {

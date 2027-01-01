@@ -20,6 +20,14 @@ priv struct RemoteSource {
     storage: str = ""
     disable_ssl: bool = false
     note: str = ""
+    host: str = ""
+    port: str = ""
+    user: str = ""
+    database: str = ""
+    ssl: str = ""
+    ca: str = ""
+    // The system keeps the credentials of this connection.
+    remember: bool = false
 }
 
 priv struct RemoteInput {
@@ -48,6 +56,8 @@ priv fn remote_title(kind: str) -> str {
         "ducklake" => "DuckLake"
         "quack" => "Quack"
         "motherduck" => "MotherDuck"
+        "postgres" => "Postgres"
+        "mysql" => "MySQL"
         _ => "Files & URLs"
     }
 }
@@ -180,6 +190,13 @@ priv fn remote_quack_host(uri: str) -> str {
 }
 
 priv fn remote_clean(source: RemoteSource) -> RemoteSource {
+    if remote_server(source.kind) { return server_clean(source) }
+    let d = remote_clean_source(source)
+    d.remember = source.remember && d.auth != "none"
+    move d
+}
+
+priv fn remote_clean_source(source: RemoteSource) -> RemoteSource {
     let d = RemoteSource {
         kind: source.kind.clone(), alias: source.alias.trim(), url: remote_location(source.url)
         auth: source.auth.clone(), note: source.note.trim()
@@ -224,15 +241,17 @@ priv fn remote_proxy_valid(url: str) -> bool {
     url.is_empty() || (remote_url_valid(url, false, false) && remote_secure(url))
 }
 
-priv fn remote_validate(d: RemoteSource, input: RemoteInput) -> str {
+// The system can already hold the credentials, so that none are in the form.
+priv fn remote_validate(d: RemoteSource, input: RemoteInput, saved: bool = false) -> str {
     if d.alias.is_empty() { return "Enter a database alias." }
-    if !remote_printable(d.alias) || remote_one(flowscope.lower(d.alias), ["temp", "system", "memory", "pondpilot", "data", "pond_result", "pond_snapshot", "pond_visible", "pond_live", "pond_source", "pond_rows", "pond_set", "pond_numbered", "pond_ranked", "pond_inspection", "md_information_schema"]) {
+    if !remote_printable(d.alias) || flowscope.lower(d.alias).starts_with("__pondpilot_") || remote_one(flowscope.lower(d.alias), ["temp", "system", "memory", "pondpilot", "data", "pond_result", "pond_snapshot", "pond_visible", "pond_live", "pond_source", "pond_rows", "pond_set", "pond_numbered", "pond_ranked", "pond_inspection", "md_information_schema"]) {
         return "Choose a different alias. This name is reserved or invalid."
     }
     if !remote_printable(d.note) { return "Use a single line for the description." }
     if d.alias.contains("://") || d.alias.contains("?") || d.alias.contains("@") {
         return "Use a database name without a URL or credentials."
     }
+    if remote_server(d.kind) { return server_validate(d, input) }
     if d.kind == "quack" {
         let host = remote_quack_host(d.url)
         if !remote_host_valid(host) { return "Use a Quack URI such as quack:localhost:9494." }
@@ -287,7 +306,7 @@ priv fn remote_validate(d: RemoteSource, input: RemoteInput) -> str {
     if !remote_secure(d.url) || !remote_secure(remote_endpoint(d.s3_endpoint)) || !remote_secure(d.storage) {
         return "Use HTTPS. Only loopback may use HTTP."
     }
-    if d.auth != "none" {
+    if d.auth != "none" && !saved {
         if (d.auth == "sigv4" || d.auth == "oauth2") && input.id.trim().is_empty() {
             return if d.auth == "oauth2" { "Enter the client ID." } else { "Enter the access key ID." }
         }
@@ -309,6 +328,7 @@ priv fn remote_object_url(d: RemoteSource) -> str {
 }
 
 priv fn remote_target(d: RemoteSource, via_proxy: bool) -> str {
+    if remote_server(d.kind) { return server_target(d) }
     if remote_cloud(d.url) { return remote_cloud_target(d) }
     if d.kind == "quack" {
         let host = remote_quack_host(d.url)
@@ -344,6 +364,7 @@ priv fn remote_aws(d: RemoteSource, session: bool) -> str {
 // proxy routing, and a restored workspace is untrusted until revalidated.
 priv fn remote_public_url(d: RemoteSource) -> str {
     if d.kind == "motherduck" { return "" }
+    if remote_server(d.kind) { return if server_validate(d, RemoteInput {}).is_empty() { server_target(d) } else { "" } }
     if d.kind == "quack" {
         let host = remote_quack_host(d.url)
         if !remote_host_valid(host) || (d.disable_ssl && !remote_local(host)) { return "" }
@@ -366,6 +387,7 @@ priv fn remote_reader(url: str) -> str {
 // Build only from a validated, normalized source. Sensitive values never
 // participate in SQL interpolation. The slot order matches remote_begin.
 priv fn remote_plan(d: RemoteSource, session: bool, via_proxy: bool) -> RemotePlan {
+    if remote_server(d.kind) { return server_plan(d) }
     let name = "pond_remote_${d.alias}"
     let alias = sql_name(d.alias)
     let target = remote_target(d, via_proxy)
@@ -433,4 +455,14 @@ priv fn remote_plan(d: RemoteSource, session: bool, via_proxy: bool) -> RemotePl
         plan.create = "CREATE TEMPORARY SECRET ${sql_name(name)} IN pondpilot ($secret)"
     }
     move plan
+}
+
+// The name of these credentials in the password store of the system. It has
+// everything that decides who receives them. After a change of the server, the
+// user or the encryption there is nothing under the new name.
+priv fn remote_account(d: RemoteSource) -> str {
+    if d.auth == "none" { return "" }
+    if remote_server(d.kind) { return "${d.kind}://${d.user}@${server_target(d)[d.kind.len() + 3..]}?encryption=${d.ssl}" }
+    std.text.join([d.kind.clone(), d.auth.clone(), remote_target(d, false), d.warehouse.clone(), d.s3_endpoint.clone()
+        d.storage.clone(), d.oauth_uri.clone()], "|")
 }

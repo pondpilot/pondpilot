@@ -1,0 +1,166 @@
+namespace pond
+
+priv fn server_sample(kind: str) -> RemoteSource {
+    remote_clean(RemoteSource { kind: kind.clone(), alias: " shop ", host: "db.example.com", user: "reader", database: "sales", auth: "password", remember: true })
+}
+
+test "server plans bind the password and pin what the connection may do" {
+    let d = server_sample("postgres")
+    let input = RemoteInput { secret: "pa'ss $1" }
+    assert remote_validate(d, input).is_empty() && d.alias == "shop" && d.ssl == "require"
+    let plan = remote_plan(d, false, false)
+    assert plan.kind == "postgres" && plan.target == "postgres://db.example.com:5432/sales"
+    assert plan.create.starts_with("CREATE TEMPORARY SECRET \"pond_remote_shop\" IN pondpilot (TYPE postgres, HOST 'db.example.com', PORT '5432', USER 'reader', PASSWORD $1, DATABASE 'sales', SSLMODE 'require'")
+    assert plan.attach == "ATTACH '' AS \"shop\" (TYPE postgres, SECRET 'pond_remote_shop', READ_ONLY, HIDDEN true)"
+    assert !plan.create.contains("pa'ss") && !std.json.encode(d).contains("pa'ss")
+    d.ssl = "verify"
+    d.ca = "/etc/aws/rds.pem"
+    let verified = remote_plan(remote_clean(d), false, false)
+    assert verified.create.contains("SSLMODE 'verify-full'") && verified.create.contains("SSLROOTCERT $2") && verified.storage == "/etc/aws/rds.pem"
+
+    let my = server_sample("mysql")
+    assert my.ssl == "verify"
+    let other = remote_plan(my, false, false)
+    assert other.create.contains(" IN memory (TYPE mysql, ") && other.create.contains("SSL_MODE 'verify_identity', SSL_CA $2")
+    assert other.attach == "ATTACH 'connect_timeout=8' AS \"shop\" (TYPE mysql, SECRET 'pond_remote_shop', READ_ONLY, HIDDEN true, SCHEMA 'sales')"
+    my.database = ""
+    assert remote_validate(my, input).is_empty() && !remote_plan(my, false, false).attach.contains("SCHEMA")
+    d.host = "x', PASSWORD 'y"
+    assert !remote_validate(remote_clean(d), input).is_empty()
+}
+
+test "server encryption starts safe and never carries over to another host" {
+    for host in ["localhost", "127.0.0.1", "::1"] {
+        for kind in ["postgres", "mysql"] {
+            assert server_ssl(RemoteSource { kind: kind.clone(), host: host.clone() }) == "off"
+        }
+    }
+    assert server_ssl(RemoteSource { kind: "postgres", host: "/var/run/postgresql" }) == "off"
+    assert server_ssl(RemoteSource { kind: "mysql", host: "/var/run/mysqld" }) == "verify"
+    let r = RemoteState { draft: RemoteSource { kind: "postgres", auth: "password", host: "localhost" }, input: RemoteInput { secret: "one" } }
+    remote_field(mut r, "ssl", "off")
+    remote_field(mut r, "host", "db.example.com")
+    assert r.input.secret.is_empty() && server_ssl(r.draft) == "require"
+    remote_field(mut r, "ssl", "prefer")
+    r.draft.user = "reader"
+    r.draft.database = "sales"
+    r.draft.alias = "shop"
+    assert remote_validate(remote_clean(r.draft), r.input).contains("encrypt")
+}
+
+test "server settings explain what is missing" {
+    let input = RemoteInput {}
+    let d = RemoteSource { kind: "postgres", alias: "shop", auth: "password" }
+    assert remote_validate(remote_clean(d), input).contains("host")
+    d.host = "postgres://u:p@db.example.com/sales"
+    assert remote_validate(remote_clean(d), input).contains("Paste connection URL")
+    d.host = "db.example.com:5433"
+    assert remote_validate(remote_clean(d), input).contains("port")
+    for host in ["db example", "db.example.com/x", "-db", "db..com", "a\nb"] {
+        d.host = host.clone()
+        assert !remote_validate(remote_clean(d), input).is_empty()
+    }
+    d.host = "db.example.com"
+    assert remote_validate(remote_clean(d), input).contains("database")
+    d.database = "sales"
+    assert remote_validate(remote_clean(d), input).contains("user")
+    d.user = "reader"
+    // A server on a trusted network can go without a password.
+    assert remote_validate(remote_clean(d), input).is_empty()
+    for port in ["0", "65536", "abc", "-1", "99999999999999999999"] {
+        d.port = port.clone()
+        assert remote_validate(remote_clean(d), input).contains("port")
+    }
+    d.port = "6543"
+    d.host = "2001:db8::1"
+    assert remote_validate(remote_clean(d), input).is_empty() && server_target(remote_clean(d)) == "postgres://[2001:db8::1]:6543/sales"
+    d.host = "/var/run/postgresql"
+    assert remote_validate(remote_clean(d), input).is_empty() && server_target(remote_clean(d)) == "postgres:///sales"
+    d.kind = "mysql"
+    assert !remote_validate(remote_clean(d), input).is_empty()
+    assert remote_validate(RemoteSource { alias: "__pondpilot_servers", ..server_sample("mysql") }, input).contains("reserved")
+}
+
+test "server URLs fill in the form and keep the password out of it" {
+    let .Some(url) = server_url(" \"postgresql://app.user:p%40ss%2Fw%3Ard@ep-cool.eu.aws.neon.tech/neondb?sslmode=require&channel_binding=require\" ") else { assert false; return }
+    assert url.source.kind == "postgres" && url.source.host == "ep-cool.eu.aws.neon.tech" && url.source.port.is_empty()
+    assert url.source.user == "app.user" && url.source.database == "neondb" && url.source.ssl == "require" && url.password == "p@ss/w:rd"
+    let .Some(my) = server_url("mysql://root@127.0.0.1:3307") else { assert false; return }
+    assert my.source.kind == "mysql" && my.source.port == "3307" && my.source.database.is_empty() && my.password.is_empty()
+    let .Some(six) = server_url("postgres://u:a@b@[::1]:5433/x#frag") else { assert false; return }
+    assert six.source.host == "::1" && six.source.port == "5433" && six.password == "a@b" && six.source.database == "x"
+    let .Some(maria) = server_url("mariadb://u@db.example.com/shop?ssl-mode=REQUIRED") else { assert false; return }
+    assert maria.source.kind == "mysql" && maria.source.ssl == "verify"
+    for text in ["", "db.example.com", "https://example.com", "postgres://", "postgres:///x"] { assert server_url(text).is_none() }
+
+    let r = RemoteState { open: true, draft: RemoteSource { kind: "mysql", auth: "password", remember: true } }
+    server_paste(mut r, "postgres://reader:secret-word@db.example.com:5433/Orders%202026")
+    assert r.draft.kind == "postgres" && r.draft.alias == "orders_2026" && r.draft.remember && r.input.secret == "secret-word"
+    assert !std.json.encode(r.draft).contains("secret-word") && !remote_outside(r)
+    server_paste(mut r, "nothing of interest")
+    assert r.failed && !r.notice.contains("interest") && r.draft.host == "db.example.com"
+    assert server_suggest_alias(RemoteSource { kind: "postgres", database: "postgres" }) == "postgres"
+}
+
+test "saved credentials belong to one server, user and kind of encryption" {
+    let d = server_sample("postgres")
+    let account = remote_account(d)
+    assert account == "postgres://reader@db.example.com:5432/sales?encryption=require"
+    let r = RemoteState { saved: account.clone(), draft: d.clone() }
+    assert remote_has_saved(r)
+    for change in [("host", "evil.example.com"), ("port", "5433"), ("user", "admin"), ("ssl", "off"), ("database", "other")] {
+        let next = RemoteState { saved: account.clone(), draft: d.clone() }
+        remote_field(mut next, change.0, change.1)
+        assert !remote_has_saved(next)
+    }
+    remote_field(mut r, "alias", "renamed")
+    assert remote_has_saved(r)
+    remote_field(mut r, "remember", "off")
+    assert !remote_has_saved(r)
+    // The other connectors can keep theirs too. None is needed while it is saved.
+    let quack = remote_clean(RemoteSource { kind: "quack", alias: "live", url: "quack:localhost:9494", auth: "token", remember: true })
+    assert quack.remember && remote_validate(quack, RemoteInput {}).contains("credentials") && remote_validate(quack, RemoteInput {}, true).is_empty()
+    assert remote_account(quack).contains("localhost:9494")
+    let public = remote_clean(RemoteSource { alias: "open", url: "https://files.example/a.duckdb", remember: true })
+    assert !public.remember && remote_account(public).is_empty()
+}
+
+test "server SQL opens the form and never takes a password from it" {
+    let s = State {}
+    assert remote_statement(mut s, "ATTACH 'host=db.example.com port=5433 user=reader dbname=sales' AS shop (TYPE postgres, READ_ONLY)")
+    let d = s.remote.draft
+    assert s.remote.open && d.kind == "postgres" && d.host == "db.example.com" && d.port == "5433" && d.user == "reader" && d.database == "sales" && d.alias == "shop"
+    assert remote_statement(mut s, "ATTACH 'mysql://db.example.com/sales' AS shop (TYPE mysql)")
+    assert s.remote.draft.kind == "mysql" && s.remote.draft.database == "sales"
+    for sql in ["ATTACH 'host=db user=u password=hidden-word' AS shop (TYPE postgres)", "ATTACH 'postgres://u:hidden-word@db/sales' AS shop"] {
+        assert remote_sensitive_sql(sql) && remote_statement(mut s, sql)
+        assert s.remote.draft.kind == "postgres" && s.remote.failed && s.remote.input.secret.is_empty()
+        assert !s.remote.notice.contains("hidden-word") && !std.json.encode(s.remote.draft).contains("hidden-word")
+    }
+    assert !remote_sensitive_sql("SELECT password, host FROM users WHERE host = 'a'")
+}
+
+test "server form shows its state and never the password" {
+    let scene = ui.Scene.new<Msg>(900.0, 900.0)
+    let shell = ui.FakeShell {}
+    let s = State { remote: RemoteState { open: true, details: true, vault: true, draft: server_sample("mysql"), input: RemoteInput { secret: "visible-never" } } }
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v => remote_view(state, palette(false), mut v) })
+    let names = std.text.from_utf8_slice(scene.a11y.curr.name_bytes())?
+    assert !names.contains("visible-never") && names.contains("Required and verified") && names.contains("Save in your") && names.contains("Hidden")
+    assert names.contains("Certificate file") && names.contains("MySQL")
+    s.remote.saved = remote_account(s.remote.draft)
+    s.remote.input = RemoteInput {}
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v => remote_view(state, palette(false), mut v) })
+    let kept = std.text.from_utf8_slice(scene.a11y.curr.name_bytes())?
+    assert !kept.contains("Empty") && !kept.contains("Hidden")
+}
+
+test "server tables open with a limit and local ones in full" {
+    let s = State {}
+    s.remotes.push(server_sample("postgres"))
+    s.tables.push(CatalogTable { qualified: "shop.sales.orders", catalog: "shop", schema: "sales", name: "orders", kind: "BASE TABLE" })
+    s.tables.push(CatalogTable { qualified: "pondpilot.main.orders", catalog: "pondpilot", schema: "main", name: "orders", kind: "BASE TABLE" })
+    assert object_sql(s, "shop.sales.orders") == "SELECT *\nFROM shop.sales.orders\nLIMIT 10000"
+    assert object_sql(s, "pondpilot.main.orders") == "SELECT *\nFROM pondpilot.main.orders"
+}

@@ -126,7 +126,7 @@ priv fn agent_tools() -> Vec<AgentTool> {
 
         AgentTool { name: "add_data", about: "Links files and folders. Also imports .sql, .prql and .zip files as scripts.", fields: [agent_field("paths", "strings", "Absolute paths.", true)] }
         AgentTool { name: "install_support", about: "Downloads what PondPilot needs for PRQL scripts, SQLite files or a kind of connection. Tools say so when it is missing.", fields: [
-            agent_field("name", "string", "What to support.", true, "prql sqlite iceberg ducklake motherduck quack"), wait.clone() ] }
+            agent_field("name", "string", "What to support.", true, "prql sqlite postgres mysql iceberg ducklake motherduck quack"), wait.clone() ] }
         AgentTool { name: "rename_data", about: "Gives a linked file another name for queries.", fields: [
             agent_field("name", "string", "The current name, from get_workspace.", true), agent_field("new_name", "string", "The new name.", true) ] }
         AgentTool { name: "remove_data", about: "Removes linked files or folders from PondPilot. The files on the disk stay.", fields: [agent_field("names", "strings", "Names of files, or paths of folders, from get_workspace.", true)] }
@@ -337,6 +337,10 @@ priv fn agent_rows(g: Grid, id: u64, offset: u64, limit: u64, note: str) -> Agen
         next_offset: if !g.busy && next < g.total { .Some(next) } else { .None }, sorted_or_filtered: !g.order.is_empty() || !g.applied.is_empty(), note: note.clone(), rows }) }
 }
 
+priv fn agent_row_note(s: State, tab: u64, g: Grid) -> str {
+    if server_capped(s, tab, g) { "These are the first $SERVER_PREVIEW rows of a table on a server. For the others, or for totals, run a query." } else { "" }
+}
+
 priv fn agent_limit(args: AgentArgs) -> u64 { if args.limit == 0 { 50 } else { std.num.min(args.limit, AGENT_PAGE) } }
 
 priv fn agent_wait(kind: str, tab: u64, args: AgentArgs) -> AgentStep needs { std.sys.Clock } {
@@ -363,7 +367,7 @@ priv fn agent_read_result(mut s: State, args: AgentArgs) -> AgentStep needs { Du
         (g.busy, g.stale, g.headers.is_empty() && g.error.is_empty(), agent_loaded(g, args.offset))
     }
     if !busy && empty { return agent_failed("This tab has no result yet. Use run_script.") }
-    if busy || loaded { return if active { agent_rows(s.grid, id, args.offset, limit, "") } else { agent_rows(s.tabs[i].meta.parked, id, args.offset, limit, "") } }
+    if busy || loaded { return if active { agent_rows(s.grid, id, args.offset, limit, agent_row_note(s, i, s.grid)) } else { agent_rows(s.tabs[i].meta.parked, id, args.offset, limit, agent_row_note(s, i, s.tabs[i].meta.parked)) } }
     if stale { return agent_failed("Only the first rows are left from an earlier session. Run the script again for the others.") }
     if s.chart.busy || s.tabs[i].meta.parked_chart.busy { return agent_failed("The chart of this tab is still loading. Try again in a moment.") }
     if active { agent_load_page(mut s.grid, args.offset) } else { agent_load_page(mut s.tabs[i].meta.parked, args.offset) }
@@ -554,7 +558,7 @@ priv fn agent_missing(name: str) -> str needs { Duck } {
 }
 
 priv fn agent_install(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, std.sys.Clock } {
-    let name = if args.name == "sqlite" { SQLITE_PLUGIN } else { args.name.clone() }
+    let name = if args.name == "sqlite" { SQLITE_PLUGIN } else { remote_plugin(args.name) }
     if !(PLUGINS.any { known => known == name }) { return agent_failed("PondPilot has no support for ${args.name} to download.") }
     let bytes = plugin_bytes(name)
     if bytes == 0 {
@@ -894,5 +898,6 @@ priv fn agent_ready(mut s: State, wait: AgentWait) -> AgentStep
             unchanged: if s.tabs[i].meta.info.comparison.differences { .None } else { .Some(info.unchanged) } }) }
     }
     let note = if late { "Still running. Call read_result later, or cancel." } else { "" }
+    if note.is_empty() { note = agent_row_note(s, i, if active { s.grid } else { s.tabs[i].meta.parked }) }
     if active { agent_rows(s.grid, wait.tab, wait.offset, wait.limit, note) } else { agent_rows(s.tabs[i].meta.parked, wait.tab, wait.offset, wait.limit, note) }
 }

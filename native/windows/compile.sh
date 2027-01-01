@@ -109,7 +109,7 @@ cpp=(-B"$stage/gcc-tools/" -std=c++17 -O1 -DDUCKDB_STATIC_BUILD "${common[@]}"
 app=("${win[@]}" -Wall -Wextra -Werror -DDUCKDB_STATIC_BUILD -DPOND_WINDOWS_STATIC_EXTENSIONS
      -DXML_STATIC -DLIBARCHIVE_STATIC
      -isystem "$stage/winpthread" -Iduckdb -Ideps/include -Ireadstat/src -I"$native/app")
-native_c=("$native"/{app/{duck,duck_readstat,remote,export},windows/{files,desktop,clipboard}}.c)
+native_c=("$native"/{app/{duck,duck_readstat,remote,vault,export},windows/{files,desktop,clipboard}}.c)
 for src in "${native_c[@]}"; do
     "$cc" "${app[@]}" -c "$src" -o "helpers/$(basename "$src").o"
 done

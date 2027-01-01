@@ -101,7 +101,7 @@ static uint64_t file(const char *endpoint, const char *name, bool test, bool bea
         "CREATE TEMPORARY SECRET pond_remote_probe IN pondpilot (TYPE HTTP%s%s, SCOPE '%s')",
         bearer ? ", BEARER_TOKEN $1" : "",
         azure ? ", EXTRA_HTTP_HEADERS MAP {'x-ms-version': '2023-11-03'}" : "", target);
-    return pond_remote_begin(db, test, "file", "probe", target, "", "", secret, attach, "localfixture", "", "");
+    return pond_remote_begin(db, test, "file", "probe", target, "", "", secret, attach, "localfixture", "", "", "", 0);
 }
 
 // Blood tests cover the provider hostname mapping. Exercise the resulting
@@ -240,7 +240,7 @@ static void flat(const char *endpoint) {
         char url[256], sql[400];
         snprintf(url, sizeof(url), "%s%s", endpoint, paths[i]);
         snprintf(sql, sizeof(sql), "CREATE VIEW probe.main.data AS SELECT * FROM %s('%s')", reader, url);
-        uint64_t h = pond_remote_begin(db, false, "flat", "probe", url, "", "", "", sql, "", "", "");
+        uint64_t h = pond_remote_begin(db, false, "flat", "probe", url, "", "", "", sql, "", "", "", "", 0);
         online(h);
         table("data");
         query(a, "SELECT sum(number) FROM probe.main.data", "15");
@@ -260,7 +260,7 @@ static void flat(const char *endpoint) {
              "SCOPE 's3://test-bucket/data.parquet')", port);
     uint64_t h = pond_remote_begin(db, false, "flat", "probe", "s3://test-bucket/data.parquet", "", "", secret,
         "CREATE VIEW probe.main.data AS SELECT * FROM read_parquet('s3://test-bucket/data.parquet')",
-        "fakeid", "fakekey", "session-key");
+        "fakeid", "fakekey", "session-key", "", 0);
     online(h);
     query(b, "SELECT sum(revenue) FROM probe.main.data", "90");
     assert(pond_remote_again(h, false));
@@ -270,7 +270,7 @@ static void flat(const char *endpoint) {
     snprintf(secret, sizeof(secret), "CREATE TEMPORARY SECRET pond_remote_probe IN pondpilot (TYPE S3, REGION 'us-east-1', "
              "ENDPOINT '127.0.0.1:%s', URL_STYLE 'path', USE_SSL false, SCOPE 's3://test-bucket/public.duckdb')", port);
     h = pond_remote_begin(db, false, "file", "probe", "s3://test-bucket/public.duckdb", "", "", secret,
-        "ATTACH 's3://test-bucket/public.duckdb' AS probe (READ_ONLY)", "", "", "");
+        "ATTACH 's3://test-bucket/public.duckdb' AS probe (READ_ONLY)", "", "", "", "", 0);
     online(h);
     table("sales");
     query(a, "SELECT sum(revenue) FROM probe.main.sales", "225");
@@ -284,7 +284,7 @@ static void ducklake(const char *endpoint) {
     snprintf(storage, sizeof(storage), "%s.files/", url);
     snprintf(sql, sizeof(sql), "ATTACH 'ducklake:%s' AS probe (READ_ONLY, DATA_PATH '%s', OVERRIDE_DATA_PATH true)",
              url, storage);
-    uint64_t h = pond_remote_begin(db, false, "ducklake", "probe", url, storage, "", "", sql, "", "", "");
+    uint64_t h = pond_remote_begin(db, false, "ducklake", "probe", url, storage, "", "", sql, "", "", "", "", 0);
     online(h);
     table("items");
     query(a, "SELECT sum(revenue) FROM probe.main.items", "225");
@@ -305,12 +305,12 @@ static void iceberg(const char *endpoint) {
     snprintf(storage, sizeof(storage), "%s/data/", endpoint);
     snprintf(oauth, sizeof(oauth), "%s/v1/oauth/tokens", endpoint);
     snprintf(sql, sizeof(sql), "ATTACH 'warehouse' AS probe (TYPE ICEBERG, URI '%s', %s, READ_ONLY)", endpoint, modes[0]);
-    uint64_t browse = pond_remote_begin(db, false, "iceberg", "probe", endpoint, "", "", "", sql, "", "", "");
+    uint64_t browse = pond_remote_begin(db, false, "iceberg", "probe", endpoint, "", "", "", sql, "", "", "", "", 0);
     online(browse);
     table("orders");
     assert(duckdb_query(pond_result_conn(db), "SELECT * FROM probe.sales.orders", NULL) == DuckDBError);
     disconnect(browse);
-    uint64_t denied = pond_remote_begin(db, true, "iceberg", "probe", endpoint, "s3://other/", "", "", sql, "", "", "");
+    uint64_t denied = pond_remote_begin(db, true, "iceberg", "probe", endpoint, "s3://other/", "", "", sql, "", "", "", "", 0);
     wait_for(denied, REMOTE_STORAGE);
     clean();
     pond_remote_close(denied);
@@ -320,7 +320,7 @@ static void iceberg(const char *endpoint) {
         if (i) snprintf(secret, sizeof(secret), "CREATE TEMPORARY SECRET pond_remote_probe IN pondpilot (%s)", fields);
         snprintf(sql, sizeof(sql), "ATTACH 'warehouse' AS probe (TYPE ICEBERG, URI '%s', %s, READ_ONLY)", endpoint, modes[i]);
         uint64_t h = pond_remote_begin(db, false, "iceberg", "probe", endpoint, storage, i == 2 ? oauth : "",
-                                       secret, sql, "localfixture", "secret", "");
+                                       secret, sql, "localfixture", "secret", "", "", 0);
         online(h);
         if (i == 2) sleep(2); // Let the OAuth grant expire before the next read.
         table("orders");
@@ -337,7 +337,7 @@ static void iceberg(const char *endpoint) {
         "CLIENT_ID $1, CLIENT_SECRET $2, OAUTH2_SERVER_URI '%s')", oauth);
     snprintf(sql, sizeof(sql), "ATTACH 'warehouse' AS probe (TYPE ICEBERG, URI '%s', %s, READ_ONLY)", endpoint, modes[2]);
     uint64_t h = pond_remote_begin(db, false, "iceberg", "probe", endpoint, storage, oauth,
-                                   limited, sql, "localfixture", "secret", "");
+                                   limited, sql, "localfixture", "secret", "", "", 0);
     online(h);
     sleep(5);  // The grant lasts four seconds.
     assert(pond_remote_again(h, false));
@@ -353,7 +353,7 @@ static void iceberg(const char *endpoint) {
     snprintf(limited, sizeof(limited), "CREATE TEMPORARY SECRET pond_remote_probe IN pondpilot (TYPE ICEBERG, "
         "CLIENT_ID $1, CLIENT_SECRET $2, OAUTH2_SERVER_URI '%s')", oauth);
     h = pond_remote_begin(db, false, "iceberg", "probe", endpoint, storage, oauth,
-                          limited, sql, "localfixture", "secret", "");
+                          limited, sql, "localfixture", "secret", "", "", 0);
     usleep(150000);
     assert(pond_remote_poll(h) == REMOTE_BUSY);
     pond_remote_cancel(h);
@@ -361,11 +361,11 @@ static void iceberg(const char *endpoint) {
     clean();
     pond_remote_close(h);
     h = pond_remote_begin(db, false, "iceberg", "probe", endpoint, storage, oauth,
-                          limited, sql, "localfixture", "secret", "");
+                          limited, sql, "localfixture", "secret", "", "", 0);
     online(h);
     // A name collision must not remove the credential of the live connection.
     uint64_t taken = pond_remote_begin(db, true, "iceberg", "probe", endpoint, storage, oauth,
-                                       limited, sql, "localfixture", "secret", "");
+                                       limited, sql, "localfixture", "secret", "", "", 0);
     wait_for(taken, REMOTE_CONFLICT);
     pond_remote_close(taken);
     checked_sql("SELECT count(*)=1 FROM duckdb_secrets()");
@@ -380,7 +380,7 @@ static void iceberg(const char *endpoint) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         h = pond_remote_begin(db, false, "iceberg", "probe", endpoint, storage, oauth,
-                              limited, sql, "localfixture", "secret", "");
+                              limited, sql, "localfixture", "secret", "", "", 0);
         online(h);
         query(b, "SELECT sum(revenue) FROM probe.sales.orders", "90");
         FILE *flag = fopen("catalog-reply", "w");
@@ -400,11 +400,11 @@ static void quack(const char *qp) {
     snprintf(url, sizeof(url), "http://127.0.0.1:%s/quack", qp);
     snprintf(secret, sizeof(secret), "CREATE TEMPORARY SECRET pond_remote_probe IN pondpilot (TYPE QUACK, TOKEN $1, SCOPE 'quack:127.0.0.1:%s')", qp);
     snprintf(sql, sizeof(sql), "ATTACH 'quack:127.0.0.1:%s' AS probe (DISABLE_SSL true)", qp);
-    uint64_t wrong = pond_remote_begin(db, false, "quack", "probe", url, "", "", secret, sql, "wrong", "", "");
+    uint64_t wrong = pond_remote_begin(db, false, "quack", "probe", url, "", "", secret, sql, "wrong", "", "", "", 0);
     wait_for(wrong, REMOTE_AUTH);
     clean();
     pond_remote_close(wrong);
-    uint64_t h = pond_remote_begin(db, false, "quack", "probe", url, "", "", secret, sql, "localfixture", "", "");
+    uint64_t h = pond_remote_begin(db, false, "quack", "probe", url, "", "", secret, sql, "localfixture", "", "", "", 0);
     online(h);
     table("items");
     query(a, "SELECT sum(revenue) FROM probe.main.items", "225");
@@ -414,7 +414,7 @@ static void quack(const char *qp) {
     char target[256], attach[400];
     snprintf(target, sizeof(target), "http://127.0.0.1:%s/sales.duckdb", port);
     snprintf(attach, sizeof(attach), "ATTACH '%s' AS finance (READ_ONLY)", target);
-    uint64_t other = pond_remote_begin(db, false, "file", "finance", target, "", "", "", attach, "", "", "");
+    uint64_t other = pond_remote_begin(db, false, "file", "finance", target, "", "", "", attach, "", "", "", "", 0);
     wait_for(other, REMOTE_OK);
     query(a, "SELECT count(*) FROM (SELECT * FROM probe.main.items EXCEPT SELECT * FROM finance.main.sales)", "0");
     query(b, "SELECT sum(q.revenue) AS total FROM probe.main.items q JOIN finance.main.sales r USING(i)", "225");
@@ -454,7 +454,7 @@ int main(int argc, char **argv) {
     char *extensions = strdup(getenv("POND_DUCKDB_EXTENSIONS")), *data = strdup(getenv("XDG_DATA_HOME") ?: "");
     assert(!setenv("POND_DUCKDB_EXTENSIONS", "/nonexistent", 1) && !setenv("XDG_DATA_HOME", "/nonexistent", 1));
     uint64_t md = pond_remote_begin(db, true, "motherduck", "probe", "", "", "",
-        "", "", "fake", "", "");
+        "", "", "fake", "", "", "", 0);
     wait_for(md, REMOTE_MOTHERDUCK);
     pond_remote_close(md);
     setenv("POND_DUCKDB_EXTENSIONS", extensions, 1);

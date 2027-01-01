@@ -65,6 +65,17 @@ int pond_motherduck_session(duckdb_connection conn, const char *token);
 // Replace the plug-in's functions that reveal tokens. They exist only after its
 // first request, so call this before making any catalog available to tabs.
 bool pond_motherduck_seal(duckdb_connection conn);
+// Database servers stay hidden from DuckDB's own catalog functions. Those read
+// every attached database, so one server that stops answering would also hold up
+// each query on local data. The app lists their tables in this catalog instead.
+#define POND_SERVERS "__pondpilot_servers"
+bool pond_add_servers(duckdb_connection conn);
+// DuckDB refuses these attachments while external access is off. Allows it for
+// this statement, on this connection only.
+duckdb_state pond_attach_server(duckdb_connection conn, const char *sql, duckdb_result *out);
+// Reads the tables of an attached server and replaces what the app listed.
+bool pond_list_server(duckdb_connection conn, const char *alias, char *error, size_t size);
+bool pond_forget_server(duckdb_connection conn, const char *alias);
 bool pond_guard_client(duckdb_connection conn, duckdb_connection owner, const char *managed);
 bool pond_track_result(duckdb_connection conn, bool enabled);
 bool pond_revoked_file(duckdb_connection conn);

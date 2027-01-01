@@ -50,7 +50,7 @@ The build includes DuckDB, wgpu-native, Noto Emoji and the extensions named in [
 
 ### MotherDuck
 
-Iceberg, DuckLake, Quack, SQLite and MotherDuck support is not part of the archive. PondPilot offers each one as a single download from extensions.duckdb.org when it is first needed, or under Extensions in Settings. It accepts only the pinned archive and checks DuckDB's signature again before loading it. Downloads are kept in ~/.local/share/pondpilot/extensions.
+Postgres, MySQL, Iceberg, DuckLake, Quack, SQLite and MotherDuck support is not part of the archive. PondPilot offers each one as a single download from extensions.duckdb.org when it is first needed, or under Extensions in Settings. It accepts only the pinned archive and checks DuckDB's signature again before loading it. Downloads are kept in ~/.local/share/pondpilot/extensions.
 
 The archive excludes the proprietary MotherDuck plug-in. If you are authorized under the [MotherDuck terms](https://motherduck.com/terms-of-service/#license-grant-to-the-motherduck-plug-in-and-motherduck-sdk), the following explicit action downloads the pinned signed extension directly from extensions.duckdb.org and verifies both the compressed and extracted files. Restart the program afterwards. Installation, startup and upgrades never download this component automatically.
 

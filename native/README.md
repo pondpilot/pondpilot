@@ -54,7 +54,7 @@ The agent can do most of what you can do: write, run, rename, arrange and delete
 
 You decide in the agent which tools it may use, and which ones it has to ask for. The write tools do not ask again in PondPilot, not even for databases that a script attaches. `pondpilot mcp --read-only` leaves them out completely. Rows that the agent reads go to the provider of its model.
 
-The app has to be open. Setting up connections to remote databases is not part of the tools, as those need private values.
+The app has to be open. An agent can query the databases that you have connected, but the tools cannot set up a connection, as that needs private values.
 
 ## Keyboard controls
 
@@ -80,7 +80,22 @@ After a restart, inspect the saved preview and rerun a script when you want fres
 
 **Checkpoint** writes pending changes to the managed database. **Clear Database** removes managed data while keeping scripts, preferences and linked inputs. **Clear all** also resets scripts, versions, sources and preferences. Both actions require confirmation. To back up the entire workspace, close PondPilot and copy its state directory. Keep separate copies of linked files.
 
-Remote connections use session-only authentication. Reconnect after restart. Use the connection forms for private values and review what you include in SQL, exports, shared links and reports. Arbitrary extension installation is restricted. The optional MotherDuck extension has separate licensing and availability requirements. On its first connection the plug-in downloads a companion library from MotherDuck into `~/.duckdb`. PondPilot attaches your own databases and shares sent to you, and never changes which databases are attached in your MotherDuck account. Reopen the workspace to switch accounts. Polly, external AI integrations and credential management are outside this port.
+### Postgres and MySQL
+
+**Add data → Postgres** or **MySQL** connects to a database server, also MariaDB. **Paste connection URL** fills in the form from a URL such as `postgres://user:password@host:5432/database`. After that, its tables work like any others: query them, join them with local files, or compare a table with its copy on another server.
+
+- **Read-only.** DuckDB attaches the server read-only, and each transaction on the server is read-only too.
+- **Tables open with their first 10,000 rows.** Filters, charts and exports of that tab cover only these rows. Write a query for more. Its result is downloaded.
+- **Encryption.** A new connection is encrypted unless the server runs on this computer. **Required and verified** also checks the certificate. Services with an authority of their own, such as Amazon RDS, need its certificate file. MySQL's client cannot insist on encryption without this check, so the form offers **If available** instead.
+- **The list of tables** is read when you connect. Use **Refresh** in the connection to see later changes. DuckDB's own catalog functions, such as `SHOW ALL TABLES`, leave these servers out, so that a server that hangs cannot hold up your other work.
+- **Cancelling** ends the wait for a server after two seconds, by closing PondPilot's connections to it. Other tabs that read from the same server at that moment have to run their query again.
+- **Numbers.** DuckDB reads a Postgres `numeric` without a precision as a floating-point number, which keeps about 15 digits.
+
+### Passwords
+
+PondPilot can save the credentials of a connection in the macOS Keychain or, on Linux, in the keyring of your desktop (Secret Service, through libsecret). They never go into the workspace. Each entry belongs to the exact server, user and encryption setting, so an edited connection does not send them elsewhere. **Forget connection** removes them. Without saving, they last until you disconnect, and every connection needs **Reconnect** after a restart. Set `POND_VAULT=off` to never use the store.
+
+Use the connection forms for private values and review what you include in SQL, exports, shared links and reports. Arbitrary extension installation is restricted. The optional MotherDuck extension has separate licensing and availability requirements. On its first connection the plug-in downloads a companion library from MotherDuck into `~/.duckdb`. PondPilot attaches your own databases and shares sent to you, and never changes which databases are attached in your MotherDuck account. Reopen the workspace to switch accounts. Polly, external AI integrations and credential management are outside this port.
 
 **New PRQL Query** in the command palette opens a query in [PRQL](https://prql-lang.org), a language of steps. A script can have several queries: the next one starts with `from` or behind a `;`, and `let` works for all queries below it. **Run all** shows the result of the last one, and a selection runs on its own. PondPilot compiles PRQL to SQL with the compiler of the PRQL project, which it downloads once (5 MB) when you first run such a query. **Run up to cursor** shows the data after the step at the caret. While **Live** is on (the lightning icon), the results follow the caret from step to step, and each step shows how many rows it leaves. A query from a file, a link or an earlier session waits for its first run. Live only reads local data. It pauses for remote sources and for functions with effects. Right-click a value or a heading in the results to add a step, for example to keep only that value or to count the rows per value. **Show generated SQL** opens the SQL as a query of its own. A PRQL query only reads data. Files end in `.prql`.
 

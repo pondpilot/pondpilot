@@ -55,7 +55,7 @@ static Source *find_source(Source *list, const char *alias) {
 #define PENDING_CATALOG "__pondpilot_detach_"
 
 static bool reserved(const char *name) {
-    return !strncasecmp(name, PENDING_CATALOG, sizeof(PENDING_CATALOG) - 1) ||
+    return !strncasecmp(name, PENDING_CATALOG, sizeof(PENDING_CATALOG) - 1) || !strcasecmp(name, POND_SERVERS) ||
            !strcasecmp(name, "data") || !strcasecmp(name, "pond_result") ||
            !strcasecmp(name, "pond_snapshot") || !strcasecmp(name, "pond_inspection") || !strcasecmp(name, "pond_visible") || !strcasecmp(name, "pond_live") || !strcasecmp(name, "pond_source") || !strcasecmp(name, "pond_rows") || !strcasecmp(name, "pond_set") || !strcasecmp(name, "pond_numbered") || !strcasecmp(name, "pond_ranked") || !strcasecmp(name, "pondpilot") ||
            !strcasecmp(name, "memory") || !strcasecmp(name, "system") || !strcasecmp(name, "temp");
@@ -357,7 +357,8 @@ static char *all_tables(Query *q) {
     }
     release(&files);
     char *sql = skip && lists ? format("SELECT table_catalog, table_schema, table_name, table_type "
-        "FROM information_schema.tables WHERE table_catalog NOT IN (%s)%s", skip, lists) : NULL;
+        "FROM information_schema.tables WHERE table_catalog NOT IN (%s)%s "
+        "UNION ALL SELECT catalog, schema, name, 'BASE TABLE' FROM " POND_SERVERS ".main.objects", skip, lists) : NULL;
     free(skip);
     free(lists);
     if (!sql) fail(q, "Out of memory reading the catalog.");
@@ -388,19 +389,23 @@ static bool load_metadata(Query *q, Metadata *m, Source *sources, uint64_t revis
         "keys AS (SELECT database_name, schema_name, table_name, column_name, "
         "bool_or(constraint_type='PRIMARY KEY') AS pk, bool_or(constraint_type='UNIQUE') AS uq "
         "FROM members GROUP BY ALL) "
-        "SELECT " SQL_COLUMN ", column_name, data_type, coalesce(keys.pk, false)::VARCHAR, "
-        "(NOT c.is_nullable)::VARCHAR, coalesce(keys.uq, false)::VARCHAR "
+        "SELECT " SQL_COLUMN ", column_name, data_type, pk::VARCHAR, required::VARCHAR, uq::VARCHAR FROM ("
+        "SELECT database_name, schema_name, table_name, column_index, column_name, data_type, coalesce(keys.pk, false) AS pk, "
+        "NOT c.is_nullable AS required, coalesce(keys.uq, false) AS uq "
         "FROM system.main.duckdb_columns() c LEFT JOIN keys USING "
         "(database_name, schema_name, table_name, column_name) WHERE NOT c.internal AND "
         "NOT (database_name='temp' AND table_name IN " SQL_INTERNAL ") " SQL_LIVE("database_name")
+        "UNION ALL SELECT catalog, schema, name, position, label, type, pk, required, uq FROM " POND_SERVERS ".main.fields) "
         "ORDER BY database_name, schema_name, table_name, column_index", &m->columns) &&
-        execute(q, "SELECT " SQL_COLUMN ", unnest(constraint_column_names), "
-        SQL_QUALIFIED("database_name", "schema_name", "referenced_table")
-        ", unnest(referenced_column_names) FROM system.main.duckdb_constraints() WHERE constraint_type='FOREIGN KEY' "
-        SQL_LIVE("database_name")
-        "ORDER BY database_name, schema_name, table_name, constraint_index", &m->links) &&
+        execute(q, "SELECT " SQL_COLUMN ", label, " SQL_QUALIFIED("database_name", "other_schema", "other") ", other_label FROM ("
+        "SELECT database_name, schema_name, table_name, unnest(constraint_column_names) AS label, schema_name AS other_schema, "
+        "referenced_table AS other, unnest(referenced_column_names) AS other_label, constraint_index AS position "
+        "FROM system.main.duckdb_constraints() WHERE constraint_type='FOREIGN KEY' " SQL_LIVE("database_name")
+        "UNION ALL SELECT catalog, schema, name, label, other_schema, other, other_label, position FROM " POND_SERVERS ".main.links) "
+        "ORDER BY database_name, schema_name, table_name, position", &m->links) &&
         execute(q, "SELECT database_name, schema_name FROM system.main.duckdb_schemas() "
-        "WHERE database_name NOT IN ('system','temp')" SQL_LIVE("database_name") "ORDER BY 1,2", &m->schemas) &&
+        "WHERE database_name NOT IN ('system','temp')" SQL_LIVE("database_name")
+        "UNION ALL SELECT catalog, schema FROM " POND_SERVERS ".main.spaces ORDER BY 1,2", &m->schemas) &&
         clone_sources(sources, &m->sources, NULL, false);
 }
 

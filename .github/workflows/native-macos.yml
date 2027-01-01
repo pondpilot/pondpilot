@@ -65,6 +65,9 @@ jobs:
             echo "UV_CACHE_DIR=$root/uv-cache"
           } >> "$GITHUB_ENV"
 
+      - name: Test the Keychain
+        run: bash tests/vault.sh
+
       - name: Compile and test the native app and build the installer
         run: |
           just --version

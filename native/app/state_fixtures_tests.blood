@@ -136,7 +136,7 @@ priv fn gallery_preferences(mut g: Gallery, mut s: State)
     gallery_action(mut s, .Settings { action: .WhatsNew })
     capture(mut g, s, "release-notes")
     gallery_action(mut s, .Settings { action: .Close })
-    for kind in ["file", "iceberg", "quack", "ducklake"] {
+    for kind in ["file", "iceberg", "quack", "ducklake", "postgres", "mysql"] {
         gallery_action(mut s, .Remote { action: .Choose { kind: kind.clone() } })
         assert s.remote.draft.kind == kind
         capture(mut g, s, if kind == "file" { "remote" } else { "remote-$kind" })

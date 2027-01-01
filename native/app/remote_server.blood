@@ -1,0 +1,256 @@
+namespace pond
+
+// Database servers: Postgres and MySQL, which also covers MariaDB.
+priv fn remote_server(kind: str) -> bool { kind is "postgres" | "mysql" }
+
+// The file of DuckDB's extension for a connector.
+priv fn remote_plugin(kind: str) -> str {
+    if remote_server(kind) { "${kind}_scanner" } else { kind.clone() }
+}
+
+priv fn server_port(d: RemoteSource) -> str {
+    if !d.port.is_empty() { d.port.clone() } else if d.kind == "mysql" { "3306" } else { "5432" }
+}
+
+// Postgres can also listen on a socket file, in a folder of this computer.
+priv fn server_socket(d: RemoteSource) -> bool { d.kind == "postgres" && d.host.starts_with("/") }
+
+priv fn server_local(d: RemoteSource) -> bool { server_socket(d) || remote_local(d.host) || d.host == "::1" }
+
+priv fn server_ipv6(host: str) -> bool {
+    if !host.contains(":") { return false }
+    for c in host.chars() {
+        if !((c >= 48 && c <= 58) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) || c == 46) { return false }
+    }
+    true
+}
+
+priv fn server_host_valid(d: RemoteSource) -> bool {
+    if server_socket(d) { return remote_clean_path(d.host) }
+    server_ipv6(d.host) || (!d.host.contains(":") && remote_host_valid(d.host))
+}
+
+// A new connection is encrypted unless it stays on this computer. MySQL's
+// client has no mode that insists on encryption without checking the
+// certificate. It would quietly go on without, so "required" exists only for
+// Postgres, and MySQL starts with the check.
+priv fn server_ssl(d: RemoteSource) -> str {
+    if !d.ssl.is_empty() { return d.ssl.clone() }
+    if server_local(d) { "off" } else if d.kind == "mysql" { "verify" } else { "require" }
+}
+
+priv fn server_ssl_valid(d: RemoteSource) -> bool {
+    remote_one(d.ssl, if d.kind == "mysql" { ["off", "prefer", "verify"] } else { ["off", "require", "verify"] })
+}
+
+priv fn server_clean(source: RemoteSource) -> RemoteSource {
+    let d = RemoteSource {
+        kind: source.kind.clone(), auth: "password", note: source.note.trim()
+        host: source.host.trim(), port: source.port.trim(), user: source.user.trim(), database: source.database.trim()
+        ssl: source.ssl.clone(), remember: source.remember
+    }
+    d.ssl = server_ssl(d)
+    if d.ssl == "verify" { d.ca = source.ca.trim() }
+    d.alias = if source.alias.trim().is_empty() { server_suggest_alias(d) } else { source.alias.trim() }
+    move d
+}
+
+priv fn server_validate(d: RemoteSource, input: RemoteInput) -> str {
+    if d.host.is_empty() { return "Enter the host name of the server." }
+    if d.host.contains("://") || d.host.contains("@") { return "Enter only the host name, or use Paste connection URL." }
+    if !server_host_valid(d) { return "Check the host name. The port has its own field." }
+    for c in d.port.chars() { if c < 48 || c > 57 { return "Enter a port between 1 and 65535." } }
+    let port = std.num.parse_u64(server_port(d)) ?? 0
+    if port == 0 || port > 65535 { return "Enter a port between 1 and 65535." }
+    if d.database.is_empty() && d.kind == "postgres" { return "Enter the database name." }
+    if d.user.is_empty() { return "Enter the user name." }
+    for value in [d.database.clone(), d.user.clone(), d.ca.clone(), input.secret.clone()] {
+        if !remote_printable(value) { return "The fields cannot contain line breaks or control characters." }
+    }
+    if !server_ssl_valid(d) { return "Choose how to encrypt the connection." }
+    if !d.ca.is_empty() && !d.ca.starts_with("/") { return "Enter the full path of the certificate file." }
+    ""
+}
+
+// Names the server, without the user. The driver reads the address from here.
+priv fn server_target(d: RemoteSource) -> str {
+    let host = if server_socket(d) { "" } else if d.host.contains(":") { "[${d.host}]" } else { d.host.clone() }
+    let address = if host.is_empty() { "" } else { "$host:${server_port(d)}" }
+    "${d.kind}://$address/${d.database}"
+}
+
+// The driver binds the password as $1 and the certificate file as $2.
+priv fn server_plan(d: RemoteSource) -> RemotePlan {
+    let postgres = d.kind == "postgres"
+    let name = "pond_remote_${d.alias}"
+    let secret = "TYPE ${d.kind}, HOST ${remote_literal(d.host)}, PORT '${server_port(d)}', USER ${remote_literal(d.user)}, PASSWORD $1"
+    if !d.database.is_empty() { secret.push(", DATABASE ${remote_literal(d.database)}") }
+    let options = "TYPE ${d.kind}, SECRET ${remote_literal(name)}, READ_ONLY, HIDDEN true"
+    if postgres {
+        let mode = match d.ssl { "verify" => "verify-full", "require" => "require", _ => "disable" }
+        secret.push(", SSLMODE '$mode', CONNECT_TIMEOUT '8', KEEPALIVES_IDLE '30', TCP_USER_TIMEOUT '30000', APPLICATION_NAME 'PondPilot'")
+        if d.ssl == "verify" { secret.push(", SSLROOTCERT $2") }
+    } else {
+        let mode = match d.ssl { "verify" => "verify_identity", "prefer" => "preferred", _ => "disabled" }
+        secret.push(", SSL_MODE '$mode'")
+        if d.ssl == "verify" { secret.push(", SSL_CA $2") }
+        if !d.database.is_empty() { options.push(", SCHEMA ${remote_literal(d.database)}") }
+    }
+    // MySQL's extension only finds secrets in DuckDB's own temporary store.
+    let store = if postgres { "pondpilot" } else { "memory" }
+    RemotePlan { kind: d.kind.clone(), target: server_target(d), storage: d.ca.clone()
+        create: "CREATE TEMPORARY SECRET ${sql_name(name)} IN $store ($secret)"
+        attach: "ATTACH '${if postgres { "" } else { "connect_timeout=8" }}' AS ${sql_name(d.alias)} ($options)" }
+}
+
+priv fn server_hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - 48u8) }
+    if c >= 'a' && c <= 'f' { return .Some(c - 87u8) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 55u8) }
+    .None
+}
+
+priv fn server_unescape(text: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '%' && i + 2 < text.len() {
+            if server_hex(text.byte(i + 1)) is .Some(high) && server_hex(text.byte(i + 2)) is .Some(low) {
+                out.push(high * 16u8 + low)
+                i += 3
+                continue
+            }
+        }
+        out.push(c)
+        i += 1
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+// Hosting services hand out a URL with everything in it. The password goes
+// straight to the private input, and never into a field or a saved setting.
+priv struct ServerUrl { source: RemoteSource, password: str }
+
+priv fn server_url(text: str) -> Option<ServerUrl> {
+    let raw = text.trim()
+    for quote in ["\"", "'", "`"] {
+        if raw.len() > 2 && raw.starts_with(quote) && raw.ends_with(quote) { raw = raw[1..raw.len() - 1].clone() }
+    }
+    let cut = raw.find("://") ?? 0
+    let kind = match flowscope.lower(raw[..cut].clone()) {
+        "postgres" | "postgresql" => "postgres"
+        "mysql" | "mariadb" => "mysql"
+        _ => return .None
+    }
+    let rest = raw[cut + 3..].clone()
+    let query = ""
+    rest = rest[..rest.find("#") ?? rest.len()].clone()
+    let options = rest.find("?") ?? rest.len()
+    if options < rest.len() { query = rest[options + 1..].clone(); rest = rest[..options].clone() }
+    let slash = rest.find("/") ?? rest.len()
+    let server = rest[..slash].clone()
+    let d = RemoteSource { kind: move kind, auth: "password", database: if slash < rest.len() { server_unescape(rest[slash + 1..].clone()) } else { "" } }
+    let password = ""
+    let at = std.text.rfind(server, "@") ?? server.len()
+    if at < server.len() {
+        let login = server[..at].clone()
+        let colon = login.find(":") ?? login.len()
+        d.user = server_unescape(login[..colon].clone())
+        if colon < login.len() { password = server_unescape(login[colon + 1..].clone()) }
+        server = server[at + 1..].clone()
+    }
+    let bracket = if server.starts_with("[") { server.find("]") ?? 0 } else { 0 }
+    let colon = server.find(":") ?? server.len()
+    if bracket > 0 {
+        d.host = server[1..bracket].clone()
+        if bracket + 2 < server.len() { d.port = server[bracket + 2..].clone() }
+    } else {
+        d.host = server[..colon].clone()
+        if colon < server.len() { d.port = server[colon + 1..].clone() }
+    }
+    d.host = server_unescape(d.host)
+    for part in query.split("&") {
+        let equal = part.find("=") ?? part.len()
+        let key = flowscope.lower(part[..equal].clone()).replace("_", "").replace("-", "")
+        let value = if equal < part.len() { flowscope.lower(server_unescape(part[equal + 1..].clone())) } else { "" }
+        if key == "sslmode" {
+            d.ssl = match value {
+                "verify-full" | "verify-ca" | "verify_identity" | "verify_ca" => "verify"
+                "require" | "required" => if d.kind == "mysql" { "verify" } else { "require" }
+                _ => ""
+            }
+        }
+    }
+    if d.host.is_empty() { return .None }
+    .Some(ServerUrl { source: move d, password: move password })
+}
+
+// A name for queries: the database, unless every project calls it that.
+priv fn server_suggest_alias(d: RemoteSource) -> str {
+    let common = remote_one(flowscope.lower(d.database), ["", "postgres", "postgresdb", "mysql", "db", "defaultdb", "neondb", "main", "data"])
+    let base = if common { d.kind.clone() } else { flowscope.lower(d.database) }
+    let out = ""
+    for c in base.chars() {
+        let plain = (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+        if plain { out.push_char(c) } else if !out.is_empty() && !out.ends_with("_") { out.push("_") }
+    }
+    if out.is_empty() { d.kind.clone() } else { move out }
+}
+
+priv fn server_paste(mut r: RemoteState, text: str) {
+    let .Some(found) = server_url(text) else {
+        remote_alert(mut r, "The clipboard has no connection URL such as postgres://user:password@host:5432/database.", true)
+        return
+    }
+    let url = found
+    url.source.alias = if r.draft.alias.trim().is_empty() { server_suggest_alias(url.source) } else { r.draft.alias.clone() }
+    url.source.note = r.draft.note.clone()
+    url.source.remember = r.draft.remember
+    r.input = RemoteInput { secret: url.password.clone() }
+    r.typed = true
+    r.draft = url.source.clone()
+    remote_alert(mut r, "", false)
+}
+
+// What ATTACH '...' (TYPE postgres) says, except for its password.
+priv fn server_sql_source(path: str, alias: str, kind: str) -> RemoteSource {
+    let d = RemoteSource { kind: kind.clone(), auth: "password" }
+    if server_url(path) is .Some(url) { d = url.source.clone(); d.kind = kind.clone() }
+    else {
+        for part in path.split(" ") {
+            let equal = part.find("=") ?? part.len()
+            if equal == part.len() { continue }
+            let value = part[equal + 1..].clone()
+            match flowscope.lower(part[..equal].clone()) {
+                "host" => d.host = move value
+                "port" => d.port = move value
+                "user" => d.user = move value
+                "dbname" | "database" | "db" => d.database = move value
+                _ => ()
+            }
+        }
+    }
+    d.alias = if alias.is_empty() { server_suggest_alias(d) } else { alias.clone() }
+    move d
+}
+
+// Reading a table of a server downloads it. Show its first rows, and leave the
+// rest to a query.
+priv const SERVER_PREVIEW: u64 = 10000
+
+priv fn server_table(s: State, qualified: str) -> bool {
+    let .Some(n) = table_index(s, qualified) else { return false }
+    s.remotes.any { d => remote_server(d.kind) && same_name(d.alias, s.tables[n].catalog) }
+}
+
+priv fn object_sql(s: State, qualified: str) -> str {
+    let limit = if server_table(s, qualified) { "\nLIMIT $SERVER_PREVIEW" } else { "" }
+    "SELECT *\nFROM $qualified$limit"
+}
+
+// Whether the tab shows the start of a longer table.
+priv fn server_capped(s: State, tab: u64, g: Grid) -> bool {
+    let info = s.tabs[tab].meta.info
+    info.kind == "file" && g.total == SERVER_PREVIEW && g.applied.is_empty() && server_table(s, info.object)
+}
