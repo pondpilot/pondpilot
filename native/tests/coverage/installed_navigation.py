@@ -671,6 +671,14 @@ def record(header, procedure):
         exercise(header, procedure, seeds, folder, picker, event)
 
 
+def reopened(app):
+    # The main window installs a new AT-SPI root in the same process. Never
+    # use controls from the old view.
+    until("recovered workspace", lambda: locked() and (FOLDER / "workspace.owner").is_file())
+    app.focus()
+    app.root = until("reopened AT-SPI root", lambda: next(app.nodes(), None))
+
+
 def exercise(header, procedure, seeds, folder, picker, event):
     case = header["id"]
     app = None
@@ -704,6 +712,9 @@ def exercise(header, procedure, seeds, folder, picker, event):
                         os.sched_setaffinity(0, available)
                 else:
                     app = SqlApp(f"{case}-{step}", *files)
+                if held:
+                    # It waits ten seconds for an answer before it opens a window.
+                    until("a window without an answer", lambda: next(app.nodes(), None), 25)
                 app.notices = []
                 if command.get("listen"):
                     def announcement(ev, *_):
@@ -731,7 +742,9 @@ def exercise(header, procedure, seeds, folder, picker, event):
                 assert held and locked()
                 held.close()
                 held = None
-                data = dict(lock=locked(), workspace=digest(STATE), **inspect(app, command, folder, seeds))
+                reopened(app)
+                data = dict(pid=app.process.pid, lock=locked(), workspace=digest(STATE),
+                            **inspect(app, command, folder, seeds))
             elif op == "quit":
                 if listener:
                     listener.deregister("object:announcement")
@@ -746,13 +759,6 @@ def exercise(header, procedure, seeds, folder, picker, event):
                 )
             else:
                 data = apply(app, command, picker, folder)
-                if command.get("recover"):
-                    # Reopening the main window installs a new AT-SPI root in
-                    # the same process. Never use controls from the old view.
-                    until("recovered workspace", lambda: locked() and (FOLDER / "workspace.owner").is_file())
-                    app.focus()
-                    app.root = until("reopened AT-SPI root", lambda: next(app.nodes(), None))
-                    data.update(pid=app.process.pid, lock=locked())
                 data.update(inspect(app, command, folder, seeds))
             if held:
                 data.update(workspace=digest(STATE), lock=locked())

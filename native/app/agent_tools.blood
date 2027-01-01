@@ -390,7 +390,7 @@ priv fn agent_query(mut s: State, args: AgentArgs) -> AgentStep needs { Duck, st
 // The tools below act like the user, on the tab that is open. They must not
 // pull a dialog away that waits for an answer.
 priv fn agent_prepare(mut s: State) -> str needs { ui.WindowHost } {
-    if s.block { return "Another window uses this workspace." }
+    if s.block { return "Another PondPilot uses this workspace." }
     if !s.picker.kind.is_empty() || s.remote.open || s.exporting.open || s.exporting.job != 0 { return "PondPilot shows a form or writes a file. Wait until the user is done." }
     if s.settings.open { settings_leave(mut s, true) }
     if menu_kind(s.dialog.kind) || s.dialog.kind is "onboarding" | "spotlight" | "wizard" { close_dialog(mut s) }

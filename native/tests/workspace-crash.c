@@ -33,8 +33,8 @@ static void interrupt(const char *path) {
             raise(SIGKILL);
             _exit(1);
         }
-        // Hold the worker before its rename so a second edit and a
-        // takeover can arrive while the first snapshot is still on disk.
+        // Hold the worker before its rename so a second edit and
+        // another launch can arrive while the first snapshot is still on disk.
         if (!move_file("pause", "paused")) {
             for (unsigned n = 0; !access("paused", F_OK); ++n) {
                 assert(n < 3000);

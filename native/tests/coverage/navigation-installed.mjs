@@ -965,13 +965,10 @@ register('nav.close', { ...data, 'A.sql': abc['A.sql'], 'B.sql': abc['B.sql'] },
     scripts: { A: editedA, B: abc['B.sql'] }, verify: savedA }),
 ]);
 
-// Fail the exclusive workspace acquisition before the main view mounts.
-// Keep a valid, saved script on disk. A second attempt can then exercise
-// the actual recovery button after the transient lock is released.
+// Hold the workspace lock from outside, like an app that hangs. Keep a valid,
+// saved script on disk. Once the lock is free, the same process must open it.
 const healthy = 'select 42 as recovered';
-const recovery = 'PondPilot is already open';
-const recoveryActions = ['Close this window', 'Take over'];
-const refused = 'Cannot request a handoff. Close the first window or check permissions.';
+const recovery = 'PondPilot is not responding';
 const blocked = (e, marks) => {
   check(e.workspace === marks.original.workspace && equal(e.state, marks.original.state),
     'A failed startup modified the original workspace');
@@ -982,21 +979,15 @@ register('5b96cabb40419db1', {
   launch(['Recovery.sql'], {}, { wait: editor }),
   observe({ active: 'Recovery', editor: healthy }, saved), quit({ mark: 'original', unrun: true }),
   launch([], {
-    mark: 'blocked', show: [recovery, 'Taking over saves the other window’s work and pauses it here.'],
-    buttons: recoveryActions, hide: [guide, editor, 'Send report'], verify: blocked,
-  }, { blocked: true, wait: recovery, measure: recoveryActions, frame: 'fallback.png' }),
-  click('Take over', { show: [recovery, refused, ...recoveryActions], hide: [editor, guide],
-    verify: (e, marks) => { blocked(e, marks); check(e.lock, 'Startup failure was not reproduced'); } },
-    { wait: refused, ...frame }),
-  step({ op: 'unlock' }, { show: [refused, 'Take over'], verify: (e, marks) => {
-    blocked(e, marks);
-    check(e.lock === false, 'Workspace contention persisted');
-  } }),
-  click('Take over', { tabs: ['Recovery'], active: 'Recovery', editor: healthy, hide: [recovery, refused], unrun: true,
+    mark: 'blocked', show: [recovery, 'It is already running, but does not answer. Once it quits, this window continues.'],
+    buttons: ['Close'], hide: [guide, editor, 'Send report'], verify: blocked,
+  }, { blocked: true, wait: recovery, measure: ['Close'], frame: 'fallback.png' }),
+  step({ op: 'unlock', recover: true, wait: editor, frame: 'frame.png' }, {
+    tabs: ['Recovery'], active: 'Recovery', editor: healthy, hide: [recovery], unrun: true,
     verify: (e, marks) => {
       check(e.lock && e.pid === marks.blocked.pid, 'A different process recovered the workspace');
       sameDocument('original', 'Recovery', healthy)(e, marks);
-    } }, { recover: true, wait: editor, frame: 'recovered.png' }),
+    } }),
   quit({ tabs: ['Recovery'], closed: [], scripts: { Recovery: healthy }, unrun: true,
     verify: sameDocument('original', 'Recovery', healthy) }),
 ]);

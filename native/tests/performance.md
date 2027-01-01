@@ -29,7 +29,7 @@ also need ATK and Wayland client headers, pkg-config, mkfs.ext4, fuse2fs,
 fusermount3, findmnt and user access to `/dev/fuse`. Run
 `bash tests/duck-benchmark.sh` for the engine probe alone. The workspace
 suite checks recovery after SIGKILL at four persistence boundaries,
-two-window takeover during a query and a blocked save, migration, SQL
+a second launch during a query and a blocked save, migration, SQL
 history, per-tab isolation, clipboard imports and database reset. It also
 checks the complete database path and alias in the SQL attachment dialog,
 cancellation before the first write, read-only enforcement, detachment and

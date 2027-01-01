@@ -21,6 +21,27 @@ int64_t pond_desktop_theme(void) {
     return result == ERROR_SUCCESS ? (light ? 2 : 1) : 0;
 }
 
+static BOOL CALLBACK show_window(HWND window, LPARAM unused) {
+    (void)unused;
+    DWORD process = 0;
+    GetWindowThreadProcessId(window, &process);
+    if (process != GetCurrentProcessId() || !IsWindowVisible(window) || GetWindow(window, GW_OWNER)) return TRUE;
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    // A dialog of the system disables the window behind it.
+    SetForegroundWindow(GetLastActivePopup(window));
+    return FALSE;
+}
+
+// Another launch asked for the window.
+void pond_desktop_show(uint64_t host, const char *token) {
+    (void)host;
+    (void)token;
+    EnumWindows(show_window, 0);
+}
+
+// Only the process that the user started can pass the foreground on.
+void pond_desktop_let_show(uint32_t pid) { if (pid) AllowSetForegroundWindow(pid); }
+
 typedef struct {
     char *data;
     size_t size, capacity;

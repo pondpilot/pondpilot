@@ -389,7 +389,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     v.key(.Char { ch: 'q' }, ctrl, .Quit)
     if !s.picker.kind.is_empty() { v.key(.Escape, none, .Dismiss); return }
-    if s.block { v.key(.Escape, none, .Quit); v.key(.Enter, none, .Takeover); return }
+    if s.block { v.key(.Escape, none, .Quit); return }
     if !s.dialog.kind.is_empty() {
         if s.dialog.kind == "spotlight" { spotlight_keys(s, mut v); return }
         v.key(.Escape, none, .Dismiss)

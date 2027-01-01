@@ -35,6 +35,9 @@ wayland-scanner private-code "$xml" "$stage/third_party/text-input-unstable-v3-p
 xml=$protocols/xdg-foreign/xdg-foreign-unstable-v2.xml
 wayland-scanner client-header "$xml" "$stage/third_party/xdg-foreign-unstable-v2-client-protocol.h"
 wayland-scanner private-code "$xml" "$stage/third_party/xdg-foreign-unstable-v2-protocol.inc"
+xml=${protocols%/unstable}/staging/xdg-activation/xdg-activation-v1.xml
+wayland-scanner client-header "$xml" "$stage/third_party/xdg-activation-v1-client-protocol.h"
+wayland-scanner private-code "$xml" "$stage/third_party/xdg-activation-v1-protocol.inc"
 
 # Keep the distro-specific GLib include path out of the checked-in app manifest.
 flags='"-DUI_LINUX_HAS_ATSPI=1", "-DUI_LINUX_A11Y_ENABLED=1", '

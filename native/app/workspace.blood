@@ -148,7 +148,6 @@ priv struct State {
     storage_warning: str = ""
     owner: str = ""
     executable: str = ""
-    handoff: str = ""
     heartbeat: u64 = 0
     clear: str = ""
     discard: bool = false
@@ -165,7 +164,6 @@ priv struct State {
     notice: str = ""
     notice_until: u64 = 0
     restart: bool = false
-    quit_requested: bool = false
     move_tab: u64 = 0
     live_width: f32 = 1260.0
     live_height: f32 = 820.0

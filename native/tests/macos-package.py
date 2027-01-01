@@ -101,6 +101,40 @@ def launch(app, work, env, state, metal):
     workspace(contents / "MacOS/pondpilot", work, env, state, sample, metal)
     if metal:
         loads(contents / "MacOS/pondpilot", work, env, sample, extensions)
+        if os.environ.get("GITHUB_ACTIONS"):
+            # Opens windows and takes the focus, so not on somebody's desktop.
+            second_launch(contents / "MacOS/pondpilot", work, env, state)
+
+
+def second_launch(binary, work, env, state):
+    """Another launch brings the open window to the front and ends."""
+    def front():
+        name = subprocess.check_output(["lsappinfo", "front"], text=True).strip()
+        info = subprocess.check_output(["lsappinfo", "info", "-only", "pid", name], text=True)
+        return int(info.split("=")[-1]) if "=" in info else 0
+
+    def until(label, test):
+        for _ in range(100):
+            if test():
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"Timed out waiting for {label}, in front is {front()}")
+
+    app = subprocess.Popen([binary], cwd=work, env=env)
+    try:
+        until("the first window", lambda: front() == app.pid)
+        subprocess.run(["open", "-a", "Calculator"], check=True)
+        until("another app", lambda: front() != app.pid)
+        owner = (state / "workspace.owner").read_bytes()
+        subprocess.run([binary], cwd=work, env=env, timeout=20, check=True)
+        until("the window of the first launch", lambda: front() == app.pid)
+        assert app.poll() is None and (state / "workspace.owner").read_bytes() == owner
+        assert not (state / "workspace.show").exists()
+        print("Second launch showed the open window")
+    finally:
+        subprocess.run(["killall", "Calculator"], check=False)
+        app.kill()
+        app.wait()
 
 
 def loads(binary, work, env, sample, extensions):

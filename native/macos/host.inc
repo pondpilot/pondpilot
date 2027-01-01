@@ -61,6 +61,43 @@ int64_t pond_desktop_theme(void) {
     }
 }
 
+// Another launch asked for the window. A panel of the system stays in front.
+void pond_desktop_show(uint64_t host, const char *token) {
+    (void)host;
+    (void)token;
+    if (![NSThread isMainThread] || !NSApp) return;
+    @autoreleasepool {
+        [NSApp unhide:nil];
+        for (NSWindow *window in NSApp.windows) {
+            if (NSApp.modalWindow || !window.canBecomeMainWindow) continue;
+            if (window.miniaturized) [window deminiaturize:nil];
+            [window makeKeyAndOrderFront:nil];
+            break;
+        }
+        [NSApp activate];
+    }
+}
+
+// An app cannot take the focus by itself. Before this process leaves, it lets
+// the system activate the copy that runs already, as the Finder would.
+void pond_desktop_let_show(uint32_t pid) {
+    if (!pid) return;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        // Without a bundle it was started from a terminal and shows itself.
+        if (!app.bundleIdentifier || !app.bundleURL) return;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:app.bundleURL
+                                            configuration:NSWorkspaceOpenConfiguration.configuration
+                                        completionHandler:^(NSRunningApplication *opened, NSError *error) {
+            (void)opened;
+            (void)error;
+            dispatch_semaphore_signal(done);
+        }];
+        dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    }
+}
+
 // The header of the app lies under a transparent title bar, where AppKit would
 // turn every press into a window drag. The app reports its controls there as x,
 // y, width and height. Until it does, all presses belong to the app.

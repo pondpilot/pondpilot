@@ -79,6 +79,10 @@ export const remoteBlocked = Object.fromEntries(
 export const outOfScope = {
   [wizard.legacy]:
     'Quack protocol 1 servers (DuckDB 1.5.x) are unsupported by decision of 2026-12-28. The client names protocol 3 in its error.',
+  dfdcdc51acf1ecef:
+    'Browser tabs can hand the workspace over. A second launch of the desktop app shows the open window instead.',
+  '98644bfe914f69d1':
+    'Browser tabs can hand the workspace back. The desktop app has one window.',
   'settings.cors-proxy':
     'Only a browser needs a proxy for servers without CORS headers. The desktop client connects directly.',
 };

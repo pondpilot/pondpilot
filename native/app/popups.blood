@@ -3,14 +3,10 @@ namespace pond
 priv fn blocked_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     v.col("blocked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: v.style(background(p.panel)) }) { mut v =>
         duck_logo(mut v, p, 1.2)
-        v.text("title", "PondPilot is already open", v.style(ink(p.ink, 23.0, ui.FACE_SEMIBOLD)))
+        v.text("title", "PondPilot is not responding", v.style(ink(p.ink, 23.0, ui.FACE_SEMIBOLD)))
         v.describe_heading()
-        help_line(mut v, p, "details", "Taking over saves the other window’s work and pauses it here.")
-        if !s.status.is_empty() { help_line(mut v, p, "progress", s.status) }
-        v.row("actions", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-            v.button_styled("quit", "Close this window", v.style(button(p, false)), .Quit)
-            v.button_styled("take", "Take over", v.style(primary(p)), .Takeover)
-        }
+        help_line(mut v, p, "details", "It is already running, but does not answer. Once it quits, this window continues.")
+        v.button_styled("quit", "Close", v.style(button(p, false)), .Quit)
     }
 }
 

@@ -361,27 +361,27 @@ test('startup recovery must keep the locked workspace intact and reopen it in th
   const sql = navigationInputs([id])[id].files['Recovery.sql'];
   const state = workspace([tab('Recovery', 1, sql)]);
   const active = { state, view: [editor], controls: [field(editor)], fields: { [editor]: text(sql) } };
-  const actions = ['Close this window', 'Take over'];
   const blocked = {
-    state, lock: true, workspace: sha256('workspace'), controls: actions.map((name) => control(name)),
-    view: ['PondPilot is already open', 'Taking over saves the other window’s work and pauses it here.', ...actions],
+    state, lock: true, workspace: sha256('workspace'), controls: [control('Close')],
+    view: ['PondPilot is not responding',
+      'It is already running, but does not answer. Once it quits, this window continues.', 'Close'],
   };
-  const failure = { ...blocked, view: [...blocked.view, 'Cannot request a handoff. Close the first window or check permissions.'] };
   const make = () => trace(id, [
-    active, active, { state }, blocked, failure, { ...failure, lock: false }, { ...active, pid: 200, lock: true }, { state },
+    active, active, { state }, blocked, { ...active, pid: 200, lock: true }, { state },
   ]);
   fails(make, [
     (e) => { e[3].controls.pop(); },
     (e) => { e[3].view.push('Send report'); },
-    (e) => { e[4].workspace = sha256('other workspace'); },
-    (e) => { e[4].state.tabs[0].sql = ''; },
+    (e) => { e[3].workspace = sha256('other workspace'); },
+    (e) => { e[3].state.tabs[0].sql = ''; },
+    (e) => { e[4].pid = e[0].pid; },
     (e) => { e[4].lock = false; },
-    (e) => { e[5].lock = true; },
-    (e) => { e[6].pid = e[0].pid; },
-    (e) => { e[6].lock = false; },
-    (e) => { e[6].view.push('PondPilot is already open'); },
-    (e) => { e[7].state.tabs[0].id++; },
+    (e) => { e[4].view.push('PondPilot is not responding'); },
+    (e) => { e[5].state.tabs[0].id++; },
   ]);
+  const free = make();
+  free.events[3].lock = false;
+  assert.throws(() => validate(free), /lock or initial fixtures/);
   const changed = make();
   changed.events.at(-1).inputs['unrelated/workspace.json'] = sha256('changed');
   assert.throws(() => validate(changed), /modified fixture/);

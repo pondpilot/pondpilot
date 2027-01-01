@@ -106,7 +106,8 @@ Those libraries and the Linux fixture server stay outside the ZIP.
 
 The checks exercise the Windows engine and loopback connectors, file
 identity and export protections, registry and shortcut installation, Open
-With handoff, a second window's takeover controls and SQL archive import.
+With handoff, a second launch that shows the open window and SQL archive
+import.
 One check pauses the owner for five seconds while a second script is
 waiting, then verifies that one window holds both scripts and neither ran.
 The installed app saves a manual version, joins two CSVs with a database,

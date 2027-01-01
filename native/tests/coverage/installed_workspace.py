@@ -10,12 +10,13 @@ import signal
 import subprocess
 import time
 import traceback
+from hashlib import sha256
 
 from installed_evidence import MODE, REQUEST, installed_process, mapped_driver, screenshot
 from installed_grid import bounds, press
 from installed_sql import FileWatch, Gio, SqlApp, digest, labels
 from workspace import (
-    App, Atspi, EDITOR, FOLDER, GLib, OWNER, REQUEST as TAKEOVER, STATE,
+    App, Atspi, EDITOR, FOLDER, GLib, OWNER, REQUEST as SHOW, STATE,
     X11, active, clipboard_text, diagnostics, keys, kill_apps, locked, persisted, run, saved_tab, until, workspace,
 )
 
@@ -143,7 +144,7 @@ class Trial:
         app.text(sql)
         saved_tab(sql)
         self.emit(stage, pid=app.process.pid, owner=digest(OWNER) if OWNER.exists() else None, locked=locked(),
-                  request=TAKEOVER.exists(), state=snapshot())
+                  request=SHOW.exists(), state=snapshot())
 
     def query(self, app, sql, headers, rows):
         app.find("●   DuckDB")
@@ -251,35 +252,20 @@ class Trial:
         self.query(app, DRAFT, ["before_ready"], [["275"]])
         self.close(app)
 
-    def transfer(self, stages):
+    def again(self):
         a = self.launch(self.seed)
         a.find("●   DuckDB")
         self.document(a, FIRST, "original")
         b = self.launch()
-        b.find("PondPilot is already open")
-        self.emit("blocked", pid=b.process.pid, button=control(b, "Take over"), owner=digest(OWNER),
-                  locked=locked(), request=TAKEOVER.exists())
+        b.closed()
+        self.emit("exit", pid=b.process.pid, code=b.process.returncode, locked=locked())
         a.edit(NEXT)
         self.document(a, NEXT, "writer")
-        self.frame(b)
-        for index, (src, dst, sql) in enumerate([(a, b, NEXT), (b, a, LAST)][:stages]):
-            if index:
-                src.edit(sql)
-                self.document(src, sql, "second-writer")
-            dst.click("Take over")
-            src.find("PondPilot is already open")
-            dst.find("●   DuckDB")
-            self.emit("handoff", source=src.process.pid, destination=dst.process.pid,
-                      button=control(src, "Take over"))
-            self.document(dst, sql, "received")
-            self.frame(dst, f"transfer{index}.png")
-        current, other = (b, a) if stages == 1 else (a, b)
-        self.close(other, "Close this window")
-        current.find("●   DuckDB")
-        self.close(current)
+        self.frame(a)
+        self.close(a)
         reader = self.launch()
         reader.find("●   DuckDB")
-        self.document(reader, [NEXT, NEXT, LAST][stages], "reopened")
+        self.document(reader, NEXT, "reopened")
         self.close(reader)
 
     def stale(self):
@@ -295,17 +281,14 @@ class Trial:
         app = self.launch()
         app.find("●   DuckDB")
         self.document(app, NEXT, "recovered")
-        TAKEOVER.write_bytes(old)
-        self.emit("request", target=digest(TAKEOVER))
-        # The sender owns the request file. Leave it in place across two
-        # one-second ownership checks, then withdraw it as that sender would.
+        SHOW.write_bytes(old + b"\n")
+        until("the request for the old window to go", lambda: not SHOW.exists())
+        self.emit("request", target=sha256(old).hexdigest(), gone=not SHOW.exists())
         deadline = time.monotonic() + 2.1
-        until("ownership checks", lambda: time.monotonic() >= deadline)
+        until("two seconds", lambda: time.monotonic() >= deadline)
         app.edit(LAST)
         self.document(app, LAST, "retained")
         self.frame(app)
-        assert TAKEOVER.read_bytes() == old
-        TAKEOVER.unlink()
         self.close(app)
 
     def unavailable(self, future):
@@ -931,9 +914,7 @@ class Trial:
             "resize": lambda: self.small_window((400, 600)),
             "unsupported": self.unsupported,
             "startup": self.startup,
-            "blocked": lambda: self.transfer(0),
-            "takeover": lambda: self.transfer(1),
-            "return": lambda: self.transfer(2),
+            "again": self.again,
             "stale": self.stale,
             "corrupt": lambda: self.unavailable(False),
             "future": lambda: self.unavailable(True),
@@ -956,7 +937,7 @@ class Trial:
         try:
             actions[mode]()
             assert not any(app.process.poll() is None for app in self.apps)
-            self.emit("finish", owner=OWNER.exists(), locked=locked(), request=TAKEOVER.exists(),
+            self.emit("finish", owner=OWNER.exists(), locked=locked(), request=SHOW.exists(),
                       input=self.seed.read_text())
         except (AssertionError, GLib.Error, OSError, ValueError, subprocess.SubprocessError) as exc:
             print("  failed", mode, repr(exc), flush=True)

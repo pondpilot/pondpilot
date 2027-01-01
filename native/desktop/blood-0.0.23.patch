@@ -148,7 +148,7 @@
      key_down_sym_repeat(s, sym, xkb_state_key_get_utf32(s->xkb_st, key), is_repeat);
  }
  
-@@ -693,8 +720,73 @@
+@@ -693,8 +720,74 @@
  }
  
  #ifdef UI_LINUX_SHELL_UNITY
@@ -164,6 +164,7 @@
 +
 +#include "wayland_linux.inc"
 +#include "x11_linux.inc"
++#include "show.inc"
 +
 +bool pond_desktop_file_drag(uint64_t host) {
 +    BORROW_SHELL(s, host);
@@ -224,7 +225,7 @@
  #endif
  
  // --- Shared dispatch -------------------------------------------------------------------------
-@@ -1015,7 +1107,7 @@
+@@ -1015,7 +1108,7 @@
  // Wait on the display, wake pipe and this window's armed watches together. A zero
  // host is a Wayland protocol-only wait: it must not consume a wake-only watch.
  UI_LINUX_INTERNAL int ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout) {
@@ -233,7 +234,7 @@
      uint64_t handles[UI_FD_WATCH_CAP];
      fds[0] = display ? *display : (struct pollfd){ .fd = -1 };
      fds[1] = (struct pollfd){ .fd = s->wake_fds[0], .events = POLLIN };
-@@ -1034,7 +1126,15 @@
+@@ -1034,7 +1127,15 @@
          pthread_mutex_unlock(&g_fd_mu);
      }
  
@@ -250,7 +251,7 @@
      if (host) {
          pthread_mutex_lock(&g_fd_mu);
          s->fd_waiting = false;
-@@ -1235,6 +1335,8 @@
+@@ -1235,6 +1336,8 @@
              if (xcb_connection_has_error(s->xcb)) shell_die(s);
          }
      }
@@ -259,7 +260,7 @@
      now = mono_ns();
      // A repeat queued behind waiting input could keep the inbox from emptying, hiding the key's release.
      if (s->rep_active && inbox_empty && now >= s->rep_next_ns) {
-@@ -1845,6 +1947,7 @@
+@@ -1845,6 +1948,7 @@
      s->a11y = NULL;
      pthread_mutex_unlock(&g_linux_a11y_mu);
  #endif
@@ -267,7 +268,7 @@
      ui_gpu_destroy(s->gpu);
      teardown_wayland(s);
      teardown_x11(s);
-@@ -1889,11 +1992,7 @@
+@@ -1889,11 +1993,7 @@
      const char *wl = getenv("WAYLAND_DISPLAY");
      const char *x = getenv("DISPLAY");
      if (x && *x && !(wl && *wl)) caps |= UI_CAP_PANEL_ORIGIN;
@@ -280,7 +281,7 @@
  #if UI_LINUX_HAS_TEXT_INPUT
      caps |= UI_CAP_IME;
  #endif
-@@ -1957,6 +2056,7 @@
+@@ -1957,6 +2057,7 @@
  #if UI_LINUX_HAS_TEXT_INPUT
      s->ime_preedit_len = 0u;
      s->ime_preedit[0] = '\0';
@@ -288,7 +289,7 @@
      s->ime_commits = (UiImeCommitQueue){ 0 };
      s->ti_pending_preedit = false;
      s->ti_pending_commit = false;
-@@ -2006,10 +2106,12 @@
+@@ -2006,10 +2107,12 @@
  #endif
  #if UI_LINUX_HAS_TEXT_INPUT
      if (s->kind == UI_SURFACE_WAYLAND) (void)wayland_sync_ime_cursor(s, (UiImeCursor){ 0 });
@@ -301,7 +302,7 @@
      reset_fd_watches(host);
      signal_wake(s);
      return cursor_ok ? host : 0uLL;
-@@ -2028,6 +2130,7 @@
+@@ -2028,6 +2131,7 @@
          if (tl > 0u) memcpy(s->title, title, tl);
      }
      s->title[tl] = '\0';
@@ -309,7 +310,7 @@
      if (s->kind == UI_SURFACE_WAYLAND) wayland_set_title(s);
      else if (s->kind == UI_SURFACE_XCB) x11_set_title(s);
      return s->dead ? 0u : 1u;
-@@ -2313,7 +2416,7 @@
+@@ -2313,7 +2417,7 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0u;
      pthread_mutex_lock(&g_linux_a11y_mu);
@@ -318,7 +319,7 @@
      uint64_t ok = 0u;
      if (s->a11y) {
          ok = ui_linux_a11y_update(
-@@ -2336,7 +2439,7 @@
+@@ -2336,7 +2440,7 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead || !text || text_len == 0u) return 0u;
      pthread_mutex_lock(&g_linux_a11y_mu);
@@ -327,7 +328,7 @@
      uint64_t ok = 0u;
      if (s->a11y) ok = ui_linux_a11y_announce(s->a11y, text, text_len, polite != 0uLL) ? 1u : 0u;
      pthread_mutex_unlock(&g_linux_a11y_mu);
-@@ -2353,15 +2456,19 @@
+@@ -2353,15 +2457,19 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead || !cursor || count == 0u) return 0u;
  #if UI_LINUX_HAS_TEXT_INPUT
@@ -351,7 +352,7 @@
  #endif
  #if !UI_LINUX_HAS_TEXT_INPUT
      return 0u;
-@@ -2414,31 +2521,44 @@
+@@ -2414,31 +2522,44 @@
  
  #ifndef UI_LINUX_SHELL_UNITY
  UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, uint64_t cap);
@@ -406,7 +407,7 @@
  
  #else
  #include <errno.h>
-@@ -2731,6 +2851,12 @@
+@@ -2731,6 +2852,12 @@
      errno = ENOSYS;
      return 0uLL;
  }
