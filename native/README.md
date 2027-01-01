@@ -91,6 +91,15 @@ After a restart, inspect the saved preview and rerun a script when you want fres
 - **Cancelling** ends the wait for a server after two seconds, by closing PondPilot's connections to it. Other tabs that read from the same server at that moment have to run their query again.
 - **Numbers.** DuckDB reads a Postgres `numeric` without a precision as a floating-point number, which keeps about 15 digits.
 
+### Snowflake and Databricks
+
+Both work like the servers above: read-only, with the same list of tables and the same limits. Queries run on your warehouse, which the service charges for. Filters and the choice of columns run there too, everything else runs on your computer. To run a whole query there, use `snowflake_query('SELECT …', 'name')` or `databricks_query('name', 'SELECT …')` with the name of the connection. PondPilot refuses anything but a single `SELECT` in them.
+
+- **Snowflake** signs in with a password or programmatic access token, a private key file, or the single sign-on of your browser. Accounts that ask for a second factor need one of the last three.
+- **Databricks** signs in with a personal access token or a service principal, and needs a SQL warehouse. A stopped one can take a few minutes to start.
+- **Downloads.** The extensions come from the [DuckDB community](https://duckdb.org/community_extensions/), and the driver for Snowflake from the [ADBC project](https://github.com/adbc-drivers/snowflake). PondPilot checks the community's signature, but cannot pin an exact build, because only the newest one is available.
+- **Cancelling** a query stops it in Databricks. Snowflake's driver cannot be interrupted. After five seconds PondPilot leaves such a query to itself and gives the tab a new session.
+
 ### Passwords
 
 PondPilot can save the credentials of a connection in the macOS Keychain or, on Linux, in the keyring of your desktop (Secret Service, through libsecret). They never go into the workspace. Each entry belongs to the exact server, user and encryption setting, so an edited connection does not send them elsewhere. **Forget connection** removes them. Without saving, they last until you disconnect, and every connection needs **Reconnect** after a restart. Set `POND_VAULT=off` to never use the store.

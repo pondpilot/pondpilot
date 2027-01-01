@@ -26,6 +26,8 @@ priv struct RemoteSource {
     database: str = ""
     ssl: str = ""
     ca: str = ""
+    role: str = ""
+    key_file: str = ""
     // The system keeps the credentials of this connection.
     remember: bool = false
 }
@@ -58,6 +60,8 @@ priv fn remote_title(kind: str) -> str {
         "motherduck" => "MotherDuck"
         "postgres" => "Postgres"
         "mysql" => "MySQL"
+        "snowflake" => "Snowflake"
+        "databricks" => "Databricks"
         _ => "Files & URLs"
     }
 }
@@ -190,6 +194,7 @@ priv fn remote_quack_host(uri: str) -> str {
 }
 
 priv fn remote_clean(source: RemoteSource) -> RemoteSource {
+    if remote_warehouse(source.kind) { return warehouse_clean(source) }
     if remote_server(source.kind) { return server_clean(source) }
     let d = remote_clean_source(source)
     d.remember = source.remember && d.auth != "none"
@@ -251,6 +256,7 @@ priv fn remote_validate(d: RemoteSource, input: RemoteInput, saved: bool = false
     if d.alias.contains("://") || d.alias.contains("?") || d.alias.contains("@") {
         return "Use a database name without a URL or credentials."
     }
+    if remote_warehouse(d.kind) { return warehouse_validate(d, input, saved) }
     if remote_server(d.kind) { return server_validate(d, input) }
     if d.kind == "quack" {
         let host = remote_quack_host(d.url)
@@ -328,6 +334,7 @@ priv fn remote_object_url(d: RemoteSource) -> str {
 }
 
 priv fn remote_target(d: RemoteSource, via_proxy: bool) -> str {
+    if remote_warehouse(d.kind) { return warehouse_target(d) }
     if remote_server(d.kind) { return server_target(d) }
     if remote_cloud(d.url) { return remote_cloud_target(d) }
     if d.kind == "quack" {
@@ -364,6 +371,7 @@ priv fn remote_aws(d: RemoteSource, session: bool) -> str {
 // proxy routing, and a restored workspace is untrusted until revalidated.
 priv fn remote_public_url(d: RemoteSource) -> str {
     if d.kind == "motherduck" { return "" }
+    if remote_warehouse(d.kind) { return if warehouse_validate(d, RemoteInput {}, true).is_empty() { warehouse_target(d) } else { "" } }
     if remote_server(d.kind) { return if server_validate(d, RemoteInput {}).is_empty() { server_target(d) } else { "" } }
     if d.kind == "quack" {
         let host = remote_quack_host(d.url)
@@ -387,6 +395,7 @@ priv fn remote_reader(url: str) -> str {
 // Build only from a validated, normalized source. Sensitive values never
 // participate in SQL interpolation. The slot order matches remote_begin.
 priv fn remote_plan(d: RemoteSource, session: bool, via_proxy: bool) -> RemotePlan {
+    if remote_warehouse(d.kind) { return warehouse_plan(d) }
     if remote_server(d.kind) { return server_plan(d) }
     let name = "pond_remote_${d.alias}"
     let alias = sql_name(d.alias)
@@ -462,6 +471,7 @@ priv fn remote_plan(d: RemoteSource, session: bool, via_proxy: bool) -> RemotePl
 // user or the encryption there is nothing under the new name.
 priv fn remote_account(d: RemoteSource) -> str {
     if d.auth == "none" { return "" }
+    if remote_warehouse(d.kind) { return "${warehouse_target(d)}?user=${d.user}&sign-in=${d.auth}${d.key_file}" }
     if remote_server(d.kind) { return "${d.kind}://${d.user}@${server_target(d)[d.kind.len() + 3..]}?encryption=${d.ssl}" }
     std.text.join([d.kind.clone(), d.auth.clone(), remote_target(d, false), d.warehouse.clone(), d.s3_endpoint.clone()
         d.storage.clone(), d.oauth_uri.clone()], "|")

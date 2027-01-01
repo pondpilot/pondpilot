@@ -73,8 +73,13 @@ bool pond_add_servers(duckdb_connection conn);
 // DuckDB refuses these attachments while external access is off. Allows it for
 // this statement, on this connection only.
 duckdb_state pond_attach_server(duckdb_connection conn, const char *sql, duckdb_result *out);
-// Reads the tables of an attached server and replaces what the app listed.
-bool pond_list_server(duckdb_connection conn, const char *alias, char *error, size_t size);
+// Reads the tables of an attached server and replaces what the app listed. The
+// secret is the one that the server was attached with.
+bool pond_list_server(duckdb_connection conn, const char *alias, const char *secret, char *error, size_t size);
+// snowflake_query and databricks_query send any statement as it is, and neither
+// service has read-only transactions. Call this after loading an extension.
+// From then on both take a single SELECT only.
+bool pond_guard_warehouse(duckdb_connection conn, const char *kind, const char *authorities);
 bool pond_forget_server(duckdb_connection conn, const char *alias);
 bool pond_guard_client(duckdb_connection conn, duckdb_connection owner, const char *managed);
 bool pond_track_result(duckdb_connection conn, bool enabled);

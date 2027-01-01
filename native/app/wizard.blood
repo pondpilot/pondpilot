@@ -65,7 +65,11 @@ priv fn wizard_view(s: State, p: Palette, mut v: ui.View<Msg>) {
     // DuckDB publishes neither of these for the Windows build of PondPilot.
     if std.os.target_os() != 2 {
         servers.push(SourceCard { key: "postgres", icon: .Database, title: remote_title("postgres"), about: "Tables of a server", msg: remote_choose("postgres") })
-        servers.push(SourceCard { key: "mysql", icon: .Database, title: remote_title("mysql"), about: "MySQL and MariaDB", msg: remote_choose("mysql") })
+        servers.push(SourceCard { key: "mysql", icon: remote_icon("mysql"), title: remote_title("mysql"), about: "Also MariaDB", msg: remote_choose("mysql") })
+    }
+    if std.os.target_os() != 2 {
+        servers.push(SourceCard { key: "snowflake", icon: remote_icon("snowflake"), title: remote_title("snowflake"), about: "Cloud warehouse", msg: remote_choose("snowflake") })
+        servers.push(SourceCard { key: "databricks", icon: remote_icon("databricks"), title: remote_title("databricks"), about: "SQL warehouses", msg: remote_choose("databricks") })
     }
     servers.push(SourceCard { key: "motherduck", icon: .Cloud, title: remote_title("motherduck"), about: "Cloud DuckDB", msg: remote_choose("motherduck") })
     servers.push(SourceCard { key: "quack", icon: .Server, title: remote_title("quack"), about: "Live DuckDB server", msg: remote_choose("quack") })

@@ -31,6 +31,7 @@ typedef struct {
     char *kind, *alias, *target, *storage, *oauth, *create, *attach, *params[3], *account;
     Names catalogs, grants;
     bool secret, attached, running, kept;
+    time_t cancelled_at;
     PondRemoteVault vault;
     // Unlocking the store waits for the user, not for the server.
     PondVaultWait *wait;
@@ -46,6 +47,12 @@ typedef struct {
     pthread_t thread;
 #endif
 } Remote;
+
+static time_t now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec;
+}
 
 static Remote *remote(uint64_t handle) { return (Remote *)(uintptr_t)handle; }
 
@@ -141,7 +148,8 @@ static bool revoke(Remote *r) {
 }
 
 static bool kind(const Remote *r, const char *name) { return !strcmp(r->kind, name); }
-static bool server(const Remote *r) { return kind(r, "postgres") || kind(r, "mysql"); }
+static bool warehouse(const Remote *r) { return kind(r, "snowflake") || kind(r, "databricks"); }
+static bool server(const Remote *r) { return kind(r, "postgres") || kind(r, "mysql") || warehouse(r); }
 static const char *extension(const Remote *r) {
     return kind(r, "postgres") ? "postgres_scanner" : kind(r, "mysql") ? "mysql_scanner" : r->kind;
 }
@@ -175,6 +183,12 @@ static PondRemoteStatus classify(const char *s) {
 // address that was tried adds its own line, so look for the clearest one first.
 static PondRemoteStatus classify_server(const char *s) {
     static const struct { const char *text; PondRemoteStatus status; } known[] = {
+        // Snowflake and Databricks name their errors with numbers and codes.
+        {"HTTP: 404", REMOTE_ACCOUNT_NAME}, {"Multi-factor", REMOTE_FACTOR}, {"MFA", REMOTE_FACTOR},
+        {"CATALOG_NOT_FOUND", REMOTE_DATABASE}, {"NO_SUCH_CATALOG", REMOTE_DATABASE}, {"does not exist or not authorized", REMOTE_DATABASE},
+        {"endpoint id", REMOTE_WAREHOUSE}, {"RESOURCE_DOES_NOT_EXIST", REMOTE_WAREHOUSE}, {"No active warehouse", REMOTE_WAREHOUSE},
+        {"HTTP 401", REMOTE_AUTH}, {"token request failed", REMOTE_AUTH}, {"HTTP 403", REMOTE_AUTH}, {"Incorrect username", REMOTE_AUTH}, {"JWT token", REMOTE_AUTH},
+        {"(08004)", REMOTE_AUTH}, {"private key", REMOTE_KEY}, {"SSL CA cert", REMOTE_CERTIFICATE}, {"SSL connect error", REMOTE_CERTIFICATE}, {"resolve hostname", REMOTE_NETWORK},
         {"no encryption", REMOTE_ENCRYPTED}, {"insecure transport", REMOTE_ENCRYPTED},
         {"does not support SSL", REMOTE_PLAINTEXT}, {"server does not support it", REMOTE_PLAINTEXT},
         {"authentication", REMOTE_AUTH}, {"Access denied", REMOTE_AUTH}, {"no pg_hba.conf entry", REMOTE_AUTH},
@@ -413,7 +427,10 @@ static PondRemoteStatus storage_files(Remote *r, const char *catalog, const char
 static PondRemoteStatus list_server(Remote *r) {
     char error[1024];
     if (cancelled(r)) return REMOTE_CANCELLED;
-    return pond_list_server(r->conn, r->alias, error, sizeof(error)) ? REMOTE_OK : classify_server(error);
+    char *secret = format("pond_remote_%s", r->alias);
+    const bool listed = secret && pond_list_server(r->conn, r->alias, secret, error, sizeof(error));
+    free(secret);
+    return listed ? REMOTE_OK : secret ? classify_server(error) : REMOTE_FAILED;
 }
 
 static PondRemoteStatus attach_server(Remote *r) {
@@ -548,7 +565,15 @@ static PondRemoteStatus refresh_source(Remote *r, bool *replacing) {
     if (cancelled(r)) return REMOTE_CANCELLED;
     if (server(r)) {
         // Queries in other tabs keep their connection. Only the list is old.
-        const char *sql = kind(r, "mysql") ? "CALL mysql_clear_cache()" : "CALL postgres_clear_cache()";
+        if (kind(r, "snowflake")) {
+            // It can't forget its tables, so attach it once more.
+            if (!cleanup_sql(r, "DETACH DATABASE %s", r->alias)) return REMOTE_CONFLICT;
+            r->attached = false;
+            *replacing = true;
+            return attach_server(r);
+        }
+        const char *sql = kind(r, "mysql") ? "CALL mysql_clear_cache()" :
+                          kind(r, "databricks") ? "CALL databricks_clear_cache()" : "CALL postgres_clear_cache()";
         bool cleared = duckdb_query(r->conn, sql, NULL) == DuckDBSuccess;
         return cleared ? list_server(r) : REMOTE_FAILED;
     }
@@ -623,7 +648,12 @@ static PondRemoteStatus connect_source(Remote *r) {
 static PondRemoteStatus open_source(Remote *r) {
     if (server(r)) {
         if (!pond_remote_load(r->id, extension(r))) return REMOTE_EXTENSION;
-        if (!add_authorities(r) || !append(&r->catalogs, r->alias) || !pond_server_add(r->id, r->alias, r->target)) return REMOTE_FAILED;
+        if (kind(r, "snowflake") && !pond_plugin_installed("snowflake_driver")) return REMOTE_EXTENSION;
+        if (warehouse(r) && !pond_guard_warehouse(r->conn, r->kind, pond_authorities(r->id))) return REMOTE_EXTENSION;
+        if (!warehouse(r) && !add_authorities(r)) return REMOTE_FAILED;
+        if (!append(&r->catalogs, r->alias) || !pond_server_add(r->id, r->alias, r->target)) return REMOTE_FAILED;
+        if (warehouse(r) && pond_server_reach(r->id, r->alias, stopped, r) < 1)
+            return cancelled(r) ? REMOTE_CANCELLED : REMOTE_NETWORK;
         PondRemoteStatus code = create_secret(r);
         clear_params(r);
         return code == REMOTE_OK ? attach_server(r) : code;
@@ -758,7 +788,12 @@ bool pond_remote_again(uint64_t handle, bool disconnect) {
 uint32_t pond_remote_poll(uint64_t handle) {
     Remote *r = remote(handle);
     if (!r) return REMOTE_FAILED;
-    if (server(r) && atomic_load(&r->phase) == CANCELLED) pond_server_cut(r->id, r->alias);
+    if (server(r) && atomic_load(&r->phase) == CANCELLED) {
+        pond_server_cut(r->id, r->alias);
+        // Report the end to the user, who then closes this handle.
+        if (!r->cancelled_at) r->cancelled_at = now();
+        if (now() - r->cancelled_at > 3) return REMOTE_CANCELLED;
+    }
     if (atomic_load(&r->phase) != DONE) return atomic_load(&r->unlocking) ? REMOTE_UNLOCKING : REMOTE_BUSY;
     join(r);
     return r->status;
@@ -774,16 +809,7 @@ void pond_remote_cancel(uint64_t handle) {
     }
 }
 
-void pond_remote_close(uint64_t handle) {
-    Remote *r = remote(handle);
-    if (!r) return;
-    pond_remote_cancel(handle);
-    // Polling also ends a wait for a server that doesn't answer.
-    while (server(r) && r->running) {
-        pond_remote_poll(handle);
-        struct timespec delay = { .tv_nsec = 1000000 };
-        nanosleep(&delay, NULL);
-    }
+static void free_remote(Remote *r) {
     join(r);
     atomic_store(&r->phase, FINISHING);
     if (r->conn) cleanup(r);
@@ -801,6 +827,29 @@ void pond_remote_close(uint64_t handle) {
     free(r->account);
     pond_vault_done(r->wait);
     free(r);
+}
+
+#ifndef _WIN32
+static void *finish_remote(void *r) {
+    free_remote(r);
+    pond_orphan_done();
+    return NULL;
+}
+#endif
+
+void pond_remote_close(uint64_t handle) {
+    Remote *r = remote(handle);
+    if (!r) return;
+    pond_remote_cancel(handle);
+#ifndef _WIN32
+    // Polling also ends a wait for a server that doesn't answer.
+    while (server(r) && r->running && atomic_load(&r->phase) != DONE) {
+        if (pond_remote_poll(handle) == REMOTE_CANCELLED && r->running) { pond_orphan(finish_remote, r); return; }
+        struct timespec delay = { .tv_nsec = 1000000 };
+        nanosleep(&delay, NULL);
+    }
+#endif
+    free_remote(r);
 }
 
 bool pond_remote_kept(uint64_t handle) {

@@ -38,6 +38,7 @@
 #include <duckdb/main/secret/secret_storage.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/schema_catalog_entry.hpp>
+#include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/table_catalog_entry.hpp>
 #include <duckdb/main/appender.hpp>
 #include <duckdb/main/settings.hpp>
@@ -488,6 +489,87 @@ int pond_motherduck_session(duckdb_connection conn, const char *token) {
     }
 }
 
+namespace {
+struct AllowServer {
+    LocalUserSettings &settings;
+    explicit AllowServer(ClientContext &ctx) : settings(ctx.config.user_settings) {
+        settings.SetUserSetting(EnableExternalAccessSetting::SettingIndex, Value::BOOLEAN(true));
+    }
+    ~AllowServer() { settings.ClearSetting(EnableExternalAccessSetting::SettingIndex); }
+};
+
+// Neither service can change a table in one statement that starts with SELECT.
+// A WITH can, and so can what follows a semicolon or Snowflake's ->>. Refuse
+// both wherever they are, as well as a comment in front, rather than follow
+// the quoting and comments of two other languages. Drops a final semicolon,
+// as both functions put the statement into another one.
+bool only_selects(Value &statement) {
+    if (statement.IsNull()) return false;
+    auto sql = statement.ToString();
+    StringUtil::Trim(sql);
+    if (!sql.empty() && sql.back() == ';') sql.pop_back();
+    statement = Value(sql);
+    return sql.size() > 6 && StringUtil::CIEquals(sql.substr(0, 6), "select") && !StringUtil::CharacterIsAlphaNumeric(sql[6]) &&
+           sql[6] != '_' && sql.find(';') == string::npos && sql.find("->>") == string::npos;
+}
+
+table_function_bind_t snowflake_bind = nullptr, databricks_bind = nullptr;
+
+unique_ptr<FunctionData> guarded_snowflake(ClientContext &ctx, TableFunctionBindInput &input, vector<LogicalType> &types,
+                                           vector<Identifier> &names) {
+    if (input.inputs[1].IsNull() || !only_selects(input.inputs[0]))
+        throw PermissionException("PondPilot only reads from Snowflake. Use a single SELECT here.");
+    // Scripts know the name of the connection, not of its credentials.
+    const string name = input.inputs[1].ToString(), lead = "pond_remote_";
+    if (!StringUtil::StartsWith(name, lead)) input.inputs[1] = Value(lead + name);
+    return snowflake_bind(ctx, input, types, names);
+}
+
+unique_ptr<FunctionData> guarded_databricks(ClientContext &ctx, TableFunctionBindInput &input, vector<LogicalType> &types,
+                                            vector<Identifier> &names) {
+    if (input.inputs[0].IsNull() || !only_selects(input.inputs[1]))
+        throw PermissionException("PondPilot only reads from Databricks. Use a single SELECT here.");
+    AllowServer allow(ctx);
+    return databricks_bind(ctx, input, types, names);
+}
+}
+
+bool pond_guard_warehouse(duckdb_connection conn, const char *kind, const char *authorities) {
+    try {
+        auto &ctx = *reinterpret_cast<Connection *>(conn)->context;
+        const bool snowflake = !std::strcmp(kind, "snowflake");
+        // Its HTTP client does not find the certificates of the system.
+        if (!snowflake && *authorities) {
+            ExtensionOption option;
+            if (!DBConfig::GetConfig(ctx).TryGetExtensionOption("dbx_ca_cert", option)) return false;
+            PhysicalSet::SetExtensionVariable(ctx, "dbx_ca_cert", option, SetScope::GLOBAL, Value(authorities));
+        }
+        ctx.RunFunctionInTransaction([&] {
+            auto &catalog = Catalog::GetSystemCatalog(ctx);
+            const Identifier name(snowflake ? "snowflake_query" : "databricks_query");
+            auto &entry = catalog.GetEntry<TableFunctionCatalogEntry>(ctx, QualifiedName(Identifier(), DEFAULT_SCHEMA, name));
+            auto &original = snowflake ? snowflake_bind : databricks_bind;
+            const auto guard = snowflake ? guarded_snowflake : guarded_databricks;
+            TableFunctionSet set(name);
+            for (const auto &known : entry.functions.functions) {
+                TableFunction function(*known);
+                if (function.bind != guard) {
+                    if (original && original != function.bind) throw InternalException("Unexpected query function");
+                    original = function.bind;
+                }
+                function.bind = guard;
+                set.AddFunction(function);
+            }
+            CreateTableFunctionInfo info(std::move(set));
+            info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+            catalog.CreateTableFunction(ctx, info);
+        });
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 static unique_ptr<FunctionData> sealed_bind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &,
                                             vector<Identifier> &) {
     throw PermissionException("Access tokens are not available to queries.");
@@ -528,13 +610,7 @@ bool pond_add_servers(duckdb_connection conn) {
 
 duckdb_state pond_attach_server(duckdb_connection conn, const char *sql, duckdb_result *out) {
     try {
-        struct Allow {
-            LocalUserSettings &settings;
-            explicit Allow(LocalUserSettings &s) : settings(s) {
-                settings.SetUserSetting(EnableExternalAccessSetting::SettingIndex, Value::BOOLEAN(true));
-            }
-            ~Allow() { settings.ClearSetting(EnableExternalAccessSetting::SettingIndex); }
-        } allow(reinterpret_cast<Connection *>(conn)->context->config.user_settings);
+        AllowServer allow(*reinterpret_cast<Connection *>(conn)->context);
         return duckdb_query(conn, sql, out);
     } catch (...) {
         return DuckDBError;
@@ -616,6 +692,67 @@ ServerObject describe_server(const string &schema, TableCatalogEntry &table) {
 }
 }
 
+// Snowflake only learns the columns of a table when it is used, and Databricks
+// asks for one schema after the other. This is one statement for all of them.
+static string snowflake_columns(const string &database) {
+    const auto name = "\"" + StringUtil::Replace(database, "\"", "\"\"") + "\"";
+    return "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, NUMERIC_PRECISION, NUMERIC_SCALE FROM " + name +
+           ".INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA <> 'INFORMATION_SCHEMA' ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION";
+}
+
+static string databricks_columns(const string &catalog) {
+    const auto name = "`" + StringUtil::Replace(catalog, "`", "``") + "`.information_schema.";
+    return "SELECT t.table_schema, t.table_name, c.column_name, c.full_data_type, c.is_nullable FROM " + name + "tables t LEFT JOIN " + name +
+           "columns c ON t.table_schema = c.table_schema AND t.table_name = c.table_name "
+           "WHERE t.table_schema <> 'information_schema' ORDER BY t.table_schema, t.table_name, c.ordinal_position";
+}
+
+// The types as the two extensions report them for the rows of a table.
+static string snowflake_type(const string &type, const string &precision, const string &scale) {
+    static const std::pair<const char *, const char *> known[] = {
+        {"TEXT", "VARCHAR"}, {"FLOAT", "DOUBLE"}, {"TIMESTAMP_NTZ", "TIMESTAMP"}, {"TIMESTAMP_LTZ", "TIMESTAMP WITH TIME ZONE"},
+        {"TIMESTAMP_TZ", "TIMESTAMP WITH TIME ZONE"}, {"VARIANT", "VARCHAR"}, {"OBJECT", "VARCHAR"}, {"ARRAY", "VARCHAR"},
+        {"BINARY", "BLOB"}, {"GEOGRAPHY", "GEOMETRY"}};
+    if (type == "NUMBER") return "DECIMAL(" + (precision.empty() || precision == "NULL" ? "38" : precision) + "," +
+                                 (scale.empty() || scale == "NULL" ? "0" : scale) + ")";
+    for (const auto &[from, to] : known) if (type == from) return to;
+    return type;
+}
+
+// The database, or the catalog of Databricks, that the connection is for.
+static string warehouse_database(ClientContext &ctx, const string &secret) {
+    string name;
+    ctx.RunFunctionInTransaction([&] {
+        auto entry = SecretManager::Get(ctx).GetSecretByName(CatalogTransaction::GetSystemCatalogTransaction(ctx), secret);
+        if (!entry) throw InvalidInputException("The credentials of this connection are gone.");
+        const auto &values = dynamic_cast<const KeyValueSecret &>(*entry->secret);
+        auto value = values.TryGetValue("database");
+        if (value.IsNull()) value = values.TryGetValue("catalog");
+        name = value.ToString();
+    });
+    return name;
+}
+
+static void list_warehouse(Connection &connection, bool snowflake, const string &alias, const string &secret, const string &database,
+                           vector<string> &spaces, vector<ServerObject> &objects) {
+    const auto sql = Value(snowflake ? snowflake_columns(database) : databricks_columns(database)).ToSQLString();
+    auto result = connection.Query(snowflake
+        ? "SELECT * FROM snowflake_query(" + sql + ", " + Value(secret).ToSQLString() + ")"
+        : "SELECT * EXCLUDE (full_data_type) REPLACE (coalesce(column_name, '') AS column_name), "
+          "databricks_type_mapping(coalesce(full_data_type, 'STRING')) FROM databricks_query(" + Value(alias).ToSQLString() + ", " + sql + ")");
+    if (result->HasError()) result->ThrowError();
+    const auto &rows = result->Collection();
+    for (auto &row : rows.Rows()) {
+        auto cell = [&](idx_t i) { return row.GetValue(i).ToString(); };
+        const auto schema = cell(0), table = cell(1), column = cell(2);
+        if (spaces.empty() || spaces.back() != schema) spaces.push_back(schema);
+        if (objects.empty() || objects.back().schema != schema || objects.back().name != table) objects.push_back({schema, table, {}});
+        if (column.empty()) continue;
+        const auto nullable = snowflake ? cell(4) : cell(3);
+        objects.back().fields.push_back({column, snowflake ? snowflake_type(cell(3), cell(5), cell(6)) : cell(4), false, nullable == "NO", false});
+    }
+}
+
 static void forget_server(Connection &connection, const string &catalog) {
     for (auto table : {"spaces", "objects", "fields", "links"}) {
         auto result = connection.Query(string("DELETE FROM " POND_SERVERS ".main.") + table + " WHERE catalog=$1", Value(catalog));
@@ -623,16 +760,17 @@ static void forget_server(Connection &connection, const string &catalog) {
     }
 }
 
-bool pond_list_server(duckdb_connection conn, const char *alias, char *error, size_t size) {
+bool pond_list_server(duckdb_connection conn, const char *alias, const char *secret, char *error, size_t size) {
     try {
         auto &connection = *reinterpret_cast<Connection *>(conn);
         auto &ctx = *connection.context;
         vector<string> spaces;
         vector<ServerObject> objects;
-        bool mysql = false;
+        string kind;
         ctx.RunFunctionInTransaction([&] {
             auto &catalog = Catalog::GetCatalog(ctx, Identifier(alias));
-            mysql = catalog.GetCatalogType() == "mysql";
+            kind = catalog.GetCatalogType();
+            if (kind == "snowflake" || kind == "databricks") return;
             vector<reference<SchemaCatalogEntry>> found;
             catalog.ScanSchemas(ctx, [&](SchemaCatalogEntry &entry) { found.push_back(entry); });
             for (auto &entry : found) {
@@ -645,7 +783,10 @@ bool pond_list_server(duckdb_connection conn, const char *alias, char *error, si
                 });
             }
         });
-        const auto links = server_keys(connection, alias, mysql, objects);
+        vector<ServerLink> links;
+        if (kind == "snowflake" || kind == "databricks") {
+            list_warehouse(connection, kind == "snowflake", alias, secret, warehouse_database(ctx, secret), spaces, objects);
+        } else links = server_keys(connection, alias, kind == "mysql", objects);
         connection.BeginTransaction();
         try {
             forget_server(connection, alias);

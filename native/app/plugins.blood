@@ -8,7 +8,8 @@ priv shareable extern service PluginInstaller {
 
 priv const SQLITE_PLUGIN: str = "sqlite_scanner"
 priv const SQLITE_MISSING: str = "SQLite support isn't installed"
-priv const PLUGINS: [str; 8] = ["postgres_scanner", "mysql_scanner", "iceberg", "ducklake", "motherduck", "quack", "sqlite_scanner", "prql"]
+priv const SNOWFLAKE_DRIVER: str = "snowflake_driver"
+priv const PLUGINS: [str; 11] = ["postgres_scanner", "mysql_scanner", "snowflake", "snowflake_driver", "databricks", "iceberg", "ducklake", "motherduck", "quack", "sqlite_scanner", "prql"]
 
 // What the download was for. It continues as soon as the extension is there.
 priv enum PluginNext {
@@ -42,17 +43,24 @@ priv enum PluginAction {
 }
 
 // An empty name asks the worker to stop its current download.
+// The size of an extension from the DuckDB community is an estimate.
 priv struct PluginJob { name: str = "", url: str = "", file: str = "", total: u64 = 0 }
+
+priv fn plugin_estimated(name: str) -> bool { name is "snowflake" | "databricks" }
+priv fn plugin_limit(job: PluginJob) -> u64 { if plugin_estimated(job.name) { job.total * 4 } else { job.total } }
 priv struct PluginReply { name: str, received: u64, done: bool = false, ok: bool = false }
 
 priv fn plugin_title(name: str) -> str { 
-    match name { "sqlite_scanner" => "SQLite", "prql" => "PRQL", "postgres_scanner" => "Postgres", "mysql_scanner" => "MySQL", _ => remote_title(name) }
+    match name { "sqlite_scanner" => "SQLite", "prql" => "PRQL", "postgres_scanner" => "Postgres", "mysql_scanner" => "MySQL", "snowflake_driver" => "Snowflake driver", _ => remote_title(name) }
  }
 
 priv fn plugin_about(name: str) -> str {
     match name {
         "postgres_scanner" => "Postgres servers"
         "mysql_scanner" => "MySQL and MariaDB servers"
+        "snowflake" => "Snowflake accounts, from the DuckDB community"
+        "snowflake_driver" => "Also needed for Snowflake, from the ADBC project"
+        "databricks" => "Databricks SQL warehouses, from the DuckDB community"
         "iceberg" => "Apache Iceberg catalogs and tables"
         "ducklake" => "DuckLake catalogs"
         "motherduck" => "Cloud DuckDB, under MotherDuck's own terms"
@@ -197,7 +205,8 @@ priv fn plugin_finish(mut s: State) needs { Duck, RemoteDriver, std.sys.Clock, s
     s.status = "$title support installed"
     match finished.next {
         .Remote { op } => {
-            s.remote.download = 0
+            let parts = remote_parts(s.remote.draft.kind)
+            remote_expect(mut s.remote, parts)
             if s.remote.open { remote_start(mut s, op) }
         }
         .Files => if s.dialog.kind == "plugin" { close_dialog(mut s) }
@@ -282,9 +291,9 @@ priv fn plugin_settings(s: State, p: Palette, mut v: ui.View<Msg>) {
 priv fn plugin_command(job: PluginJob) -> std.sys.Command {
     let cmd = std.sys.command(if std.os.target_os() == 2 { "curl.exe" } else { "curl" })
     cmd.args = ["--disable", "--silent", "--globoff", "--fail", "--proto", "=https", "--connect-timeout", "15",
-        "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "${job.total}", "--url", job.url.clone()]
+        "--speed-limit", "1000", "--speed-time", "30", "--max-filesize", "${plugin_limit(job)}", "--url", job.url.clone()]
     // Only GitHub sends a download to another address. The pin covers the content.
-    if job.name == PRQL { cmd.args.push("--location"); cmd.args.push("--proto-redir"); cmd.args.push("=https") }
+    if job.name is "prql" | "snowflake_driver" { cmd.args.push("--location"); cmd.args.push("--proto-redir"); cmd.args.push("=https") }
     cmd.timeout_ns = 3_600_000_000_000
     move cmd
 }
@@ -302,7 +311,7 @@ priv fn plugin_download(job: PluginJob, worker: Worker<PluginJob, PluginReply>) 
         let n = child.read_some(mut chunk) catch { std.sys.IoError { .. } => { child.abort(); file.abort(); return false } }
         if n == 0 { break }
         received += n
-        if received > job.total { child.abort(); file.abort(); return false }
+        if received > plugin_limit(job) { child.abort(); file.abort(); return false }
         file.write_all(chunk.view_of()) catch { std.sys.IoError { .. } => { child.abort(); file.abort(); return false } }
         if received - shown >= job.total / 100 {
             shown = received
@@ -310,7 +319,7 @@ priv fn plugin_download(job: PluginJob, worker: Worker<PluginJob, PluginReply>) 
         }
     }
     let status = child.close_exit() catch { std.sys.IoError { .. } => { file.abort(); return false } }
-    if !chart_process_ok(status) || received != job.total { file.abort(); return false }
+    if !chart_process_ok(status) || received == 0 || (received != job.total && !plugin_estimated(job.name)) { file.abort(); return false }
     let saved = true
     file.commit() catch { std.sys.IoError { .. } => { saved = false } }
     saved

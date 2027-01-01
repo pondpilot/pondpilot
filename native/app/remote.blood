@@ -54,6 +54,9 @@ priv struct RemoteState {
     unlocking: bool = false
     // Bytes to download before this connector works, or 0.
     download: u64 = 0
+    // The one of them that is next.
+    part: str = ""
+    part_bytes: u64 = 0
 }
 
 priv enum RemoteAction {
@@ -124,7 +127,7 @@ priv fn remote_error(code: u32, kind: str) -> str {
         4 => "Connection timed out. Check the server and try again."
         5 => "That name or database is already attached."
         6 | 13 => "${remote_title(kind)} support could not load. Remove it under Extensions in Settings, then connect again to download it."
-        7 => if remote_server(kind) {
+        7 => if kind is "postgres" | "mysql" {
             "The certificate of the server could not be verified. Many services have their own authority: download its certificate file and enter it here."
         } else { "TLS verification failed. Check the certificate and host name." }
         8 => "File missing or unreadable. Check the path and format."
@@ -137,10 +140,16 @@ priv fn remote_error(code: u32, kind: str) -> str {
         17 => "This workspace already uses another MotherDuck token. Reopen it to switch."
         16 => "A signed DuckDB extension for Avro is unavailable. Reinstall PondPilot."
         19 => "Your ${vault_title()} has no credentials for this connection. Enter them again."
-        21 => "The server has no database with this name."
+        21 => if kind == "databricks" { "There is no catalog with this name, or you may not use it." }
+            else if kind == "snowflake" { "There is no database with this name, or your role may not use it." }
+            else { "The server has no database with this name." }
         22 => "The server does not support encryption. Turn it off only for a network that you trust."
         23 => "The server requires an encrypted connection."
         24 => "This does not seem to be a ${remote_title(kind)} server. Check the host and port."
+        25 => "Snowflake has no account with this name."
+        26 => "Snowflake asks for a second factor. Use a programmatic access token instead of the password."
+        27 => "This warehouse does not exist, or you may not use it."
+        28 => "The private key could not be read. It has to be in PKCS #8 format, with the right passphrase."
         _ => if remote_server(kind) { "Connection failed. Check the server, database and user." }
             else { "Connection failed. Check the endpoint, format and credentials." }
     }
@@ -148,7 +157,7 @@ priv fn remote_error(code: u32, kind: str) -> str {
 
 priv fn remote_begin(db: u64, r: RemoteState) -> u64 needs { RemoteDriver } fails { std.Malformed } {
     let d = r.draft
-    let pair = d.auth == "oauth2" || d.auth == "sigv4"
+    let pair = d.auth is "oauth2" | "sigv4" | "service"
     let aws = d.auth == "sigv4"
     let plan = remote_plan(d, aws && !r.input.session.is_empty(), r.via_proxy)
     let typed = remote_typed(r.input)
@@ -219,8 +228,8 @@ priv fn remote_start(mut s: State, op: str) needs { RemoteDriver, std.sys.Clock 
         if !error.is_empty() { remote_alert(mut s.remote, error, true); return }
         s.remote.draft = move d
         if s.remote.download > 0 {
-            let kind = remote_plugin(s.remote.draft.kind)
-            let total = s.remote.download
+            let kind = if s.remote.part.is_empty() { remote_plugin(s.remote.draft.kind) } else { s.remote.part.clone() }
+            let total = if s.remote.part.is_empty() { s.remote.download } else { s.remote.part_bytes }
             plugin_queue(mut s, kind, total, .Remote { op: op.clone() })
             remote_alert(mut s.remote, "", false)
             return
@@ -281,7 +290,7 @@ priv fn remote_poll(mut s: State) needs { RemoteDriver, std.sys.Clock } {
     // Somebody types the password of the store. That doesn't count as waiting.
     if s.remote.unlocking { s.remote.started = std.sys.Clock.now(); return }
     if code == 0 {
-        let limit: u64 = if op == "test" && !remote_server(s.remote.draft.kind) { 10000000000 } else { 30000000000 }
+        let limit = remote_patience(s.remote.draft, op)
         if !s.remote.cancelled && op != "disconnect" && op != "forget" &&
             std.sys.Clock.now() - s.remote.started > limit {
             s.remote.timed_out = true
@@ -416,13 +425,15 @@ priv fn remote_field(mut r: RemoteState, name: str, value: str) {
         "region" => r.draft.aws_region = value.clone()
         "service" => r.draft.aws_service = value.clone()
         "storage" => r.draft.storage = value.clone()
-        "ssl" => if remote_server(r.draft.kind) { r.draft.ssl = value.clone() } else { r.draft.disable_ssl = value == "off" }
+        "ssl" => if r.draft.kind is "postgres" | "mysql" { r.draft.ssl = value.clone() } else { r.draft.disable_ssl = value == "off" }
         // Plain text to one server says nothing about the next one.
         "host" => { r.draft.host = value.clone(); r.draft.ssl = "" }
         "port" => r.draft.port = value.clone()
         "user" => r.draft.user = value.clone()
         "database" => r.draft.database = value.clone()
         "ca" => r.draft.ca = value.clone()
+        "role" => r.draft.role = value.clone()
+        "key_file" => r.draft.key_file = value.clone()
         "remember" => r.draft.remember = value == "on"
         "note" => r.draft.note = value.clone()
         _ => ()
@@ -520,7 +531,7 @@ priv fn remote_update(mut s: State, move action: RemoteAction)
             s.remote.details = true
             if kind == "quack" || kind == "motherduck" { s.remote.draft.auth = "token" }
             if kind == "motherduck" { s.remote.draft.alias = "MotherDuck" }
-            if remote_server(kind) { s.remote.draft.auth = "password" }
+            if remote_server(kind) { s.remote.draft.auth = if kind == "databricks" { "token" } else { "password" } }
             s.remote.draft.remember = s.remote.vault
             s.remote.draft.kind = move kind
             remote_default_route(mut s.remote.draft, s.proxy_manual, s.proxy_url)

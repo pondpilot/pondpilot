@@ -21,16 +21,20 @@
 using namespace duckdb;
 
 namespace {
-// An archive from another project holds a program instead of an extension.
-struct Pin { const char *name; uint64_t bytes; const char *download, *binary, *url = nullptr; };
+// An archive from another project holds one file that matters, the member.
+// An extension of the DuckDB community has no pins. Its address always has the
+// newest build, so its size is an estimate, and the signature is what counts.
+struct Pin { const char *name; uint64_t bytes; const char *download, *binary, *url = nullptr, *member = nullptr; };
+#ifdef _WIN32
+constexpr const char *program = "prqlc.exe", *driver = "libadbc_driver_snowflake.dll";
+#elif defined(__APPLE__)
+constexpr const char *program = "prqlc", *driver = "libadbc_driver_snowflake.dylib";
+#else
+constexpr const char *program = "prqlc", *driver = "libadbc_driver_snowflake.so";
+#endif
 constexpr Pin pins[] = {
 #include "plugins.inc"
 };
-#ifdef _WIN32
-constexpr const char *program = "prqlc.exe";
-#else
-constexpr const char *program = "prqlc";
-#endif
 
 const Pin *find(const char *name) {
     for (const auto &pin : pins) if (!std::strcmp(pin.name, name)) return &pin;
@@ -118,8 +122,13 @@ const char *pond_plugin_url(const char *name) {
     return pin ? pin->url : nullptr;
 }
 
-// Take only the program out of the archive, whatever else is in there.
-static bool unpack_program(const char *archive, FILE *out, Sha256 &plain) {
+bool pond_plugin_community(const char *name) {
+    const auto pin = find(name);
+    return pin && !pin->download;
+}
+
+// Take only that file out of the archive, whatever else is in there.
+static bool unpack_member(const char *archive, const char *member, FILE *out, Sha256 &plain) {
     std::unique_ptr<struct archive, int (*)(struct archive *)> in(archive_read_new(), archive_read_free);
     archive_read_support_filter_gzip(in.get());
     archive_read_support_format_tar(in.get());
@@ -131,7 +140,7 @@ static bool unpack_program(const char *archive, FILE *out, Sha256 &plain) {
         const char *path = archive_entry_pathname(entry);
         if (!path) continue;
         if (!std::strncmp(path, "./", 2)) path += 2;
-        if (std::strcmp(path, program)) continue;
+        if (std::strcmp(path, member)) continue;
         std::array<uint8_t, 65536> buffer;
         la_ssize_t n;
         while ((n = archive_read_data(in.get(), buffer.data(), buffer.size())) > 0) {
@@ -155,11 +164,11 @@ bool pond_plugin_unpack(const char *name, const char *archive, const char *stage
             File in(std::fopen(archive, "rb"), std::fclose);
             if (!in) return false;
             while (const size_t n = std::fread(buffer.data(), 1, buffer.size(), in.get())) packed.add(buffer.data(), n);
-            if (std::ferror(in.get()) || !packed.matches(pin->download)) return false;
+            if (std::ferror(in.get()) || (pin->download && !packed.matches(pin->download))) return false;
         }
         File out(std::fopen(staged, "wb"), std::fclose);
         if (!out) return false;
-        if (pin->url) return unpack_program(archive, out.get(), plain) && !std::fflush(out.get()) && plain.matches(pin->binary);
+        if (pin->url) return unpack_member(archive, pin->member, out.get(), plain) && !std::fflush(out.get()) && plain.matches(pin->binary);
         std::unique_ptr<gzFile_s, int (*)(gzFile)> in(gzopen(archive, "rb"), gzclose);
         if (!in) return false;
         int n;
@@ -167,7 +176,7 @@ bool pond_plugin_unpack(const char *name, const char *archive, const char *stage
             plain.add(buffer.data(), size_t(n));
             if (std::fwrite(buffer.data(), 1, size_t(n), out.get()) != size_t(n)) return false;
         }
-        return n == 0 && !std::fflush(out.get()) && plain.matches(pin->binary);
+        return n == 0 && !std::fflush(out.get()) && (!pin->binary || plain.matches(pin->binary));
     } catch (...) {
         return false;
     }
@@ -189,7 +198,8 @@ static bool load(duckdb_connection conn, const char *name, const char *path, boo
             const auto mismatch = metadata.GetInvalidMetadataError();
             if (!mismatch.empty()) throw InvalidInputException(mismatch);
             if (!metadata.AppearsValid() || metadata.abi_type != ExtensionABIType::CPP ||
-                !ExtensionHelper::CheckExtensionSignature(db, *file, metadata, ExtensionRepositoryType::CORE, string()))
+                !ExtensionHelper::CheckExtensionSignature(db, *file, metadata, pond_plugin_community(name)
+                    ? ExtensionRepositoryType::COMMUNITY : ExtensionRepositoryType::CORE, string()))
                 throw InvalidInputException("The extension is not signed by DuckDB.");
             version = metadata.extension_version;
         }

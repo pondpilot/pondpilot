@@ -122,6 +122,9 @@ priv fn remote_icon(kind: str) -> AppIcon {
     match kind {
         "iceberg" => .Snowflake
         "ducklake" => .Layers
+        "mysql" => .BrandMysql
+        "snowflake" => .BrandSnowflake
+        "databricks" => .BrandDatabricks
         "motherduck" => .Cloud
         "quack" => .Server
         _ => .Database

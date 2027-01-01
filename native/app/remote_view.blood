@@ -235,6 +235,7 @@ priv fn remote_proxy_view(mut v: ui.View<Msg>, d: RemoteSource, p: Palette) {
 
 priv fn remote_form(r: RemoteState, p: Palette, width: f32, mut v: ui.View<Msg>) {
     let d = r.draft
+    if remote_warehouse(d.kind) { warehouse_form(r, p, mut v); return }
     if remote_server(d.kind) { server_form(r, p, mut v); return }
     let lake = d.kind == "ducklake"
     let ice = d.kind == "iceberg"
@@ -364,6 +365,8 @@ priv fn remote_objects(s: State, p: Palette, width: f32, mut v: ui.View<Msg>) {
 priv fn remote_busy_text(r: RemoteState) -> str {
     if r.cancelled { return "Cancelling…" }
     if r.unlocking { return "Waiting for your ${vault_title()}…" }
+    if r.draft.auth == "browser" { return "Sign in to Snowflake in your browser…" }
+    if r.draft.kind == "databricks" { return "Connecting… A stopped warehouse takes a few minutes to start." }
     match r.operation {
         "test" => if r.via_proxy { "Testing through your proxy…" } else { "Testing connection…" }
         "refresh" => "Refreshing catalog…"
@@ -396,7 +399,10 @@ priv fn remote_footer(s: State, p: Palette, online: bool, width: f32, mut v: ui.
         let size = plugin_size(r.download)
         remote_hint(mut v, "download", if r.draft.kind == "motherduck" {
             "MotherDuck needs a one-time $size download, under its own terms. It then fetches its own component from MotherDuck."
-        } else { "${remote_title(r.draft.kind)} needs a one-time $size download from DuckDB." }, p.muted)
+        } else if r.draft.kind == "snowflake" {
+            "Snowflake needs a one-time download of $size: an extension of the DuckDB community and a driver of the ADBC project."
+        } else if r.draft.kind == "databricks" { "Databricks needs a one-time $size download, an extension of the DuckDB community." }
+        else { "${remote_title(r.draft.kind)} needs a one-time $size download from DuckDB." }, p.muted)
     }
     v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         if saved {
