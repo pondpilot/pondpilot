@@ -16,6 +16,8 @@ const test = mergeTests(
   storageTest,
 );
 
+test.use({ isolated: true });
+
 test('should import Stata files (.dta)', async ({
   page,
   storage,
@@ -52,8 +54,9 @@ test('should import Stata files (.dta)', async ({
   });
 });
 
-test('should import SPSS files (.sav)', async ({
+test('should import and restore SPSS files (.sav)', async ({
   page,
+  reloadPage,
   storage,
   filePicker,
   addFile,
@@ -76,14 +79,18 @@ test('should import SPSS files (.sav)', async ({
   await assertFileExplorerItems(['sample_sav']);
   await openFileFromExplorer('sample_sav');
 
-  await assertDataTableMatches({
+  const expected = {
     columnNames: ['name', 'age', 'score'],
     data: [
       ['Alice', '30', '95.5'],
       ['Bob', '25', '87.3'],
       ['Carol', '35', '91'],
     ],
-  });
+  };
+  await assertDataTableMatches(expected);
+
+  await reloadPage();
+  await assertDataTableMatches(expected);
 });
 
 test('should import SAS data files (.sas7bdat)', async ({

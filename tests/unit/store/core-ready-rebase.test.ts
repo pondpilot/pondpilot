@@ -21,6 +21,7 @@ const scriptTab = (id: string, scriptId: string): AnyTab => ({
 
 const snapshot = (overrides: Partial<CoreAppDataSnapshot> = {}): CoreAppDataSnapshot => ({
   iDbConn: {} as CoreAppDataSnapshot['iDbConn'],
+  dataSources: [],
   sqlScripts: new Map(),
   tabs: new Map(),
   tabOrder: [],

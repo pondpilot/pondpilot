@@ -1,3 +1,4 @@
+import { SESSION_STORAGE_KEYS } from '@models/local-storage';
 import { useAppStore } from '@store/app-store';
 import { fileSystemService } from '@utils/file-system-adapter';
 import { useEffect } from 'react';
@@ -24,6 +25,9 @@ export function useBeforeUnloadProtection() {
       );
 
       if (hasFiles || hasFileDataSources) {
+        // The MotherDuck reload dialog already warned about reselecting files.
+        if (sessionStorage.getItem(SESSION_STORAGE_KEYS.RESUME_MOTHERDUCK) === 'true') return;
+
         // Modern browsers require setting returnValue
         const message =
           'You have loaded files that will need to be re-selected after refresh. Are you sure you want to leave?';

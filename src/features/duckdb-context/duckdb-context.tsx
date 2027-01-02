@@ -1,5 +1,9 @@
 import { showWarning } from '@components/app-notifications';
-import { configureConnectionForHttpfs } from '@controllers/db/httpfs-extension-controller';
+import { loadDuckDBFunctions } from '@controllers/db/duckdb-functions-controller';
+import {
+  createExtensionLoader,
+  restoreExtensionDependencies,
+} from '@controllers/db/extension-loader';
 import * as duckdb from '@duckdb/duckdb-wasm';
 import { useDuckDBPersistence } from '@features/duckdb-persistence-context';
 import { useTabCoordinationContext } from '@features/tab-coordination-context';
@@ -14,7 +18,6 @@ import {
   CatalogSchemaSelection,
 } from '@utils/duckdb/identifier';
 import { isSafeOpfsPath, normalizeOpfsPath } from '@utils/opfs';
-import { escapeSqlStringValue } from '@utils/sql-security';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { v4 } from 'uuid';
 
@@ -47,7 +50,9 @@ type DuckDBInitializerStatusContextType = {
   message: string;
 };
 
-type DuckDBInitializerContextType = () => Promise<AsyncDuckDBConnectionPool | null>;
+type DuckDBInitializerContextType = (
+  singleThreaded: boolean,
+) => Promise<AsyncDuckDBConnectionPool | null>;
 
 // Create context that supplies the messages and changes during initialization
 export const DuckDBInitializerStatusContext =
@@ -112,27 +117,6 @@ export const DuckDBConnectionPoolProvider = ({
   // Get persistence state from context
   const { persistenceState, updatePersistenceState } = useDuckDBPersistence();
 
-  // Use static cdn hosted bundles by default, optionally extended with the
-  // multithreaded bundle (opt-in; see duckdb-bundles.ts for why). Allow
-  // tests/preview builds to point at newer DuckDB-WASM artifacts before an
-  // npm package is published.
-  const JSDELIVR_BUNDLES = resolveDuckDBBundles(duckdb.getJsDelivrBundles(), {
-    mainModule: import.meta.env.VITE_DUCKDB_WASM_MAIN_MODULE,
-    mainWorker: import.meta.env.VITE_DUCKDB_WASM_MAIN_WORKER,
-    enableThreads: import.meta.env.VITE_DUCKDB_WASM_ENABLE_COI === 'true',
-  });
-
-  // create a logger
-  //
-  // DuckDB-WASM logs one INFO entry per query (ASYNC_DUCKDB/QUERY/RUN). That is
-  // useful for tracing but floods the dev console on startup, so it is opt-in:
-  // dev defaults to WARNING and only drops to INFO when VITE_DUCKDB_LOG_QUERIES
-  // is set. Production is always WARNING.
-  const logQueries = import.meta.env.DEV && import.meta.env.VITE_DUCKDB_LOG_QUERIES === 'true';
-  const logger = new duckdb.ConsoleLogger(
-    logQueries ? duckdb.LogLevel.INFO : duckdb.LogLevel.WARNING,
-  );
-
   // duckdb worker and blob URL references. The pthread worker blob (threads
   // bundle only) must stay alive for the lifetime of the database: Emscripten
   // spawns pthread workers lazily, long after instantiation.
@@ -141,8 +125,6 @@ export const DuckDBConnectionPoolProvider = ({
   const pthreadWorkerBlobUrl = useRef<string | null>(null);
   const cancelTokenRef = useRef(0);
   const isCleaningUpRef = useRef(false);
-  const ALLOW_UNSIGNED_EXTENSIONS =
-    import.meta.env.VITE_DUCKDB_ALLOW_UNSIGNED_EXTENSIONS === 'true';
 
   const cleanupWorkerResources = useCallback(() => {
     if (worker.current != null) {
@@ -226,39 +208,29 @@ export const DuckDBConnectionPoolProvider = ({
     [cleanupWorkerResources, connectionPool, memoizedStatusUpdate],
   );
 
-  const connectDuckDb = useCallback(async (): Promise<AsyncDuckDBConnectionPool | null> => {
-    // Don't initialize if this tab is blocked by another active tab
-    if (isTabBlocked) {
-      memoizedStatusUpdate({
-        state: 'none',
-        message: TAB_BLOCKED_STATUS_MESSAGE,
-      });
-      return null;
-    }
+  const bootDuckDb = useCallback(
+    async (singleThreaded: boolean): Promise<AsyncDuckDBConnectionPool | null> => {
+      // create a logger
+      //
+      // DuckDB-WASM logs one INFO entry per query (ASYNC_DUCKDB/QUERY/RUN). That is
+      // useful for tracing but floods the dev console on startup, so it is opt-in:
+      // dev defaults to WARNING and only drops to INFO when VITE_DUCKDB_LOG_QUERIES
+      // is set. Production is always WARNING.
+      const logQueries = import.meta.env.DEV && import.meta.env.VITE_DUCKDB_LOG_QUERIES === 'true';
+      const logger = new duckdb.ConsoleLogger(
+        logQueries ? duckdb.LogLevel.INFO : duckdb.LogLevel.WARNING,
+      );
 
-    // If we already have a connection request in flight, return it
-    if (inFlight.current) {
-      return inFlight.current;
-    }
+      const ALLOW_UNSIGNED_EXTENSIONS =
+        import.meta.env.VITE_DUCKDB_ALLOW_UNSIGNED_EXTENSIONS === 'true';
 
-    // Check if the persistence state is valid before proceeding
-    if (!persistenceState || !persistenceState.dbPath) {
-      setInitStatus({
-        state: 'error',
-        message: 'Persistence state not initialized properly.',
-      });
-      return null;
-    }
+      const cancellationToken = cancelTokenRef.current;
+      const ensureNotCancelled = () => {
+        if (cancellationToken !== cancelTokenRef.current) {
+          throw new DuckDBInitializationCancelledError();
+        }
+      };
 
-    const cancellationToken = cancelTokenRef.current;
-    const ensureNotCancelled = () => {
-      if (cancellationToken !== cancelTokenRef.current) {
-        throw new DuckDBInitializationCancelledError();
-      }
-    };
-
-    // Create a local promise we can track for error handling
-    const connectionPromise = (async (): Promise<AsyncDuckDBConnectionPool | null> => {
       try {
         // Set the state to loading and forward to parent
         memoizedStatusUpdate({
@@ -283,18 +255,30 @@ export const DuckDBConnectionPoolProvider = ({
           if (!bundle.mainWorker) {
             throw new Error('Selected DuckDB bundle is missing a worker URL.');
           }
-          const worker_url = URL.createObjectURL(
-            new Blob([buildDuckDBWorkerBootstrap(bundle.mainWorker)], { type: 'text/javascript' }),
-          );
+          // Emscripten starts each pthread from the main worker URL. Fetch the
+          // script once so nested workers can reuse the same origin-local blob
+          // even when a service worker controls the page.
+          let workerScript: Blob;
+          if (bundle.pthreadWorker) {
+            const response = await fetch(bundle.mainWorker);
+            if (!response.ok) throw new Error(`DuckDB worker download failed (${response.status})`);
+            const script = await response.blob();
+            ensureNotCancelled();
+            workerScript = new Blob([buildDuckDBWorkerBootstrap(), '\n', script], {
+              type: 'text/javascript',
+            });
+          } else {
+            workerScript = new Blob([buildDuckDBWorkerBootstrap(bundle.mainWorker)], {
+              type: 'text/javascript',
+            });
+          }
+          const worker_url = URL.createObjectURL(workerScript);
 
           // Store the URL in the ref for cleanup on unmount
           workerBlobUrl.current = worker_url;
 
-          // The threads bundle's pthread workers are spawned from inside the main
-          // DuckDB worker via `new Worker(pthreadWorkerUrl)`. Workers cannot be
-          // constructed from a cross-origin CDN URL, so wrap the pthread worker
-          // in the same same-origin blob bootstrap as the main worker (this also
-          // installs the console filter in every pthread worker).
+          // DuckDB's API also accepts a separate pthread worker URL. Keep it
+          // same-origin for builds that use that entry point.
           let pthreadWorkerUrl: string | null = null;
           if (bundle.pthreadWorker) {
             pthreadWorkerUrl = URL.createObjectURL(
@@ -381,7 +365,7 @@ export const DuckDBConnectionPoolProvider = ({
             });
 
             // Ensure the path format is correct and safe
-            let { dbPath } = persistenceState;
+            let dbPath = persistenceState.dbPath;
 
             // Make sure the path starts with opfs://
             if (!dbPath.startsWith('opfs://')) {
@@ -526,15 +510,15 @@ export const DuckDBConnectionPoolProvider = ({
         // Resolve bundle — selectBundle prefers the multithreaded build when
         // the page is cross-origin isolated and the browser supports WASM
         // threads and SIMD; otherwise it picks the single-threaded base build.
-        const bundle = await duckdb.selectBundle(JSDELIVR_BUNDLES);
+        const bundles = resolveDuckDBBundles(duckdb.getJsDelivrBundles(), {
+          mainModule: import.meta.env.VITE_DUCKDB_WASM_MAIN_MODULE,
+          mainWorker: import.meta.env.VITE_DUCKDB_WASM_MAIN_WORKER,
+          enableThreads: !singleThreaded && import.meta.env.VITE_DUCKDB_WASM_ENABLE_COI !== 'false',
+        });
+        const bundle = await duckdb.selectBundle(bundles);
 
         ensureNotCancelled();
 
-        // Establishes a usable pool for one bundle: full database boot plus
-        // pool construction and the first (write-mode) queries. Grouped into
-        // one retryable unit because per-connection extension loading (httpfs)
-        // runs on first pool use — under threads a broken threaded extension build
-        // only surfaces there, after a successful boot.
         const establishPool = async (
           bootBundle: duckdb.DuckDBBundle,
           reportErrors: boolean,
@@ -550,6 +534,20 @@ export const DuckDBConnectionPoolProvider = ({
               state: 'loading',
               message: 'Initializing connection pool...',
             });
+
+            const usesThreads = !!bootBundle.pthreadWorker;
+            const ensureExtensions = createExtensionLoader(
+              bootedDb,
+              import.meta.env.VITE_READ_STAT_EXTENSION_URL ?? '',
+              ALLOW_UNSIGNED_EXTENSIONS,
+              usesThreads,
+              () => {
+                // Startup already takes a snapshot after restoring saved sources.
+                if (bootedPool && useAppStore.getState().appLoadState === 'ready') {
+                  void loadDuckDBFunctions(bootedPool);
+                }
+              },
+            );
 
             // Create a connection pool with configurable checkpoint settings
             bootedPool = new AsyncDuckDBConnectionPool(
@@ -568,7 +566,11 @@ export const DuckDBConnectionPoolProvider = ({
                 checkpointDatabase: PERSISTENT_DB_NAME,
               },
               async (conn) => {
-                await configureConnectionForHttpfs(conn);
+                try {
+                  await conn.query('SET autoinstall_known_extensions = true');
+                } catch (error) {
+                  console.warn('Failed to enable automatic extension installation:', error);
+                }
                 try {
                   await conn.query("ATTACH IF NOT EXISTS ':memory:' AS memory;");
                 } catch (error) {
@@ -576,6 +578,8 @@ export const DuckDBConnectionPoolProvider = ({
                 }
               },
               {
+                usesThreads,
+                ensureExtensions,
                 onBeforeTabConnectionUse: async (tabId, conn) => {
                   const tab = useAppStore.getState().tabs.get(tabId);
                   if (tab?.type !== 'script') return;
@@ -692,7 +696,7 @@ export const DuckDBConnectionPoolProvider = ({
           }
         };
 
-        let usingThreads = isThreadsBundleSelection(bundle, JSDELIVR_BUNDLES);
+        const usingThreads = isThreadsBundleSelection(bundle, bundles);
         let pool: AsyncDuckDBConnectionPool;
         try {
           pool = await establishPool(bundle, !usingThreads);
@@ -706,8 +710,7 @@ export const DuckDBConnectionPoolProvider = ({
           }
         } catch (e) {
           // A threads initialization can fail for reasons the base bundle does not
-          // share (pthread spawning, OPFS with threads, threaded extension
-          // builds), so retry once single-threaded rather than failing the app.
+          // share (pthread spawning, OPFS with threads), so retry once with base.
           if (e instanceof DuckDBInitializationCancelledError || !usingThreads) {
             throw e;
           }
@@ -716,16 +719,14 @@ export const DuckDBConnectionPoolProvider = ({
             e,
           );
           cleanupWorkerResources();
-          const fallbackBundle = await duckdb.selectBundle(withoutThreadsBundle(JSDELIVR_BUNDLES));
+          const fallbackBundle = await duckdb.selectBundle(withoutThreadsBundle(bundles));
           ensureNotCancelled();
           pool = await establishPool(fallbackBundle, true);
-          usingThreads = false;
         }
 
         ensureNotCancelled();
 
-        // Finally, finish initialization: leftover cleanup, optional
-        // extensions, and publishing the pool to the app.
+        // Clean up leftover tables before publishing the pool to the app.
         try {
           // Cleanup any leftover UUID-named temporary tables from previous sessions
           try {
@@ -765,42 +766,15 @@ export const DuckDBConnectionPoolProvider = ({
             console.warn('Failed to cleanup temporary UUID tables:', cleanupError);
           }
 
-          const configuredReadStatPath = import.meta.env.VITE_READ_STAT_EXTENSION_URL;
-          if (configuredReadStatPath) {
-            if (!ALLOW_UNSIGNED_EXTENSIONS) {
-              console.error(
-                'read_stat extension requires unsigned extensions to be allowed. ' +
-                  'Set VITE_DUCKDB_ALLOW_UNSIGNED_EXTENSIONS=true to enable.',
-              );
-            } else if (/['";]/.test(configuredReadStatPath)) {
-              console.error(
-                'read_stat extension URL contains invalid characters. ' +
-                  'URL must not contain single quotes, double quotes, or semicolons.',
-              );
-            } else {
-              try {
-                const readStatUrl = new URL(configuredReadStatPath, window.location.href);
-                if (
-                  configuredReadStatPath ===
-                    '/duckdb-extensions/read_stat/read_stat.duckdb_extension.wasm' &&
-                  usingThreads
-                ) {
-                  readStatUrl.pathname =
-                    '/duckdb-extensions/read_stat/wasm_threads/read_stat.duckdb_extension.wasm';
-                }
-                await pool.query(`LOAD '${escapeSqlStringValue(readStatUrl.href)}';`);
-              } catch (error) {
-                console.error(
-                  'Failed to load read_stat extension. ' +
-                    'Statistical file formats (SAS, SPSS, Stata) will not be available.',
-                  error,
-                );
-              }
-            }
-          }
-
           ensureNotCancelled();
 
+          try {
+            await restoreExtensionDependencies(pool);
+          } catch (error) {
+            // An unavailable optional extension must not prevent local work.
+            console.warn('Failed to restore DuckDB extension dependencies:', error);
+          }
+          ensureNotCancelled();
           setConnectionPool(pool);
           setCurrentDuckDBConnectionPool(pool);
           memoizedStatusUpdate({
@@ -836,26 +810,54 @@ export const DuckDBConnectionPoolProvider = ({
         });
         return null;
       }
-    })();
+    },
+    [
+      persistenceState.dbPath,
+      updatePersistenceState,
+      normalizedPoolSize,
+      memoizedStatusUpdate,
+      cleanupWorkerResources,
+    ],
+  );
 
-    // Store the promise and add error handling
-    inFlight.current = connectionPromise;
-
-    connectionPromise.finally(() => {
-      if (inFlight.current === connectionPromise) {
-        inFlight.current = null;
+  const connectDuckDb: DuckDBInitializerContextType = useCallback(
+    async (singleThreaded) => {
+      // Don't initialize if this tab is blocked by another active tab
+      if (isTabBlocked) {
+        memoizedStatusUpdate({
+          state: 'none',
+          message: TAB_BLOCKED_STATUS_MESSAGE,
+        });
+        return null;
       }
-    });
 
-    return connectionPromise;
-  }, [
-    persistenceState.dbPath,
-    updatePersistenceState,
-    normalizedPoolSize,
-    memoizedStatusUpdate,
-    isTabBlocked,
-    cleanupWorkerResources,
-  ]);
+      // If we already have a connection request in flight, return it
+      if (inFlight.current) {
+        return inFlight.current;
+      }
+
+      // Check if the persistence state is valid before proceeding
+      if (!persistenceState?.dbPath) {
+        setInitStatus({
+          state: 'error',
+          message: 'Persistence state not initialized properly.',
+        });
+        return null;
+      }
+
+      const connectionPromise = bootDuckDb(singleThreaded);
+
+      inFlight.current = connectionPromise;
+      try {
+        return await connectionPromise;
+      } finally {
+        if (inFlight.current === connectionPromise) {
+          inFlight.current = null;
+        }
+      }
+    },
+    [isTabBlocked, memoizedStatusUpdate, persistenceState.dbPath, bootDuckDb],
+  );
 
   // Flush pending changes to OPFS when the page is being hidden or unloaded
   // (refresh, navigation, tab close/switch). DuckDB-WASM does not replay the

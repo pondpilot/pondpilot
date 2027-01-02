@@ -39,13 +39,15 @@ describe('duckdb-bundles', () => {
   });
 
   describe('resolveDuckDBBundles', () => {
-    it('returns the default bundles unchanged when threads is not enabled', () => {
+    it('omits threads when explicitly disabled', () => {
       const bundles = defaultBundles();
-      expect(resolveDuckDBBundles(bundles, {})).toBe(bundles);
+      expect(
+        resolveDuckDBBundles({ ...bundles, threads: threadsBundle }, { enableThreads: false }),
+      ).toEqual(bundles);
     });
 
-    it('adds a derived threads entry when enableThreads is set', () => {
-      const resolved = resolveDuckDBBundles(defaultBundles(), { enableThreads: true });
+    it('offers the threads bundle by default', () => {
+      const resolved = resolveDuckDBBundles(defaultBundles());
       expect(resolved.base).toEqual(defaultBundles().base);
       expect(resolved.threads).toEqual(threadsBundle);
     });

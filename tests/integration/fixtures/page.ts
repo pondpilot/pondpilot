@@ -3,11 +3,33 @@ import { setOnboardingShown, waitForAppReady } from '../utils';
 import { test as base } from './base';
 
 type PageFixtures = {
+  isolated: boolean;
   reloadPage: () => Promise<void>;
 };
 
 export const test = base.extend<PageFixtures>({
-  page: async ({ page }, use) => {
+  isolated: [false, { option: true }],
+  page: async ({ page, isolated, baseURL }, use) => {
+    if (isolated && baseURL) {
+      const origin = new URL(baseURL).origin;
+      // Production serves both the document and its workers with isolation headers.
+      await page.route(
+        (url) =>
+          url.origin === origin && (url.pathname === '/' || url.pathname.includes('-worker-')),
+        async (route) => {
+          const response = await route.fetch();
+          return route.fulfill({
+            response,
+            headers: {
+              ...response.headers(),
+              'Cross-Origin-Opener-Policy': 'same-origin',
+              'Cross-Origin-Embedder-Policy': 'credentialless',
+            },
+          });
+        },
+      );
+    }
+
     // ---------- BEFORE EACH TEST ----------
 
     // Set up File Access API mocks before loading the app

@@ -7,6 +7,8 @@ import { test as scriptExplorerTest } from '../fixtures/script-explorer';
 
 const test = mergeTests(pageTest, scriptExplorerTest, scriptEditorTest, dataViewTest);
 
+test.use({ isolated: true });
+
 test('reopens checkpointed data from a fresh OPFS database', async ({
   createScriptAndSwitchToItsTab,
   fillScript,

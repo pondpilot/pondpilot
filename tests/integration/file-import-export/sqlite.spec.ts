@@ -28,6 +28,8 @@ const test = mergeTests(
   testTmpTest,
 );
 
+test.use({ isolated: true });
+
 const dismissNotifications = async (page: Page) => {
   const buttons = page.locator('.mantine-Notifications-notification .mantine-CloseButton-root');
   while ((await buttons.count()) > 0) {

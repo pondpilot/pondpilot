@@ -1262,6 +1262,20 @@ describe('AsyncDuckDBConnectionPool background queries with a tab session', () =
     await pinned.close();
   });
 
+  it('checks extensions before claiming a connection and respects cancellation during loading', async () => {
+    const controller = new AbortController();
+    const ensureExtensions = jest.fn<(sql: string) => Promise<void>>(async () => {
+      await Promise.resolve();
+      controller.abort();
+    });
+    const { pool, connections } = makePool(4, 1, { ensureExtensions });
+    const sql = "SELECT * FROM read_stat('sample.sav')";
+    const result = await pool.queryAbortableWithTabSession(tabId('tab-a'), sql, controller.signal);
+    expect(ensureExtensions).toHaveBeenCalledWith(sql);
+    expect(result.aborted).toBe(true);
+    expect(connections).toHaveLength(0);
+  });
+
   it('does not run anything after it was aborted', async () => {
     const { pool, connections } = makePool(4, 1, inShop);
     const controller = new AbortController();

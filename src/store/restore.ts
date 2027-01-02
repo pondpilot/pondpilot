@@ -133,8 +133,17 @@ type DiscardedEntry = {
   reason: string;
 };
 
-export type CoreAppDataSnapshot = {
-  iDbConn: IDBPDatabase<AppIdbSchema>;
+// MotherDuck uses the single-threaded extension ABI. Read the persisted sources
+// once before choosing the engine, then hydrate them during the full restore.
+export async function readStartupDataSources() {
+  const iDbConn = await getAppDataDBConnection();
+  const dataSources = await iDbConn.getAll(DATA_SOURCE_TABLE_NAME);
+  return { iDbConn, dataSources };
+}
+
+type StartupDataSources = Awaited<ReturnType<typeof readStartupDataSources>>;
+
+export type CoreAppDataSnapshot = StartupDataSources & {
   sqlScripts: Map<SQLScriptId, SQLScript>;
   tabs: Map<TabId, AnyTab>;
   tabOrder: TabId[];
@@ -566,9 +575,10 @@ async function restoreLocalEntries(
  * DuckDB-backed tabs, sessions, sources, and content-view state remain owned by
  * the full restore once the connection pool is available.
  */
-export const restoreCoreAppDataFromIDB = async (): Promise<CoreAppDataSnapshot> => {
-  const iDbConn = await getAppDataDBConnection();
-
+export const restoreCoreAppDataFromIDB = async ({
+  iDbConn,
+  dataSources,
+}: StartupDataSources): Promise<CoreAppDataSnapshot> => {
   // Script editing exposes the AI assistant, so initialize its persisted config
   // before publishing core-ready even though it does not depend on DuckDB.
   const { initAIConfigFromSecretStore } = await import('@utils/ai-config');
@@ -586,6 +596,7 @@ export const restoreCoreAppDataFromIDB = async (): Promise<CoreAppDataSnapshot> 
 
   return {
     iDbConn,
+    dataSources,
     sqlScripts,
     tabs: state.tabs,
     tabOrder: state.tabOrder,
@@ -791,8 +802,8 @@ export const restoreAppDataFromIDB = async (
     tabWrites.set(tabId, migratedTab);
   }
 
-  const dataSourceStore = tx.objectStore(DATA_SOURCE_TABLE_NAME);
-  const dataSourcesArray = await dataSourceStore.getAll();
+  const dataSourcesArray =
+    coreSnapshot?.dataSources ?? (await tx.objectStore(DATA_SOURCE_TABLE_NAME).getAll());
   type LegacyDataSource = AnyDataSource & { lastUsed?: number };
   let dataSources = new Map(
     dataSourcesArray.map((dv) => {

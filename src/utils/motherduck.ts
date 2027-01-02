@@ -126,8 +126,7 @@ const MD_FETCH_TIMEOUT_MS = 15_000;
 /**
  * Loads the motherduck extension. Idempotent — no-op if already loaded.
  *
- * Fetches the extension version from the MotherDuck API, sets the custom
- * extension repository, loads the extension, and resets the repository.
+ * Resolves the version with the MotherDuck API and loads its WASM directly.
  *
  * Requires SharedArrayBuffer (COOP/COEP headers must be set).
  * Throws on failure.
@@ -181,15 +180,10 @@ export async function loadMotherDuckExtension(pool: MotherDuckQueryable): Promis
     throw new Error(`Unexpected MotherDuck extension version format: ${String(extensionVersion)}`);
   }
 
-  const repo = `https://ext.motherduck.com/${extensionVersion}`;
-  const safeRepo = escapeSqlStringValue(repo);
-
-  await pool.query(`SET custom_extension_repository='${safeRepo}';`);
-  try {
-    await pool.query('LOAD motherduck;');
-  } finally {
-    await pool.query('RESET custom_extension_repository;');
-  }
+  // MotherDuck runs on the base bundle. Changing custom_extension_repository
+  // would also redirect unrelated extension autoloads on other connections.
+  const url = `https://ext.motherduck.com/${extensionVersion}/${encodeURIComponent(duckdbVersion)}/wasm_eh/motherduck.duckdb_extension.wasm`;
+  await pool.query(`LOAD '${escapeSqlStringValue(url)}';`);
 }
 
 /**

@@ -1,8 +1,13 @@
 import { showError } from '@components/app-notifications';
+import { flushLiveScriptContent } from '@controllers/tab';
 import { Stack, PasswordInput, Text, Button, Group, Anchor } from '@mantine/core';
+import { PERSISTENT_DB_NAME } from '@models/db-persistence';
+import { SESSION_STORAGE_KEYS } from '@models/local-storage';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
+import { toDuckDBIdentifier } from '@utils/duckdb/identifier';
+import { fileSystemService } from '@utils/file-system-adapter';
 import { setDataTestId } from '@utils/test-id';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useMotherDuckConnection } from '../hooks/use-motherduck-connection';
 
@@ -16,6 +21,10 @@ export function MotherDuckConfig({ onBack, onClose, pool }: MotherDuckConfigProp
   const [token, setToken] = useState('');
 
   const { isLoading, isTesting, testConnection, addConnection } = useMotherDuckConnection(pool);
+
+  if (pool?.usesThreads) {
+    return <MotherDuckReload pool={pool} onBack={onBack} />;
+  }
 
   const isFormValid = token.trim().length > 0;
 
@@ -91,6 +100,62 @@ export function MotherDuckConfig({ onBack, onClose, pool }: MotherDuckConfigProp
           data-testid={setDataTestId('connect-motherduck-button')}
         >
           Connect
+        </Button>
+      </Group>
+    </Stack>
+  );
+}
+
+function MotherDuckReload({
+  pool,
+  onBack,
+}: {
+  pool: AsyncDuckDBConnectionPool;
+  onBack: () => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const reload = async () => {
+    setSaving(true);
+    try {
+      // A scheduled checkpoint can still be in flight when forceCheckpoint
+      // returns. Wait for an explicit checkpoint before leaving this page.
+      await pool.query(`FORCE CHECKPOINT ${toDuckDBIdentifier(PERSISTENT_DB_NAME)};`);
+      await flushLiveScriptContent();
+      if (!mounted.current) return;
+      sessionStorage.setItem(SESSION_STORAGE_KEYS.RESUME_MOTHERDUCK, 'true');
+      window.location.reload();
+    } catch {
+      setSaving(false);
+      showError({
+        title: 'Could not prepare for reload',
+        message: 'Check that your work is saved and try again.',
+      });
+    }
+  };
+
+  return (
+    <Stack gap={16}>
+      <Text size="sm">
+        MotherDuck requires single-threaded DuckDB. PondPilot will save your scripts and local
+        database, then reload and reopen this form. Temporary tables and session settings will be
+        lost.
+        {!fileSystemService.canPersistHandles() &&
+          ' You will need to reselect any local files after reloading.'}
+      </Text>
+      <Group justify="end">
+        <Button variant="transparent" onClick={onBack} disabled={saving}>
+          Cancel
+        </Button>
+        <Button onClick={reload} loading={saving}>
+          Reload and continue
         </Button>
       </Group>
     </Stack>

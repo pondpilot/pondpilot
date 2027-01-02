@@ -14,10 +14,9 @@
  * which does not support COEP: credentialless and therefore never
  * cross-origin isolates the app.
  *
- * The threads bundle is opt-in (`VITE_DUCKDB_WASM_ENABLE_COI=true`): it is
- * still marked experimental upstream, and MotherDuck ships no wasm_threads
- * extension build. The runtime threads→base fallback in duckdb-context keeps
- * an enabled threads bundle safe.
+ * Offer threads by default. MotherDuck requires the base build, as does
+ * an explicit VITE_DUCKDB_WASM_ENABLE_COI=false. A failed threaded boot
+ * retries once with base.
  *
  * This module is deliberately free of runtime imports from
  * `@duckdb/duckdb-wasm` (type-only imports are erased) so the resolution
@@ -66,7 +65,7 @@ export function deriveThreadsBundle(
  * Builds the bundle map handed to `duckdb.selectBundle`.
  *
  * Without overrides this is the default jsDelivr map extended with a derived
- * threads entry (when `enableThreads`). Explicit artifact URLs replace the
+ * threads entry (unless disabled). Explicit artifact URLs replace the
  * base entry and threads is not offered, since override URLs target one
  * specific build.
  */
@@ -85,8 +84,8 @@ export function resolveDuckDBBundles(
     };
   }
 
-  if (!enableThreads) {
-    return defaultBundles;
+  if (enableThreads === false) {
+    return withoutThreadsBundle(defaultBundles);
   }
 
   const threads = deriveThreadsBundle(defaultBundles.base.mainModule);

@@ -9,6 +9,8 @@ import { test as tabTest } from '../fixtures/tab';
 
 const test = mergeTests(baseTest, scriptExplorerTest, scriptEditorTest, tabTest, dataViewTest);
 
+test.use({ isolated: true });
+
 test('script tabs keep temp tables isolated on pinned sessions', async ({
   page,
   createScriptAndSwitchToItsTab,
