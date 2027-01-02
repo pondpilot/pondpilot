@@ -63,6 +63,9 @@ type RegisterGlobalCatalogMutationOptions = {
 
 export type DuckDBConnectionPoolOptions = {
   backgroundReservation?: number;
+  usesThreads?: boolean;
+  /** Returns a promise only when a query may need an extension before binding. */
+  ensureExtensions?: (sql: string) => Promise<void> | undefined;
   onTabEvicted?: (tabId: TabId) => void;
   onBeforeTabConnectionUse?: (tabId: TabId, conn: AsyncDuckDBConnection) => Promise<void>;
   onTabConnectionSessionRecorded?: (
@@ -128,6 +131,9 @@ export class AsyncDuckDBConnectionPool {
    * pool; computed in the constructor and clamped to the pinnable region size.
    */
   private readonly _pinReservation: number = 5;
+  /** Actual WASM bundle, independent of the SQL session's thread count. */
+  public readonly usesThreads: boolean;
+  public readonly ensureExtensions?: DuckDBConnectionPoolOptions['ensureExtensions'];
   private readonly _onTabEvicted?: (tabId: TabId) => void;
   private readonly _onBeforeTabConnectionUse?: (
     tabId: TabId,
@@ -473,6 +479,8 @@ export class AsyncDuckDBConnectionPool {
       this._backgroundReservation,
       this._maxSize - this._backgroundReservation,
     );
+    this.usesThreads = options?.usesThreads ?? false;
+    this.ensureExtensions = options?.ensureExtensions;
     this._onTabEvicted = options?.onTabEvicted;
     this._onBeforeTabConnectionUse = options?.onBeforeTabConnectionUse;
     this._onTabConnectionSessionRecorded = options?.onTabConnectionSessionRecorded;
@@ -1336,6 +1344,10 @@ export class AsyncDuckDBConnectionPool {
     text: string,
     signal: AbortSignal,
   ): Promise<{ value: arrow.Table<T>; aborted: false } | { value: void; aborted: true }> {
+    const loading = this.ensureExtensions?.(text);
+    if (loading) await loading;
+    if (signal.aborted) return { value: undefined, aborted: true };
+
     await this._ensurePinnedTabHydrated(tabId);
 
     await this._closePinnedReader(tabId);
@@ -1427,6 +1439,10 @@ export class AsyncDuckDBConnectionPool {
     signal: AbortSignal,
     allowStreamResult?: boolean,
   ): Promise<AsyncDuckDBPooledStreamReader<T> | null> {
+    const loading = this.ensureExtensions?.(text);
+    if (loading) await loading;
+    if (signal.aborted) return null;
+
     await this._ensurePinnedTabHydrated(tabId);
 
     await this._closePinnedReader(tabId);
@@ -1508,6 +1524,9 @@ export class AsyncDuckDBConnectionPool {
       [key: string]: arrow.DataType;
     } = any,
   >(text: string): Promise<arrow.Table<T>> {
+    const loading = this.ensureExtensions?.(text);
+    if (loading) await loading;
+
     // Catalog mutations (ATTACH/DETACH) must not interleave with each other or
     // with reconciliation, so run reconcile + execute + register atomically on
     // the catalog mutation queue. The connection is claimed *before* taking the
@@ -1565,6 +1584,10 @@ export class AsyncDuckDBConnectionPool {
     text: string,
     signal: AbortSignal,
   ): Promise<{ value: arrow.Table<T>; aborted: false } | { value: void; aborted: true }> {
+    const loading = this.ensureExtensions?.(text);
+    if (loading) await loading;
+    if (signal.aborted) return { value: undefined, aborted: true };
+
     // DuckDB-wasm doesn't allow aborting queries started via `query` midway,
     // so we are playing tricks here. We create a streaming reader internally
     // which can be aborted, and just create an arrow table from batches at the end
@@ -1646,6 +1669,9 @@ export class AsyncDuckDBConnectionPool {
       [key: string]: arrow.DataType;
     } = any,
   >(text: string, allowStreamResult?: boolean): Promise<AsyncDuckDBPooledStreamReader<T>> {
+    const loading = this.ensureExtensions?.(text);
+    if (loading) await loading;
+
     // Try to get a connection from the pool
     const { conn, index } = await this._getConnection('background');
 
@@ -1687,6 +1713,10 @@ export class AsyncDuckDBConnectionPool {
     signal: AbortSignal,
     allowStreamResult?: boolean,
   ): Promise<AsyncDuckDBPooledStreamReader<T> | null> {
+    const loading = this.ensureExtensions?.(text);
+    if (loading) await loading;
+    if (signal.aborted) return null;
+
     // Try to get a connection from the pool
     const { conn, index } = await this._getConnection('background');
 

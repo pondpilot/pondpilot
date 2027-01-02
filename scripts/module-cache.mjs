@@ -19,6 +19,18 @@ export const moduleCacheResources = Object.freeze([
     url: `${duckDbWasmBase}/duckdb-base.wasm`,
     sha256: '2acaf8b433bf3adf623c88df96844c8577b1ed3c8556809e766670cba978d144',
   },
+  {
+    url: `${duckDbWasmBase}/duckdb-browser-threads.worker.js`,
+    sha256: 'f9d92cf63459a9fffb2b700a118b9ccbc3cd3fceee6988e6ed30d73ce25bbd73',
+  },
+  {
+    url: `${duckDbWasmBase}/duckdb-browser-threads.pthread.worker.js`,
+    sha256: '260191dece5f25b5225f28427dae58193c5bb877164faa410953ab336f1542ef',
+  },
+  {
+    url: `${duckDbWasmBase}/duckdb-threads.wasm`,
+    sha256: '43536694e001a3de03f078507ccd7c896400aae7c12128af2f9d32abd50e28ad',
+  },
   ...[
     {
       name: 'httpfs',
@@ -52,10 +64,35 @@ export const moduleCacheResources = Object.freeze([
     url: `${duckDbExtensionBase}/wasm_eh/${name}.duckdb_extension.wasm`,
     sha256,
   })),
+  ...[
+    {
+      name: 'httpfs',
+      sha256: 'c9c134dfbadfb3780dce4031c9da2b2760abd719ed648c7896c4ab61c1ce918b',
+    },
+    {
+      name: 'iceberg',
+      sha256: '554c9231ed5c173b5587f3ef558cd567c712075018cc7ea1ff8eabf86373fbea',
+    },
+    {
+      name: 'avro',
+      sha256: '1e19b7a3d86f487d1bb8f9088eb87ce03d6ce634c5f20016b0980618f57778c0',
+    },
+    {
+      name: 'parquet',
+      sha256: '7efbe6c140eb5cebdd5476eb96b53696c21c87cacd1492d5fdd150d81b561410',
+    },
+  ].map(({ name, sha256 }) => ({
+    url: `${duckDbExtensionBase}/wasm_threads/${name}.duckdb_extension.wasm`,
+    sha256,
+  })),
   // Quack build pinned by src/utils/quack.ts. Only the opt-in RUN_QUACK_E2E scenarios request it.
   {
     url: `${duckDbExtensionBase}/wasm_eh/quack.duckdb_extension.wasm`,
     sha256: 'd28dc1c9d1c8cf47a3d8c3afd3e8f7ae30d95203ad1107c0b58ee9c415f0481f',
+  },
+  {
+    url: `${duckDbExtensionBase}/wasm_threads/quack.duckdb_extension.wasm`,
+    sha256: '4ee42ca4abbe6d7eb63032bd848e7293a2c71ee1c0a90b54aecb79721fc64894',
   },
 ]);
 

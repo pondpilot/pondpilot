@@ -44,16 +44,22 @@ describe('quack utils', () => {
     );
   });
 
-  it('loads the pinned Quack WASM artifact before repositories', async () => {
-    const query = jest.fn<(sql: string) => Promise<unknown>>().mockResolvedValue({});
+  it.each([
+    [false, 'wasm_eh'],
+    [true, 'wasm_threads'],
+  ] as const)(
+    'loads the matching Quack WASM artifact (threads=%s)',
+    async (usesThreads, platform) => {
+      const query = jest.fn<(sql: string) => Promise<unknown>>().mockResolvedValue({});
 
-    await expect(loadQuackExtension({ query } as any)).resolves.toBeUndefined();
-    expect(query).toHaveBeenNthCalledWith(
-      1,
-      "LOAD 'https://extensions.duckdb.org/v2.0.1/wasm_eh/quack.duckdb_extension.wasm'",
-    );
-    expect(query).toHaveBeenLastCalledWith('LOAD quack');
-  });
+      await expect(loadQuackExtension({ query, usesThreads } as any)).resolves.toBeUndefined();
+      expect(query).toHaveBeenNthCalledWith(
+        1,
+        `LOAD 'https://extensions.duckdb.org/v2.0.1/${platform}/quack.duckdb_extension.wasm'`,
+      );
+      expect(query).toHaveBeenLastCalledWith('LOAD quack');
+    },
+  );
 
   it('falls back to extension repositories when the pinned artifact fails', async () => {
     const query = jest

@@ -15,7 +15,11 @@ import {
 } from '@models/data-source';
 import { ColumnSortSpecList } from '@models/db';
 import { LocalEntryId } from '@models/file-system';
-import { CONTENT_VIEW_TABLE_NAME, TAB_TABLE_NAME } from '@models/persisted-store';
+import {
+  CONTENT_VIEW_TABLE_NAME,
+  SQL_SCRIPT_TABLE_NAME,
+  TAB_TABLE_NAME,
+} from '@models/persisted-store';
 import { SQLScript, SQLScriptId } from '@models/sql-script';
 import {
   LocalDBDataTab,
@@ -109,6 +113,20 @@ export const updateLiveScriptContentSnapshot = (
 export const getLiveScriptContentSnapshot = (sqlScriptId: SQLScriptId): string | undefined => {
   return liveScriptContentSnapshots.get(sqlScriptId);
 };
+
+/** Flush debounced edits and wait for earlier script writes before an intentional reload. */
+export async function flushLiveScriptContent(): Promise<void> {
+  const { _iDbConn, sqlScripts } = useAppStore.getState();
+  if (!_iDbConn) throw new Error('Script storage is unavailable');
+  const tx = _iDbConn.transaction(SQL_SCRIPT_TABLE_NAME, 'readwrite');
+  for (const [id, content] of liveScriptContentSnapshots) {
+    const script = sqlScripts.get(id);
+    if (script && content !== script.content) {
+      await tx.store.put({ ...script, content }, id);
+    }
+  }
+  await tx.done;
+}
 
 export const removeLiveScriptContentSnapshot = (sqlScriptId: SQLScriptId): void => {
   liveScriptContentSnapshots.delete(sqlScriptId);

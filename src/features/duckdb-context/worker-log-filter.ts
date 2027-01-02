@@ -63,14 +63,15 @@ export function shouldDropWasmExtensionLog(firstArg: unknown): boolean {
 /**
  * Builds the classic-worker bootstrap source for the DuckDB worker blob.
  *
- * Installs a console filter that drops known-noisy MotherDuck wasm_extension
- * logs, then loads the real DuckDB worker via `importScripts`. The filter is
+ * Installs a console filter before the appended worker source or, when a URL
+ * is supplied, loads the worker via `importScripts`. The filter is
  * installed before `importScripts` so it is in place before the WASM module
  * starts emitting logs, and runs in the worker global where those logs
  * originate.
  */
-export function buildDuckDBWorkerBootstrap(mainWorkerUrl: string): string {
+export function buildDuckDBWorkerBootstrap(mainWorkerUrl?: string): string {
   return [
+    '"use strict";',
     '(function () {',
     `  var shouldDrop = ${shouldDropWasmExtensionLog.toString()};`,
     '  var methods = ["log", "info", "warn", "error", "debug"];',
@@ -85,6 +86,6 @@ export function buildDuckDBWorkerBootstrap(mainWorkerUrl: string): string {
     '    })(methods[i]);',
     '  }',
     '})();',
-    `importScripts(${JSON.stringify(mainWorkerUrl)});`,
+    mainWorkerUrl ? `importScripts(${JSON.stringify(mainWorkerUrl)});` : '',
   ].join('\n');
 }

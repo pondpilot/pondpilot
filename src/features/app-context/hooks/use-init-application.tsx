@@ -8,10 +8,12 @@ import {
   useDuckDBInitializer,
 } from '@features/duckdb-context/duckdb-context';
 import { AnyDataSource } from '@models/data-source';
+import { SESSION_STORAGE_KEYS } from '@models/local-storage';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { useAppStore, setAppLoadState } from '@store/app-store';
 import {
   CoreAppDataSnapshot,
+  readStartupDataSources,
   restoreAppDataFromIDB,
   restoreCoreAppDataFromIDB,
 } from '@store/restore';
@@ -429,17 +431,20 @@ export function useAppInitialization({
     setAppLoadState('init');
 
     const initializationRun = (async () => {
-      // Start the independent IDB read and DuckDB boot together. Core hydration
-      // publishes scripts first; the full restore waits for both dependencies.
-      const coreRestorePromise = restoreCoreAppDataFromIDB();
-      const connectionPromise = conn ? Promise.resolve(conn) : connectDuckDb();
-
       try {
-        const coreSnapshot = await coreRestorePromise;
+        const startup = await readStartupDataSources();
         if (generation !== initializationGenerationRef.current) return;
-        setAppLoadState('core-ready');
+        const singleThreaded =
+          startup.dataSources.some(isMotherDuckConnection) ||
+          sessionStorage.getItem(SESSION_STORAGE_KEYS.RESUME_MOTHERDUCK) === 'true';
 
-        const resolvedConn = await connectionPromise;
+        const [coreSnapshot, resolvedConn] = await Promise.all([
+          restoreCoreAppDataFromIDB(startup).then((snapshot) => {
+            if (generation === initializationGenerationRef.current) setAppLoadState('core-ready');
+            return snapshot;
+          }),
+          conn ?? connectDuckDb(singleThreaded),
+        ]);
         if (generation !== initializationGenerationRef.current) return;
         if (!resolvedConn) {
           setAppLoadState('error');

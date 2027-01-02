@@ -18,9 +18,8 @@ interface ImportMetaEnv {
   readonly VITE_DUCKDB_WASM_MAIN_WORKER?: string;
 
   /**
-   * Enables the multithreaded DuckDB-WASM `threads` bundle when set to "true"
-   * (the page must be cross-origin isolated). Experimental upstream; a failed
-   * threads initialization falls back to the single-threaded base bundle.
+   * Set to "false" to disable multithreaded DuckDB-WASM. Eligible isolated
+   * browsers use threads by default unless MotherDuck needs the base bundle.
    */
   readonly VITE_DUCKDB_WASM_ENABLE_COI?: string;
 

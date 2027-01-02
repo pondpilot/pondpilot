@@ -114,8 +114,22 @@ export default defineConfig(({ mode }) => {
           skipWaiting: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 25000000,
+          // Fetch the optional local extension only on first use.
+          globIgnores: ['**/node_modules/**/*', 'duckdb-extensions/read_stat/**/*.wasm'],
           // Cache duckdb CDN resources
           runtimeCaching: [
+            {
+              // The local URL is unversioned. Revalidate across app upgrades
+              // and retain the last successful download for offline imports.
+              urlPattern:
+                /\/duckdb-extensions\/read_stat\/(?:wasm_threads\/)?read_stat\.duckdb_extension\.wasm$/,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'duckdb-read-stat-cache',
+                fetchOptions: { cache: 'no-cache' },
+                cacheableResponse: { statuses: [200] },
+              },
+            },
             {
               urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/npm\/@duckdb\/duckdb-wasm.*/,
               handler: 'CacheFirst',

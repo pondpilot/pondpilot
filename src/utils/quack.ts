@@ -55,8 +55,6 @@ export function buildAttachQuackQuery(
 }
 
 const QUACK_QUERY_TIMEOUT_MS = 20_000;
-const PINNED_QUACK_WASM_EXTENSION_URL =
-  'https://extensions.duckdb.org/v2.0.1/wasm_eh/quack.duckdb_extension.wasm';
 
 async function queryQuackWithTimeout<T>(query: Promise<T>, operation: string): Promise<T> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -86,7 +84,7 @@ async function queryQuackWithTimeout<T>(query: Promise<T>, operation: string): P
   }
 }
 
-const getQuackWasmExtensionUrls = (): string[] => {
+const getQuackWasmExtensionUrls = (usesThreads: boolean): string[] => {
   const configuredUrl = getViteEnv().VITE_QUACK_WASM_EXTENSION_URL;
 
   return [
@@ -94,7 +92,7 @@ const getQuackWasmExtensionUrls = (): string[] => {
     // Quack is a core extension since DuckDB 2.0. Pin the artifact matching the
     // engine so a repository install cannot resolve to an older cached build
     // (pre duckdb/duckdb-quack#143 builds throw from QuackCatalog::InMemory).
-    PINNED_QUACK_WASM_EXTENSION_URL,
+    `https://extensions.duckdb.org/v2.0.1/${usesThreads ? 'wasm_threads' : 'wasm_eh'}/quack.duckdb_extension.wasm`,
   ];
 };
 
@@ -103,7 +101,7 @@ async function tryLoadQuackFromPinnedWasm(
 ): Promise<{ loaded: true } | { loaded: false; error: string }> {
   const errors: string[] = [];
 
-  for (const url of getQuackWasmExtensionUrls()) {
+  for (const url of getQuackWasmExtensionUrls(pool.usesThreads)) {
     try {
       await queryQuackWithTimeout(
         pool.query(`LOAD '${escapeSqlStringValue(url)}'`),

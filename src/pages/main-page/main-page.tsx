@@ -2,6 +2,7 @@ import { BrowserCompatibilityAlert } from '@components/browser-compatibility-ale
 import { createSQLScript } from '@controllers/sql-script';
 import { getOrCreateTabFromScript } from '@controllers/tab';
 import { createComparisonTab } from '@controllers/tab/comparison-tab-controller';
+import { useOpenDataWizardModal } from '@features/datasource-wizard/utils';
 import { StartGuide } from '@features/start-guide';
 import { TabView } from '@features/tab-view/tab-view';
 import { TabsPane } from '@features/tabs-pane';
@@ -10,8 +11,9 @@ import { useAppTheme } from '@hooks/use-app-theme';
 import { Stack } from '@mantine/core';
 import { useHotkeys, useLocalStorage } from '@mantine/hooks';
 import { Spotlight } from '@mantine/spotlight';
-import { LOCAL_STORAGE_KEYS } from '@models/local-storage';
+import { LOCAL_STORAGE_KEYS, SESSION_STORAGE_KEYS } from '@models/local-storage';
 import { useAppStore } from '@store/app-store';
+import { isMotherDuckConnection } from '@utils/data-source';
 import { importSQLFiles } from '@utils/import-script-file';
 import { Allotment } from 'allotment';
 import { useCallback, useRef, useEffect, useState } from 'react';
@@ -32,6 +34,17 @@ export const MainPage = () => {
     const stored = localStorage.getItem(LOCAL_STORAGE_KEYS.SIDEBAR_COLLAPSED);
     return stored ? JSON.parse(stored) : false;
   });
+
+  const appReady = useAppStore((state) => state.appLoadState === 'ready');
+  const { openDataWizardModal } = useOpenDataWizardModal();
+  useEffect(() => {
+    if (!appReady || sessionStorage.getItem(SESSION_STORAGE_KEYS.RESUME_MOTHERDUCK) !== 'true')
+      return;
+    sessionStorage.removeItem(SESSION_STORAGE_KEYS.RESUME_MOTHERDUCK);
+    if (!Array.from(useAppStore.getState().dataSources.values()).some(isMotherDuckConnection)) {
+      openDataWizardModal('motherduck-config');
+    }
+  }, [appReady, openDataWizardModal]);
 
   const tabCount = useAppStore((state) => state.tabs.size);
   const hasTabs = tabCount > 0;
