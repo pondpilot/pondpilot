@@ -1,5 +1,9 @@
 import { showWarning } from '@components/app-notifications';
-import { createExtensionLoader } from '@controllers/db/extension-loader';
+import { loadDuckDBFunctions } from '@controllers/db/duckdb-functions-controller';
+import {
+  createExtensionLoader,
+  restoreExtensionDependencies,
+} from '@controllers/db/extension-loader';
 import * as duckdb from '@duckdb/duckdb-wasm';
 import { useDuckDBPersistence } from '@features/duckdb-persistence-context';
 import { useTabCoordinationContext } from '@features/tab-coordination-context';
@@ -537,6 +541,12 @@ export const DuckDBConnectionPoolProvider = ({
               import.meta.env.VITE_READ_STAT_EXTENSION_URL ?? '',
               ALLOW_UNSIGNED_EXTENSIONS,
               usesThreads,
+              () => {
+                // Startup already takes a snapshot after restoring saved sources.
+                if (bootedPool && useAppStore.getState().appLoadState === 'ready') {
+                  void loadDuckDBFunctions(bootedPool);
+                }
+              },
             );
 
             // Create a connection pool with configurable checkpoint settings
@@ -758,6 +768,13 @@ export const DuckDBConnectionPoolProvider = ({
 
           ensureNotCancelled();
 
+          try {
+            await restoreExtensionDependencies(pool);
+          } catch (error) {
+            // An unavailable optional extension must not prevent local work.
+            console.warn('Failed to restore DuckDB extension dependencies:', error);
+          }
+          ensureNotCancelled();
           setConnectionPool(pool);
           setCurrentDuckDBConnectionPool(pool);
           memoizedStatusUpdate({

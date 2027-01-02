@@ -1374,6 +1374,10 @@ export class AsyncDuckDBConnectionPool {
   ): Promise<{ value: arrow.Table<T>; aborted: false } | { value: void; aborted: true }> {
     if (signal.aborted) return { value: undefined, aborted: true };
 
+    const loading = this.ensureExtensions?.(text);
+    if (loading) await loading;
+    if (signal.aborted) return { value: undefined, aborted: true };
+
     const { conn, index } = await this._getConnection('background');
     // Getting a connection can take a while, and nobody listened until now.
     if (signal.aborted) {

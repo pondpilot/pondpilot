@@ -15,8 +15,9 @@ function setup(readStatPath = path, allowUnsigned = true, usesThreads = false) {
     types: [4, 3, 4, 0, 3, 2, 3],
   }));
   const db = { connect, tokenize } as unknown as AsyncDuckDB;
-  const loader = createExtensionLoader(db, readStatPath, allowUnsigned, usesThreads);
-  return { ensureForQuery: loader, query, close, connect, tokenize };
+  const onLoaded = jest.fn();
+  const loader = createExtensionLoader(db, readStatPath, allowUnsigned, usesThreads, onLoaded);
+  return { ensureForQuery: loader, query, close, connect, tokenize, onLoaded };
 }
 
 describe('DuckDB extension loading', () => {
@@ -29,12 +30,23 @@ describe('DuckDB extension loading', () => {
   });
 
   it('shares a load across concurrent queries and skips later checks', async () => {
-    const { ensureForQuery, query, close } = setup();
+    const { ensureForQuery, query, close, onLoaded } = setup();
     await Promise.all([ensureForQuery(readStatSql), ensureForQuery(readStatSql)]);
     expect(ensureForQuery(readStatSql)).toBeUndefined();
     expect(query).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenCalledWith(`LOAD 'http://localhost${path}'`);
     expect(close).toHaveBeenCalledTimes(1);
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads httpfs before a plain HTTPS attach but skips extension URLs', async () => {
+    const { ensureForQuery, query, tokenize } = setup();
+    tokenize.mockResolvedValueOnce({ offsets: [0, 5], types: [4, 2] });
+    await ensureForQuery("LOAD 'https://example.com/custom.duckdb_extension.wasm'");
+    expect(query).not.toHaveBeenCalled();
+    tokenize.mockResolvedValueOnce({ offsets: [0, 7], types: [4, 2] });
+    await ensureForQuery("ATTACH 'https://example.com/data.duckdb'");
+    expect(query).toHaveBeenCalledWith('LOAD httpfs');
   });
 
   it('preloads Iceberg for a threaded catalog before binding the query', async () => {

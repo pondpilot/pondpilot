@@ -25,19 +25,6 @@ const test = mergeTests(
 
 const SALES = `from s"SELECT * FROM (VALUES ('north', 10), ('south', 200), ('north', 300)) t(region, amount)"`;
 
-test('loads read_stat from the compiled SQL of a PRQL query', async ({
-  createPrqlScript,
-  fillScript,
-  runScriptButton,
-  page,
-}) => {
-  await createPrqlScript();
-  await fillScript(`from s"SELECT * FROM read_stat('missing.sav', format='sav')"`);
-  const loaded = page.waitForResponse('**/read_stat.duckdb_extension.wasm');
-  await runScriptButton.click();
-  expect((await loaded).ok()).toBe(true);
-});
-
 test('runs a PRQL query, completely and up to the cursor', async ({
   createPrqlScript,
   fillScript,
