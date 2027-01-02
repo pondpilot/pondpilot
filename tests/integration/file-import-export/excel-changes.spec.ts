@@ -21,6 +21,8 @@ const test = mergeTests(
   testTmpTest,
 );
 
+test.use({ isolated: true });
+
 const QUERY = 'SELECT max(B1) AS result FROM "book_Data"';
 
 test('shows the new content of an Excel file after it was saved', async ({

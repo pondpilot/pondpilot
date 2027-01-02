@@ -273,11 +273,8 @@ export const DuckDBConnectionPoolProvider = ({
           // Store the URL in the ref for cleanup on unmount
           workerBlobUrl.current = worker_url;
 
-          // The threads bundle's pthread workers are spawned from inside the main
-          // DuckDB worker via `new Worker(pthreadWorkerUrl)`. Workers cannot be
-          // constructed from a cross-origin CDN URL, so wrap the pthread worker
-          // in the same same-origin blob bootstrap as the main worker (this also
-          // installs the console filter in every pthread worker).
+          // DuckDB's API also accepts a separate pthread worker URL. Keep it
+          // same-origin for builds that use that entry point.
           let pthreadWorkerUrl: string | null = null;
           if (bundle.pthreadWorker) {
             pthreadWorkerUrl = URL.createObjectURL(

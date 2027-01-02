@@ -16,6 +16,37 @@ const test = mergeTests(
 
 test.use({ isolated: true });
 
+test('warns once before reloading with files that cannot persist', async ({
+  page,
+  reloadPage,
+  addFile,
+  assertFileExplorerItems,
+  openDatasourceWizard,
+}) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(window, 'showSaveFilePicker');
+  });
+  await reloadPage();
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), addFile()]);
+  await chooser.setFiles({
+    name: 'example.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('id\n1\n'),
+  });
+  await assertFileExplorerItems(['example']);
+  await openDatasourceWizard();
+  await page.getByTestId('datasource-modal-add-motherduck-card').click();
+  await expect(page.getByText(/reselect any local files/)).toBeVisible();
+  const prompts: string[] = [];
+  page.on('dialog', async (dialog) => {
+    prompts.push(dialog.type());
+    await dialog.dismiss();
+  });
+  await page.getByRole('button', { name: 'Reload and continue' }).click();
+  await expect(page.getByTestId('motherduck-token-input')).toBeVisible({ timeout: 15000 });
+  expect(prompts).toEqual([]);
+});
+
 test('MotherDuck asks before switching engines and preserves the local database', async ({
   page,
   reloadPage,

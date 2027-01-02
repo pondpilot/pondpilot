@@ -16,6 +16,8 @@ const test = mergeTests(
   storageTest,
 );
 
+test.use({ isolated: true });
+
 test('should import Stata files (.dta)', async ({
   page,
   storage,

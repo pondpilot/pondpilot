@@ -25,6 +25,8 @@ const test = mergeTests(
   scriptExplorerTest,
 );
 
+test.use({ isolated: true });
+
 /** Reads a JSON array export; fails the test if the file is not valid JSON. */
 function readJsonArray(filePath: string): unknown[] {
   const parsed = JSON.parse(readFileSync(filePath, 'utf-8'));

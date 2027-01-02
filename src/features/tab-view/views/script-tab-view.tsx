@@ -252,7 +252,9 @@ export const ScriptTabView = memo(({ tabId, active }: ScriptTabViewProps) => {
       // Load dependencies for the whole script before BEGIN. A transaction's
       // catalog snapshot cannot see a function loaded later on another connection.
       try {
-        await pool.ensureExtensions?.(queryToExecute);
+        await pool.ensureExtensions?.(
+          isPrql ? statements.map(({ code }) => code).join(';\n') : queryToExecute,
+        );
       } catch (error) {
         setScriptExecutionState('error');
         showError({ title: 'Failed to load DuckDB extension', message: getErrorMessage(error) });

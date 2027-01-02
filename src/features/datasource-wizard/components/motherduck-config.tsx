@@ -5,6 +5,7 @@ import { PERSISTENT_DB_NAME } from '@models/db-persistence';
 import { SESSION_STORAGE_KEYS } from '@models/local-storage';
 import { AsyncDuckDBConnectionPool } from '@services/duckdb-pool/duckdb-connection-pool';
 import { toDuckDBIdentifier } from '@utils/duckdb/identifier';
+import { fileSystemService } from '@utils/file-system-adapter';
 import { setDataTestId } from '@utils/test-id';
 import { useEffect, useRef, useState } from 'react';
 
@@ -146,6 +147,8 @@ function MotherDuckReload({
         MotherDuck requires single-threaded DuckDB. PondPilot will save your scripts and local
         database, then reload and reopen this form. Temporary tables and session settings will be
         lost.
+        {!fileSystemService.canPersistHandles() &&
+          ' You will need to reselect any local files after reloading.'}
       </Text>
       <Group justify="end">
         <Button variant="transparent" onClick={onBack} disabled={saving}>

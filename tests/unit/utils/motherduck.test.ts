@@ -102,9 +102,7 @@ describe('loadMotherDuckExtension', () => {
         expect.objectContaining({ headers: { 'x-md-duckdb-version': 'v2.0.1' } }),
       );
       expect(calls.slice(2)).toEqual([
-        `SET custom_extension_repository='https://ext.motherduck.com/${extensionVersion}';`,
-        'LOAD motherduck;',
-        'RESET custom_extension_repository;',
+        `LOAD 'https://ext.motherduck.com/${extensionVersion}/v2.0.1/wasm_eh/motherduck.duckdb_extension.wasm';`,
       ]);
     },
   );

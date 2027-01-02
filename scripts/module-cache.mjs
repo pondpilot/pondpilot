@@ -81,6 +81,18 @@ export const moduleCacheResources = Object.freeze([
       name: 'parquet',
       sha256: '7efbe6c140eb5cebdd5476eb96b53696c21c87cacd1492d5fdd150d81b561410',
     },
+    {
+      name: 'json',
+      sha256: 'a673a40a948c11235bb3a757d3ed1caabdd60f8a143435c77ce604d71fb2c8e5',
+    },
+    {
+      name: 'excel',
+      sha256: '71f4fff9f0c2b9063903e9ab9efc8dc0786cd2dc7b098df500574996a1685e48',
+    },
+    {
+      name: 'sqlite_scanner',
+      sha256: '0a227dc0aafa9907f64ab66eaa9031ca65b3afafa8f3c56d45739579a34f7624',
+    },
   ].map(({ name, sha256 }) => ({
     url: `${duckDbExtensionBase}/wasm_threads/${name}.duckdb_extension.wasm`,
     sha256,
